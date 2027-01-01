@@ -321,10 +321,15 @@ class Import(unittest.TestCase):
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_archive")
 
     def test_empty_member_flag_is_refused_for_regular_file(self):
-        args = self.args("markdown", self.note, "--member", "")
-        with self.assertRaisesRegex(converter.Refused, "select_one_member"):
-            self.convert(*args)
-        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_member")
+        args = self.args("markdown", self.note, "--lines", "2-2")
+        reason = "non_zip_input_omit_member"
+        for member in ("", self.note.name):
+            flagged = [*args, "--member", member]
+            with self.subTest(member=member):
+                with self.assertRaisesRegex(converter.Refused, reason):
+                    self.convert(*flagged)
+                self.assertEqual(self.run_adapter(flagged, ok=False)["reason"], reason)
+        self.assertEqual(self.write(args)["text"], ANS)
 
     def test_truncated_archive_reports_unsupported_format(self):
         bundle = self.root / "export.zip"
@@ -538,6 +543,19 @@ class Import(unittest.TestCase):
         with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
             converter.section(lines + ["    <!--"], "Summary")
 
+    def test_heading_scan_skips_trimming_plain_lines(self):
+        class Text(str):
+            strips = 0
+
+            def lstrip(self, chars=None):
+                Text.strips += 1
+                return str.lstrip(self, chars)
+
+        lines = [Text("# Summary"), Text(ANS)]
+        lines += [Text("Plain body line.") for _ in range(200)] + [Text("# Other"), Text("PRIVATE_OTHER")]
+        self.assertEqual(converter.section(lines, "Summary"), lines[:-2])
+        self.assertEqual(Text.strips, 0)
+
     def test_heading_scan_skips_regexes_on_plain_lines(self):
         lines = ["# Summary", ANS, *("Plain body line." for _ in range(200)), "# Other", "PRIVATE_OTHER"]
         with mock.patch.object(converter.re, "match", wraps=converter.re.match) as match, \
@@ -556,7 +574,7 @@ class Import(unittest.TestCase):
         for member in ("dup.md", "../bad.md", "long.md", "missing.md", "/bad.md", "link.md", "x\\y.md"):
             with self.subTest(member=member), self.assertRaises(converter.Refused):
                 self.convert(*self.args("claude-memory", bundle, "--member", member))
-        with self.assertRaises(converter.Refused):
+        with self.assertRaisesRegex(converter.Refused, "select_one_member"):
             self.convert(*self.args("claude-memory", bundle))
         self.assertFalse((self.root / "bad.md").exists())
 
@@ -785,6 +803,30 @@ class Import(unittest.TestCase):
                 converter.selected_text(invalid, raw)
             if bad == "4-1":
                 self.assertEqual(Text.parts, 0)
+
+    def test_line_range_hints_only_in_a_terminal(self):
+        class Terminal(io.StringIO):
+            def isatty(self):
+                return True
+
+        note = self.root / "note.txt"
+        note.write_text("one\ntwo\n", encoding="utf-8")
+        error = dict(version=1, status="error", reason="invalid_lines")
+        cases = (
+            ("0-2", "Use --lines START-END, such as --lines 1-2. Line numbers start at 1."),
+            ("2-1", "Put the earlier line first. Use --lines 2-2 to select only line 2."),
+            ("2-3", "Keep --lines within the text. A final newline adds no extra line."),
+        )
+        for spec, hint in cases:
+            args = self.args("text", note, "--lines", spec)
+            with self.subTest(spec=spec):
+                self.assertEqual(self.run_adapter(args, ok=False), error)
+                for out, err, expected in ((io.StringIO(), Terminal(), ""), (Terminal(), io.StringIO(), ""),
+                                           (Terminal(), Terminal(), hint + "\n")):
+                    with mock.patch.multiple(sys, argv=["context_import.py", *args], stdout=out, stderr=err):
+                        self.assertEqual(converter.main(), 2)
+                    self.assertEqual(out.getvalue(), converter.encode(error).decode() + "\n")
+                    self.assertEqual(err.getvalue(), expected)
 
     def test_line_range_past_the_final_newline_is_refused(self):
         self.note.write_text("one\ntwo\n", encoding="utf-8")
@@ -1016,6 +1058,16 @@ class Import(unittest.TestCase):
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
         self.assertEqual(self.write([*args, "--heading", "Assistant"])["text"], answer)
         self.assertIsNone(converter.SPEAKER.search("User #\n### Assistant#"))
+
+    def test_variation_selectors_cannot_hide_a_transcript(self):
+        args = self.args("markdown", self.note)
+        answer = "Assistant: " + ANS
+        for selector in ("\u180b", "\u180c", "\u180d", "\u180f", "\ufe0f"):
+            self.note.write_text("U" + selector + "ser: PRIVATE_QUESTION\n" + answer, encoding="utf-8")
+            with self.subTest(selector=ascii(selector)), self.assertRaisesRegex(converter.Refused, "select_one_note"):
+                self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
+        self.assertEqual(self.write([*args, "--lines", "2-2"])["text"], answer)
 
     def test_underscored_transcript_requires_a_single_selected_answer(self):
         self.note.write_text("__User__\nPRIVATE_QUESTION\n__Assistant__\n" + ANS)

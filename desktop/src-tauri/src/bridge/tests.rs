@@ -1890,7 +1890,8 @@ esac"#;
     fs::write(root.path().join("went"), "yes")?;
     fs::rename(root.path().join("went"), &go)?;
     until(|| entry().is_null());
-    assert!(app.answers.lock().unwrap().is_empty());
+    // The question is gone as soon as the answer is written, and a moment later the engine ends.
+    until(|| app.answers.lock().unwrap().is_empty());
     Ok(())
 }
 

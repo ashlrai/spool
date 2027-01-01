@@ -415,6 +415,8 @@ def added(app, item, entry, due, job, name):
 
 def process(app, item, entry, now):
     """One schedule's newest due time, or nothing when it is not due."""
+    looked = entry.get("looked", 0)
+    entry["looked"] = int(now)
     if not item.enabled:
         say(app, item, "disabled")
         return False
@@ -422,11 +424,19 @@ def process(app, item, entry, now):
     # and say so before its time, when they may still be there to do that.
     if not approved(app, item):
         return False
+    # A look while the clock was ahead can have written a due time that is still
+    # in the future. That look does not keep later times from running.
+    if entry.get("due", 0) > now:
+        del entry["due"]
+        say(app, item, "clock_ahead")
     due = latest_due(item, now)
     if due is None or entry.get("due", 0) >= due:
-        return False
+        return True
     due = int(due)
-    if now - due > item.grace:
+    late = now - due
+    # Looks are a minute apart, so a shorter grace still gets the first look
+    # after the due time. A later look past grace is missed.
+    if late > item.grace and (looked >= due or late > item.grace + 60):
         entry["due"] = due
         say(app, item, "missed")
         return True
@@ -479,12 +489,9 @@ def process(app, item, entry, now):
         return False
     if code:
         say(app, item, "submission_failed", code)
-        if reason == "spool_exit":
-            entry["due"] = due
-        else:
-            # It can work with the next look. The job may be in the queue already, and
-            # that look finds it there, because one time has one ID.
-            entry["job"] = job
+        # It can work with the next look. A public mission can fail while the
+        # network is not there yet, and the job may already be in the queue.
+        entry["job"] = job
         return True
     return added(app, item, entry, due, job, "duplicate" if receipt["duplicate"] else "queued")
 

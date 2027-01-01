@@ -2996,9 +2996,12 @@ fn a_worker_whose_calls_only_break_off_rests_until_one_probe_succeeds() {
     q.json(&["work"]);
     q.status("next", "blocked", 0);
     q.status("either", "verified", 1);
-    let why = q.json(&["status", "next"])["why"].to_string();
+    let next = q.json(&["status", "next"]);
+    let why = next["why"].to_string();
     let told = why.contains("b rests until") && why.contains("its last 3 calls broke off");
     assert!(told, "{why}");
+    assert_eq!(next["reason"], "waiting_for_capacity", "{next}");
+    assert!(why.contains("starts over"), "{why}");
     assert!(!q.root().join("b.probed").exists());
     let calls = q.calls();
     let expire = || {

@@ -170,8 +170,10 @@ fn a_loop_whose_program_was_replaced_goes_on_with_the_new_one() {
     soon("the queue has it", &|| mission.is_file());
     let mission = fs::read(mission).unwrap();
     let mission: Value = serde_json::from_slice(&mission).unwrap();
+    // The new file, under whichever name: a Mac also reaches `/private/tmp` as `/tmp`.
     let program = bin.canonicalize().unwrap().join("spool");
-    assert_eq!(mission["verify"][0], json!(program));
+    let named = mission["verify"][0].as_str().unwrap();
+    assert_eq!(fs::canonicalize(named).unwrap(), program);
     f.json(&["queue", "work", "--live"]);
     assert_eq!(f.json(&["queue", "status", &job])["status"], "verified");
     let _ = looping.kill();
@@ -502,13 +504,17 @@ const SKIPS: &str = "def mean(rows):\n    return sum(r for r in rows if r is not
 
 /// How many jobs asked for that.
 fn asked_to_skip(f: &Factory) -> usize {
+    asked_for(f, SKIP)
+}
+
+fn asked_for(f: &Factory, words: &str) -> usize {
     let jobs = fs::read_dir(f.root().join(".spool/queue/jobs")).unwrap();
     let goals = jobs.filter_map(|job| {
         let mission = fs::read(job.unwrap().path().join("mission.json")).unwrap();
         let mission: Value = serde_json::from_slice(&mission).unwrap();
         Some(mission["goal"].as_str()?.to_owned())
     });
-    goals.filter(|goal| goal.contains(SKIP)).count()
+    goals.filter(|goal| goal.contains(words)).count()
 }
 
 /// An operator had that idea, and an agent who gets it can do it.
@@ -567,6 +573,32 @@ fn an_idea_that_nobody_answered_goes_out_again() {
     f.pass();
     assert_eq!(asked_to_skip(&f), 4);
     assert_eq!(f.pass()["waiting"], 0);
+}
+
+#[test]
+fn an_idea_whose_agents_gave_no_usable_answer_goes_out_again() {
+    let f = wanted_skip();
+    let answer = fs::read(f.root().join("change")).unwrap();
+    f.mumbles();
+    f.turns(1);
+    let done = f.pass();
+    let why = &done["recent"][0]["why"];
+    assert_eq!(why, "No agent gave an answer that could be used.", "{done}");
+    assert_eq!(asked_to_skip(&f), 2, "{done}");
+    fs::write(f.root().join("change"), answer).unwrap();
+    assert_eq!(f.round()["recent"][0]["state"], "landed");
+
+    // One that no agent can answer does not go on for ever.
+    let f = wanted_skip();
+    f.mumbles();
+    f.turns(5);
+    assert_eq!(asked_to_skip(&f), 3);
+    // The next idea still has all of its tries.
+    let other = "Give zero for no rows.";
+    f.json(&["improve", "idea", "mean", other]);
+    f.turns(1);
+    f.pass();
+    assert_eq!(asked_for(&f, other), 2);
 }
 
 /// 0.1.59 and those before it kept the words of a person only in the job that they made of them.
@@ -1116,6 +1148,22 @@ fn what_broke_the_tests_of_a_part_becomes_its_next_job() {
 }
 
 #[test]
+fn a_repair_that_no_agent_answered_is_no_try() {
+    let f = Factory::new();
+    f.fails("Nothing here helps.");
+    f.turns(1);
+    f.breaks();
+    f.mumbles();
+    f.turns(1);
+    // Nobody has said anything about it yet, so it does not wait for a person.
+    f.mends();
+    let done = f.round();
+    assert_eq!(done["recent"][0]["state"], "landed", "{done}");
+    let done = f.pass();
+    assert_eq!(done["areas"][0].get("failing"), None, "{done}");
+}
+
+#[test]
 fn what_somebody_else_broke_comes_before_every_other_part() {
     let f = four_parts("");
     let app = f.root().join("app");
@@ -1230,6 +1278,8 @@ fn a_repair_that_comes_back_keeps_its_place_before_other_ideas() {
     edit(&f.root().join("improve.json"), |p| p["at_once"] = json!(1));
     f.fails("Nothing here helps.");
     f.turns(5);
+    // A fast computer asks for several within one second, and then the first of them goes first.
+    f.remember(|p| p["areas"]["b"]["asked_at"] = json!(1));
     assert_eq!(at_work(&f), json!(["b"]));
     fs::write(f.root().join("app/d.py"), "def value():\n    return 2\n").unwrap();
     f.commit("Return two");

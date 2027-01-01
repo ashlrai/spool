@@ -415,10 +415,11 @@ Timing, all in seconds, overridable only in tests:
 | Name | Default | Meaning |
 | --- | --- | --- |
 | Beat | 5 | How often the primary posts a heartbeat |
-| Trust | 20 | Without an answer for this long, the holder starts nothing new |
+| Trust | 20 | Without an answer for this long, the holder starts no job and no further call |
 | Offline | 25 | The holder is gone; the other one may claim |
 | Failover budget | 30 | Issue 563's number, from last laptop beat to standby dispatch |
 | Last words | 60 | What the holder that left had under way counts as over, and is asked for again |
+| Over | 80 | The holder that left ends the calls that still run there, 5 before the other one can ask again |
 | Back | 30 | A laptop that is there for this long gets its work back |
 
 A brief blip does not move the lease. After `Offline`, the standby claims
@@ -427,6 +428,14 @@ a person stopped is not replaced. Jobs that
 were running on the laptop either finished, left a confirmed checkpoint, or
 resume as a new attempt of the same job id. The ledger records the attempt.
 The same job id is not started twice for the same epoch.
+
+The holder that left ends its calls only when the lease says that the other
+one took over. Until then it waits for that answer, which comes back with its
+network. A lease that the standby keeps can be out of reach while the agents
+of the laptop still work. There the laptop ends them without an answer, if the
+standby was there with the last one. A laptop that is back within these 80
+seconds ends nothing. While the standby hears it, it asks for none of that
+again before it gives the queue back.
 
 When the laptop returns it sends heartbeats again, waits until the standby
 confirms a checkpoint, then claims `epoch + 1`. The standby starts nothing

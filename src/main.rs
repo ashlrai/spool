@@ -674,7 +674,7 @@ fn app(cli: Cli) -> Result<Value> {
     let state = &path.parent().unwrap().join(".spool");
     hands::ready(&path);
     if cli.kept {
-        service::follow(&cmd);
+        service::follow(&cmd, state);
     }
     let cmd = match cmd {
         Command::Hands(options) => return hands::run(options, &path, state),

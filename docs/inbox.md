@@ -248,6 +248,6 @@ Only a person. Spool sets the variable `SPOOL_WORKER` for each agent it starts, 
 can run any command as you can also remove it. What your agents can do is up to
 [their own sandbox](sandbox.md) and the pool.
 
-A phone never gets the command behind an answer or the name of a file. Where an agent
-wrote one, it says "a file". What only somebody at the computer can do is not a button
-there.
+A phone never gets the command behind an answer or the name of a file. Where an agent or
+somebody else wrote one, it says "a file", and what a program said of an error stays on the
+computer. What only somebody at the computer can do is not a button there.

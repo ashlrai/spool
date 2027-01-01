@@ -96,7 +96,12 @@ fn candidates<'a>(
     {
         return None;
     }
-    task.candidates(pool, permissions).ok()
+    let mut actions = task.candidates(pool, permissions).ok()?;
+    actions.retain(|action| {
+        let keys = || action.readers.iter().chain([&action.writer]);
+        keys().all(|id| !ledger.off.contains(id))
+    });
+    Some(actions)
 }
 
 fn head_options<'a>(
@@ -181,6 +186,7 @@ impl Lookahead<'_> {
                 let costs = pace::costs(pool, ledger, at, a);
                 let keys = || a.readers.iter().chain([&a.writer]);
                 !costs.iter().any(|(_, left, cost)| left < cost)
+                    && keys().all(|id| !ledger.off.contains(id))
                     && (!engine.permissions.live
                         || keys().all(|id| choice.observations.contains_key(id)))
                     && health::require(&choice.observations, engine.permissions, keys()).is_ok()
@@ -231,6 +237,7 @@ impl Lookahead<'_> {
                             .iter()
                             .map(|cost| &cost.0)
                             .eq(selected_costs.iter().map(|cost| &cost.0))
+                        && !ledger.off.contains(&a.writer)
                         && health::require(
                             &choice.observations,
                             engine.permissions,

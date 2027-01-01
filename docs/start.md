@@ -15,17 +15,29 @@ The later shell examples use macOS and Linux syntax; see the
 
 ## 1. Install it
 
+Run both lines for your shell. The second puts `spool` on the path for this
+terminal. If you set `SPOOL_INSTALL_DIR`, use that folder in the second line.
+
+**macOS or Linux** (sh, Bash or Zsh)
+
 ```sh
 curl -fsSL https://spoolsf.com/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
 ```
 
-On Windows, run `irm https://spoolsf.com/install.ps1 | iex` in PowerShell.
-For the [app](https://spoolsf.com/#get) too, set `$env:SPOOL_APP = 1` first.
-On macOS and Linux, use `| sh -s -- --app` in place of `| sh` for the app.
-The installer says where it put `spool` and how to add that folder to your path.
+**Windows** (PowerShell)
 
-[Take the files by hand](releases.md) if you want to check who built them, or build Spool
-yourself with Rust 1.89 or newer:
+```
+irm https://spoolsf.com/install.ps1 | iex
+$env:Path = "$env:LOCALAPPDATA\Programs\Spool;$env:Path"
+```
+
+For future terminals, follow the installer’s path instructions. To install
+the [app](https://spoolsf.com/#get) too, replace `| sh` with `| sh -s -- --app`
+on macOS or Linux, or set `$env:SPOOL_APP = 1` first on Windows.
+
+For a manual install, [verify the download](releases.md#check-a-download-before-you-run-it)
+before opening it. You can also build Spool yourself with Rust 1.89 or newer.
 
 ```sh
 cargo install --locked --git https://github.com/ashlrai/spool.git ashlr-spool
@@ -56,6 +68,10 @@ command prints that fix:
 
 The workers here are small Python scripts, so this says nothing about how good a
 model is.
+
+With a copy of the Spool source, you can also
+[try an offline repair that takes two attempts](../examples/cycle-repair/README.md)
+and see how a failed check guides the second edit.
 
 ## 3. Connect your agents
 

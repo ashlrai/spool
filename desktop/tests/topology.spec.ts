@@ -563,6 +563,8 @@ test('fleet map separates declared targets from measured hosts and only current 
     s.workers.reviewer.observation=null
     s.queue.away=[{id:'real-cloud',run:'real-cloud',status:'running',writer:'reviewer',updated_at:s.as_of,calling:{workers:['reviewer'],role:'writer',step:1,at:s.as_of-5},away:{number:14,title:'Cloud work',status:'A session works on it.'}} as unknown as Snapshot['queue']['jobs'][number]]
     s.queue.jobs=[{id:'unconfirmed',run:'unconfirmed',status:'running',writer:'serverless',pool_sha256:s.pool_sha256,calling:{workers:['serverless'],role:'writer',step:1,at:s.as_of},updated_at:s.as_of} as unknown as Snapshot['queue']['jobs'][number]]
+    // A job keeps its last writer while checks run between calls.
+    s.queue.jobs.push({...s.queue.jobs[0],id:'checks',run:'checks',writer:'cli',calling:undefined})
   })
   const vm=spot(/^Cloud execution target, Devin VM · T4,/),hosted=spot(/^Cloud execution target, Example hosted session,/),serverless=spot(/^Cloud execution target, Example serverless,/),computer=spot(/^Computer use target, Example computer use,/)
   await expect(vm).toHaveAccessibleName(/Target matched/)
@@ -571,9 +573,13 @@ test('fleet map separates declared targets from measured hosts and only current 
   await expect(computer).toHaveAccessibleName(/Target unconfirmed/)
   await expect(map.locator('[data-target]')).toHaveCount(4)
   for(const target of [vm,hosted,serverless,computer])await expect(target).not.toHaveAttribute('data-os',/.+/)
+  await expect(map.locator('svg g .tpLive')).toHaveCount(1)
+  await expect(page.getByText('On a call now',{exact:true})).toHaveCount(0)
+  const writer=spot(/^cli, on This computer,/)
+  await expect(writer).toHaveAccessibleName(/Running checks/)
+  await expect(writer).toContainText('Running checks')
   await expect(spot(/^This computer, 1 agent/)).toBeVisible()
   await expect(spot(/^Studio,/)).toHaveCount(0)
-  await expect(map.locator('svg g .tpLive')).toHaveCount(1)
   await hosted.focus();await page.keyboard.press('ArrowRight')
   await expect(spot(/^Example hosted session, launch host Studio/)).toBeFocused()
   await page.clock.fastForward(31_000)
@@ -598,6 +604,57 @@ test('fleet map keeps distinct declared accelerator routes apart without claimin
   await g4.click()
   await expect(page.getByRole('searchbox',{name:'Filter accounts'})).toHaveValue('"Devin VM · G4"')
   await expect(page.locator('.rsRow')).toHaveCount(1)
+})
+
+test('models that differ at the end stay distinct on a narrow map and longer names still have a tip',async({page})=>{
+  await page.setViewportSize({width:320,height:877})
+  const names=['fixture-model-large-35b','fixture-model-large-70b'],long='fixture-model-with-a-name-that-takes-more-than-two-lines'
+  const {map,errors}=await boot(page,s=>{
+    fleet(s)
+    const local={...s.workers.cli,billing:'local' as const,kind:'local_api' as const,provider:'ollama'}
+    s.workers=Object.fromEntries([...names,long].map((model,i)=>['local-'+i,{...local,model}]))
+  })
+  for(const name of names){
+    const label=map.getByText(name,{exact:true})
+    await expect(label).toBeVisible()
+    await expect.poll(()=>label.evaluate(e=>Math.max(e.scrollWidth-e.clientWidth,e.scrollHeight-e.clientHeight))).toBeLessThanOrEqual(1)
+  }
+  await map.getByText(long,{exact:true}).hover()
+  await expect(page.getByRole('tooltip')).toContainText(long)
+  expect(errors).toEqual([])
+})
+
+test('a fleet card keeps the tool mark and its full reset time in both narrow layouts',async({page})=>{
+  await page.setViewportSize({width:320,height:877})
+  const {map,spot,errors}=await boot(page,s=>{
+    fleet(s)
+    s.windows.day={kind:'observed',limit:100,used:100,remaining:0,observed_at:s.as_of,observed_remaining_bps:0,
+      reset_at:s.as_of+900,expires_at:null,valid_until:s.as_of+900,expired:false,error:null}
+    s.workers.codex={...s.workers.cli,model:'example',windows:['day'],blocked:'quota exhausted in window day'}
+  })
+  const tool=spot(/^Codex, on This computer, Limited until /),detail=tool.locator('small')
+  const status=await detail.innerText()
+  expect(status).toMatch(/^Limited until \d+:\d\d/)
+  const columns=()=>map.locator('[data-spot]').evaluateAll(nodes=>new Set(nodes.map(n=>n.getBoundingClientRect().left)).size)
+  // The map stacks its columns at 320, then uses narrow side-by-side cards at 680.
+  for(const width of [320,680,1440]){
+    await page.setViewportSize({width,height:877})
+    await expect.poll(columns).toBe(width===320?1:3)
+    await expect(tool.locator('[data-brand="codex"]')).toBeVisible()
+    await expect(detail).toHaveText(status)
+    await expect(tool).toHaveAccessibleName('Codex, on This computer, '+status)
+    await expect.poll(()=>detail.evaluate(e=>Math.max(e.scrollWidth-e.clientWidth,e.scrollHeight-e.clientHeight))).toBeLessThanOrEqual(1)
+    // A wrapper with display:contents can have opacity without dimming its text.
+    await spot(/^Cloud execution target, Example hosted session,/).focus()
+    await expect.poll(()=>tool.evaluate(card=>{
+      const opacity=(el:Element):number=>el===card?1:
+        (el.getClientRects().length?Number(getComputedStyle(el).opacity):1)*opacity(el.parentElement!)
+      const mark=opacity(card.firstElementChild!)
+      return mark<1&&opacity(card.querySelector('b')!)===mark&&opacity(card.querySelector('small')!)===mark
+    })).toBe(true)
+    await tool.focus()
+  }
+  expect(errors).toEqual([])
 })
 
 test('fleet threads and their nodes fit the smallest text-size viewport without sideways scrolling',async({page})=>{

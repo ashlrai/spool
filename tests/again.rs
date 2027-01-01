@@ -456,6 +456,48 @@ fn a_stop_also_reaches_what_is_just_being_started_again() {
     }
 }
 
+/// Both ended, and the loop looks after the shift as soon as it works.
+#[test]
+fn what_the_other_one_has_started_again_meanwhile_is_no_error() {
+    let f = Factory::new();
+    assert!(f.cli(&SHIFT).status.success());
+    let mut improve = f.command(&LOOP);
+    improve.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut improve = improve.spawn().unwrap();
+    let notes = ["queue", "improve-main"].map(|name| {
+        let note = f.root().join(format!(".spool/again/{name}.json"));
+        soon("it works", || note.exists());
+        note
+    });
+    let read = |note: &Path| -> Value { serde_json::from_slice(&fs::read(note).unwrap()).unwrap() };
+    f.kill("");
+    improve.wait().unwrap();
+    soon("both are gone", || !f.working() && !f.improving());
+    // So here the shift works before anybody can see that the loop does.
+    let shift = f.command(&SHIFT);
+    let shift: Vec<_> = shift.get_args().map(|arg| arg.to_str().unwrap()).collect();
+    let first = f.root().join("first");
+    let script = format!(
+        "#!/bin/sh\n'{SPOOL}' '{}' >&2 && exec '{SPOOL}' \"$@\"\n",
+        shift.join("' '")
+    );
+    support::executable(&first, &script);
+    let mut run = read(&notes[1]);
+    run["program"] = json!(first);
+    fs::write(&notes[1], run.to_string()).unwrap();
+
+    let out = f.cli(&["queue", "again"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(f.working() && f.improving());
+    // What the one that works now wrote about itself is still there.
+    assert_eq!(read(&notes[0])["ended"], Value::Null);
+    assert_eq!(read(&notes[0])["tries"], 0);
+}
+
 /// Whoever types Ctrl-C ends it for good, also when something else gets what it says.
 #[test]
 fn a_shift_that_is_ended_in_its_terminal_does_not_come_back() {

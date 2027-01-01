@@ -305,6 +305,8 @@ pub fn view(report: &Value, trusted: bool, changed: bool) -> View {
             let left = left(reading, now)?;
             let time = |key| Some(duration(reading[key].as_u64()? - now));
             let end = match (time("reset_at"), time("expires_at")) {
+                // The end that its reading names only stands in.
+                _ if reading["unbegun"] == true => ", has not started".into(),
                 (Some(time), _) => format!(", resets in {time}"),
                 (_, Some(time)) => format!(", ends in {time}"),
                 _ => String::new(),
@@ -567,6 +569,22 @@ mod tests {
                 "Quit Spool",
             ]
         );
+    }
+
+    #[test]
+    fn a_limit_that_nobody_began_does_not_start_over_in_some_minutes() {
+        let reading = json!({"kind":"observed","observed_remaining_bps":10_000,"reset_at":1_240});
+        let mut report = json!({"as_of":1_000, "pool_sha256":"now", "queue":{},
+            "windows":{"claude-short":reading}});
+        let says = |report: &Value| {
+            let rows = view(report, true, false).rows;
+            let mut plans = rows.into_iter().filter(|row| row.text.contains("% left"));
+            plans.next().unwrap().text
+        };
+        // An older engine does not tell.
+        assert_eq!(says(&report), "Claude 5 hours, 100% left, resets in 4m");
+        report["windows"]["claude-short"]["unbegun"] = json!(true);
+        assert_eq!(says(&report), "Claude 5 hours, 100% left, has not started");
     }
 
     #[test]

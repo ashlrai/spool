@@ -354,7 +354,8 @@ pub(super) const WORDS: &[Words] = &[
 
     // Accounts, keys and this computer.
     Words { of: "unread", several: "",
-        ask: "", why: "",
+        ask: "See why nobody can read what is left of your accounts.",
+        why: "Spool asks every minute, and nothing useful comes back.{cause}",
         answers: &[way("open", "See the accounts", "What each of them says, and when it was last read.", "")],
         best: "",
         nothing: "If you do nothing, no new work starts until one can be read." },
@@ -658,6 +659,14 @@ pub(super) fn of(case: &str) -> &'static Words {
     let row = WORDS.iter().find(|words| words.of == case);
     debug_assert!(row.is_some(), "{case} has no words");
     row.unwrap_or(&NONE)
+}
+
+/// Whether all that is asked and said of this kind stands here. Then nothing in it is from
+/// somebody else but `{cause}`.
+pub(super) fn own(kind: &str) -> bool {
+    let of = |words: &&Words| words.of.split('.').next() == Some(kind);
+    let mut rows = WORDS.iter().filter(of).peekable();
+    rows.peek().is_some() && rows.all(|words| !words.ask.is_empty() && !words.why.is_empty())
 }
 
 impl Words {
