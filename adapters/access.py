@@ -329,7 +329,7 @@ def classify(tool, code, text):
         # A keychain is locked for all that comes over SSH. A sign-in in there helps no agent.
         locked = r"W\d+ [^\r\n]+ Failed to load stored token from keyring, falling back to file: exit status 36"
         notes = rf"(?:{locked}(?:\r?\n|\r))*" if SSH else ""
-        state = rf"Signed in as {detail}" if signed_in else r"Error: not signed in; run 'agy login' to sign in"
+        state = rf"Signed in as {detail}" if signed_in else r"Error: not signed in; run '(?:agy|antigravity) login' to sign in"
         require(re.fullmatch(notes + state + r"\r?\n?", text))
     elif tool == "claude":
         data = json.loads(text, object_pairs_hook=unique, parse_constant=lambda _: require(False))
@@ -401,9 +401,12 @@ def advertised(text, usage, name):
     if WINDOWS:
         # Native builds can name themselves after the launched .exe file.
         text = re.sub(r"(?im)^(usage(?::\s*| of )[a-z]+)\.exe\b", r"\1", text)
-    agy_root = usage == "agy" and text.startswith("Usage of agy:\n")
+    agy_root = usage == "agy" and text.startswith(("Usage of agy:\n", "Usage of antigravity:\n"))
+    usage_pattern = re.escape(usage)
+    if usage.split()[0] == "agy":
+        usage_pattern = r"(?:agy|antigravity)" + re.escape(usage[3:])
     if not agy_root:
-        found = re.search(r"(?m)^(?i:usage):\s*" + re.escape(usage) + r"(?:[ \t]|$)", text)
+        found = re.search(r"(?m)^(?i:usage):\s*" + usage_pattern + r"(?:[ \t]|$)", text)
         if not found:
             return False
         text = text[found.start():]
@@ -444,7 +447,7 @@ def inspect(tool, deadline):
             code, text = run(exe, tool, args, folder, deadline)
             require(identity() == before)
             # Installed by its long name, it also calls itself that.
-            return code, text.replace("antigravity", "agy") if tool == "agy" else text
+            return code, text
 
         said = command("--version")[1]
         matched = re.fullmatch(version, said)
