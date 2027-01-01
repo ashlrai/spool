@@ -221,6 +221,8 @@ if (capture({color:"rgba(0, 0, 0, 0)", webkitTextFillColor:"rgb(255, 0, 0)"}) !=
 if (capture({color:"color(display-p3 1 0 0 / 0)"}) !== "[]") process.exit(6);
 if (capture({color:"rgba(0, 0, 0, 0%)"}) !== "[]") process.exit(10);
 if (capture({color:"color(display-p3 1 0 0 / 0%)"}) !== "[]") process.exit(11);
+if (capture({color:"transparent"}) !== "[]") process.exit(12);
+if (capture({webkitTextFillColor:"transparent"}) !== "[]") process.exit(13);
 if (capture({color:"color(display-p3 1 0 0 / 0.5)"}) !== read) process.exit(7);
 for (const webkitTextSecurity of ["circle", "disc", "square"])
     if (capture({webkitTextSecurity}) !== "[]") process.exit(8);
@@ -701,6 +703,8 @@ if (capture({webkitTextFillColor:"color(display-p3 1 0 0 / 0)"}) !== "") process
 if (capture({filter:"grayscale(1) opacity(0%)"}) !== "") process.exit(5);
 if (capture({webkitTextSecurity:"disc"}) !== "") process.exit(6);
 if (capture({webkitTextSecurity:"none"}) !== row) process.exit(7);
+if (capture({color:"transparent"}) !== "") process.exit(8);
+if (capture({webkitTextFillColor:"transparent"}) !== "") process.exit(9);
 """
         self.node(harness, body)
 
