@@ -130,7 +130,8 @@ asks nobody, starts nothing, and says what is still missing.
 - **The most.** `--limit` is how many sessions it may start in all. What draws on credits needs
   one. So does a plan that Spool does not read, because some go on with credits.
 - **At a time.** One works at a time, beside the calls on your own computer. For more, raise
-  `slots` of its group in the pool.
+  `slots` of its group in the pool. Spool asks a worker for one start or stop at a time, and one
+  that is slow to answer keeps no other worker waiting.
 - **The key.** It goes into [the vault](vault.md), never into the command or the pool.
 - **Again.** The same command twice is the same as once. Everything else in the file stays as you
   wrote it.
