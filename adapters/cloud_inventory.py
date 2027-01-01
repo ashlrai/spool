@@ -36,6 +36,12 @@ STDOUT_ERROR = "cloud inventory could not write its report; run it again with an
 WINDOWS_SUFFIXES = (".exe", ".cmd")
 VERSION = r"([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})"
 NEXT_USAGE = re.compile(r"\n[ \t]*usage:", re.I)
+COMMAND_HEADING = re.compile(
+    r"(?im)^[^\S\n]*(?:(?:available|additional) )?(?:sub)?commands:[^\S\n]*$"
+)
+DEVIN_HEADING = re.compile(
+    r"(?im)^[^\S\n]*(?:(?:(?:available|additional) )?(?:sub)?commands|sessions):[^\S\n]*$"
+)
 IDENTITIES = {
     "codex": rf"codex-cli {VERSION}",
     "claude": rf"{VERSION} \(Claude Code\)",
@@ -299,7 +305,8 @@ def help_fields(text, usage):
                 continue
             flags.update(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],[ \t]*)?--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", block))
     commands, section = set(), False
-    for line in plain.splitlines():
+    first = (DEVIN_HEADING if usage == "devin" else COMMAND_HEADING).search(plain)
+    for line in plain[first.start():].splitlines() if first else ():
         if not line or line.isspace():
             section = False
         elif not line[0].isspace() or (not section and line.rstrip().endswith(":")):

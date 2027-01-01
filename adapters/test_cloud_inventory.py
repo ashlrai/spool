@@ -1111,6 +1111,35 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(commands, {"exec"})
         self.assertEqual(sum(copies), 0)
 
+    def test_help_parsing_skips_splitting_lines_before_command_tables(self):
+        split_lines = []
+
+        class Help(str):
+            def __getitem__(self, key):
+                part = super().__getitem__(key)
+                return Help(part) if isinstance(key, slice) else part
+
+            def replace(self, old, new):
+                return Help(super().replace(old, new))
+
+            def splitlines(self, keepends=False):
+                lines = super().splitlines(keepends)
+                split_lines.append(len(lines))
+                return lines
+
+        options = "Options:\n" + "  --flag   Describe flag\n" * 64
+        flags, commands = cloud.help_fields(Help("Usage: codex exec [OPTIONS]\n" + options), "codex exec")
+        self.assertEqual(flags, {"flag"})
+        self.assertEqual(commands, set())
+        self.assertEqual(split_lines, [])
+        flags, commands = cloud.help_fields(
+            Help("Usage: codex [OPTIONS]\n" + options + "\nCommands:\n  exec   Run\n"),
+            "codex",
+        )
+        self.assertEqual(flags, {"flag"})
+        self.assertEqual(commands, {"exec"})
+        self.assertEqual(split_lines, [2])
+
     def test_help_indent_counts_leading_spaces_without_copying_blocks(self):
         copied = []
 
