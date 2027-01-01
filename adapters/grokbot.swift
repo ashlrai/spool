@@ -104,7 +104,7 @@ struct Reader {
         guard ["AXWindow", "AXSplitGroup", "AXGroup", "AXScrollArea", "AXWebArea"].contains(name) else { return [] }
         let sub = subrole(node)
         if name == "AXGroup" && web && sub == "AXLandmarkComplementary" { return [node] }
-        guard sub.isEmpty || name == "AXWindow" && sub != "AXDialog" && sub != "AXSystemDialog" else { return [] }
+        guard sub.isEmpty || name == "AXWindow" && sub == "AXStandardWindow" else { return [] }
         var found = [Node]()
         for child in try children(node) {
             let more = try sidebars(child, depth: depth+1, web: web || name == "AXWebArea", seen: seen + found.count)

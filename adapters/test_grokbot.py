@@ -79,7 +79,7 @@ func read() -> Roster? {
 var walker = Reader()
 subroleReads = 0
 precondition((try! walker.sidebars(window)).count == 1 && subroleReads == 6)
-for kind in ["AXDialog", "AXSystemDialog"] {
+for kind in ["AXDialog", "AXSystemDialog", "AXFloatingWindow", "AXSheet", "AXLandmarkMain"] {
     let dialog = Node("AXWindow", [Node("AXWebArea", [Node("AXGroup", sub: "AXLandmarkComplementary")])], sub: kind)
     precondition((try! walker.sidebars(dialog)).isEmpty)
 }
