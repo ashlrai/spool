@@ -31,7 +31,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicUsize, Ordering},
         mpsc,
     },
@@ -1233,7 +1233,7 @@ impl Server {
             totals["counts"]["verified"] = verified.clone();
         }
         Ok(json!({
-            "version":1, "as_of":report["as_of"], "name":name, "elsewhere":elsewhere,
+            "version":1, "page":page(), "as_of":report["as_of"], "name":name, "elsewhere":elsewhere,
             "factory":self.factory,
             "queue":totals,
             "still":stills(&report["still"]), "inbox":self.away(&report),
@@ -1773,6 +1773,18 @@ fn brand(name: &str) -> Option<&'static [u8]> {
         "xai.svg" => include_bytes!("../desktop/public/brands/xai.svg"),
         "zai.svg" => include_bytes!("../desktop/public/brands/zai.svg"),
         _ => return None,
+    })
+}
+
+/// Which page this program has. One that is open since before an update sees another one here.
+fn page() -> &'static str {
+    static PAGE: OnceLock<String> = OnceLock::new();
+    PAGE.get_or_init(|| {
+        let mut all = Sha256::new();
+        for path in ["/", "/app.js", "/markdown.mjs", "/app.css"] {
+            all.update(asset(path).expect("a part of the page").body);
+        }
+        format!("{:x}", all.finalize())[..16].to_owned()
     })
 }
 

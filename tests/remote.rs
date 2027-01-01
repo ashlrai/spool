@@ -867,6 +867,55 @@ fn a_limit_that_nobody_began_says_so_on_a_phone_and_in_a_chat() {
     assert_eq!(page(&state), json!(["100% left", "Resets in 4m", ""]));
 }
 
+/// What the page does with one look after the other, while nobody types, or somebody does.
+fn looks(pages: &Value, typing: bool) -> Value {
+    let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/remote/page/app.js");
+    let script = r#"
+const text = require('fs').readFileSync(process.argv[1], 'utf8').replace(/\r/g, '');
+const part = start => { const at = text.indexOf('\n' + start); return text.slice(at, text.indexOf('\n}\n', at) + 3) };
+const pages = JSON.parse(process.argv[2]), typing = process.argv[3] === 'true', did = [];
+const api = async () => ({ page: pages.shift(), as_of: 0, factory: 'x', can: {} });
+const document = { querySelector: () => null, activeElement: { matches: () => typing } };
+const location = { reload: () => did.push('anew') }, kept = {};
+const sessionStorage = { setItem: (key, value) => kept[key] = value }, localStorage = { getItem: () => null };
+const draw = () => did.push('drawn'), keep = () => {}, news = () => {}, trouble = e => { throw e };
+let data, problem, skew, latest, sending = '', tab = 'jobs', device = 'x';
+eval(['(async () => {', 'let made', part('function renew('), part('async function look('),
+  'while (pages.length) await look()', 'console.log(JSON.stringify([did, kept]))', '})()'].join('\n'));
+"#;
+    let out = Command::new("node")
+        .args(["-e", script, page.to_str().unwrap(), &pages.to_string()])
+        .arg(typing.to_string())
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn a_page_that_is_open_during_an_update_begins_anew() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let page = factory.get("/api/state", &token).1["page"].take();
+    assert_eq!(page.as_str().map(str::len), Some(16), "{page}");
+    let other = json!([page, page, "another one"]);
+    let kept = json!({"spool.tab":"jobs"});
+    assert_eq!(
+        looks(&other, false),
+        json!([["drawn", "drawn", "anew"], kept])
+    );
+    // Somebody types, so the page stays. An older Spool does not say which page it has.
+    assert_eq!(
+        looks(&other, true),
+        json!([["drawn", "drawn", "drawn"], {}])
+    );
+    assert_eq!(
+        looks(&json!([page, null]), false)[0],
+        json!(["drawn", "anew"])
+    );
+}
+
 /// It writes down which phones it was to wake, and says of all what a file says.
 const PUSH: &str = r#"
 import json, sys

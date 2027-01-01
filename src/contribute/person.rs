@@ -4,12 +4,14 @@
 //! than a late one.
 use super::unwanted;
 
+pub(super) const NO: &str = "says no to it";
+
 /// What these words do that only the person can answer.
 pub(super) fn said(text: &str) -> Option<&'static str> {
     let all = sentences(text);
     let says = |test: &dyn Fn(&Sentence) -> bool| all.iter().any(test);
     if says(&no) || unwanted::said(text, false).is_some() {
-        Some("says no to it")
+        Some(NO)
     } else if says(&|s| signs(&s.words)) {
         Some("speaks of a licence or of something to sign")
     } else if says(&|s| s.asks && !polite(&s.words)) {
@@ -84,7 +86,9 @@ fn sentences(text: &str) -> Vec<Sentence> {
                 continue;
             }
             for word in part.split_whitespace() {
-                let bare = word.trim_matches(|c: char| !c.is_alphanumeric());
+                // Whom it is written to says nothing about what it asks for.
+                let bare = if word.starts_with('@') { "" } else { word };
+                let bare = bare.trim_matches(|c: char| !c.is_alphanumeric());
                 push(&mut words, bare);
                 let last = word.trim_end_matches([')', '*', '_', '"', '\'']);
                 if last.ends_with(['.', '!', '?', ';', ':']) {
@@ -142,12 +146,15 @@ fn no(sentence: &Sentence) -> bool {
         "not want this change",
         "not want this feature",
         "not want this in",
+        "nack",
         "out of scope",
         "pass on this",
+        "please do not .",
         "please stop",
         "rather not",
         "stop opening",
         "stop sending",
+        "thanks but no .",
         "will not accept this",
         "will not land",
         "will not merge",
@@ -158,23 +165,90 @@ fn no(sentence: &Sentence) -> bool {
     NO.iter().any(|no| words.contains(&format!(" {no} ")))
 }
 
+const FIRST: &[&str] = &["and", "but", "ok", "okay", "please", "so", "then"];
+const BETWEEN: &[&str] = &[
+    "also", "instead", "just", "maybe", "perhaps", "please", "simply",
+];
+/// What an agent can do in the files of a request.
+const CHANGES: &[&str] = &[
+    "add", "avoid", "call", "change", "correct", "cover", "delete", "document", "drop", "extract",
+    "fix", "handle", "inline", "keep", "make", "mention", "move", "put", "remove", "rename",
+    "repair", "replace", "restore", "return", "reuse", "revert", "rewrite", "shorten", "simplify",
+    "sort", "split", "swap", "test", "turn", "undo", "update", "use", "wrap", "write",
+];
+
 /// "Could you rename it?" asks for a change, and "could you explain it?" does not.
 fn polite(words: &[String]) -> bool {
-    const FIRST: &[&str] = &["and", "but", "ok", "okay", "please", "so", "then"];
-    const BETWEEN: &[&str] = &[
-        "also", "instead", "just", "maybe", "perhaps", "please", "simply",
-    ];
-    const CHANGES: &[&str] = &[
-        "add", "avoid", "call", "change", "cover", "delete", "document", "drop", "extract", "fix",
-        "handle", "inline", "keep", "make", "mention", "move", "put", "remove", "rename",
-        "replace", "restore", "return", "reuse", "revert", "simplify", "sort", "split", "test",
-        "turn", "undo", "update", "use", "wrap", "write",
-    ];
     let mut words = words.iter().map(String::as_str);
     let mut next = |skip: &[&str]| words.by_ref().find(|word| !skip.contains(word));
     let can = next(FIRST).is_some_and(|word| ["can", "could", "will", "would"].contains(&word));
     can && next(&[]).is_some_and(|word| ["we", "you"].contains(&word))
         && next(BETWEEN).is_some_and(|word| CHANGES.contains(&word))
+}
+
+/// Whether these words ask for a change and say which. All other words are for the person,
+/// because people turn something down in more ways than anybody can list.
+pub(super) fn asks(text: &str) -> bool {
+    sentences(text).iter().any(|sentence| {
+        let words: Vec<_> = sentence.words.iter().map(String::as_str).collect();
+        polite(&sentence.words) || orders(&words) || wants(&words)
+    })
+}
+
+/// "Rename it to b", and "it is good, but please add a test".
+fn orders(words: &[&str]) -> bool {
+    let begins = |words: &[&str]| {
+        let skip = |word: &&&str| FIRST.contains(*word) || BETWEEN.contains(*word);
+        let rest = &words[words.iter().take_while(skip).count()..];
+        rest.first().is_some_and(|word| CHANGES.contains(word)) && !everything(rest)
+    };
+    let asked = |at: &usize| ["just", "please"].contains(&words[*at]);
+    begins(words)
+        || (0..words.len())
+            .filter(asked)
+            .any(|at| begins(&words[at..]))
+}
+
+/// "Revert all of this" says no to the whole request.
+fn everything(words: &[&str]) -> bool {
+    const BACK: &[&str] = &["delete", "drop", "remove", "revert", "undo"];
+    const ALL: &[&str] = &[
+        "all",
+        "change",
+        "changes",
+        "commit",
+        "everything",
+        "it",
+        "of",
+        "please",
+        "pr",
+        "pull",
+        "request",
+        "the",
+        "these",
+        "this",
+        "whole",
+    ];
+    BACK.contains(&words[0]) && words[1..].iter().all(|word| ALL.contains(word))
+}
+
+/// "This should be renamed", "you have to handle that", and "it needs a test".
+fn wants(words: &[&str]) -> bool {
+    const SHOULD: &[&str] = &["has", "have", "must", "need", "needs", "should"];
+    const SKIP: &[&str] = &["a", "also", "an", "be", "more", "some", "still", "to"];
+    const THINGS: &[&str] = &["comment", "docs", "documentation", "tests"];
+    let done = |word: &str| {
+        let base = |end| {
+            word.strip_suffix(end)
+                .is_some_and(|word| CHANGES.contains(&word))
+        };
+        CHANGES.contains(&word) || THINGS.contains(&word) || base("d") || base("ed")
+    };
+    let should = |at: &usize| SHOULD.contains(&words[*at]);
+    (0..words.len()).filter(should).any(|at| {
+        let next = words[at + 1..].iter().find(|word| !SKIP.contains(word));
+        next.is_some_and(|word| done(word))
+    })
 }
 
 #[cfg(test)]
@@ -227,7 +301,52 @@ mod tests {
         ] {
             assert_eq!(said(text), expected, "{text}");
         }
+        for (text, no) in [
+            ("NACK", true),
+            ("Thanks, but no.", true),
+            ("This looks like an AI wrote it. Please don't.", true),
+            ("Please don't clone it.", false),
+        ] {
+            assert_eq!(said(text), no.then_some(NO), "{text}");
+        }
         assert!(signs(&parts("license/cla")) && signs(&parts("DCO")));
         assert!(!signs(&parts("build (clang)")));
+    }
+
+    #[test]
+    fn only_words_that_say_what_to_change_ask_for_a_change() {
+        for text in [
+            "Rename `new` to `newer`, please.",
+            "Please also add a test.",
+            "@somebody please use a map here.",
+            "Thank you! Two things:\n- handle the empty name\n- sort the rest",
+            "Looks good, but please drop the second argument.",
+            "This should be renamed.",
+            "You still have to handle an empty name.",
+            "It needs a test.",
+            "Could you add a line about that?",
+            "Remove this function, nobody calls it.",
+        ] {
+            assert!(asks(text), "{text}");
+        }
+        for text in [
+            "Thanks, but we don't need this.",
+            "Thanks but no.",
+            "NACK",
+            "This is not something we want here.",
+            "I don't think this belongs in the project.",
+            "This looks like it was written by an AI. Please don't.",
+            "We already fixed this on main last week.",
+            "I would rather leave this as it is.",
+            "Please open an issue first so that we can discuss it.",
+            "I prefer the solution in #12.",
+            "Please revert all of this.",
+            "Drop this PR please.",
+            "This should not be changed.",
+            "Thank you, I will look at it.",
+            "```\nadd a test\n```",
+        ] {
+            assert!(!asks(text), "{text}");
+        }
     }
 }

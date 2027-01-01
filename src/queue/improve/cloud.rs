@@ -11,7 +11,7 @@ use crate::{
     engine::billing,
     health, hosted, meter,
     quota::Debit,
-    spec::{Map, Pool, unlimited},
+    spec::{Map, Pool, is_false, unlimited},
     store::{Ledger, change, now},
     transport,
 };
@@ -71,6 +71,10 @@ pub struct Session {
     #[serde(default)]
     unsaid: u8,
     pub over: bool,
+    /// Nobody needs it any more, and only a person can stop it. It keeps its place for as
+    /// long as it may run.
+    #[serde(default, skip_serializing_if = "is_false")]
+    by_hand: bool,
 }
 
 /// What a worker was told to do for a job.
@@ -110,14 +114,14 @@ impl Start {
 #[derive(Default)]
 pub struct Errands {
     readiness: Map<health::Observation>,
-    control: Option<Errand>,
+    /// One start or stop for each worker, so that a slow one keeps no other waiting.
+    control: BTreeMap<String, Errand>,
     looks: BTreeMap<u64, Errand>,
 }
 
 impl Errands {
     fn contains(&self, number: u64) -> bool {
-        self.looks.contains_key(&number)
-            || self.control.as_ref().is_some_and(|e| e.number == number)
+        self.looks.contains_key(&number) || self.control.values().any(|e| e.number == number)
     }
 }
 
@@ -162,8 +166,7 @@ impl Away {
         let session = offer.session.as_ref()?;
         let alive = !session.over && now() < session.at + SHIFT;
         let open = offer.pulls.values().any(|p| p.by == session.worker);
-        let merged = format!("/pull/{}", offer.done.unwrap_or_default());
-        let own = session.pull.as_ref().is_some_and(|p| p.ends_with(&merged));
+        let own = session.landed(offer.done);
         let (end, outcome) = match session.handed {
             // A reservation survives a lost start reply to prevent a second start.
             _ if !session.acknowledged() => (session.handed, None),
@@ -225,6 +228,12 @@ impl Session {
         self.id.as_deref().is_some_and(|id| !id.trim().is_empty())
     }
 
+    /// Whether the request that was merged is its own.
+    fn landed(&self, done: Option<u64>) -> bool {
+        let merged = format!("/pull/{}", done.unwrap_or_default());
+        self.pull.as_ref().is_some_and(|p| p.ends_with(&merged))
+    }
+
     pub fn status(&self) -> &'static str {
         if self.over && self.stops > 0 {
             "Its session could not be stopped."
@@ -232,6 +241,8 @@ impl Session {
             "Spool waits no longer for its session."
         } else if !self.acknowledged() {
             "It was asked to start a session."
+        } else if self.by_hand {
+            "Nobody needs its session any more. Only you can stop it."
         } else if self.waits {
             "Its session waits for your answer."
         } else {
@@ -239,22 +250,29 @@ impl Session {
         }
     }
 
-    /// What only a person can end now. It is said for a day.
+    /// What only a person can end now. It is said for as long as it may run, or for a day.
     pub(super) fn stuck(&self) -> Option<String> {
-        let id = self.id.as_ref().filter(|_| self.over && self.stops > 0)?;
+        let id = self.id.as_ref()?;
         let page = self.url.as_deref().unwrap_or("its page");
-        (now() < self.looked + DAY).then(|| {
-            let worker = &self.worker;
-            let said = format!(
-                "{worker}: Session {id} could not be stopped and may still run. Stop it on {page}."
-            );
-            line(&said, 300)
-        })
+        let (until, why) = match self.over {
+            false if self.by_hand => (
+                self.at + SHIFT,
+                format!(
+                    "Nobody needs session {id} any more, and Spool cannot stop it. If it still runs, stop it on {page}. It keeps its place for up to six hours after it began."
+                ),
+            ),
+            true if self.stops > 0 => (
+                self.looked + DAY,
+                format!("Session {id} could not be stopped and may still run. Stop it on {page}."),
+            ),
+            _ => return None,
+        };
+        (now() < until).then(|| line(&format!("{}: {why}", self.worker), 300))
     }
 
     /// What there is to do about it.
     fn due(&self, done: bool, at: u64) -> Option<&'static str> {
-        let last = done || at >= self.at + SHIFT;
+        let last = done && !self.by_hand || at >= self.at + SHIFT;
         let again = at >= self.looked + LOOK;
         match self.over {
             true => None,
@@ -264,16 +282,12 @@ impl Session {
     }
 }
 
-/// Look at sessions together, but change only one at a time.
+/// Look at sessions together, but let each worker change only one at a time.
 pub fn step(p: &mut Round, watch: &mut issues::Watch, hub: &Hub, held: bool) -> Result<()> {
     let errands = &mut watch.offers.errands;
-    let control = errands.control.is_none();
     let room = LOOKS - errands.looks.len();
-    if !control && room == 0 {
-        return Ok(());
-    }
     let at = now();
-    let mut stop = None;
+    let mut stops = BTreeMap::new();
     let mut looks = BinaryHeap::new();
     let mut silent = vec![];
     for (&number, offer) in &p.progress.tracker.offers.jobs {
@@ -287,7 +301,9 @@ pub fn step(p: &mut Round, watch: &mut issues::Watch, hub: &Hub, held: bool) -> 
             silent.push(number);
         }
         match session.due(offer.over.is_some(), at) {
-            Some("stop") if control && stop.is_none() => stop = Some(number),
+            Some("stop") if !errands.control.contains_key(&session.worker) => {
+                stops.entry(session.worker.clone()).or_insert(number);
+            }
             Some("look") if room > 0 => {
                 looks.push((session.looked, number));
                 if looks.len() > room {
@@ -304,14 +320,11 @@ pub fn step(p: &mut Round, watch: &mut issues::Watch, hub: &Hub, held: bool) -> 
     for number in silent {
         said = said.and(say(p, number, hub));
     }
-    if !control {
-        return said;
+    for (worker, number) in stops {
+        let errand = send(p, hub, number, "stop")?;
+        watch.offers.errands.control.insert(worker, errand);
     }
-    watch.offers.errands.control = match stop {
-        Some(number) => Some(send(p, hub, number, "stop")?),
-        None if !held => start(p, watch, hub)?,
-        None => None,
-    };
+    while !held && start(p, watch, hub)? {}
     said
 }
 
@@ -399,10 +412,10 @@ pub fn has_place(p: &mut Round, errands: &mut Errands) -> Result<bool> {
     Ok(false)
 }
 
-/// Give the next job that nobody has to a worker with a free place.
-fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<Option<Errand>> {
+/// Give the next job that nobody has to a worker with a free place. Returns whether one got it.
+fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<bool> {
     if p.program.cloud.is_empty() {
-        return Ok(None);
+        return Ok(false);
     }
     readings(p);
     let (pool, state) = (p.pool, p.q.state);
@@ -422,13 +435,13 @@ fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<Option<E
         .filter(|(number, offer)| free(**number, offer))
         .peekable();
     if waiting.peek().is_none() {
-        return Ok(None);
+        return Ok(false);
     }
     let ledger = Ledger::load(state)?;
     let Some((&number, offer)) =
         waiting.find(|(_, offer)| !ledger.sessions.contains_key(&offer.job))
     else {
-        return Ok(None);
+        return Ok(false);
     };
     let job = offer.job.clone();
     let rests = |id: &String| {
@@ -438,7 +451,7 @@ fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<Option<E
             .is_some_and(|(until, _)| now() < *until)
     };
     let mut ids = p.program.cloud.clone();
-    ids.retain(|id| !rests(id));
+    ids.retain(|id| !rests(id) && !watch.offers.errands.control.contains_key(id));
     prefer_included(pool, &mut ids);
     for id in ids {
         if !capped(pool, &id) {
@@ -466,7 +479,7 @@ fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<Option<E
             if watch.at > 0 {
                 watch.next = None;
             }
-            return Ok(None);
+            return Ok(false);
         }
         if let Err(error) = ready(pool, state, &id, &mut watch.offers.errands.readiness) {
             let why = (now() + REST, line(&error.to_string(), 300));
@@ -500,7 +513,7 @@ fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<Option<E
         p.progress.granted += units;
         let offer = p.progress.tracker.offers.jobs.get_mut(&number);
         offer.context("missing job")?.session = Some(Session {
-            worker: id,
+            worker: id.clone(),
             units,
             at: now(),
             looked: now(),
@@ -512,9 +525,10 @@ fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<Option<E
         p.save()?;
         let mut errand = send(p, hub, number, "start")?;
         errand.start = start;
-        return Ok(Some(errand));
+        watch.offers.errands.control.insert(id, errand);
+        return Ok(true);
     }
-    Ok(None)
+    Ok(false)
 }
 
 /// Whether a session can be started. That its name is in the program is the
@@ -677,8 +691,16 @@ fn send(p: &Round, hub: &Hub, number: u64, action: &'static str) -> Result<Erran
 pub fn hear(p: &mut Round, errands: &mut Errands, wait: bool, hub: &Hub) -> Result<()> {
     let ready = |errand: &Errand| wait || errand.run.is_finished();
     let mut heard = Ok(());
-    if let Some(errand) = errands.control.take_if(|errand| ready(errand)) {
-        heard = receive(p, errand, hub);
+    let done: Vec<_> = errands
+        .control
+        .iter()
+        .filter(|(_, errand)| ready(errand))
+        .map(|(worker, _)| worker.clone())
+        .collect();
+    for worker in done {
+        if let Some(errand) = errands.control.remove(&worker) {
+            heard = heard.and(receive(p, errand, hub));
+        }
     }
     let done: Vec<_> = errands
         .looks
@@ -703,6 +725,15 @@ fn receive(p: &mut Round, errand: Errand, hub: &Hub) -> Result<()> {
     // Without an answer nobody knows what it did.
     let said = run.join().ok().and_then(Result::ok).unwrap_or_default();
     let offers = &mut p.progress.tracker.offers;
+    // While another session of that account runs, its maker may only have no place for one more.
+    let full = start.as_ref().is_some_and(|start| {
+        let own = |s: &Session| {
+            let worker = p.pool.resources.get(&s.worker);
+            worker.is_some_and(|worker| worker.group == start.place.0)
+        };
+        let mut sessions = offers.jobs.values().filter_map(|o| o.session.as_ref());
+        sessions.any(|s| !s.over && s.acknowledged() && own(s))
+    });
     let Some(offer) = offers.jobs.get_mut(&number) else {
         return Ok(());
     };
@@ -723,11 +754,16 @@ fn receive(p: &mut Round, errand: Errand, hub: &Hub) -> Result<()> {
         && matches!(said.state.as_str(), "working" | "waiting" | "ended")
         && !session.failed;
     if action == "stop" {
-        // One without a name cannot be told to stop, and some makers have no way at all.
+        // Some makers have no way at all. Then it may go on, unless its own request was merged.
+        session.by_hand = said.state == "by_hand"
+            && session.acknowledged()
+            && !session.landed(offer.done)
+            && now() < session.at + SHIFT;
+        // One without a name cannot be told to stop.
         let done = matches!(said.state.as_str(), "stopped" | "by_hand" | "ended")
             || !session.acknowledged();
         session.stops = if done { 0 } else { session.stops + 1 };
-        session.over = done || session.stops >= STOPS;
+        session.over = !session.by_hand && (done || session.stops >= STOPS);
     }
     let left = session.over;
     if action == "start" && said.state == "started" {
@@ -735,8 +771,14 @@ fn receive(p: &mut Round, errand: Errand, hub: &Hub) -> Result<()> {
     } else if action == "start" {
         let why = said.why.as_deref();
         let why = why.unwrap_or("It did not say whether it started a session.");
-        let why = (now() + REST, line(why, 300));
-        offers.resting.insert(worker.clone(), why);
+        let rest = if full && said.state == "refused" {
+            LOOK
+        } else {
+            REST
+        };
+        offers
+            .resting
+            .insert(worker.clone(), (now() + rest, line(why, 300)));
         if said.state == "refused"
             && said.id.is_none()
             && said.url.is_none()

@@ -138,7 +138,8 @@ asks nobody, starts nothing, and says what is still missing.
 - **The most.** `--limit` is how many sessions it may start in all. What draws on credits needs
   one. So does a plan that Spool does not read, because some go on with credits.
 - **At a time.** One works at a time, beside the calls on your own computer. For more, raise
-  `slots` of its group in the pool.
+  `slots` of its group in the pool. Spool asks a worker for one start or stop at a time, and one
+  that is slow to answer keeps no other worker waiting.
 - **The key.** It goes into [the vault](vault.md), never into the command or the pool.
 - **Again.** The same command twice is the same as once. Everything else in the file stays as you
   wrote it.
@@ -206,7 +207,11 @@ capability (`advertises`).
 
 Each job gets one session. If a start fails, the next worker in the list gets the job. If
 nobody can tell whether it began, it is not repeated, and `spool improve status` says where to
-look. After six hours Spool waits no longer, and stops the session if its maker has a way.
+look. After six hours Spool waits no longer, and stops the session if its maker has a way. If you
+delete one at Devin or Grok, Spool sees that the next time it looks, and its place is free.
+
+**If a maker refuses a start,** its worker starts nothing for an hour. While another session of that
+account runs, it may only have no place for one more, so Spool tries again after five minutes.
 
 **If a session fails,** its worker starts no other one for an hour, and `spool improve status` says
 why. That counts only where the maker itself calls it failed, as Codex, Devin and Grok do. Its job
@@ -216,6 +221,12 @@ goes back to the loop and gets no second session.
 `spool improve status` names the session and its page for a day, and stopping it is up to you. When
 you take `ship` out of `improve.json`, Spool stops its sessions in the same way, one after the other,
 while `spool improve run` goes on.
+
+**If only you can stop it,** as with Claude and Codex, a session goes on after you closed its issue
+or something else was merged for it. It keeps its place for as long as it may run, up to six hours
+after it began, so no more run than you allowed. Until then `spool improve status` names it and its
+page. A Codex session gives its place back once it ends. Spool cannot see when a
+Claude session ends.
 
 **When your own computer has no room,** because checks wait for free cores or more programs want
 to run than it has cores, more goes out. Spool then opens a job for each free place in `cloud`,
