@@ -375,32 +375,26 @@ def newest(report, name):
     if not SWE_FAMILY.fullmatch(name):
         return name
     suffix = name[3:]
-    latest = getattr(report, "_latest", None)
     free = getattr(report, "_free", None)
-    if latest is None and free is not None:
-        latest = {}
-        for uid in free:
-            match = (
-                SWE.fullmatch(uid)
-                if uid.startswith("swe-") and len(uid) > 4 and uid[4] in "0123456789"
-                else None
-            )
-            if match:
-                key = (int(match[1]), int(match[2] or 0))
-                if match[3] not in latest or key > latest[match[3]][0]:
-                    latest[match[3]] = (key, uid)
-        report._latest = latest
-    if latest is not None:
-        best = latest.get(suffix)
-        return best[1] if best else name
-    families = report.get("families") if isinstance(report, dict) else None
-    if not isinstance(families, list):
-        return name
-    free = (uid for family in families for uid in family["tiers"].get("free", []))
+    if free is not None:
+        latest = getattr(report, "_latest", None)
+        if latest is None:
+            latest = {}
+            report._latest = latest
+        if suffix in latest:
+            return latest[suffix]
+        uids = free
+    else:
+        families = report.get("families") if isinstance(report, dict) else None
+        if not isinstance(families, list):
+            return name
+        uids = (uid for family in families for uid in family["tiers"].get("free", []))
     candidates = (
         uid
-        for uid in free
+        for uid in uids
         if uid.startswith("swe-")
+        and len(uid) > len(suffix) + 4
+        and uid[4] in "0123456789"
         and uid.endswith(suffix)
         and uid[-len(suffix) - 1] in "0123456789"
     )
@@ -410,7 +404,10 @@ def newest(report, name):
         best = max(same, key=lambda m: (int(m[1]), int(m[2] or 0)), default=None)
     except (AttributeError, KeyError, TypeError):
         return name
-    return best[0] if best else name
+    found = best[0] if best else name
+    if free is not None:
+        latest[suffix] = found
+    return found
 
 
 def permit(uid, preview=None):

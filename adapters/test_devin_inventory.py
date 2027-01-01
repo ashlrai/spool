@@ -343,6 +343,16 @@ class DevinCatalogTests(unittest.TestCase):
             self.assertEqual(devin.newest(report, "swe-high"), HIGH)
         self.assertEqual(calls, 1)
 
+    def test_newest_skips_other_swe_families_in_projected_reports(self):
+        models = [model(f"swe-{i}-low") for i in range(1, 101)]
+        models.extend((model("swe-9-flash-high"), model(HIGH)))
+        report = devin.project(payload(family("swe", *models)), "max")
+        with patch.object(devin, "SWE", wraps=devin.SWE) as swe:
+            self.assertEqual(devin.newest(report, "swe-high"), HIGH)
+            self.assertEqual(swe.fullmatch.call_count, 1)
+            self.assertEqual(devin.newest(report, "swe-high"), HIGH)
+            self.assertEqual(swe.fullmatch.call_count, 1)
+
     def test_only_included_swe_counts_in_a_mixed_account_catalog(self):
         data = devin.project(
             payload(
