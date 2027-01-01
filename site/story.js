@@ -76,7 +76,9 @@ function story(canvas) {
       size(canvas)
       const left = max(...steps.slice(1).map(s => s.getBoundingClientRect().left + 480)) + 46, box = {x: left, y: 96, w: W - left - 48, h: H - 140}
       tell(box)
-      films = [{el: canvas, W, H, shapes: [tangle(), map(box), night(box), loop(box)]}]
+      const x = steps[0].getBoundingClientRect().right + 24
+      const opening = loop({...box, x, w: W - x - 48})
+      films = [{el: canvas, W, H, shapes: [opening, map(box), night(box), loop(box)]}]
     } else films = holes.map((hole, k) => {
       size(hole)
       const box = {x: 16, y: 8, w: W - 32, h: H - 16}
@@ -115,15 +117,12 @@ function story(canvas) {
   }
 
   function tangle() {
-    const top = steps[0].getBoundingClientRect().top, size = whole ? 50 : 38, at = []
-    const text = wide ? [...steps[0].children].map(el => el.getBoundingClientRect()) : []
-    const taken = ([x, y]) => text.some(r => x > r.left - 46 && x < r.right + 40 && y > r.top - top - 40 && y < r.bottom - top + 40)
+    const size = whole ? 50 : 38, at = []
     while (at.length < tools.length) {
       let best, far = -1
       for (let t = 0; t < 6; t++) {
-        const a = random() * 2 * PI, r = random() ** .6
-        const p = wide ? [W * .73 + cos(a) * r * W * .36, H * .53 + sin(a) * r * H * .52] : [random() * W, random() * H]
-        if (taken(p) || p[1] < (wide ? 84 : 24) || p[1] > H - 24 || p[0] > W - 20 || p[0] < 20) continue
+        const p = [random() * W, random() * H]
+        if (p[1] < 24 || p[1] > H - 24 || p[0] > W - 20 || p[0] < 20) continue
         const near = min(1e4, ...at.map(q => hypot(p[0] - q[0], p[1] - q[1])))
         if (near > far) [best, far] = [p, near]
       }
@@ -145,7 +144,7 @@ function story(canvas) {
     from[0] = here
     // It bends on its way through each bead, but never folds.
     const way = at.map((_, i) => Math.atan2(at[next[i]][1] - at[from[i]][1], at[next[i]][0] - at[from[i]][0]) + (random() - .5) * 2.6)
-    const hold = (x, y) => wide ? [min(W + 80, max(W * .42, x)), min(H + 60, max(92, y))] : [x, max(8, y)]
+    const hold = (x, y) => [x, max(8, y)]
     return {
       kind: 'tangle',
       at: at.map(([x, y]) => [x, y, size * (.82 + random() * .5), (random() - .5) * 1.1, 1]),
@@ -316,11 +315,12 @@ function story(canvas) {
 
   /* Where the page is: the number of a shape, and how far on to the next. */
   function where() {
-    const away = steps.map(el => {
-      const r = el.getBoundingClientRect()
-      return r.top + min(r.height, innerHeight) / 2 - innerHeight / 2
-    })
-    let k = 0
+    const regions = steps.map(el => el.getBoundingClientRect())
+    // The pool and the proof cover the sticky canvas between the opening and the map.
+    if (regions[1].top >= innerHeight) return regions[0].bottom > 0 ? 0 : null
+    const away = regions.map(r => r.top + min(r.height, innerHeight) / 2 - innerHeight / 2)
+    if (away[1] > 0) return clamp(1 - away[1] / innerHeight)
+    let k = 1
     while (k < away.length - 2 && away[k + 1] < 0) k++
     return k + clamp(-away[k] / (away[k + 1] - away[k]))
   }
@@ -358,8 +358,11 @@ function story(canvas) {
     if (fresh.length) fit(fresh.shift()) // One for each frame, because a phone is slow.
     let alive = fresh.length > 0
     if (wide) {
-      const s = calm ? Math.round(where()) : where()
+      const position = where()
+      if (position === null) return
+      const s = calm ? Math.round(position) : position
       alive = show(films[0], s, calm ? 0 : now / 1000, clamp((s - 1.55) / .42)) && !calm && seen.has(canvas)
+      if (!root.classList.contains('ready')) root.classList.add('ready')
     } else if (!calm) {
       // A picture follows the thumb on its way up. When that rests, it goes on by itself. It never stops half way or goes back.
       const rests = now - moved > 160
@@ -628,10 +631,15 @@ function story(canvas) {
     for (const name of ['gap', 'front']) paths[name].setAttribute('d', strand(-1))
     const {top, height} = turns.getBoundingClientRect()
     length = [top + scrollY, height]
+    for (const film of films) if (film.hole) film.top = film.hole.getBoundingClientRect().top + scrollY
     wind()
   }
   const wind = () => turns.style.setProperty('--wound', calm ? 1 : clamp((scrollY + innerHeight * .7 - length[0]) / length[1]))
-  new ResizeObserver(lay).observe(turns)
+  // The receipt and zoomable map can move later pictures without resizing them.
+  // Refresh their positions on layout changes, never in the scroll handler.
+  const positions = new ResizeObserver(lay)
+  positions.observe(turns)
+  positions.observe(root)
 
   // A backing canvas may lose its pixels while hidden or when the browser
   // restores its drawing context. Rebuild the shared atlas and visible films
@@ -650,7 +658,6 @@ function story(canvas) {
     const files = Promise.all([load(logo, '/mark.svg'), load(sprite, '/story-logos.67746f1c.webp')])
     // The letters decide where there is room for the picture. It does not wait for them forever.
     await Promise.race([document.fonts.ready, new Promise(done => setTimeout(done, 1500))])
-    root.classList.toggle('calm', calm)
     if (calm) steps[0].append(play)
     paint()
     const size = new ResizeObserver(measure)
@@ -664,39 +671,46 @@ function story(canvas) {
     document.addEventListener('visibilitychange', restorePicture)
     beads.addEventListener('contextrestored', restorePicture)
     dark.addEventListener('change', paint)
-    still.addEventListener('change', () => { calm = still.matches; root.classList.toggle('calm', calm); wind(); paint() })
+    still.addEventListener('change', () => { calm = still.matches; wind(); paint() })
     await files // The marks come onto the beads when they are here.
     paint()
   }
   begin()
 }
 
-if (one('.stage canvas')) story(one('.stage canvas'))
+if (one('.stage canvas') && 'IntersectionObserver' in window && 'ResizeObserver' in window) story(one('.stage canvas'))
 
-// Move only the marks, once. The names and links stay put with or without JavaScript.
-function revealTools() {
+// Give headings and marks one small entrance. Links stay put and nothing starts hidden.
+function revealSections() {
   const still = matchMedia('(prefers-reduced-motion: reduce)')
   if (still.matches || !('IntersectionObserver' in window) || !Element.prototype.animate) return
   const tools = one('.works')
   if (!tools) return
+  const easing = 'cubic-bezier(.18,.75,.28,1)'
   const entering = new IntersectionObserver(entries => {
     let order = 0
     for (const { target, isIntersecting } of entries) if (isIntersecting) {
       entering.unobserve(target)
+      if (target.tagName === 'H2') {
+        target.animate([{ transform: 'translateY(16px)' }, { transform: 'none' }],
+          { id: 'section-in', duration: 480, easing })
+        continue
+      }
       // Do not observe the individual marks until the collection comes into view.
       if (target === tools) {
         for (const mark of all('li img', tools)) entering.observe(mark)
         continue
       }
       target.animate([{ opacity: .5, transform: 'translateY(6px) scale(.9)' }, { opacity: 1, transform: 'none' }],
-        { id: 'tool-in', duration: 360, delay: order++ % 4 * 40, easing: 'cubic-bezier(.18,.75,.28,1)', fill: 'backwards' })
+        { id: 'tool-in', duration: 360, delay: order++ % 4 * 40, easing, fill: 'backwards' })
     }
   })
+  for (const heading of all('main h2')) entering.observe(heading)
   entering.observe(tools)
   still.addEventListener('change', () => {
     entering.disconnect()
-    for (const animation of tools.getAnimations({ subtree: true })) if (animation.id === 'tool-in') animation.cancel()
+    for (const animation of document.getAnimations()) if (animation.id === 'tool-in' || animation.id === 'section-in') animation.cancel()
   }, { once: true })
 }
 
-revealTools()
+revealSections()
