@@ -482,6 +482,7 @@ class ChatTests(unittest.TestCase):
         for changes in [dict(To="me@gmail.com"), dict(To="me+spool-000000000000@gmail.com"),
                         dict(From="Me <other@example.com>"), dict(Auto_Submitted="auto-replied"),
                         dict(Authentication_Results="mx.google.com; dmarc=fail (p=NONE)"),
+                        dict(Authentication_Results="mx.google.com; dmarc = fail (p=NONE)"),
                         dict(X_Spool="1"), dict(Date="soon")]:
             self.assertIsNone(box.parse(self.letter(box, **changes)), changes)
         self.assertIsNone(box.parse(b"\xff\x00 not mail"))

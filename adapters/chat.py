@@ -758,10 +758,11 @@ class Email:
         sender = [a.lower() for _, a in getaddresses([str(v) for v in m.get_all("From", [])])]
         # The provider writes the first one. Later ones came with the mail.
         verdict = str(m.get("Authentication-Results", "")).lower()
+        failed = bool(re.search(r"\bdmarc\s*=\s*fail\b", verdict))
         automatic = any(
             str(v or "no").lower() != "no" for v in m.get_all("Auto-Submitted", [])
         ) or bool(m.get_all("X-Spool"))
-        return sender != [self.me] or self.tagged not in to or "dmarc=fail" in verdict or automatic
+        return sender != [self.me] or self.tagged not in to or failed or automatic
 
     def parse(self, raw):
         try:
