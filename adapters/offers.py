@@ -26,8 +26,12 @@ except FileNotFoundError:
     if _DASHBOARD_PATH.is_file():
         raise
     sys.exit("adapters/dashboard.py is missing. Restore it and run the command again.")
+except SyntaxError:  # An interrupted write can leave dashboard.py cut short.
+    sys.exit("adapters/dashboard.py is incomplete. Restore it and run the command again.")
 METER = dict(vars(_DASHBOARD))
-require = METER["require"]
+require = METER.get("require")
+if require is None:  # An interrupted write can leave it empty too.
+    sys.exit("adapters/dashboard.py is incomplete. Restore it and run the command again.")
 
 MONTHS = {name: number for number, name in enumerate(
     ("Jan", "Feb", "Mar", "Apr", "May", "Jun",

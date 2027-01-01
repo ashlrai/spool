@@ -477,6 +477,19 @@ class OfferReaderTests(unittest.TestCase):
         self.assertIn(b"dashboard.py is missing", bad.stderr)
         self.assertNotIn(b"Traceback", bad.stderr)
 
+    def test_incomplete_dashboard_says_to_restore_it(self):
+        for damaged in (b"", b"x = 1\n", b"def require(condition):\n    if not condition:\n"):
+            with self.subTest(dashboard=damaged), tempfile.TemporaryDirectory() as folder:
+                copy = Path(folder, "offers.py")
+                copy.write_bytes(SCRIPT.read_bytes())
+                Path(folder, "dashboard.py").write_bytes(damaged)
+                bad = subprocess.run([sys.executable, "-I", "-S", "-O", copy],
+                                     input=b"", capture_output=True, timeout=10)
+                self.assertEqual(bad.returncode, 1)
+                self.assertEqual(bad.stdout, b"")
+                self.assertIn(b"dashboard.py is incomplete", bad.stderr)
+                self.assertNotIn(b"Traceback", bad.stderr)
+
     def test_oversized_input_says_to_send_only_usage_dialog_labels(self):
         payload = json.dumps(dict(labels(), padding="x" * 8192)).encode()
         bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT],
