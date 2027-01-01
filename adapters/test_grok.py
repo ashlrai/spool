@@ -88,6 +88,15 @@ class GrokTests(unittest.TestCase):
         self.assertNotIn(PRIVATE, out.getvalue())
         self.network.assert_not_called()
 
+    def test_inventory_help_describes_the_command(self):
+        out = io.StringIO()
+        with redirect_stdout(out), self.assertRaises(SystemExit) as caught:
+            grok.main(["inventory", "--help"])
+        self.assertEqual(caught.exception.code, 0)
+        self.assertIn("Read local CLI metadata", out.getvalue())
+        self.assertNotIn(PRIVATE, out.getvalue())
+        self.network.assert_not_called()
+
     def test_dry_inventory_and_missing_build_key_are_distinct(self):
         os.environ.pop(grok.KEY)
         os.environ["XAI_API_KEY"] = PRIVATE

@@ -476,7 +476,8 @@ class Arguments(argparse.ArgumentParser):
 def parse(args):
     parser = Arguments(prog="grok.py", allow_abbrev=False)
     commands = parser.add_subparsers(dest="operation", required=True)
-    local = commands.add_parser("inventory", allow_abbrev=False, help="Read local CLI metadata")
+    local_help = "Read local CLI metadata"
+    local = commands.add_parser("inventory", allow_abbrev=False, help=local_help, description=local_help)
     usage_help = (
         "Ask the CLI for its plan-level JSON. "
         "If usage reports 'missing_home', set HOME (or USERPROFILE on Windows) "
