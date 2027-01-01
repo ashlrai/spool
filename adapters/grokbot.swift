@@ -220,7 +220,8 @@ struct Reader {
             }
             // A failed frame read returns .zero, below rows on an upper display.
             let preview = frame(labels[1])
-            guard preview != .zero, preview.minY >= box.midY else {
+            guard preview != .zero, preview.minX >= box.minX, preview.maxX <= box.maxX,
+                  preview.minY >= box.midY, preview.maxY <= box.maxY + 1 else {
                 result.clipped = true; return
             }
         }

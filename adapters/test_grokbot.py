@@ -162,6 +162,9 @@ let upper = button("Upper Display")
 for node in [upper] + upper.items { node.rect.origin.y -= 54 }
 list.items.append(upper)
 precondition(read()!.ids.count == 5)
+upper.items[1].rect.origin.y = -5
+let overflowingPreview = read()!
+precondition(overflowingPreview.clipped && overflowingPreview.state == "partial" && overflowingPreview.ids == good.ids)
 upper.items[1].rect = .zero
 upper.items[0].canRead = false
 let missingPreview = read()!
