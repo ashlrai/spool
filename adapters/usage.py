@@ -542,7 +542,7 @@ def read_codex(child, *, want_models=True):
                 tiers = row.get("serviceTiers")
                 require(tiers is None or isinstance(tiers, list))
                 for tier in tiers or ():
-                    require(isinstance(tier, dict) and "error" not in tier)
+                    require_codex_access(tier)
                     tier_id = tier.get("id")
                     require(isinstance(tier_id, str) or (fast and tier_id is None))
                     if not fast and not faster:

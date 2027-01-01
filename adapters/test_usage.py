@@ -2262,6 +2262,8 @@ print(json.dumps(%r))
             (PRIVATE, "priority"),
             ([PRIVATE], "priority"),
             ([{"id": 1}], None),
+            ([{"id": "priority", "disabled": True}], None),
+            ([{"id": "priority", "hasPermission": False}], "priority"),
             ([{}], None),
             (False, None),
             (0, None),
