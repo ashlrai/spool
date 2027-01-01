@@ -785,6 +785,18 @@ busyText.fields[kAXElementBusyAttribute] = "busy"
 panel.items.append(busyText)
 precondition(result() == nil)
 panel.items.removeLast()
+button.fields["AXTitle"] = ""
+bar.fields[kAXElementBusyAttribute] = "busy"
+do {
+    _ = try grokRows(area,account:label,field:{ $0.field($1) },descend:{ $0.items })
+    preconditionFailure("Expected unavailable for busy weekly meter")
+} catch let error as PanelError {
+    precondition(error == .unavailable)
+} catch {
+    preconditionFailure("Unexpected error")
+}
+button.fields["AXTitle"] = label
+bar.fields[kAXElementBusyAttribute] = nil
 precondition(result() == expected)
 invalid(reset,"AXValue",["Resets today",line+" extra","Resets Dec 28, 2026 (PT)",
                          "Resets Dec 0, 2026 (UTC)","Resets Xxx 2, 2026 (UTC)",nil])
@@ -1143,6 +1155,14 @@ button.fields[kAXElementBusyAttribute] = "busy"
 precondition(grantError() == .unavailable)
 button.fields["AXTitle"] = label
 button.fields[kAXElementBusyAttribute] = nil
+table.fields[kAXElementBusyAttribute] = "busy"
+button.fields["AXTitle"] = ""
+precondition(grantError() == .unavailable)
+button.fields["AXTitle"] = label
+main.items.append(Node("AXPopUpButton",[],"Filters"))
+precondition(grantError() == .unavailable)
+main.items.removeLast()
+table.fields[kAXElementBusyAttribute] = nil
 if !openAI {
     info.fields[kAXElementBusyAttribute] = "busy"
     precondition(grantError() == .unavailable)
