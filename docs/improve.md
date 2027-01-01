@@ -432,8 +432,12 @@ on this computer is left to GitHub.
    `checks.json` or `.github`, or takes a line out of a test, is refused. One that passes
    what failed lands like any other change, and a judge reads it before `then` runs. If a
    patch does not help, or no longer fits what came in meanwhile, another one is asked for,
-   with the reason, up to three in all. You hear of it once none of them helped, no agent
-   gave a patch that Spool may take, or nobody could begin for a day. While GitHub does not
+   with the reason, up to three in all. If the first job ended without a usable answer,
+   Spool can ask once more when the same checks fail on a newer commit that changes
+   what the pull request would add. Rerunning checks or taking in unrelated changes
+   from `main` leaves that job finished. The first job counts toward the three.
+   You hear of it once none of them helped, no agent gave a patch that Spool may take,
+   or nobody could begin for a day. While GitHub does not
    answer, a repair that is ready waits, for a day at most.
 8. What others merged in the meantime is taken in, without a check here. A waiting
    change that no longer fits is left out and counts as overtaken.
