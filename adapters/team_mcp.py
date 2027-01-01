@@ -393,8 +393,7 @@ class Native:
                     raise Told("There is no such version. Leave out `version` to read the changelog.")
                 said.seek(0)
                 # All else that it says can name a path of this computer.
-                told = decode(said.read(9999)).get("tell")
-                if told and visible(told):
+                if (told := decode(said.read(9999)).get("tell")) and visible(told):
                     raise Told(told)
             require(output[0])
             if public:
@@ -506,8 +505,7 @@ class Server:
                 if method == self.legacy == "notifications/initialized":
                     self.legacy = None
                 elif method == "notifications/cancelled":
-                    key = params.get("requestId")
-                    if valid_id(key) and key in self.pending:
+                    if valid_id(key := params.get("requestId")) and key in self.pending:
                         self.pending[key].set()
             return None
         idx = frame["id"]
