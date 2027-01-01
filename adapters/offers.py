@@ -189,6 +189,7 @@ def _duet_windows(duet_rows, zone, now):
 
 @lru_cache(maxsize=64)
 def _row_cells(first, second, third):
+    require(all(len(v) <= 85 for v in (first, second, third)))
     row = [plain_spaces(v) for v in (first, second, third)]
     require(all(v.isprintable() for v in row))
     row = [v.strip() for v in row]
@@ -209,7 +210,7 @@ def parse(panel, now):
     keys = {}
     for row in rows:
         require(isinstance(row, list) and len(row) == 3)
-        require(all(type(v) is str and len(v) <= 85 for v in row))
+        require(all(type(v) is str for v in row))
         row = list(_row_cells(*row))
         require(row[0] not in keys)
         keys[row[0]] = row

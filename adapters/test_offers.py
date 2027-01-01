@@ -176,6 +176,30 @@ class OfferReaderTests(unittest.TestCase):
             self.assertEqual(result["boost_until"], first["boost_until"])
         self.assertEqual(calls, 2)
 
+    def test_repeated_parses_check_each_row_cell_length_once(self):
+        calls = 0
+        parse_globals = D["parse"].__globals__
+        original = len
+        panel = labels()
+        cells = {v for row in panel["rows"] for v in row}
+
+        def counted(obj):
+            nonlocal calls
+            if type(obj) is str and obj in cells:
+                calls += 1
+            return original(obj)
+
+        parse_globals["len"] = counted
+        self.addCleanup(parse_globals.pop, "len", None)
+        row_cells = parse_globals.get("_row_cells")
+        if row_cells is not None:
+            row_cells.cache_clear()
+        first = D["parse"](panel, START)
+        for step in range(1, 20):
+            self.assertEqual(D["parse"](panel, START + step * 60)["remaining_bps"],
+                             first["remaining_bps"])
+        self.assertEqual(calls, 9)
+
     def test_repeated_parses_reuse_parsed_claude_meter(self):
         calls = 0
         original = D["METER"]["claude_meter"]
