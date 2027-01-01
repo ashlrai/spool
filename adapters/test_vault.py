@@ -878,6 +878,21 @@ class VaultTests(unittest.TestCase):
         body = reply.read()
         self.assertEqual((reply.status, b"folded" in body), (502, True))
 
+    def test_a_request_header_name_that_is_not_a_token_is_refused(self):
+        with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
+            req = (
+                f"GET /{self.host}/v1/x HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{self.door.server_address[1]}\r\n"
+                "X@Bad: 1\r\n"
+                f"Authorization: {TICKET}\r\n\r\n"
+            )
+            conn.sendall(req.encode())
+            conn.shutdown(socket.SHUT_WR)
+            reply = http.client.HTTPResponse(conn)
+            reply.begin()
+            self.assertEqual((reply.status, b"header name" in reply.read()), (400, True))
+        self.assertFalse(self.mark.exists())
+
     def test_a_folded_request_header_is_refused(self):
         with socket.create_connection(("127.0.0.1", self.door.server_address[1]), 10) as conn:
             req = (
