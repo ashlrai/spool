@@ -151,8 +151,13 @@ export function PersistentEvidence({app,mates}:{app:App;mates:Account[]}){
 /** Same snapshot and order as the rows, including those behind Show all. */
 function ActivityStrip({all,local,outside,cloudReports}:{all:AtWork;local:Account[];outside:Outside[];cloudReports:ReportedCloud[]}){
   // Leave the detail list in reach even for a large queue.
-  const limit=24
-  const caption=(total:number,one:string,many?:string)=><figcaption>{count(total,one,many)}{total>limit&&' (first '+limit+' shown)'}</figcaption>
+  const limit=24,first=all.slice(0,limit),shown=new Set(first.map(({row})=>row.tool)),also:string[]=[]
+  for(let i=limit;i<all.length&&also.length<3;i++){
+    const {tool}=all[i].row
+    if(tool&&!shown.has(tool)){shown.add(tool);also.push(tool)}
+  }
+  const caption=(total:number,one:string,many?:string,more?:string[])=><figcaption>{count(total,one,many)}{total>limit&&' (first '+limit+' shown)'}
+    {!!more?.length&&'. Also '+new Intl.ListFormat('en').format(more)+'.'}</figcaption>
   const square=(key:string,mark:string,label:string)=><span key={key} role="img" data-thread={brandKey(mark)??''} title={label} aria-label={label}><Brand id={mark} size={12}/></span>
   const reports=[
     ...local.map(a=>square('mate:'+a.id,a.mark??'local',a.name+', owner-local activity report (provider session unverified)')),
@@ -161,11 +166,11 @@ function ActivityStrip({all,local,outside,cloudReports}:{all:AtWork;local:Accoun
   ]
   if(!all.length&&!reports.length)return null
   return <div className="activityStrip" role="group" aria-label="Current activity">
-    {!!all.length&&<figure><span>{all.slice(0,limit).map(({key,row,job})=>{
+    {!!all.length&&<figure><span>{first.map(({key,row,job})=>{
       const id=row.worker!,who=[...new Set([row.tool,row.account,workName(id,workOf(job,id))].filter(Boolean))]
       const what=job.away?'hosted session for':doing(job.calling)
       return square(key,row.mark,[...who,what+' '+jobTitle(runJob(job.run))].join(', '))
-    })}</span>{caption(all.length,'observed work entry','observed work entries')}</figure>}
+    })}</span>{caption(all.length,'observed work entry','observed work entries',also)}</figure>}
     {!!reports.length&&<figure className="unverified"><span>{reports.slice(0,limit)}</span>
       {caption(reports.length,'unverified report')}</figure>}
   </div>

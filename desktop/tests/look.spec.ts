@@ -28,8 +28,8 @@ async function countDates(page:Page){
   return ()=>page.evaluate(()=>(window as unknown as {drawn:number}).drawn)
 }
 /** Starts the app on this fleet. What it returns is what the page asked so far. */
-async function boot(page:Page,change:(s:Snapshot)=>void=()=>{},theme='light',outside:Outside[]=[],cloudFeed:{on:boolean;reported_cloud?:unknown;respond?:(on:boolean|undefined)=>unknown}={on:true}){
-  const asked:Operation[]=[]
+async function boot(page:Page,change:(s:Snapshot)=>void=()=>{},theme='light',outside:Outside[]=[],cloudFeed:{on:boolean;reported_cloud?:unknown;respond?:(on:boolean|undefined)=>unknown}={on:true},autoRefresh=false){
+  const asked:Operation[]=[],probe:{wait?:Promise<void>}={}
   // What the engine says counts for half a minute, and `now` can be older than that when the turn of a
   // test comes. So it is as new as the clock of this page.
   const as_of=await page.evaluate(()=>Math.floor(Date.now()/1000))
@@ -40,14 +40,15 @@ async function boot(page:Page,change:(s:Snapshot)=>void=()=>{},theme='light',out
     queue:{counts:{running:3},all_counts:{},units:0,consumer_active:true,stopping:false,paused:false,other_pool_pending:0,unreadable:0,ready_plans:0,last_verified_at:null,
       jobs:[job('first','claude'),job('second','grok'),job('third','grok',false)]}} as unknown as Snapshot
   change(snapshot)
-  await page.exposeFunction('lookFixture',(frame:{request:Operation})=>{
+  await page.exposeFunction('lookFixture',async(frame:{request:Operation})=>{
     const r=frame.request
     asked.push(r)
-    if(r.op==='bootstrap')return {name:'Demo factory',file:'/test/pool.json',token:'a'.repeat(64),access:{trusted:true,allIn:true,autoRefresh:false}}
+    if(r.op==='bootstrap')return {name:'Demo factory',file:'/test/pool.json',token:'a'.repeat(64),access:{trusted:true,allIn:true,autoRefresh}}
     if(r.op==='catalog')return {open:0,covered:0,challenges:[]}
     if(r.op==='history')return {turns:[],unreadable:0}
     if(r.op==='outside')return cloudFeed.respond?cloudFeed.respond(r.on):{...cloudFeed,sessions:outside}
     if(r.op==='activity')return {as_of:now,since:0,runs:[],unreadable:0,truncated:false,hands_stopped:false}
+    if(r.op==='snapshot'&&r.refresh&&probe.wait)await probe.wait
     if(r.op==='snapshot')return {...snapshot,queue:{...snapshot.queue,jobs:snapshot.queue.jobs.filter(j=>!['verified','failed','unanswered'].includes(j.status)||j.updated_at>=(r.since??0))}}
     if(r.op==='trace')return []
     if(r.op==='compute')return {version:1,as_of:now,pool_sha256:'b'.repeat(64),machines:{}}
@@ -60,7 +61,7 @@ async function boot(page:Page,change:(s:Snapshot)=>void=()=>{},theme='light',out
   },theme)
   await page.goto('/')
   await expect(home(page)).toBeVisible()
-  return {snapshot,asked,times:(op:string)=>asked.filter(x=>x.op===op).length}
+  return {snapshot,asked,probe,times:(op:string)=>asked.filter(x=>x.op===op).length}
 }
 const beads=(page:Page)=>home(page).getByRole('button')
 const beside=(page:Page)=>page.getByRole('list',{name:'Agents beside it'}).getByRole('button')
@@ -176,6 +177,100 @@ test('the rings name the accounts, what is left and when it resets',async({page}
   await expect(blocked.locator('circle.unread')).toHaveCount(1)
 })
 
+// Leave the live request open while Home's normal queue read arrives.
+async function pendingUsage(page:Page,auto=false){
+  await page.clock.setFixedTime(now*1000)
+  const {snapshot:s,probe,asked}=await boot(page,s=>{
+    s.workers={codex:agent('codex'),glm:agent('glm',{account:'GLM'}),agy:agent('agy',{account:'Antigravity'})}
+    s.queue.jobs=[job('check-receipt','codex')];s.queue.counts={running:1}
+    s.accounts=['glm','agy'].map((id,i)=>({id,name:i?'Antigravity':'GLM',kind:'Subscription',mark:i?'antigravity':'zai',state:'ready',workers:[id],groups:[id],
+      limits:[{id:id+'-short',name:'5 hours',state:'current',percent_left:i?60:72,read_at:now-59,resets_at:now+900,tightest:true},
+        {id:id+'-week',name:'Weekly',state:'current',percent_left:i?90:85,read_at:now-59,resets_at:now+7200}]}))
+  },'light',[],{on:true},auto)
+  const refresh=page.getByRole('button',{name:'Refresh usage and probes'})
+  const glm=beside(page).and(page.getByRole('button',{name:/^GLM,/})),agy=beside(page).and(page.getByRole('button',{name:/^Antigravity,/}))
+  await expect(glm.locator('.left')).toHaveCount(2)
+  const probes=()=>asked.filter(r=>r.op==='snapshot'&&r.refresh).length
+  // With automatic checks on, let the startup probe finish and reach the next tick.
+  if(auto){await expect.poll(probes).toBe(1);await expect(refresh).toBeEnabled()}
+  let finish!:()=>void,fail!:(e:Error)=>void
+  probe.wait=new Promise<void>((resolve,reject)=>{finish=resolve;fail=reject})
+  if(!auto){await refresh.click();await expect.poll(probes).toBe(1)}
+  for(const a of s.accounts!){
+    a.state='old'
+    for(const l of a.limits)l.state='old'
+  }
+  const read=async(at:number)=>{
+    s.as_of=at
+    await page.clock.setFixedTime(at*1000)
+    await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')))
+  }
+  await read(now+(auto?60:1))
+  if(auto)await expect.poll(probes).toBe(2)
+  await expect(glm).toHaveAccessibleName(/last read 72% left; current limit unknown/)
+  return {s,refresh,glm,agy,read,finish,fail,probes}
+}
+
+test('Home retains the exact last readings while usage updates and replaces them on completion',async({page})=>{
+  const {s,refresh,glm,agy,read,finish,probes}=await pendingUsage(page)
+  const caption=page.getByText('Updating usage (last readings)')
+  await expect(caption).toBeVisible()
+  await expect(refresh).toBeDisabled()
+  await expect(glm).toHaveAccessibleName(/Updating usage/)
+  await expect(glm.locator('.left').first()).toHaveAttribute('stroke-dasharray','72 100')
+  await expect(glm.locator('.left').last()).toHaveAttribute('stroke-dasharray','85 100')
+  const [a,b]=s.accounts!
+  b.id='different-account'
+  a.limits[1].id='different-window'
+  await read(now+2)
+  await expect(agy.locator('.left')).toHaveCount(0)
+  await expect(glm.locator('.left')).toHaveCount(1)
+  await expect(glm.locator('.left')).toHaveAttribute('stroke-dasharray','72 100')
+  s.live=true;a.state='ready'
+  Object.assign(a.limits[0],{state:'current',percent_left:54,read_at:now+2})
+  finish()
+  await expect(refresh).toBeEnabled()
+  await expect(glm.locator('.left')).toHaveAttribute('stroke-dasharray','54 100')
+  await expect(glm).not.toHaveAccessibleName(/Updating usage/)
+  await expect(caption).toHaveCount(0)
+  expect(probes()).toBe(1)
+})
+
+test('Home drops pending rings on missing readings, a failed collector, reset and a failed refresh',async({page})=>{
+  const {s,refresh,glm,agy,read,fail}=await pendingUsage(page)
+  await expect(beside(page).locator('.left')).toHaveCount(4)
+  const [a,b]=s.accounts!
+  a.limits[1].state='unread';delete a.limits[1].percent_left
+  b.limits[0].tried_at=now+1
+  await read(now+2)
+  await expect(glm.locator('.left')).toHaveCount(1)
+  await expect(agy.locator('.left')).toHaveCount(1)
+  await expect(glm.locator('.left')).toHaveAttribute('stroke-dasharray','72 100')
+  await expect(agy.locator('.left')).toHaveAttribute('stroke-dasharray','90 100')
+  await read(now+900)
+  await expect(glm.locator('.left')).toHaveCount(0)
+  await expect(agy.locator('.left')).toHaveCount(1)
+  fail(new Error('Synthetic usage read failure'))
+  await expect(refresh).toBeEnabled()
+  await expect(agy.locator('.left')).toHaveCount(0)
+  await expect(agy).not.toHaveAccessibleName(/Updating usage/)
+})
+
+test('Home drops changed samples and never carries an automatic refresh into another pool',async({page})=>{
+  const {s,glm,agy,read,finish}=await pendingUsage(page,true)
+  await expect(beside(page).locator('.left')).toHaveCount(4)
+  const [a,b]=s.accounts!
+  a.limits[0].percent_left=80;a.limits[1].read_at=now
+  b.limits[0].resets_at=now+3600
+  await read(now+61)
+  await expect(glm.locator('.left')).toHaveCount(0)
+  await expect(agy.locator('.left')).toHaveAttribute('stroke-dasharray','90 100')
+  s.pool_sha256='c'.repeat(64)
+  await read(now+62)
+  await expect(agy.locator('.left')).toHaveCount(0)
+  finish()
+})
+
 test('Home keeps the whole stroke of full, partial, empty and unknown limits inside its rings',async({page})=>{
   await page.setViewportSize({width:1920,height:1080})
   await boot(page,s=>{
@@ -254,6 +349,24 @@ test('Home activity squares cover the full ordered list before and after expandi
   await expect(work).toContainText('6 of 300')
   await expect(squares).toHaveCount(24)
   await expect(strip).toContainText('300 observed work entries (first 24 shown)')
+})
+
+test('Home names observed tools beyond 24 squares separately from unverified reports',async({page})=>{
+  const ids=[...Array<string>(24).fill('codex'),'agy','glm','devin','devin']
+  const outside:Outside={tool:'Claude Code',mark:'claude-code',folder:'example',since:now-60,seen:now,agents:1,working:true}
+  await page.clock.setFixedTime(now*1000)
+  await boot(page,s=>{
+    for(const id of new Set(ids))s.workers[id]=agent(id,{provider:id})
+    s.queue.jobs=ids.map((id,i)=>{const j=job('entry-'+i,id);j.calling!.at=now-120+i;return j})
+    s.queue.counts={running:ids.length}
+  },'light',[outside])
+  const strip=page.getByRole('group',{name:'Current activity'}),entries=strip.locator('figure').first()
+  await expect(entries.getByRole('img')).toHaveCount(24)
+  await expect(entries.locator('[data-thread=codex]')).toHaveCount(24)
+  await expect(entries).toHaveText('28 observed work entries (first 24 shown). Also Antigravity, GLM, and Devin.')
+  await expect(strip.locator('.unverified')).toHaveText('1 unverified report')
+  await page.setViewportSize({width:320,height:740})
+  expect(await strip.evaluate(e=>e.scrollWidth-e.clientWidth)).toBe(0)
 })
 
 test('reported persistent work stays in evidence, not the live work loop',async({page})=>{
