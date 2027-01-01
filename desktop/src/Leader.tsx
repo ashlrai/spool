@@ -199,6 +199,11 @@ function LeaderPanel({app,state,close,dock,carry,drop,input,setInput,wrote}:Lead
     e.preventDefault()
     if(e.type!=='dragover')setFileNotice(true)
   }
+  function position(focused=false):Wrote{
+    const field=box.current
+    return field?{token,focused,top:field.scrollTop,
+      range:field.value?[field.selectionStart,field.selectionEnd,field.selectionDirection]:null}:null
+  }
   function restoreSelection(){
     const field=box.current,saved=wrote.current
     if(field&&saved?.range){
@@ -212,11 +217,7 @@ function LeaderPanel({app,state,close,dock,carry,drop,input,setInput,wrote}:Lead
     if(wrote.current?.token===token)restoreSelection()
     else if(wrote.current?.focused)aside.current?.focus()
     else wrote.current=null
-    return()=>{
-      const field=box.current
-      wrote.current=field?{token,focused:document.activeElement===field,top:field.scrollTop,
-        range:field.value?[field.selectionStart,field.selectionEnd,field.selectionDirection]:null}:null
-    }
+    return()=>{wrote.current=position(document.activeElement===box.current)}
   },[token,wrote])
   // Only hand off focus from the panel itself after a deliberate open before its reading.
   useLayoutEffect(()=>{
@@ -224,6 +225,12 @@ function LeaderPanel({app,state,close,dock,carry,drop,input,setInput,wrote}:Lead
     box.current?.focus()
     restoreSelection()
   },[app.panel,ready,wrote])
+  // A refusal can reach a reopened panel. Wait for the words, and leave focus where it is.
+  useLayoutEffect(()=>{
+    if(!input||!wrote.current||wrote.current.focused)return
+    if(wrote.current.token===token)restoreSelection()
+    else wrote.current=null
+  },[input,token,wrote])
   const {next,passed,back}=who||!app.snapshot?{next:who?[who.m.name]:[],passed:[],back:''}:order(app.snapshot,app.leaders,app.now),held=who&&obstacle(app.snapshot!,who,app.now)
   const prompts=state.layout.prompts.filter(x=>x.trim())
   const shown=app.history.turns.slice(0,all?40:4).reverse()
@@ -240,14 +247,16 @@ function LeaderPanel({app,state,close,dock,carry,drop,input,setInput,wrote}:Lead
   useLayoutEffect(()=>{if(app.sending)follows.current=true;if(app.panel)follow()},[latest,app.sending,app.panel])
   async function send(){
     if(app.sending||!input.trim())return
-    const message=input.trim()
+    const message=input.trim(),retry=position()
     // It keeps the focus while it is read-only. So a late answer has none to give back, or to take.
     box.current?.focus()
     setInput('')
     if(asked.gone)asked.choose(who)
     const ok=await app.ask(message,includeContext,{of:who?.way,map:tag?.map})
-    if(!ok)setInput(input)
-    else setContext(true)
+    if(!ok){
+      if(!box.current?.value)wrote.current=retry
+      setInput(input)
+    }else setContext(true)
   }
   const pickRoute=()=>{if(app.requireTrust())app.open({type:'route'})}
   // The list gave the focus back as it closed. Chrome does that without a caret, and then loses what is typed.
