@@ -151,7 +151,7 @@ class SourceBuild:
                 file = output / name
                 if file.parent not in dirs:
                     file.parent.mkdir(parents=True, exist_ok=True)
-                    dirs.add(file.parent)
+                    dirs.update(file.parents)
                 with file.open("xb") as stream:
                     stream.write(body)
         except BaseException:

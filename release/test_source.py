@@ -221,6 +221,24 @@ class SourceTests(unittest.TestCase):
         self.assertLessEqual(calls, 15)
         self.assertEqual((self.output / "src/mod_199.rs").read_bytes(), b"fn main() {}")
 
+    def test_unpack_does_not_repeat_intermediate_directory_creation(self):
+        deep = self.output / "desktop/src-tauri/src/deep"
+        files = {**self.files,
+                 "desktop/src-tauri/src/deep/nested/main.rs": b"nested",
+                 "desktop/src-tauri/src/deep/util.rs": b"util"}
+        self.source.write_bytes(Builder.pack(files, TAG, SHA))
+        making, repeated = Path.mkdir, []
+
+        def record_mkdir(path, *args, **kwargs):
+            if path == deep and path.exists():
+                repeated.append(path)
+            return making(path, *args, **kwargs)
+
+        with patch.object(Path, "mkdir", record_mkdir):
+            Builder.unpack(self.source, TAG, SHA, self.output)
+        self.assertEqual(repeated, [])
+        self.assertEqual((deep / "util.rs").read_bytes(), b"util")
+
     def test_path_traversal_links_hidden_files_and_case_collisions_are_refused(self):
         excluded = ["src/../attack.rs", "/src/a.rs", "desktop/src/.env", "src/.git/config",
                     "src/other\\a.rs", "desktop/node_modules/demo.ts", "src/target/a.rs",
