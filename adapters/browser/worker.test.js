@@ -1207,3 +1207,56 @@ test("tab updates while recording the tab ID do not break ownership", async () =
   assert.equal(lost.sent[0].payload.observed_at, 2_000_000_000);
   assert.equal(lost.session["paused.claude"], true);
 });
+
+test("toggling off while a tab opens closes it without writing a pause marker", async () => {
+  let opening, finishCreate;
+  const creating = new Promise(resolve => { opening = resolve; });
+  const w = worker();
+  const { create } = w.chrome.tabs;
+  w.chrome.tabs.create = options => {
+    opening();
+    return new Promise(resolve => { finishCreate = () => resolve(create(options)); });
+  };
+  const first = w.click();
+  await creating;
+  await w.click();
+  finishCreate();
+  await first;
+  assert.deepEqual(w.reads, []);
+  assert.deepEqual(w.closed, [1]);
+  assert.deepEqual(w.sent, []);
+  assert.deepEqual(w.session, {});
+
+  let started, finishRead, pausedOn;
+  const reading = new Promise(resolve => { started = resolve; });
+  const restarted = worker({
+    read: ({ n }) => n > 1 ? null : new Promise(resolve => {
+      pausedOn = restarted.session["paused.claude"];
+      finishRead = resolve;
+      started();
+    }),
+  });
+  let firstOpening, finishFirst;
+  const firstCreating = new Promise(resolve => { firstOpening = resolve; });
+  const createTab = restarted.chrome.tabs.create;
+  let creates = 0;
+  restarted.chrome.tabs.create = options => {
+    if (++creates > 1) return createTab(options);
+    firstOpening();
+    return new Promise(resolve => { finishFirst = () => resolve(createTab(options)); });
+  };
+  const old = restarted.click();
+  await firstCreating;
+  await restarted.click();
+  const fresh = restarted.click();
+  await reading;
+  assert.equal(pausedOn, 1);
+  finishFirst();
+  await old;
+  assert.equal(restarted.session["paused.claude"], 1);
+  finishRead();
+  await fresh;
+  assert.deepEqual(restarted.closed, [2, 1]);
+  assert.deepEqual(restarted.sent.map(s => s.payload.rows), [rows]);
+  assert.deepEqual(restarted.session, {});
+});
