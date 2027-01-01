@@ -386,9 +386,23 @@ def exchange(path):
         "Authorization": "Bearer " + key,
     }
 
+    connections = []
+    expired = False
+
+    def close(conn):
+        sock = conn.sock
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        conn.close()
+
     def send():
         conn = http.client.HTTPSConnection(BUILD, timeout=12, context=trust())
+        connections.append(conn)
         try:
+            require(not expired, "timeout")
             conn.request("GET", path, headers=headers)
             response = conn.getresponse()
             if response.status != 200:
@@ -435,6 +449,9 @@ def exchange(path):
     try:
         return bounded(send, 14)
     except (concurrent.futures.TimeoutError, TimeoutError, socket.timeout):
+        expired = True
+        for conn in connections:
+            close(conn)
         raise Problem("timeout") from None
     except OSError:
         raise Problem("offline") from None

@@ -11,6 +11,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -1199,6 +1200,37 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual((result["state"], result["models"]), ("invalid_response", []))
         self.assertLess(match.call_count, 200)
         client.request.assert_called_once()
+
+    def test_a_timed_out_cloud_connection_is_closed(self):
+        entered = threading.Event()
+        release = threading.Event()
+        workers = []
+
+        def request(*args, **kwargs):
+            entered.set()
+            release.wait()
+
+        client = self.reply(200, [{"id": MODEL}])
+        client.request.side_effect = request
+
+        def run(fn):
+            worker = threading.Thread(target=fn, daemon=True)
+            workers.append(worker)
+            worker.start()
+            self.assertTrue(entered.wait(5))
+            future = Mock()
+            future.result.side_effect = concurrent.futures.TimeoutError()
+            return future
+
+        try:
+            with patch("grok.background", side_effect=run):
+                self.assertEqual(self.invoke(["cloud"])["state"], "timeout")
+            client.close.assert_called_once()
+        finally:
+            release.set()
+            for worker in workers:
+                worker.join(5)
+        self.assertFalse(workers[0].is_alive())
 
     def test_a_stalled_cloud_connection_is_reported_as_timeout(self):
         for error in (TimeoutError(), concurrent.futures.TimeoutError()):
