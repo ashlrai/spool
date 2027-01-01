@@ -94,8 +94,10 @@
 .pricing th {font-weight: 600; text-wrap: balance}
 .pricing tbody, .pricing td {color: var(--ink)}
 .pricing table + p {margin-top: 16px}
-.pricing details {margin-top: 42px; padding: 18px 22px; border-radius: 14px; background: var(--wash); overflow-wrap: anywhere}
-.pricing summary {cursor: pointer; color: var(--ink); font-weight: 600}
+.pricing details {margin-top: 42px; border-radius: 14px; background: var(--wash); overflow-wrap: anywhere}
+.pricing details, .pricing summary {padding: 18px 22px}
+.pricing summary {position: relative; margin: -18px -22px; cursor: pointer; color: var(--ink); font-weight: 600}
+.pricing summary:focus-visible {outline-offset: -4px; border-radius: 14px}
 .pricing details article {padding: 20px 0; border-bottom: 1px solid var(--line)}
 .pricing details p {margin-top: 6px}
 .pricing > a {display: inline-block; margin-top: 12px; padding-block: 10px; color: var(--dye); font-weight: 500; text-wrap: balance}
@@ -128,7 +130,8 @@
   .pricing .hosted span {top: 24px; right: 20px}
 }
 @media (max-width: 385px) {
-  .pricing article, .pricing details {padding: 18px}
+  .pricing article, .pricing details, .pricing summary {padding: 18px}
+  .pricing summary {margin: -18px}
   .pricing .amount strong {font-size: 32px}
   .pricing table {font-size: 15px}
   .pricing :is(th, td) {padding-left: 8px}

@@ -1455,6 +1455,19 @@ describe('site pages', { concurrency: 6 }, () => {
     }
   }))
 
+  for (const width of [320, 1024]) test(`Pricing terms open and close from the edge of the shaded row at ${width}px`, () => withPage({
+    viewport: { width, height: 800 }, hasTouch: width === 320, isMobile: width === 320, javaScriptEnabled: false, reducedMotion: 'reduce',
+  }, async page => {
+    await page.goto('/pricing')
+    const terms = page.locator('main details')
+    const row = await terms.boundingBox()
+    const toggle = position => width === 320 ? terms.tap({ position }) : terms.click({ position })
+    await toggle({ x: 8, y: 8 })
+    await expect(terms).toHaveAttribute('open')
+    await toggle({ x: row.width - 8, y: row.height - 8 })
+    await expect(terms).not.toHaveAttribute('open')
+  }))
+
   for (const [width, jump] of [[320, 'usage rates'], [1440, 'Cloud plans']]) test(`Pricing leads back to the download and both inquiries at ${width}px`, () => withPage({
     viewport: { width, height: 800 }, javaScriptEnabled: width !== 320, reducedMotion: 'reduce',
   }, async page => {
