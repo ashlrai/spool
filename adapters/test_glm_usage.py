@@ -1,6 +1,6 @@
 """Offline GLM checks with synthetic quota envelopes and a mocked TLS client."""
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from fractions import Fraction
 import io
 import json
@@ -256,6 +256,20 @@ class GlmTests(unittest.TestCase):
             self.invoke(envelope(WEEK), "--fetch", "--summary", reason="timed out")
         del glm_usage.os.environ["ZAI_CODING_PLAN_KEY"]
         self.invoke(envelope(WEEK), "--fetch", "--summary", reason="ZAI_CODING_PLAN_KEY")
+
+    def test_fetch_does_not_build_cleanup_stacks(self):
+        constructions = []
+
+        class CountingExitStack(ExitStack):
+            def __init__(self):
+                constructions.append(None)
+                super().__init__()
+
+        expected = {"5h": {"remaining_bps": 8765, "reset_at": NOW + 600}}
+        with patch.object(glm_usage, "ExitStack", CountingExitStack, create=True):
+            for _ in range(16):
+                self.invoke(envelope(SHORT), "--fetch", expected=expected)
+        self.assertEqual(len(constructions), 0)
 
     def test_fetch_closes_an_unread_response_on_refusal(self):
         stream = io.BytesIO(b"HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\nbusy")

@@ -136,8 +136,8 @@ def fetch(connections=None, key=None):
     # A dedicated TLS context verifies the hostname and certificate without
     # enabling SSLKEYLOGFILE. http.client has no proxy or redirect handler.
     connection = http.client.HTTPSConnection("api.z.ai", timeout=6, context=trust())
-    with ExitStack() as cleanup:
-        cleanup.callback(close_quietly, connection.close)
+    response_close = MISSING
+    try:
         if connections is not None:
             connections.append(connection)
             if connections[0] is None:  # Timed out while preparing TLS.
@@ -149,7 +149,7 @@ def fetch(connections=None, key=None):
             raise TimeoutError()  # Timed out while sending the request.
         response = connection.getresponse()
         # With Connection: close, the response owns the socket.
-        cleanup.callback(close_quietly, response.close)
+        response_close = response.close
         if connections is not None and connections[-1] is None:
             raise TimeoutError()  # Timed out while waiting for headers.
         if 300 <= response.status < 400:
@@ -173,6 +173,12 @@ def fetch(connections=None, key=None):
             # An empty 200 is no reading, not a bad response for somebody to check.
             raise QuotaError(NO_READING)
         return raw
+    finally:
+        try:
+            if response_close is not MISSING:
+                close_quietly(response_close)
+        finally:
+            close_quietly(connection.close)
 
 
 def unique(pairs):
