@@ -363,6 +363,7 @@ never printed again.
    factory stays with the account that linked it first, and the API answers
    `taken` to every other one. Each folder with a `pool.json` is a factory
    with an id of its own, so say `spool cloud link` in each that you want there.
+   It keeps the id when you rename or move the folder. A copy gets another one.
    While a [kept command](queue.md#keep-it-running) runs in a linked one, the
    lease gets what the [other computer](#heartbeat-lease-handoff) needs: the jobs
    with their source files, their runs and the answers of agents. Of a factory

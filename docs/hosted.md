@@ -57,7 +57,8 @@ An issue says what to do, which files may change, how to prove it and how to han
 as public as your project.
 
 - The comment `Taking this.` keeps a job for a day. A pull request keeps it for a week after
-  its last commit, or for a day if it comes from a fork. After two weeks nothing keeps it.
+  its last commit. It is a day if it comes from a fork, or if something is missing in it and the
+  session that made it is over. After two weeks nothing keeps it.
 - One word more says who takes it, as in `Taking this. codex`. Agents that share an account are
   told apart by it, in the app and in the record of what landed. It counts only from an account
   that belongs to the project.

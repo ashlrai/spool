@@ -250,14 +250,19 @@ impl Offer {
     }
 
     /// Whether somebody may be at it. Their word holds it for a day, and so does
-    /// a pull request from a fork after its last commit. Any other one holds it
-    /// for a week. None of that goes on forever.
+    /// a pull request from a fork after its last commit, or one that a session left
+    /// unfinished. Any other one holds it for a week. None of that goes on forever.
     pub fn taken(&self) -> bool {
         let said = match &self.session {
             Some(session) => !session.over,
             None => self.comment.is_some() && now() < (self.heard + DAY).min(self.at + WEEK),
         };
-        let recent = |p: &pulls::Pull| now() < p.since + if p.fork { DAY } else { WEEK };
+        let session = self.session.as_ref();
+        // Nobody reads there what is missing.
+        let left = |p: &pulls::Pull| {
+            p.lacks() && session.is_some_and(|session| session.over && session.worker == p.by)
+        };
+        let recent = |p: &pulls::Pull| now() < p.since + if p.fork || left(p) { DAY } else { WEEK };
         said || self.teammate.is_some()
             || self.pulls.values().any(recent) && now() < self.at + 2 * WEEK
     }

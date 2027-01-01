@@ -58,14 +58,18 @@ plans that run side by side different files.
 | `ready` | Only without `--enqueue`: the next job is not handed in yet, because the time was up or the queue is paused |
 | `verified` | Every check passes. Take the patch |
 | `already_passing` | There was nothing to do |
-| `stopped` | A job failed, is held or was given up. `job` says which one. If it was held, the plan goes on after `spool queue retry` or its answer |
+| `stopped` | A job failed, is held or was given up. `job` says which one. If it was held, the plan goes on after `spool queue retry` or its answer. If it failed, [send it back](queue.md#send-a-patch-back) under a new ID. Once that passes, it takes the place of the first one, which `instead` names, and the plan goes on. Its cost comes on top of the budget of the plan |
 | `budget_exhausted` | What is left does not pay for the next job |
 | `no_matching_action` | No worker that is switched on may do the next job |
-| `invalid` | A file or a check changed, or a result does not fit what was there before |
+| `invalid` | A file or a check changed, or a result does not fit what was there before. If something changed, `changed` names it, and the plan goes on once that is as it was |
 | `cancelled` | You ended it with `spool queue cancel-plan parser` |
 
-A plan stays with the files, missions and pool it began with. If one of them
-changes, start a new plan with a new ID. To take one step at a time, use an ID that was
+A plan stays with the files, missions and pool it began with, since its checks have passed on
+those. If you write in one of its files meanwhile, no agent begins its next step before the file
+is as it was. A running shift looks every few seconds. To keep what you wrote, put the
+steps that passed on a branch with `spool queue land seq-parser-1 seq-parser-2`, and give the
+rest to a new plan with a new ID. [Your inbox](inbox.md) says once when a plan cannot go on by
+itself, and why. To take one step at a time, use an ID that was
 never given with `--enqueue`, leave that out and alternate with `spool queue work`.
 `--wait-seconds 3600` waits for the jobs and goes on until then.
 

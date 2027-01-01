@@ -34,6 +34,7 @@ const LATE: u64 = 50 * 60;
 const FIELDS: &str = "number,title,url,author,headRefName,headRefOid,isCrossRepository,isDraft,closingIssuesReferences,state,statusCheckRollup";
 const MERGES: &str = "Spool merges it.";
 const FAILS: &str = "These checks fail on GitHub:";
+const MISSING: &str = "This is missing:";
 
 /// How a new test did: well, or what is wrong with it.
 type Tried = std::result::Result<(), String>;
@@ -68,6 +69,13 @@ pub struct Pull {
     pub verdict: Option<String>,
     lines: i64,
     pub status: String,
+}
+
+impl Pull {
+    /// Whether nothing comes of it without another commit.
+    pub fn lacks(&self) -> bool {
+        self.status.starts_with(MISSING)
+    }
 }
 
 /// A trial of a new test, with the rest of the change and without it.
@@ -267,7 +275,7 @@ fn withdrawn(number: u64) -> Stand {
 fn missing(what: &[String]) -> Stand {
     let rows: String = what.iter().map(|w| format!("- {w}\n")).collect();
     Say(format!(
-        "This is missing:\n\n{rows}\nSpool looks at it again after your next commit."
+        "{MISSING}\n\n{rows}\nSpool looks at it again after your next commit."
     ))
 }
 
