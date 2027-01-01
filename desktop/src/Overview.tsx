@@ -29,15 +29,23 @@ function matches(query:string,...items:(string|null|undefined)[]){
   return items.join(' ').toLowerCase().includes(query.trim().toLowerCase())
 }
 function rangeCount(n:number,single:string){return n+' '+single+(n===1?'':'s')}
+// Count and open the same receipts. The judge checks a change already counted.
+const result=(job:Job,changes:boolean,since:number)=>job.updated_at>=since&&
+  (changes?job.status==='verified'&&!isVerdict(job):job.status==='failed')
 /** What came out while nobody looked. `left` is 0 for a person who took no break. */
 function Summary({app,left}:{app:App;left:number}){
   const jobs=allWork(app.snapshot!),since=left||app.now-86400
-  const count=(status:string)=>{const n=jobs.filter(j=>j.status===status&&j.updated_at>=since&&!(status==='verified'&&isVerdict(j))).length;return <Count n={n}>{formatNum(n)}</Count>}
+  function button(changes:boolean){
+    const rows=jobs.filter(j=>result(j,changes,since)),n=rows.length
+    // A receipt can be newer than the last tick of the display clock.
+    const open=()=>app.navigate({page:changes?'changes':'queue',since,left:!!left,pool:app.snapshot!.pool_sha256,
+      through:rows.reduce((at,j)=>Math.max(at,j.updated_at),app.now)})
+    return <button onClick={open}><span>{changes?'Verified':'Failed'}</span><b><Count n={n}>{formatNum(n)}</Count></b></button>
+  }
   if(!jobs.length)return null
   return <div className="summary">
     <p>{left?<><span>Since you left</span><b>{elapsed(left,app.now)}</b></>:<><span>In the last</span><b>24 hours</b></>}</p>
-    <div><button onClick={()=>app.navigate('changes','',true)}><span>Verified</span><b>{count('verified')}</b></button>
-      <button onClick={()=>app.navigate('queue','failed',true)}><span>Failed</span><b>{count('failed')}</b></button></div>
+    <div>{button(true)}{button(false)}</div>
   </div>
 }
 
@@ -237,24 +245,28 @@ function queueSays(s:Snapshot,stale=false):[string,string?]{
   return [(at?formatNum(at):'Nothing')+' at work'+(left?', '+formatNum(left)+wait:''),q.stopping?'The queue stops once the agents at work are done.':q.kept?'The queue runs until you stop it.':undefined]
 }
 export function Work({app,changes=false}:{app:App;changes?:boolean}){
-  const s=app.snapshot!, q=s.queue
-  const [filter,setFilter]=useLasting('queue.filter','All')
-  const [earlier,setEarlier]=useLasting('queue.earlier',app.earlier)
+  const s=app.snapshot!, q=s.queue, {results}=app
+  const [saved,setFilter]=useLasting('queue.filter','All'), filter=results?'All':saved
+  const [earlier,setEarlier]=useLasting(results?'home.earlier':'queue.earlier',!!results)
+  function showAll(){setFilter('All');setEarlier(true);app.navigate(changes?'changes':'queue')}
   const old=q.jobs.length-currentJobs(s).length
-  // What needs a person is always here, also when it is of an earlier pool.
-  const list=useMemo(()=>recent(allWork(s).filter(j=>(earlier||j.away||ofPool(s,j)||toReview(s,j))&&(!changes||j.status==='verified'&&!isVerdict(j)))),[s,earlier,changes])
+  // The full queue always includes a pending review, even from an earlier pool.
+  const list=useMemo(()=>recent(allWork(s).filter(j=>(earlier||j.away||ofPool(s,j)||toReview(s,j))&&
+    (results?result(j,changes,results.since)&&j.updated_at<=results.through:!changes||j.status==='verified'&&!isVerdict(j)))),
+    [s,earlier,changes,results])
   const parts:Record<string,Job[]>=useMemo(()=>{
     const All=list.filter(j=>matches(app.query,j.id,jobName(j.id),j.writer,...j.calling?.workers??[],j.action,j.status,j.reason,toReview(s,j)?'review':''))
     const is=(...states:string[])=>All.filter(j=>states.includes(j.status)&&!toReview(s,j))
     return {All,Active:is('running',...waits),Review:All.filter(j=>toReview(s,j)),Failed:is('failed','abandoned'),Verified:is('verified')}
   },[s,list,app.query])
-  const jobs=parts[filter],of=filter+app.query,every=filter==='All'&&!app.query
+  const jobs=parts[filter],of=filter+app.query,every=!results&&filter==='All'&&!app.query
   const [review,now,later,over]=useMemo(()=>{
     const go=jobs.filter(j=>!toReview(s,j)),now=go.filter(j=>j.status==='running')
     return [jobs.filter(j=>toReview(s,j)),now.sort((a,b)=>since(a)-since(b)),waiting(s,go),go.filter(j=>j.status!=='running'&&!waits.includes(j.status))]
   },[s,jobs])
   const plans=q.other_pool_pending-q.jobs.filter(j=>!ofPool(s,j)&&(j.status==='running'||toReview(s,j))).length
-  const [says,more]=changes?[count(list.length,'change')+' passed','Each passed its check. Open one to read it and save it as a patch.'+(list.some(j=>j.id.startsWith('improve-'))?' Improve says what became of its own.':'')]:queueSays(s,staleQueue(s,app.readError))
+  const [says,more]=changes?[count(list.length,'change')+' passed','Each passed its check. Open one to read it and save it as a patch.'+(list.some(j=>j.id.startsWith('improve-'))?' Improve says what became of its own.':'')]:
+    results?[count(list.length,'job')+' failed']:queueSays(s,staleQueue(s,app.readError))
   const last=!changes&&later.length>0&&staleQueue(s,app.readError)
   const part=(title:string,n:number,body:React.ReactNode)=>n>0&&<section><div className="sectionHead"><h2>{title}</h2><span className="secondary">{formatNum(n)}</span><span className="push"/></div>{body}</section>
   return <div className="view">
@@ -266,13 +278,17 @@ export function Work({app,changes=false}:{app:App;changes?:boolean}){
     {!!q.older&&<p className="hint">{count(q.older,'older job')} are not in this list. <code>spool queue status --all</code> shows them.</p>}
     {!changes&&plans>0&&<p className="hint warn">{count(plans,'plan')} of an earlier pool will not start. <code>spool queue status</code> says which.</p>}
     <div className="filterRow">
-      {!changes&&<div className="segmented">{Object.entries(parts).map(([id,jobs])=>
+      {results?<div className="between">
+        <span className="secondary" title={absolute(results.since)+' – '+absolute(results.through)}>{results.left?'Since you left':'Last 24 hours'}</span>
+        <button className="link" onClick={showAll}>Show all {changes?'changes':'jobs'}</button>
+      </div>:!changes&&<div className="segmented">{Object.entries(parts).map(([id,jobs])=>
         <button key={id} aria-pressed={filter===id} onClick={()=>setFilter(id)}>{id}<span>{formatNum(jobs.length)}</span></button>)}</div>}
       {old>0&&<label className="inlineCheck" title="Also show jobs from before the pool changed"><input type="checkbox" checked={earlier} onChange={e=>setEarlier(e.target.checked)}/>Earlier jobs</label>}
       <SearchBox app={app} what={changes?'changes':'jobs'}/>
     </div>
     {!list.length&&old>0&&!earlier?<Empty icon={ListTodo} title="Nothing since the pool changed" body={count(old,'job')+' from before can still be read.'}>
         <button className="btn" onClick={()=>setEarlier(true)}>Show earlier jobs</button></Empty>:
+      !jobs.length&&results&&!app.query?null:
       !jobs.length?<Empty icon={changes?FileDiff:ListTodo} title={app.query?'No matches':changes?'No changes here':'No jobs here'}
         body={app.query?'Try another job, agent or status.':changes?'A change appears once it passed its check.':'Say what to change and how to check it. An agent does the rest.'}>
         {!app.query&&<button className="btn" onClick={()=>app.open({type:'add'})}><Plus size={15}/>New job</button>}</Empty>:
