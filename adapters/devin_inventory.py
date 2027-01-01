@@ -79,9 +79,10 @@ def parse_plan(text):
         ):
             return "unknown"
         head = line.lstrip(" \t✓✔").casefold()
-        if head.startswith(("login", "authenticated", "authentication")):
-            if re.match(r"(?:login|authenticat(?:ed|ion))[ \t]*:", head) and not re.fullmatch(
-                r"(?:login|authenticat(?:ed|ion))[ \t]*:[ \t]*(?:yes|true)[ \t]*", head, re.ASCII
+        field = head[7:].lstrip(" \t✓✔") if head.startswith("status:") else head
+        if field.startswith(("login", "authenticated", "authentication")):
+            if re.match(r"(?:login|authenticat(?:ed|ion))[ \t]*:", field) and not re.fullmatch(
+                r"(?:login|authenticat(?:ed|ion))[ \t]*:[ \t]*(?:yes|true)[ \t]*", field, re.ASCII
             ):
                 return "unknown"
             continue

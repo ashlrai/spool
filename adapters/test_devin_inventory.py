@@ -233,6 +233,19 @@ class DevinCatalogTests(unittest.TestCase):
         ):
             self.assertEqual(devin.parse_plan(text), "unknown", text)
 
+    def test_plan_rejects_non_affirmative_status_prefixed_auth_lines(self):
+        self.assertEqual(devin.parse_plan("Logged in\nPlan: Max\nStatus: Login: yes\n"), "max")
+        self.assertEqual(
+            devin.parse_plan("Logged in\nPlan: Pro\nStatus: ✓ Authenticated: true\n"), "pro"
+        )
+        for text in (
+            "Logged in\nPlan: Max\nStatus: Login: pending",
+            "Logged in\nPlan: Max\nStatus: Authenticated: pending",
+            "Logged in\nPlan: Max\nStatus: Authentication: unknown",
+            "Logged in\nPlan: Max\nStatus: ✓ Login:",
+        ):
+            self.assertEqual(devin.parse_plan(text), "unknown", text)
+
     def test_plan_rejects_unprintable_characters_that_hide_signout_evidence(self):
         for text in (
             "Logged in\nPlan: Max\nNot\tsigned in",
