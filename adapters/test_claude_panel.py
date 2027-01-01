@@ -256,7 +256,9 @@ opening([tab,busy],[fresh])
 opening([tab,others[0]],[fresh])
 opening([],[])
 // The address can change between a read and its check while a new tab settles.
-opening([others[2],tab,tab,tab,tab,tab],[fresh,fresh,fresh],expected:fresh)
+opening([others[2],tab,tab,tab],[fresh,fresh],expected:fresh)
+// Either direction of that normalization confirms the same reading.
+opening([tab,others[2],tab,tab],[later,later],expected:later)
 for (flags,site,page) in [(["--reload"],"Claude",direct),(["--grok","--reload"],"Grok","https://grok.com/dashboard/usage"),
                           (["--grant","openai","--reload"],"organization grant","https://platform.openai.com/settings/organization/billing/credit-grants")] {
     let message = panelFailure(flags)

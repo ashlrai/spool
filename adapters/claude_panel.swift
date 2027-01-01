@@ -813,7 +813,7 @@ private func stableUsage<Element: Equatable>(
             catch {}
         }
         if let usage = next, previous.map({ usage.replaces($0) }) ?? true {
-            if try peek() != current { next = nil }
+            if try peek().map({ !sameTab($0) || $0.loading }) ?? true { next = nil }
             else if usage == last { return usage.data }
         }
         last = next
