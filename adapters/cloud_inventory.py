@@ -478,8 +478,12 @@ def write_report(data):
     check_stdout()
     message = STDOUT_ERROR
     terminal = False
+    pipe = False
     with suppress(AttributeError, OSError, ValueError):
         terminal = sys.stdout.isatty()
+    if WINDOWS:
+        with suppress(AttributeError, OSError, TypeError, ValueError):
+            pipe = stat.S_ISFIFO(os.fstat(sys.stdout.fileno()).st_mode)
     output = json.dumps(data, separators=(",", ":"))
     try:
         print(output)
@@ -506,7 +510,7 @@ def write_report(data):
             reason = "writing to the terminal failed. Redirect stdout to a file"
         # Windows can report a closed pipe as an invalid argument on flush.
         elif (not isinstance(error, ConnectionError) and error.errno != errno.EBADF
-                and not (WINDOWS and error.errno == errno.EINVAL)):
+                and not (WINDOWS and pipe and error.errno == errno.EINVAL)):
             raise
         if reason:
             message = f"cloud inventory could not write its report because {reason} and run it again."

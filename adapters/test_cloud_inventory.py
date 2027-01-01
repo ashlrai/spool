@@ -880,11 +880,22 @@ class InventoryTests(unittest.TestCase):
         stdout.flush.side_effect = OSError(errno.EINVAL, "Invalid argument")
         stdout.fileno.return_value = 1
         with patch.object(cloud, "WINDOWS", True), patch.object(sys, "stdout", stdout), \
+                patch.object(os, "fstat", return_value=Mock(st_mode=cloud.stat.S_IFIFO)), \
                 patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
                 patch.object(os, "close"):
             with self.assertRaisesRegex(SystemExit, "open stdout"):
                 cloud.write_report({})
         redirect.assert_called_once_with(3, 1)
+
+    def test_windows_regular_file_invalid_output_error_is_preserved(self):
+        stdout = Mock()
+        stdout.flush.side_effect = OSError(errno.EINVAL, "Invalid argument")
+        stdout.fileno.return_value = 1
+        with patch.object(cloud, "WINDOWS", True), patch.object(sys, "stdout", stdout), \
+                patch.object(os, "fstat", return_value=Mock(st_mode=cloud.stat.S_IFREG)):
+            with self.assertRaises(OSError) as error:
+                cloud.write_report({})
+        self.assertEqual(error.exception.errno, errno.EINVAL)
 
     def test_closed_stdout_descriptor_reports_the_interrupted_write(self):
         stdout = Mock()
