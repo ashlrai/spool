@@ -337,6 +337,10 @@ class Dashboard(unittest.TestCase):
             run(path, run_name="__main__")
         self.assertIn("page reader raised an error before returning readings", raised.exception.code)
         self.assertNotIn("page secret", raised.exception.code)
+        error = raised.exception
+        while error is not None:
+            self.assertNotIn("page secret", str(error))
+            error = error.__context__ or error.__cause__
 
     def test_page_reader_import_noise_never_reaches_the_observation_stream(self):
         rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]

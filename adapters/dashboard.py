@@ -688,11 +688,14 @@ def main():
 
 
 if __name__ == "__main__":
+    message = None
     try:
         main()
     except DashboardError as error:
-        sys.exit(f"No observation. {error.explain()}")
+        message = f"No observation. {error.explain()}"
     except Exception:
-        sys.exit(
+        message = (
             "No observation. Check the focused page, account, grant and displayed time zone."
         )
+    if message is not None:
+        sys.exit(message)
