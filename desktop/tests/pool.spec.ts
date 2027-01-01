@@ -1194,6 +1194,61 @@ test('account tooltip identifies jointly required exhausted limits and preserves
   await expect(tip).toContainText('Last known $74 (74%) left')
 })
 
+test('the resource pool retires a cached reading at reset or expiry until the next reading arrives',async({page})=>{
+  const weekly=limit('codex-primary','Weekly',31,60,{tightest:true,runs_out_at:now+45})
+  const grant={...credit.limits[0],dollars_left:62,dollars:100,ends_at:now+60}
+  const {account,pool,tip,snapshot,look,errors}=await open(page,{accounts:[{...codex,limits:[weekly]},{...credit,limits:[grant]},devin]})
+  const row=account('Codex subscription'),org=account('Anthropic organization')
+  await expect(row).toHaveText('Codex31%1m')
+  await expect(org).toHaveText('Anthropic$62.001m')
+  // The window comes back with its previous snapshot still on screen.
+  await page.clock.setFixedTime((now+60)*1000)
+  await look()
+  await expect(row).toHaveAccessibleName('Codex subscription, Weekly started over, current limit unknown')
+  await expect(org).toHaveAccessibleName('Anthropic organization, Credit ended')
+  await expect(row).toHaveText('Codexjust reset')
+  await expect(org).toHaveText('Anthropicended')
+  expect(await cutOff(pool.locator('.account>em'))).toEqual([])
+  await expect(row.locator('.strand.none')).toHaveCount(1)
+  await pool.getByRole('button',{name:'Subscriptions'}).focus()
+  await page.keyboard.press('Tab')
+  await expect(row).toBeFocused()
+  await expect(tip).toContainText('Reset at 7:01 PM. Current limit unknown.')
+  await expect(tip).not.toContainText(/31%|runs out|in 0s/)
+  await page.keyboard.press('Escape')
+  await pool.getByRole('button',{name:'Close the resource pool'}).click()
+  await expect(pool.locator('.poolFact')).toHaveAccessibleName('Open the resource pool. Devin, 78% left')
+  await pool.locator('.poolFact').click()
+  await pool.getByRole('button',{name:'Show every limit'}).click()
+  await expect(row).toHaveText('CodexWeeklyjust reset')
+  await expect(org).toHaveText('AnthropicCreditended')
+  expect(await cutOff(pool.locator('.account>em,.line>em'))).toEqual([])
+  await page.getByRole('button',{name:'Collapse sidebar'}).click()
+  await expect(row.locator('circle.unread')).toHaveCount(1)
+  await expect(row.locator('circle.left')).toHaveCount(0)
+  snapshot.as_of=now+60
+  snapshot.accounts![0].limits=[{...weekly,percent_left:86,read_at:now+60,resets_at:now+7*day,runs_out_at:undefined}]
+  await look()
+  await expect(row.locator('circle.left')).toHaveAttribute('stroke-dasharray','86 100')
+  await expect(row).toHaveAccessibleName(/Weekly 86% left, resets in/)
+  expect(errors).toEqual([])
+})
+
+test('a past reset retires old and exhausted readings without hiding an independent window',async({page})=>{
+  const limits=[limit('claude-short','5 hours',0,60,{state:'used_up',tightest:true}),
+    limit('claude-week','Weekly',54,day),limit('fable','Fable weekly',8,60,{state:'old',read_at:now-2*hour,only_for:['claude-fable']})]
+  const {pool,account,look}=await open(page,{accounts:[{...claude,limits,state:'used_up'}],layout:{version:2,pool:{full:true,used:true}}})
+  const row=account('Claude subscription')
+  await expect(row.locator('.line')).toHaveText(['5 hours100%1m','Weekly46%24h','Fable weekly92%, 2h old'])
+  await page.clock.setFixedTime((now+180)*1000)
+  await look()
+  await expect(row.locator('.line')).toHaveText(['5 hoursreset 2m ago','Weekly46%24h','Fable weeklyreset 2m ago'])
+  await expect(row.locator('.line .strand i')).toHaveCount(1)
+  await pool.getByRole('button',{name:'One line for each account'}).click()
+  await pool.getByRole('button',{name:'Close the resource pool'}).click()
+  await expect(pool.locator('.poolFact')).not.toHaveAccessibleName(/back in|out in/)
+})
+
 test('Home rings distinguish present quota from historical, expired and unread quota',async({page})=>{
   const accounts:Account[]=[
     {...claude,limits:[limit('claude-week','Weekly',54,day,{tightest:true}),limit('claude-short','5 hours',82,hour,{state:'old'})]},
