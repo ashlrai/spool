@@ -303,12 +303,22 @@ export function Work({app,changes=false}:{app:App;changes?:boolean}){
 
 /** Which allowance is gone first, and what else is to know. */
 function lasts(s:Snapshot,now:number):[string,string?]|undefined{
-  const all=(s.accounts??[]).filter(a=>a.limits.some(l=>l.state==='current'||l.state==='used_up'))
+  // The clock can cross a reset before the next snapshot. Other windows keep their own readings.
+  const accounts=s.accounts??[]
+  const all=accounts.flatMap(a=>{
+    const limits=a.limits.filter(l=>(l.state==='current'||l.state==='used_up')&&(l.resets_at??l.ends_at??Infinity)>now)
+    return limits.length?[{...a,limits}]:[]
+  })
   const soon=all.filter(a=>!a.limits.some(l=>l.state==='used_up'&&wholeWindow(s,a,l))).flatMap(a=>a.limits.flatMap(l=>l.state==='current'&&l.runs_out_at&&l.runs_out_at>now&&!windowContext(s,l.id,now)?.skipForecast?{name:wholeWindow(s,a,l)?a.name:a.name+' '+l.name,at:l.runs_out_at}:[])).sort((a,b)=>a.at-b.at)
   const gone=all.filter(a=>a.limits.some(l=>l.state==='used_up'&&wholeWindow(s,a,l))),partial=all.filter(a=>!gone.includes(a)&&a.limits.some(l=>l.state==='used_up')),more=new Set(soon.map(x=>x.name)).size-1
   const some=partial.length?'Some scoped limits are used up.':''
   if(soon.length)return [soon[0].name+' runs out in '+roughly(soon[0].at-now),[more>0&&formatNum(more)+' more '+(more===1?'runs':'run')+' out early.',gone.length>0&&usedUpSays(gone)+'.',some].filter(Boolean).join(' ')]
-  return all.length?[gone.length?usedUpSays(gone):partial.length?'Some scoped limits are used up':'Nothing runs out early',gone.length?some:undefined]:undefined
+  if(gone.length)return [usedUpSays(gone),some]
+  if(partial.length)return ['Some scoped limits are used up']
+  const reset=accounts.some(a=>a.limits.some(l=>l.state==='started_over'||
+    l.resets_at!=null&&l.resets_at<=now&&['current','old','used_up'].includes(l.state)))
+  if(reset)return ['A limit has reset','The new amount is unknown.']
+  return all.length?['Nothing runs out early']:undefined
 }
 const usedUpSays=(gone:Account[])=>gone.length>1?gone.length+' accounts are used up':gone[0].name+' is used up'
 
