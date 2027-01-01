@@ -2,34 +2,34 @@
  "version": 1,
  "repository": "ashlrai/spool",
  "branch": "main",
- "commit": "e1d59b40ba40eb4dde27bd90763f1dfcb771149b",
- "read_at": "2027-01-01T02:14:11Z",
+ "commit": "562347361763682c58cfed5ffbd2ed2b4f30ec92",
+ "read_at": "2027-01-01T09:54:58Z",
  "started_at": "2026-12-21T06:02:03Z",
- "days": 10,
- "changes": 7779,
- "verified": 7611,
+ "days": 11,
+ "changes": 7876,
+ "verified": 7708,
  "verified_since": "2026-12-22T08:44:16Z",
  "written_by_loop": 4412,
  "last_7_days": {
-  "changes": 4311,
-  "verified": 4270
+  "changes": 4400,
+  "verified": 4362
  },
- "merges": 1706,
- "verified_merges": 1690,
+ "merges": 1753,
+ "verified_merges": 1737,
  "required_checks": [
   "Verified"
  ],
  "minutes_to_land": 42,
  "minutes_to_release": 339,
- "changes_not_released": 183,
+ "changes_not_released": 280,
  "releases": 49,
- "stars": 119,
+ "stars": 121,
  "agents": [
   {
    "id": "claude",
    "name": "Claude Code",
    "mark": "claude-code",
-   "changes": 2467
+   "changes": 2524
   },
   {
    "id": "agy",
@@ -53,7 +53,7 @@
    "id": "cursor",
    "name": "Cursor",
    "mark": "cursor",
-   "changes": 208
+   "changes": 213
   },
   {
    "id": "anthropic",
@@ -179,17 +179,17 @@
     null
    ],
    [
-    "2027-01-01T02:14:11Z",
-    7779,
-    7611,
+    "2027-01-01T09:54:58Z",
+    7876,
+    7708,
     null
    ]
   ]
  },
  "star_history": {
   "kind": "observed_github_counts",
-  "observed_at": "2027-01-01T02:14:12Z",
-  "count": 119,
+  "observed_at": "2027-01-01T09:54:59Z",
+  "count": 121,
   "rows": [
    [
     "2026-12-23T21:22:51Z",
@@ -228,8 +228,8 @@
     118
    ],
    [
-    "2027-01-01T02:14:12Z",
-    119
+    "2027-01-01T09:54:59Z",
+    121
    ]
   ]
  },
@@ -2940,6 +2940,106 @@
     1798767900,
     9,
     9
+   ],
+   [
+    1798768800,
+    2,
+    2
+   ],
+   [
+    1798769700,
+    3,
+    3
+   ],
+   [
+    1798770600,
+    1,
+    1
+   ],
+   [
+    1798772400,
+    2,
+    2
+   ],
+   [
+    1798773300,
+    2,
+    2
+   ],
+   [
+    1798774200,
+    3,
+    3
+   ],
+   [
+    1798776000,
+    3,
+    3
+   ],
+   [
+    1798776900,
+    2,
+    2
+   ],
+   [
+    1798781400,
+    8,
+    8
+   ],
+   [
+    1798783200,
+    3,
+    3
+   ],
+   [
+    1798784100,
+    2,
+    2
+   ],
+   [
+    1798788600,
+    2,
+    2
+   ],
+   [
+    1798789500,
+    1,
+    1
+   ],
+   [
+    1798790400,
+    2,
+    2
+   ],
+   [
+    1798791300,
+    8,
+    8
+   ],
+   [
+    1798792200,
+    30,
+    30
+   ],
+   [
+    1798793100,
+    19,
+    19
+   ],
+   [
+    1798794000,
+    1,
+    1
+   ],
+   [
+    1798795800,
+    2,
+    2
+   ],
+   [
+    1798796700,
+    1,
+    1
    ]
   ]
  },
@@ -3210,6 +3310,16 @@
     "number": 2303,
     "created_at": "2027-01-01T01:29:23Z",
     "closed_at": "2027-01-01T02:04:21Z"
+   },
+   {
+    "number": 2318,
+    "created_at": "2027-01-01T02:26:51Z",
+    "closed_at": "2027-01-01T02:29:13Z"
+   },
+   {
+    "number": 2325,
+    "created_at": "2027-01-01T03:58:45Z",
+    "closed_at": "2027-01-01T04:13:32Z"
    }
   ],
   "days": [
@@ -3259,26 +3369,26 @@
    ],
    [
     "2027-01-01",
-    2098
+    3127
    ]
   ]
  },
  "downloads": {
   "kind": "github_release_assets",
-  "observed_at": "2027-01-01T02:14:38Z",
-  "total": 14818,
+  "observed_at": "2027-01-01T09:55:26Z",
+  "total": 14855,
   "platforms": {
    "macOS": {
-    "app": 573,
-    "cli": 4573
+    "app": 581,
+    "cli": 4577
    },
    "Linux": {
-    "app": 537,
-    "cli": 5815
+    "app": 541,
+    "cli": 5827
    },
    "Windows": {
-    "app": 458,
-    "cli": 2862
+    "app": 463,
+    "cli": 2866
    }
   }
  },
