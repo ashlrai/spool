@@ -1057,6 +1057,10 @@ class PacketTests(unittest.TestCase):
                 self.assertEqual(bus.main(cmd), 2)
             self.assertIn("state: submitted", errors.getvalue())
             self.assertIn("Check the local receipt", errors.getvalue())
+            self.assertIn("deliveries", errors.getvalue())
+            self.assertIn("SPOOL --pool POOL bus status", errors.getvalue())
+            self.assertIn("if no claim was written", errors.getvalue())
+            self.assertIn("do not retry the same message", errors.getvalue())
             self.assertNotIn("PRIVATE", errors.getvalue())
 
     def test_closed_output_pipe_still_reports_the_outcome(self):

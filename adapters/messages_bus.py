@@ -309,8 +309,11 @@ def main(argv=None):
             if not fallback:
                 print(json.dumps(result), file=stream, flush=True)
                 return code
-            print("Output closed before the result was written (state: %s). Check the local receipt."
-                  % result["state"], file=stream, flush=True)
+            print("Output closed before the result was written (state: %s). Check the local receipt "
+                  "in the deliveries listed by SPOOL --pool POOL bus status using the same --spool "
+                  "and --pool paths before retrying; if no claim was written, run the command again, "
+                  "otherwise do not retry the same message." % result["state"],
+                  file=stream, flush=True)
         except (OSError, ValueError):
             try:
                 stream.close()  # Otherwise exit flushes the broken pipe again.
