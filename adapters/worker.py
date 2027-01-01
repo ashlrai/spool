@@ -2787,7 +2787,7 @@ def acp_reply(stdin, lines, task, room, scratch, *, steps=None):
         if kind == "agent_message_chunk":
             said += (change.get("content") or {}).get("text") or ""
         elif kind == "tool_call":
-            said, before = "", said or before
+            said, before = "", said if said.strip() else before
         if kind in ("tool_call", "tool_call_update"):
             acp_call(calls, change)
 

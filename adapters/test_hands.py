@@ -512,8 +512,14 @@ for result in (dict(protocolVersion=1), dict(sessionId="s"), dict(stopReason="en
     request = json.loads(input())
     if request["method"] == "session/prompt":
         pathlib.Path("new.py").write_text("x")
-        update = dict(sessionUpdate="usage_update", usage=dict(inputTokens=5, outputTokens=2))
-        print(json.dumps(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId="s", update=update))))
+        for update in (
+            dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text="Fixed it.")),
+            dict(sessionUpdate="tool_call", toolCallId="a", title="Read", kind="read", status="completed"),
+            dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text="  ")),
+            dict(sessionUpdate="tool_call", toolCallId="b", title="Read", kind="read", status="completed"),
+            dict(sessionUpdate="usage_update", usage=dict(inputTokens=5, outputTokens=2)),
+        ):
+            print(json.dumps(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId="s", update=update))))
     print(json.dumps(dict(jsonrpc="2.0", id=request["id"], result=result)), flush=True)
 """
         for trace in ("0", "1"):
@@ -522,6 +528,7 @@ for result in (dict(protocolVersion=1), dict(sessionId="s"), dict(stopReason="en
                     options = ("--", sys.executable, "-c", agent.replace("end_turn", stop))
                     code, reply = self.work("pass", "acp", options=options, env={"LC_SPOOL_TRACE": trace})
                     self.assertEqual((code, reply.get("edits"), reply.get("tokens")), (0, {"new.py": "x"}, 7), reply)
+                    self.assertEqual(reply["brief"].splitlines()[0], "Fixed it.")
                     if stop == "max_tokens":
                         self.assertIn("cut off", reply["brief"])
 
