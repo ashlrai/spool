@@ -3263,6 +3263,7 @@ pub(crate) fn loops(state: &Path) -> Vec<Value> {
             "id":name.to_str()?, "trouble":p.trouble, "delivery":p.delivery,
             "repeats":p.delivery.repeats(&dir.join("tree")),
             "works":running(&dir) && !dir.join("paused").exists(), "longest":p.longest.needs(),
+            "sessions":p.tracker.offers.need_someone(),
         }))
     };
     let folders = folders.into_iter().flatten().flatten();
