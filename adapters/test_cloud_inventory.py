@@ -43,12 +43,24 @@ class InventoryTests(unittest.TestCase):
     def make_directory_symlink(self, link, target):
         try:
             link.symlink_to(target, target_is_directory=True)
+            return
         except (OSError, NotImplementedError) as error:
-            if (isinstance(error, (PermissionError, NotImplementedError))
-                    or getattr(error, "winerror", None) == 1314
-                    or error.errno in (errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP)):
-                self.skipTest(f"cannot create directory symlinks ({error})")
-            raise
+            denied = (isinstance(error, (PermissionError, NotImplementedError))
+                      or getattr(error, "winerror", None) == 1314
+                      or error.errno in (errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP))
+            if not denied:
+                raise
+            symlink_error = error
+        # Junctions do not need the Windows symlink privilege, and inventory
+        # already treats a directory reparse point as a profile folder.
+        if os.name == "nt":
+            try:
+                import _winapi
+                _winapi.CreateJunction(str(target), str(link))
+                return
+            except (AttributeError, OSError):
+                pass
+        self.skipTest(f"cannot create directory symlinks ({symlink_error})")
 
     def inspect(self, tool, top, additional=None, version=None):
         self.calls = []

@@ -2005,6 +2005,25 @@ class Integrations(unittest.TestCase):
             b"and retry.\n",
         )
 
+    def test_runtime_missing_another_file_keeps_the_original_error(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            (folder / "integrations.py").write_bytes((ROOT / "integrations.py").read_bytes())
+            (folder / "runtime.py").write_text(
+                "raise FileNotFoundError(2, 'missing', 'other.py')\n",
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                [sys.executable, "-I", "-S", str(folder / "integrations.py")],
+                capture_output=True,
+                cwd=temp,
+                timeout=12,
+            )
+        self.assertNotEqual(result.returncode, 0)
+        err = result.stderr.replace(b"\r\n", b"\n")
+        self.assertIn(b"other.py", err)
+        self.assertNotIn(b"Shared runtime missing", err)
+
 
 FAKE = (
     "#!"
