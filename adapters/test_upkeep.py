@@ -2804,6 +2804,14 @@ time.sleep(60)"""
                 [sys.executable, "-I", "-S", "-c", "import time;time.sleep(15)"], self.root, timeout=0.1
             )
 
+    def test_command_refuses_a_directory_that_would_add_a_path_entry(self):
+        exe = self.root / f"bin{os.pathsep}other" / "node"
+        with (
+            patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected launch")),
+            self.assertRaisesRegex(u.Refusal, "unrecognized_path"),
+        ):
+            u.command([exe, "--version"], self.root)
+
     def test_incomplete_homebrew_release_metadata_is_named(self):
         formula = u.Install("gemini", "0.73.0", "homebrew-formula", self.bin / "gemini", self.brew, "0.73.0")
         cask = u.Install("devin", "3000.12.32", "homebrew-cask", self.brew / "bin/devin", self.brew, "3000.12.32")

@@ -205,6 +205,7 @@ def command(argv, cwd, *, env=None, timeout=8, mutate=False, include_errors=Fals
         paths.append(Path(system) / "System32")
     else:
         paths.extend(Path(p) for p in ("/usr/bin", "/bin", "/usr/sbin", "/sbin"))
+    require(all(os.pathsep not in str(path) for path in paths), "unrecognized_path")
     child_env = dict(
         HOME=str(cwd),
         PATH=os.pathsep.join(map(str, paths)),
