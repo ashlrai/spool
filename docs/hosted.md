@@ -201,6 +201,9 @@ Each job gets one session. If a start fails, the next worker in the list gets th
 nobody can tell whether it began, it is not repeated, and `spool improve status` says where to
 look. After six hours Spool waits no longer, and stops the session if its maker has a way.
 
+**If a maker refuses a start,** its worker starts nothing for an hour. While another session of that
+account runs, it may only have no place for one more, so Spool tries again after five minutes.
+
 **If a session fails,** its worker starts no other one for an hour, and `spool improve status` says
 why. That counts only where the maker itself calls it failed, as Codex, Devin and Grok do. Its job
 goes back to the loop and gets no second session.

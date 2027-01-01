@@ -1117,6 +1117,64 @@ fn a_hosted_session_that_failed_does_not_use_up_the_other_jobs() {
 
 #[cfg(unix)]
 #[test]
+fn a_start_that_is_refused_beside_a_running_session_is_tried_again_soon() {
+    let f = hosted_offer("devin", "https://github.com/acme/app.git");
+    with_words_on_issues(&f);
+    let root = f.root();
+    // Its maker lets no other session begin.
+    fs::write(
+        root.join("hosted-fixture.py"),
+        r#"
+import json, sys
+from pathlib import Path
+root, action = Path(__file__).parent, sys.argv[-1]
+if action == "--probe":
+    print(json.dumps(dict(version=1, state="available", evidence="worker_ready", billing_class="subscription",
+        target=dict(kind="hosted_session", provider="devin"))))
+    sys.exit(0)
+with (root / "hosted-calls").open("a") as log:
+    print(action, file=log)
+print(json.dumps(dict(version=1, state="refused", why="All places are taken.")))
+"#,
+    )
+    .unwrap();
+    edit(&root.join("pool.json"), |pool| {
+        pool["groups"]["cloud"] = json!({"billing":"subscription","slots":3});
+    });
+    f.program(
+        json!({"issues":"agent ready","ship":{"every_minutes":0},"budget":10,
+        "offer":2,"cloud":["cloud"]}),
+    );
+    f.issues(&[12, 13].map(|n| issue(n, "Hosted work", &[])));
+    f.remember(|old| {
+        let jobs = &mut old["tracker"]["offers"]["jobs"];
+        jobs["13"] = jobs["12"].clone();
+        jobs["13"]["job"] = json!("offer-13");
+    });
+    // One works, and then it is over.
+    for (over, later) in [(false, &["start"][..]), (true, &[])] {
+        f.remember(|old| {
+            let offers = &mut old["tracker"]["offers"];
+            let at = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+            offers["jobs"]["12"]["session"] = json!({"worker":"cloud","units":1,"at":at,"looked":at,
+                "id":"session-12","waits":false,"over":over});
+            offers["resting"] = json!({});
+        });
+        assert_eq!(hosted_asks(&f), ["start"]);
+        assert_eq!(hosted_asks(&f), [""; 0]);
+        let said = f.json(&["improve", "status"])["issues"]["why"].to_string();
+        assert!(said.contains("cloud: All places are taken."), "{said}");
+        // Five minutes later.
+        f.remember(|old| {
+            let until = &mut old["tracker"]["offers"]["resting"]["cloud"][0];
+            *until = json!(until.as_u64().unwrap() - 300);
+        });
+        assert_eq!(hosted_asks(&f), later, "over: {over}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_hosted_session_that_does_not_stop_is_told_again_and_then_left_to_a_person() {
     let f = hosted_offer("devin", "https://github.com/acme/app.git");
     with_words_on_issues(&f);
