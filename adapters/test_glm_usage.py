@@ -1174,6 +1174,16 @@ class GlmTests(unittest.TestCase):
         self.assertIn("standard output", err.getvalue())
         self.assertNotIn(PRIVATE, err.getvalue())
 
+    def test_binary_stdout_does_not_consume_stdin_or_fetch(self):
+        raw = json.dumps(envelope(SHORT)).encode()
+        self.stdin.buffer.read.return_value = raw
+        self.response.read.return_value = raw
+        with redirect_stdout(io.BytesIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(glm_usage.main([]), 1)
+            self.assertEqual(glm_usage.main(["--fetch"]), 1)
+        self.stdin.buffer.read.assert_not_called()
+        self.https.assert_not_called()
+
     def test_binary_output_streams_do_not_raise(self):
         self.stdin.buffer.read.return_value = json.dumps(envelope(SHORT)).encode()
         with redirect_stdout(io.BytesIO()) as out, redirect_stderr(io.StringIO()) as err:

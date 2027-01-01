@@ -498,7 +498,13 @@ def main(argv):
         closed = getattr(out, "closed", False)
     except (OSError, TypeError, ValueError):
         closed = False  # Let show() try the write if the stream cannot report its state.
-    if out is None or closed is True:  # Do not consume a fresh response we cannot return.
+    try:
+        accepts_text = (
+            out is not None and closed is not True and out.write("") == 0
+        )
+    except (AttributeError, OSError, TypeError, ValueError):
+        accepts_text = False
+    if not accepts_text:  # Do not consume a fresh response we cannot return.
         show(None, None, err)
         return 1
     try:
