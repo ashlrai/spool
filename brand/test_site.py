@@ -8,6 +8,7 @@ import itertools
 import json
 import math
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -273,6 +274,16 @@ class Site(unittest.TestCase):
         self.assertIn("not a hosted factory", guide)
         self.assertIn("remote server running and reachable", guide)
 
+    def test_desktop_preview_controls_name_the_group_and_figures(self):
+        preview, = [attrs for attrs in HOME.all("div") if attrs.get("class") == "views"]
+        self.assertEqual((preview.get("role"), preview.get("aria-label")), ("group", "Desktop app previews"))
+        choices = [attrs for attrs in HOME.all("input") if attrs.get("name") == "view"]
+        self.assertEqual([(a.get("type"), a.get("id"), a.get("aria-controls"), "checked" in a) for a in choices],
+                         [("radio", "live", "live-preview", True), ("radio", "changes", "changes-preview", False)])
+        self.assertEqual({a.get("for") for a in HOME.all("label")} & {"live", "changes"}, {"live", "changes"})
+        figures = {a.get("id"): a.get("class") for a in HOME.all("figure")}
+        self.assertEqual([figures.get(a["aria-controls"]) for a in choices], ["live", "changes"])
+
     def test_game_development_is_a_guide_not_an_engine_integration(self):
         address = "/docs/game-development"
         guide = LISTED[address]
@@ -370,11 +381,13 @@ class Site(unittest.TestCase):
                     if path.split("?", 1)[0].startswith("/api/"):
                         continue
                     self.assertTrue((OUT / path[1:]).is_file() or path in PAGES, f"{twin}: {link}")
+                    if not part:
+                        continue
                     # The first page has a face of its own. As Markdown it is the README.
                     ids = {re.sub(r"[^\w -]", "", line).strip().lower().replace(" ", "-") for line in
                            re.findall("^#+(.*)", (ROOT / "README.md").read_text(), re.M)} if path == "/index.md" else (
                         PAGES[path.removesuffix(".md")].ids if path.endswith(".md") else HOME.ids)
-                    self.assertTrue(not part or part in ids, f"{twin}: {link}")
+                    self.assertIn(part, ids, f"{twin}: {link}")
         self.assertLess(len(lists), 50_000)
         self.assertRegex(lists, r"^# Spool\n\n> ")
         self.assertIn(f"{round(len(full.encode()) / 1000)} KB", lists)
@@ -414,6 +427,9 @@ class Site(unittest.TestCase):
         self.assertEqual(text, (ROOT / "skills/spool/SKILL.md").read_bytes())
         self.assertEqual(skill["digest"], "sha256:" + hashlib.sha256(text).hexdigest())
         self.assertIn(f"\nname: {skill['name']}\ndescription: {skill['description']}\n", text.decode())
+        for name in ("index.md", "agents.md", "docs/assistants.md", "llms-full.txt"):
+            links = re.findall(r"\]\(([^)\s]+/spool/SKILL\.md)\)", (OUT / name).read_text())
+            self.assertEqual(set(links), {OURS + skill["url"]}, name)
 
     def test_search_engines_find_every_page(self):
         self.assertIn(f"\nSitemap: {OURS}/sitemap.xml\n", (OUT / "robots.txt").read_text())
@@ -767,11 +783,8 @@ class Site(unittest.TestCase):
 
     def test_readme_links_each_worker_under_its_recorded_status(self):
         source = (REPO / "README.md").read_text()
-        text = (OUT / "index.md").read_text()
-        marks = (SITE / "images/tool-marks.svg").read_text()
-        self.assertEqual(marks, logos.readme(), "run python3 brand/logos.py")
-        ids = re.findall(r'<view id="([^"]+)"', marks)
-        self.assertEqual(len(ids), len(set(ids)))
+        texts = [(OUT / file).read_text() for file in ("index.md", "llms-full.txt")]
+        self.assertEqual(source.count("tool-marks.svg"), 0, "GitHub can show the entire sheet for a fragment")
         groups = [[], [], []]
         aliases = {"grok": "Grok Build TUI", "cursor": "Grok Build ACP (Cursor)",
                    "amp": "Amp (amp-acp)", "crush": "Charm Crush", "hermes": "Hermes Agent"}
@@ -790,14 +803,33 @@ class Site(unittest.TestCase):
         groups.append([("orca", "Orca", "docs/apps-many-agents.md#orca")])
         titles = ["**Built-in workers**", "**Project workers with a completed job here**",
                   "**Setups awaiting a first completed job**", "### Work requests", "### Workspace handoff", "### Other connections"]
+        files = []
         for title, end, expected in zip(titles, titles[1:], groups):
             section = source.split(title)[1].split(end)[0]
-            links = re.findall(r'\[<img src="site/images/tool-marks\.svg#([\w-]+)" alt="([^"]+)" [^>]+>\]\(([^)]+)\)', section)
+            links = re.findall(r'\[<img src="site/images/tool-([\w-]+)\.svg" alt="([^"]+)" title="\2" '
+                               r'width="48" height="48">\]\(([^)]+)\)', section)
+            self.assertEqual(section.count("<img "), len(links), title)
             self.assertCountEqual(links, expected, title)
             for mark, name, link in links:
-                self.assertIn(mark, ids)
-                self.assertIn(f"[{name}](", text)
-        self.assertNotIn("tool-marks.svg", text)
+                files.append(SITE / f"images/tool-{mark}.svg")
+                target = f"{OURS}/{link}" if link.startswith("docs/") else link
+                for text in texts:
+                    self.assertIn(f"[{name}]({target})", text)
+        self.assertEqual(source.count('src="site/images/tool-'), len(files))
+        self.assertCountEqual(files, (SITE / "images").glob("tool-*.svg"))
+        for text in texts:
+            self.assertNotIn("site/images/tool-", text)
+
+    def test_readme_marks_are_standalone_icons(self):
+        for file in (SITE / "images").glob("tool-*.svg"):
+            with self.subTest(file=file.name):
+                source = file.read_text()
+                tile = ElementTree.fromstring(source)
+                self.assertEqual(tile.get("viewBox"), "0 0 48 48")
+                icon, = tile.findall(".//{*}svg")
+                self.assertEqual((icon.get("width"), icon.get("height")), ("36", "36"))
+                self.assertNotRegex(source, r"<(?:view|text|image|use)\b")
+                self.assertEqual(source, logos.readme(file.stem.removeprefix("tool-")), "run python3 brand/logos.py")
 
     def test_tools_outside_the_catalog_have_sources_and_no_worker_cards(self):
         guide = (REPO / "docs/providers.md").read_text().split("### Tools outside the catalog")[1].split("\n### ")[0]
@@ -1003,7 +1035,8 @@ class Site(unittest.TestCase):
 
     def test_it_loads_at_once(self):
         # Script and styles have their content in their name. So no page gets those of another version.
-        files = re.findall(r'(?:src|href)="/([\w.]+\.(?:js|css))"', HOME.source)
+        assets = r'(?:src|href)="/([\w.]+\.(?:js|css))"'
+        files = re.findall(assets, HOME.source)
         self.assertEqual(files, [name.replace(".", f".{hashlib.sha256((SITE / name).read_bytes()).hexdigest()[:8]}.")
                                  for name in ("site.css", "site.js", "story.js")])
         self.assertFalse((OUT / "factory/compact.svg").exists())
@@ -1015,6 +1048,45 @@ class Site(unittest.TestCase):
         systems = ["systems/macos.svg", "systems/windows.svg", "systems/linux.svg"]
         for names, most in ((first, 32_000), (systems, 4_500), ([files[2], "logos.svg"], 48_000)):
             self.assertLess(sum(len(gzip.compress((OUT / name).read_bytes())) for name in names), most)
+
+        # A typical count has sparse quarter-hours as well as the cumulative chart.
+        rng = random.Random(510)
+        start = 1767571200  # 2026-01-05 UTC
+        end = start + 984 * 900
+        pace = []
+        for at in sorted(rng.sample(range(start, end, 900), 510)):
+            changes = rng.randint(1, 29)
+            pace.append([at, changes, changes - rng.randrange(3) // 2])
+
+        def stamp(at):
+            return datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        history = []
+        for boundary in [*range(start, end, 86400), end]:
+            history.append([stamp(boundary), *[sum(row[i] for row in pace if row[0] < boundary) for i in (1, 2)], None])
+        first_change = stamp(pace[0][0] + 1)
+        counted = COUNTED | {
+            "commit": rng.randbytes(20).hex(), "started_at": first_change, "read_at": history[-1][0], "days": 10,
+            "changes": history[-1][1], "verified": history[-1][2], "verified_since": first_change, "stars": 3017,
+            "last_7_days": {key: sum(row[i] for row in pace if row[0] >= end - 7 * 86400)
+                            for i, key in enumerate(("changes", "verified"), 1)},
+            "history": {"step": "day", "rows": history}, "pace": {"bucket_seconds": 900, "rows": pace}}
+        source = REPO.with_name("paced.json")
+        source.write_text(json.dumps(counted))
+        out = REPO.with_name("paced")
+        subprocess.run(["node", REPO / "site/build.mjs", out, source], env=ENV, check=True, stdout=subprocess.DEVNULL)
+        page = (out / "index.html").read_text()
+        self.assertEqual(re.findall(assets, page), files)
+        self.assertLess(sum(len(gzip.compress((out / name).read_bytes())) for name in first), 32_000)
+        # Both pages pin the same module. Its gaps must recover every original bucket.
+        [(client, digest)] = re.findall(r'src="/(latest-numbers\.\w+\.mjs)" integrity="sha256-([^"]+)"', page)
+        self.assertIn(f'src="/{client}" integrity="sha256-{digest}"', (out / "numbers.html").read_text())
+        script = (out / client).read_bytes()
+        self.assertEqual(base64.b64decode(digest), hashlib.sha256(script).digest())
+        rows = json.loads(script.splitlines()[-1].removeprefix(b"boot(window,document,fetch,").removesuffix(b")"))
+        self.assertEqual(rows["history"], history)
+        times = itertools.accumulate(gap * 900 for gap, _, _ in rows["pace"])
+        self.assertEqual([[at, a, v] for at, (_, a, v) in zip(times, rows["pace"])], pace)
 
     def test_the_app_has_the_same_letters_and_the_same_loop(self):
         fonts = dict(re.findall(r'font-family:"?([^";]+)[^\n]*base64,([^)]+)', (ROOT / "desktop/src/fonts.css").read_text()))

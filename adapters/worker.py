@@ -40,7 +40,7 @@ ANY = ("acp", "command")
 CLI = ("agy", "codex", "claude", "glm", "grok", "devin", *ANY)
 CODEX_NO_SUBAGENTS = ("--disable", "multi_agent", "--disable", "multi_agent_v2")
 WINDOWS = os.name == "nt"
-KEYS = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|_PASS|_PWD|_AUTH)$", re.IGNORECASE)
+KEYS = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|_PASS|_PWD|_AUTH|_PAT)$", re.IGNORECASE)
 # A pool can name a link to the newest folder. A call that runs keeps the files it began with.
 HERE = Path(__file__).resolve()
 
@@ -354,7 +354,8 @@ class Steps:
         self.start, self.room = time.monotonic(), os.sep
         self.count, self.open, self.changed, self.edits, self.calls, self.model = 0, {}, [], set(), {}, None
         # The first line also says that this worker ends once nobody waits, see watch().
-        self.begin("model", "waiting", ends=not WINDOWS)
+        # What a busy computer takes from here to there belongs to the first wait too.
+        self.begin("model", "waiting", at=0, ends=not WINDOWS)
         self.flush()
 
     def begin(self, key, kind, target=None, **more):
@@ -372,9 +373,16 @@ class Steps:
     def record(self, key, row):
         if row and (old := self.spent.get(key)) != row:
             self.spent[key] = row
-            if old is not None:  # A correction can change the model too.
-                self.sums = None
-            elif self.sums is not None:
+            if old is not None and self.sums is not None:
+                group = old.get("model"), old.get("fast")
+                if group == (row.get("model"), row.get("fast")) and old.keys() <= row.keys():
+                    sums = self.sums[group]
+                    for part, n in old.items():
+                        if type(n) is int:
+                            sums[part] -= n
+                else:  # A model or one of its counts may be gone.
+                    self.sums = None
+            if self.sums is not None:
                 self.add_usage(row)
             self.recount = True
 
@@ -1563,8 +1571,6 @@ def agy_model(args, tmp, env):
 
 def agy_request(args, tmp, env, prompt, *, strict=False):
     args.model = agy_model(args, tmp, env)
-    with suppress(Exception):
-        args.steps.tell("settings", **own_settings(args, Path(tmp), env))
     args.steps.tell(model=args.model)
     # Wait for configuration acknowledgement before handing over any code.
     # The outer worker alarm covers the handshake, streaming and exit.

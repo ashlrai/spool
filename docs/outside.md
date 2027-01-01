@@ -32,24 +32,60 @@ Point at the account to see its sessions, even when the sidebar is folded.
 
 Cloud sessions you started outside Spool are not found by the local scanner.
 A tool that works on your computer can report sessions it actually sees in Devin
-or Codex, without giving Spool access to the provider account. Use the command
-once you have observed the current status:
+or Codex, without giving Spool access to the provider account. For a current
+Codex observation use
 
 ```sh
-spool outside --report-cloud devin
+spool outside --report-cloud codex
 ```
 
-Pass one JSON object on standard input with `observed_at` (seconds since the
-Unix epoch) and `sessions`, a complete list for that provider. Each entry
-has `id` (the lowercase 64-character SHA-256 of a stable session identity,
-not a URL) and `working` (true or false). Do not send titles, messages, account
-details or links. An empty list clears the current report for that provider.
+For Devin use `spool outside --report-cloud devin` instead.
 
-Home shows these reports separately from jobs that Spool itself observes.
-They expire after two minutes, cannot start or steer a job, and do not prove
-a provider session or a usable allowance. Spool does not look at cloud accounts
-on its own through this command. Turning outside observations off hides these
-reports; after turning them on again, only newer observations count.
+Pass one JSON object on standard input with `observed_at` (seconds since the
+Unix epoch) and `sessions`. Each entry has `id` (the lowercase 64-character
+SHA-256 of a stable external session identity) and `working` (true or false).
+Do not send titles, messages, links, account details or credentials.
+
+When two tools watch the same provider, give each a different stable `observer`,
+the lowercase SHA-256 of a random identifier kept by that tool. Use the same
+session digest in both tools for the same provider session. Each list replaces
+only what its observer reported. An empty list clears that observer. Omitting
+`observer` updates the original shared list. Spool accepts up to 16 named
+observers and 64 session entries in total per provider. Input and each saved
+file must fit in 16 KiB.
+
+This example shows the shape of an old Codex observation. Its timestamp and
+digests are made up.
+
+```json
+{
+  "observer": "1111111111111111111111111111111111111111111111111111111111111111",
+  "observed_at": 1000,
+  "sessions": [{
+    "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "working": true,
+    "requested_model": "gpt-6.3-astra",
+    "requested_mode": "persistent"
+  }]
+}
+```
+
+For Codex, use `observed_model` and `observed_mode` only for what you saw.
+A request alone leaves both unknown. Omit details you do not know. Modes are
+`standard` and `persistent`. Model labels are `gpt-6.3-astra`, `gpt-6.2-astra`,
+`gpt-6.2-sol`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-astra`, `gpt-6-sol` and
+`gpt-6-luna`, each also accepted with `-fast`.
+
+`spool outside --json` lists each provider session once in `reported_cloud`,
+with the hashes of named `observers` when present. Each observer expires after
+two minutes. If fresh observations disagree about work, the session stays out
+of the list. A detail appears only when all fresh observations agree on it.
+
+Home and Live label these reports separately from Spool calls. They come from
+the owner, have no provider verification and cannot start or steer a job,
+change its route or establish an allowance. Spool does not look at cloud
+accounts on its own through this command. Turning outside observations off
+hides these reports. After turning them on again, only newer observations count.
 
 ## Go on with it in Spool
 

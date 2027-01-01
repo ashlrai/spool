@@ -34,6 +34,10 @@ COMMANDS = {
     # The first line of its list of models tells it, and asks no model.
     "grok": (("models",), rf"grok ({VERSION})(?: \([0-9a-f]{{5,40}}\))?(?: \[[a-z]+\])?"),
 }
+# A second account of a tool has a settings folder of its own, which this variable names.
+# Then the name of the tool is grok+GROK_HOME.
+FOLDERS = {"codex": "CODEX_HOME", "claude": "CLAUDE_CONFIG_DIR", "grok": "GROK_HOME"}
+SECOND = {f"{tool}+{folder}": (tool, folder) for tool, folder in FOLDERS.items()}
 # Nested shells often repeat PATH entries. Parse each spelling once.
 SEARCH = dict.fromkeys(os.environ.get("PATH", "").split(os.pathsep))
 SEARCH = tuple(dict.fromkeys(p for p in map(Path, SEARCH)
@@ -127,6 +131,8 @@ join_search_path = cached(lambda search: os.pathsep.join(map(str, search)))
 def executable(name):
     entries = getattr(PATH_LISTINGS, "current", None)
     # No relative paths, command interpreters or Windows script shims.
+    if WINDOWS and isinstance(name, str) and name.casefold() != name:
+        name = name.casefold()
     require(isinstance(name, str) and re.fullmatch(NAME, name))
     aliases = ("agy", "antigravity") if name == "agy" else (name,)
     suffix = ".exe" if WINDOWS else ""
@@ -149,6 +155,7 @@ def executable(name):
                     # Keep the first antigravity and look only for agy.
                     fallback = candidate
                     aliases = (name,)
+                    break
             shims = (alias + ".cmd", alias + ".bat") if WINDOWS else ()
             if any((listed is None or shim in listed)
                    and os.path.isfile(parent / shim) for shim in shims):
@@ -203,6 +210,9 @@ def environment(folder, status):
     elif status:
         user = getattr(PATH_LISTINGS, "user", posix_user)()
         env.update(USER=user, LOGNAME=user)
+    own = getattr(PATH_LISTINGS, "own", None)
+    if status and os.environ.get(own or ""):
+        env[own] = os.environ[own]
     return env
 
 
@@ -426,17 +436,21 @@ def inspect(tool, deadline):
 def observe(names=COMMANDS):
     end = time.monotonic() + DEADLINE
     names = tuple(dict.fromkeys(names))
-    entries = path_listings(names)
+    entries = path_listings([SECOND.get(name, (name,))[0] for name in names])
     user = cached(posix_user)
 
     def probe(name):
         PATH_LISTINGS.current = entries
         PATH_LISTINGS.user = user
+        tool, PATH_LISTINGS.own = SECOND.get(name, (name, None))
         try:
-            return inspect(name, end)
+            # Without its settings folder the CLI would check the default account again.
+            require(not PATH_LISTINGS.own or os.environ.get(PATH_LISTINGS.own))
+            return inspect(tool, end)
         finally:
             del PATH_LISTINGS.current
             del PATH_LISTINGS.user
+            del PATH_LISTINGS.own
 
     probes = {name: background(probe, name) for name in names}
     providers = {}
@@ -450,7 +464,7 @@ def observe(names=COMMANDS):
 
 if __name__ == "__main__":
     def closed_pipe(kind):
-        with suppress(OSError):
+        with suppress(OSError, ValueError):
             print(f"access.py could not write its {kind}: standard output is closed. "
                   "Retry without the pipe or redirect output to a file.", file=sys.stderr)
         if sys.stdout is not None:
@@ -460,7 +474,8 @@ if __name__ == "__main__":
 
     help_flags = ("-h", "--help")
     helping = len(sys.argv) == 2 and sys.argv[1] in help_flags
-    invalid = next((i for i, name in enumerate(sys.argv[1:], 1) if not re.fullmatch(NAME, name)), None)
+    invalid = next((i for i, name in enumerate(sys.argv[1:], 1)
+                    if name not in SECOND and not re.fullmatch(NAME, name)), None)
     # A missing stdout discards output silently. A closed one raises ValueError.
     if (helping or invalid is None) and (sys.stdout is None or getattr(sys.stdout, "closed", False)):
         closed_pipe("usage" if helping else "report")
@@ -474,7 +489,7 @@ if __name__ == "__main__":
             except BrokenPipeError:
                 closed_pipe("usage")
             raise SystemExit(0)
-        with suppress(BrokenPipeError):
+        with suppress(BrokenPipeError, ValueError):
             if sys.argv[invalid] in help_flags:
                 reason = "is a help flag. Use -h or --help alone, or remove the flag to check programs."
             elif re.search(r"[\\/]", sys.argv[invalid]):

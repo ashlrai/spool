@@ -295,6 +295,23 @@ fn an_agent_in_an_app_for_agents_is_named_by_its_project_and_that_app() {
 }
 
 #[test]
+fn a_project_goes_without_the_code_that_its_app_adds_to_the_name() {
+    let home = Home::outside_temp();
+    for (folder, project) in [
+        ("emdash/worktrees/web-shop-0f3a9c1e", "web-shop"),
+        // Neither of these ends in such a code.
+        ("emdash/worktrees/web-shop", "web-shop"),
+        ("emdash/worktrees/web-frontend", "web-frontend"),
+        // This app adds none, so it belongs to the name.
+        (".t3/worktrees/web-shop-0f3a9c1e", "web-shop-0f3a9c1e"),
+    ] {
+        let cwd = format!("{}/{folder}/fix-the-cart", home.0.path().display());
+        home.claude(ID, json!({"cwd":cwd}));
+        assert_eq!(home.only()["folder"], project, "{folder}");
+    }
+}
+
+#[test]
 fn only_a_message_of_a_person_says_who_steers() {
     let home = Home::new();
     let other = "99999999-2222-4333-8444-555555555555";

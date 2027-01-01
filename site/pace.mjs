@@ -111,7 +111,11 @@ function mount(panel) {
   let model = JSON.parse(panel.querySelector('.pace-data').textContent)
   const [period, interval] = panel.querySelectorAll('select'), chartEl = panel.querySelector('.pace-chart')
   const note = panel.querySelector('.pace-resolution')
-  const sync = () => {
+  const sync = (keepReading = false) => {
+    const oldTable = keepReading && chartEl.querySelector('.pace-table')
+    const oldSummary = oldTable && oldTable.querySelector('summary')
+    const restoreFocus = oldSummary && panel.ownerDocument.activeElement === oldSummary
+    const tableOpen = oldTable?.open
     let step = Number(interval.value)
     for (const option of interval.options) {
       const range = bounds(model, Number(period.value), Number(option.value))
@@ -133,6 +137,8 @@ function mount(panel) {
     const bins = paceBins(model, Number(period.value), step)
     if (bins) {
       chartEl.innerHTML = chart(bins, step)
+      if (tableOpen) chartEl.querySelector('.pace-table').open = true
+      if (restoreFocus) chartEl.querySelector('.pace-table summary').focus({preventScroll:true})
       const scroll = chartEl.querySelector('.pace-scroll')
       scroll.scrollLeft = scroll.scrollWidth
       chartEl.querySelector('.pace-swipe').hidden = scroll.scrollWidth <= scroll.clientWidth
@@ -149,18 +155,18 @@ function mount(panel) {
     const before = model
     try {
       model = next
-      sync()
+      sync(true)
       count.textContent = whole(receipt.verified) + ' of ' + whole(receipt.changes) + ' verified'
       date.textContent = utc(model.end); date.setAttribute('datetime', new Date(model.end*1000).toISOString())
       source.textContent = 'Main commit ' + receipt.commit.slice(0,12); source.setAttribute('href', 'https://github.com/ashlrai/spool/commit/' + receipt.commit); source.hidden = false
       event.detail.accepted = true
     } catch {
       model = before
-      sync()
+      sync(true)
     }
   })
-  period.addEventListener('change', sync)
-  interval.addEventListener('change', sync)
+  period.addEventListener('change', () => sync())
+  interval.addEventListener('change', () => sync())
   chartEl.addEventListener('pointerover', event => {
     const bar = event.target.closest?.('[data-pace-index]')
     if (bar) chartEl.querySelector('.pace-picked').textContent = bar.querySelector('title').textContent

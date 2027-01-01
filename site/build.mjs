@@ -12,7 +12,7 @@ import { parse, plain } from '../desktop/src/markdown.mjs'
 import { card } from './card.mjs'
 import { NOTHING, draw, line, tell } from './numbers.mjs'
 import { overnight } from './overnight.mjs'
-import { starSnapshot } from './latest-numbers.mjs'
+import { project, starSnapshot } from './latest-numbers.mjs'
 import { persistentReceipts } from './persistent-receipts.mjs'
 import { factoryIllustration } from './factory-illustration.mjs'
 import contactForm from './contact-form.mjs'
@@ -102,6 +102,7 @@ const newest = Math.max(0, versions.findIndex(text => text.startsWith(`## v${rel
 const source = file => file === CHANGELOG ? lead + versions.slice(newest, newest + 30).join('') : file === NUMBERS ? proof + runMarkdown(publicRuns) : read(file)
 
 /* Every page: the Markdown it is made from, its address and its place in the list. */
+const SKILL = 'skills/spool/SKILL.md', skillAt = '/.well-known/agent-skills/spool/SKILL.md'
 const list = parse(read('docs/README.md')).find(block => block.type === 'table').rows.slice(1).map(([subject, links]) => ({
   subject: plain(subject),
   pages: links.filter(node => node.type === 'link').map(node => ({ file: `docs/${node.to}`, name: plain(node.children) })),
@@ -116,13 +117,15 @@ const kept = name => !/^\.|\.(mjs|json|md|js|css|sql)$|^(out|api|lib|cloud|index
 
 /** Where a link in a file of the repository leads on the website. What is not here is on GitHub,
     also the parts of the README, because the first page has others. */
-function place(link, from, readme = false) {
+function place(link, from, markdown = false) {
   // The changelog links to the pages of each version. Here they are as they are today.
   if (from === CHANGELOG) link = link.replace(/^https:.*\/blob\/v[\d.]+\/(docs\/[^#]+)/, (all, file) => pages.has(file) ? file : all)
   if (/^[a-z]+:/.test(link)) return link
   const [path, part] = link.split('#')
   const file = path ? posix.join(posix.dirname(from), path) : from
-  const here = file === 'README.md' && part && !readme ? null : pages.get(file) ?? (/^site\//.test(file) && kept(file.slice(5)) ? file.slice(4) : /^docs\/images\//.test(file) ? `/${file}` : null)
+  const here = markdown && file === SKILL ? skillAt
+    : file === 'README.md' && part && !markdown ? null
+    : pages.get(file) ?? (/^site\//.test(file) && kept(file.slice(5)) ? file.slice(4) : /^docs\/images\//.test(file) ? `/${file}` : null)
   return (here ?? `${REPO}/blob/main/${file}`) + (part ? `#${part}` : '')
 }
 /** The same for Markdown, which may be read far from here. */
@@ -208,7 +211,7 @@ function toMarkdown(file) {
   let text = source(file).replace(PICTURE, html =>
     `![${html.match(/alt="([^"]*)"/)[1]}](${html.match(/<img[^>]* src="([^"]*)"/)[1]})`)
   // Keep the names and their links in the text-only README.
-  if (file === 'README.md') text = text.replace(/<img src="site\/images\/tool-marks\.svg#[\w-]+" alt="([^"]+)"[^>]*>/g, '$1')
+  if (file === 'README.md') text = text.replace(/<img src="site\/images\/tool-[\w-]+\.svg" alt="([^"]+)"[^>]*>/g, '$1')
   return `> Every page of Spool: ${SITE}/llms.txt\n\n` + text.split(/(^ *```[^]*?^ *```$|`[^`]+`)/m).map((part, i) =>
     i % 2 ? part : part.replace(/\]\(([^)\s]+)\)/g, (_, to) => `](${away(to, file)})`)).join('')
 }
@@ -332,6 +335,7 @@ const frame = read('site/index.html')
 const factory = factoryIllustration(JSON.parse(read('site/factory-loop.json')))
 for (const id of factory.marks) write(`marks/${id}.svg`, read(`desktop/public/brands/${id}.svg`))
 facts['factory illustration'] = factory.figure
+facts['factory sidebar'] = factory.sidebar
 function page(file, address, { title, about, nodes, main, words, article = true }) {
   const name = address === '/' ? 'index' : address.slice(1), picture = words ? `/cards/${name}.png` : '/og.png'
   if (words) write(picture, card(words))
@@ -350,20 +354,27 @@ function page(file, address, { title, about, nodes, main, words, article = true 
 // Static build data remains authoritative without JavaScript. Only the two
 // public count pages have a lightweight same-origin freshness client.
 function attachLatest(name) {
-  if (!numbers) {
-    if (name==='index') {
-      const html=readFileSync(join(OUT, name+'.html'), 'utf8')
-      write(name+'.html', html.replace('</body>', () => `<script type="module" src="${named('latest-numbers.mjs')}"></script></body>`))
-    }
-    return
-  }
-  const receipt = { version: numbers.version, repository: numbers.repository, branch: numbers.branch,
+  if (!numbers && name !== 'index') return
+  const receipt = numbers && { version: numbers.version, repository: numbers.repository, branch: numbers.branch,
     commit: numbers.commit, started_at: numbers.started_at, read_at: numbers.read_at, changes: numbers.changes, verified: numbers.verified,
     history: numbers.history && { step: numbers.history.step, rows: numbers.history.rows.map(([at,all,verified]) => [at,all,verified,null]) },
     pace: numbers.pace && { bucket_seconds: numbers.pace.bucket_seconds, rows: numbers.pace.rows },
     ...(stars && { star: stars }) }
+  // Only the refresh client needs the rows. Bind them to this page and send gaps
+  // in quarter-hours instead of repeating the timestamp of each nonempty bucket.
+  const checked = project(receipt, { now: Infinity })
+  let rows = null
+  if (checked) {
+    rows = { history: checked.history.rows, pace: checked.pace.rows.map(([at, all, verified], i, list) =>
+      [(at - (list[i - 1]?.[0] ?? 0)) / checked.pace.bucket_seconds, all, verified]) }
+    delete receipt.history.rows
+    delete receipt.pace.rows
+  }
+  const client = read('site/latest-numbers.mjs') + `\nboot(window,document,fetch,${JSON.stringify(rows)})\n`
+  const integrity = rows ? ` integrity="sha256-${createHash('sha256').update(client).digest('base64')}"` : ''
+  const marker = receipt ? `<div hidden data-latest-receipt>${safe(JSON.stringify(receipt))}</div>` : ''
   const html = readFileSync(join(OUT, name+'.html'), 'utf8')
-  write(name+'.html', html.replace('</body>', () => `<div hidden data-latest-receipt>${safe(JSON.stringify(receipt))}</div><script type="module" src="${named('latest-numbers.mjs')}"></script></body>`))
+  write(name+'.html', html.replace('</body>', () => `${marker}<script type="module" src="${named('latest-numbers.mjs', client)}"${integrity}></script></body>`))
 }
 page('README.md', '/', { title: 'Spool: Claude Code, Codex, Grok and local models as one team', about, nodes: data })
 /* The same page with a script before all others that says on the screen what the browser does with it. */
@@ -518,7 +529,7 @@ write('llms.txt', fill(read('site/llms.txt'), {
   pages: [...list.flatMap(({ pages }) => pages.map(({ file, name }) => `- [${name}](${away(file, '')}): ${texts.get(file).about}`)), `- [Spool Cloud pricing](${SITE}/pricing.md): plans, included usage, and that bring-your-own compute is not billed.`, `- [Account](${SITE}/account.md): sign in with GitHub for Spool Cloud.`, `- [Allow the command line](${SITE}/account/device.md): approve a command-line sign-in.`, `- [Allow this computer](${SITE}/cloud/device.md): approve a Spool Cloud command-line sign-in.`, `- [Contact the Spool team](${SITE}/contact.md): implementation, deployment, licensing and enterprise support.`, `- [Connect a computer or a plan](${SITE}/connect.md): add a computer, a local model or a subscription.`, `- [Connected computers and plans](${SITE}/resources.md): remaining usage and the job each resource holds.`].join('\n'),
 }))
 write('404.md', `# There is no page at this address\n\nEvery page of Spool: ${SITE}/llms.txt\nThe documentation: ${SITE}/docs.md\n`)
-const skill = read('skills/spool/SKILL.md'), skillAt = '/.well-known/agent-skills/spool/SKILL.md'
+const skill = read(SKILL)
 write(skillAt, skill)
 write('.well-known/agent-skills/index.json', JSON.stringify({
   $schema: 'https://schemas.agentskills.io/discovery/0.2.0/schema.json',

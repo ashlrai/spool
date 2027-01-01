@@ -1,4 +1,4 @@
-import { cookie, oauthCookie, origin, pkce, randomToken, redirect, seal, setCookie, signIns } from '../../lib/cloud.mjs'
+import { cookie, oauthCookie, pkce, randomToken, redirect, seal, setCookie, signIns } from '../../lib/cloud.mjs'
 import { guard, runtime } from '../../lib/runtime.mjs'
 
 const FALLBACK = '/account'
@@ -62,9 +62,10 @@ export function handler(options = {}) {
     const ctx = runtime(options)
     const blocked = await guard(request, '/api/auth/github', 'GET', ctx, { limit: 20, bucket: 'auth-github' })
     if (blocked) return blocked
+    const { origin } = ctx
     if (!ctx.env.GITHUB_CLIENT_ID || !ctx.env.GITHUB_CLIENT_SECRET) return redirect(origin + '/account?error=signin')
     const url = new URL(request.url)
-    const next = returnPath(url.searchParams.get('next'))
+    const next = ctx.staging ? FALLBACK : returnPath(url.searchParams.get('next'))
     const state = randomToken(16)
     const { verifier, challenge } = pkce()
     const expires = Math.floor(ctx.now() / 1000) + 600

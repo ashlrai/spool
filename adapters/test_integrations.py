@@ -471,6 +471,45 @@ class Integrations(unittest.TestCase):
                 self.assertEqual(scan.python_sdks(), scan.sdks(scan.PYTHON.values()))
             self.assertEqual(search.call_count, len(scan.PYTHON))
 
+    def test_python_sdks_skip_prefix_checks_for_unrelated_packages(self):
+        comparisons = []
+
+        class Name(str):
+            def lower(self):
+                return Name(super().lower())
+
+            def startswith(self, prefix):
+                if str.startswith(self, "pkg_"):
+                    comparisons.append(len(prefix) if isinstance(prefix, tuple) else 1)
+                return super().startswith(prefix)
+
+        class Entries(list):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def entry(name, marker=False):
+            return SimpleNamespace(
+                name=Name(name),
+                path=name,
+                is_dir=lambda follow_symlinks=False, marker=marker: marker,
+            )
+
+        files = [entry("openai-1.dist-info", marker=True)]
+        files.extend(entry(f"pkg_{i}-1.dist-info") for i in range(3))
+        with tempfile.TemporaryDirectory() as temp:
+            with (
+                patch("integrations.sysconfig.get_path", return_value=temp),
+                patch("integrations.site.getusersitepackages", return_value=temp),
+                patch("integrations.site.getsitepackages", return_value=[]),
+                patch("integrations.WINDOWS", False),
+                patch("integrations.os.scandir", return_value=Entries(files)),
+            ):
+                self.assertEqual(scan.python_sdks(), scan.sdks(["openai"]))
+        self.assertEqual(sum(comparisons), 0)
+
     def test_python_sdks_skip_error_handlers_for_unrelated_packages(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -1170,6 +1209,26 @@ class Integrations(unittest.TestCase):
         self.assertEqual(result["claude_plugins"], scan.source("failed"))
         self.assertEqual(cli.call_count, 2)
         self.assertNotIn(PRIVATE, json.dumps(result))
+
+    def test_missing_stderr_keeps_stdout_for_json(self):
+        out = io.StringIO()
+        with (
+            redirect_stdout(out),
+            redirect_stderr(None),
+            patch("integrations.inventory", return_value={}) as inventory,
+        ):
+            self.assertEqual(scan.main([PRIVATE]), 2)
+            self.assertEqual(out.getvalue(), "")
+            broken = io.StringIO()
+            broken.close()
+            with redirect_stderr(broken):
+                self.assertEqual(scan.main([PRIVATE]), 2)
+            self.assertEqual(scan.main(["--refresh"]), 0)
+            with patch.object(out, "write", side_effect=OSError(PRIVATE)):
+                self.assertEqual(scan.main([]), 1)
+            inventory.side_effect = RuntimeError(PRIVATE)
+            self.assertEqual(scan.main([]), 1)
+        self.assertEqual(out.getvalue(), "{}\n")
 
     def test_missing_stdout_skips_the_inventory(self):
         err = io.StringIO()

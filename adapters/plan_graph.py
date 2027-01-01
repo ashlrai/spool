@@ -24,6 +24,10 @@ You write the limits. Paths start at the limits file, and those of `files` at `r
 and go into every mission. A job without `files` gets all of them. The last job is the one
 that puts the work together: it waits for all others and runs `full_check`.
 
+If a job fails, send it back: `spool queue revise big-parser --id big-parser-2 "..."`. Once that
+passes, it counts in place of the first one. In the plan, what has not begun can change, come or
+go, and what failed can go too.
+
     python3 adapters/plan_graph.py plan.json --limits limits.json
     python3 adapters/plan_graph.py plan.json --limits limits.json --id big --out runs --step
     python3 adapters/plan_graph.py plan.json --limits limits.json --id big --out runs --step --submit
@@ -339,7 +343,7 @@ def digest(files):
     return hashlib.sha256(canonical(files)).hexdigest()
 
 
-def begin(app, plan, limits, submit):
+def begin(app, plan, limits, rows, submit):
     """The files as they were when the run began. Only a step that submits begins one."""
     said = dict(version=1, plan=plan.said, limits=limits.said)
     if not app.run.is_dir():
@@ -348,11 +352,20 @@ def begin(app, plan, limits, submit):
             return base
         place(app.run, under("base", base), run=dict(said, base_sha256=digest(base)))
     began = load(app.run / "run.json", "the record of this run")
+    before = began.get("limits") or {}
     need(
-        {name: began.get(name) for name in said} == said,
-        "the plan or the limits changed since this run began. Go on with what they were, "
-        "or begin a run with another --id",
+        all(before.get(name) == limits.said[name] for name in ("root", "files")),
+        "the files of the limits changed since this run began. Begin a run with another --id",
     )
+    for name, row in rows.items():
+        job = plan.jobs.get(name)
+        # What failed is no part of the result, so the plan can do without it.
+        need(job or row["status"] in FAILED, f"{name} has begun, so it has to stay in the plan")
+        path = app.run / "jobs" / name / "mission.json"
+        need(
+            not job or not path.is_file() or path.read_bytes() == canonical(job.mission),
+            f"{name} has begun, so it stays as it was. Give what you want now another name",
+        )
     base = read_files(app.run / "base", limits.files, "this run")
     need(
         digest(base) == began.get("base_sha256"),
@@ -389,6 +402,7 @@ def ask(app, *args):
 
 
 def known_jobs(app, plan):
+    """What the queue has of the jobs of this run, also of those that left the plan."""
     data, error = ask(app, "status", "--all")
     need(not error, f"cannot read the queue: {error}")
     rows = data.get("jobs")
@@ -398,8 +412,18 @@ def known_jobs(app, plan):
         and not data.get("unreadable"),
         "cannot read every job of the queue",
     )
-    names = {f"{app.id}-{name}": name for name in plan.jobs}
-    return {names[row["id"]]: row for row in rows if row["id"] in names}
+    begun = {path.name for path in (app.run / "jobs").glob("*") if JOB.fullmatch(path.name)}
+    names = {f"{app.id}-{name}": name for name in begun | set(plan.jobs)}
+    found = {names[row["id"]]: row for row in rows if row["id"] in names}
+    # A failed job that somebody sent back goes on under another name, in place of the first.
+    for name, first in found.items():
+        tries = [first]
+        while more := [row for row in rows if row.get("revises") in [x["id"] for x in tries]
+                       and row not in tries]:
+            tries += more
+        now = next((row for row in tries if row["status"] not in FAILED), tries[-1])
+        found[name] = {**now, "units": sum(row.get("units") or 0 for row in tries)}
+    return found
 
 
 def fingerprints(app, name):
@@ -411,6 +435,18 @@ def fingerprints(app, name):
         "`spool queue inspect` gave an answer this program does not understand",
     )
     return data, None
+
+
+def started_right(plan, job, base, begun, edits):
+    """Whether a job that has begun started from all that it waits for in the plan now."""
+    name = job.id
+    if any(other not in edits for other in plan.behind[name]):
+        return False
+    try:
+        files = combine(plan, plan.behind[name], base, begun, edits)
+    except Misfit:
+        return False
+    return all(files[file] == text for file, text in begun[name].items())
 
 
 def own(app, job, row):
@@ -435,7 +471,7 @@ def patch(app, job, row):
     """The checked change of a job, as whole files."""
     if row["status"] != "verified":
         return {}
-    data, error = ask(app, "patch", f"{app.id}-{job.id}")
+    data, error = ask(app, "patch", row["id"])
     need(not error, f"cannot read the change of {job.id}: {error}")
     edits = data.get("edits")
     need(
@@ -495,14 +531,25 @@ def add(app, job, files):
 
 def step(app, plan, limits, submit):
     rows = known_jobs(app, plan)
-    base = begin(app, plan, limits, submit)
+    base = begin(app, plan, limits, rows, submit)
     begun, edits, state, added = {}, {}, {}, []
+    # Whatever speaks against this plan has to come up before anything is added.
+    for job in (job for job in plan.order if job.id in rows):
+        name, row = job.id, rows[job.id]
+        begun[name] = own(app, job, row)
+        need(
+            started_right(plan, job, base, begun, edits),
+            f"{name} has begun without all that it waits for in the plan now. Give what you "
+            "want now another name",
+        )
+        if row["status"] in DONE:
+            edits[name] = patch(app, job, row)
     for job in plan.order:
         name = job.id
         now = state[name] = dict(id=name, job=f"{app.id}-{name}")
         if name in rows:
             row = rows[name]
-            begun[name] = own(app, job, row)
+            now["job"] = row["id"]
             now["queue"] = row.get("status")
             now["units"] = row.get("units", 0)
             if type(row.get("reason")) is str:
@@ -510,8 +557,6 @@ def step(app, plan, limits, submit):
             now["state"] = (
                 "done" if now["queue"] in DONE else "failed" if now["queue"] in FAILED else "added"
             )
-            if now["state"] == "done":
-                edits[name] = patch(app, job, row)
             continue
         for other in job.after:
             if state[other]["state"] in ("failed", "blocked"):
@@ -562,7 +607,7 @@ def step(app, plan, limits, submit):
     said["budget"] = dict(
         allowed=limits.budget,
         planned=plan.planned,
-        spent=sum(now.get("units", 0) for now in state.values()),
+        spent=sum(row["units"] for row in rows.values()),
     )
     if submit:
         said["added"] = added

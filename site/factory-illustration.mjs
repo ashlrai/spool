@@ -39,7 +39,7 @@ export function factoryIllustration({ front, back, seats, beads, rings }) {
   }
   const ring = r => {
     const title = safe(r.label)
-    const detail = safe(r.label.replace(/, ready|, (?:resets|ends) in [^,]+/g, '').replace(' subscription', '') + (r.left[0] === null ? ', no limit set' : ''))
+    const detail = 'Demo sidebar. ' + safe(r.label.replace(/, ready|, (?:resets|ends) in [^,]+/g, '').replace(' subscription', '') + (r.left[0] === null ? ', no limit set' : ''))
     const arcs = r.left.map((left, i) => thread(r.left.length === 1 ? 16 : i ? 14 : 17, left)).join('')
     return `<details name="factory-resource"><summary aria-label="${title}" data-tip="${detail}">` +
       `<svg viewBox="0 0 36 36" aria-hidden="true">${arcs}<g${r.resting ? ' opacity=".45"' : ''}>${icon(r, 9.5, 9.5, 17)}</g></svg>` +
@@ -55,11 +55,11 @@ export function factoryIllustration({ front, back, seats, beads, rings }) {
     <path class="factory-front" d="${safe(front)}" fill="none" stroke-width="26"/>
     ${beads.map(bead).join('')}
   </svg>
-  <div class="factory-rings" role="group" aria-label="Example resource limits">
-    ${rings.map(ring).join('')}
-    <span class="factory-hint">Choose a ring to see what’s left.</span>
-  </div>
   <figcaption>${total} jobs in an example factory. Dashed marks show local reports. <button type="button" class="factory-pause" aria-label="Pause motion" title="Pause motion" hidden>Ⅱ</button></figcaption>
 </figure>`
-  return { figure, marks }
+  const sidebar = `<div class="factory-rings" role="group" aria-label="Example resource sidebar">
+    ${rings.map(ring).join('')}
+    <span class="factory-hint">Demo sidebar. Choose a ring.</span>
+  </div>`
+  return { figure, sidebar, marks }
 }

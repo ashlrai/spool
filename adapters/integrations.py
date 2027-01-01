@@ -113,12 +113,12 @@ def python_spellings(name):
 
 
 # SDK names may use hyphens or underscores after the first component.
-PYTHON_PREFIXES = tuple(
-    spelling + "-" + digit
-    for name in PYTHON
-    for spelling in python_spellings(name)
-    for digit in "0123456789"
-)
+PYTHON_PREFIXES = {}
+for name in PYTHON:
+    first = name.partition("_")[0]
+    PYTHON_PREFIXES[first] = PYTHON_PREFIXES.get(first, ()) + tuple(
+        spelling + "-" for spelling in python_spellings(name)
+    )
 
 NODE = {
     "@anthropic-ai/sdk": "anthropic",
@@ -327,15 +327,18 @@ def python_sdks():
                 if entry.name[-10:].lower() != ".dist-info":
                     continue
                 lower = entry.name.lower()
-                if not lower.startswith(PYTHON_PREFIXES):
+                separator = lower.find("-")
+                underscore = lower.find("_")
+                if 0 <= underscore < separator:
+                    separator = underscore
+                for prefix in PYTHON_PREFIXES.get(lower[:separator], ()):
+                    if lower.startswith(prefix) and lower[len(prefix)] in "0123456789":
+                        break
+                else:
                     continue
                 version = re.search(r"-[0-9]", lower)
-                if not version:
-                    continue
                 name = lower[:version.start()].replace("-", "_")
-                sdk = PYTHON.get(name)
-                if sdk is None:
-                    continue
+                sdk = PYTHON[name]
                 with suppress(FileNotFoundError, NotADirectoryError):
                     if (
                         real_directory(entry.path)
@@ -623,21 +626,26 @@ def inventory(refresh):
 
 
 def main(args):
+    def fail(status, message):
+        # print(file=None) would send diagnostics to stdout.
+        if sys.stderr is not None:
+            with suppress(OSError, ValueError):
+                print(message, file=sys.stderr)
+        return status
+
     if args not in ([], ["--refresh"]):
-        print(
+        return fail(
+            2,
             "Unknown arguments. Run python3 -I -S integrations.py to check local SDKs only. "
             "Add --refresh to also ask local CLIs for metadata.",
-            file=sys.stderr,
         )
-        return 2
 
     def write_error():
-        print(
+        return fail(
+            1,
             "Could not write the integration inventory. "
             "Redirect stdout to a writable file and retry.",
-            file=sys.stderr,
         )
-        return 1
 
     if sys.stdout is None:
         return write_error()
@@ -650,8 +658,7 @@ def main(args):
             else "From the adapters directory, run python3 -I -S integrations.py "
             "to retry the local SDK check in isolated mode."
         )
-        print("Integration inventory unavailable. " + hint, file=sys.stderr)
-        return 1
+        return fail(1, "Integration inventory unavailable. " + hint)
     try:
         print(result, flush=True)
         return 0

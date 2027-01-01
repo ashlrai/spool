@@ -402,6 +402,26 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         steps.flush()
         self.assertEqual(lines[-1]["used"], [dict(input=100, output=2)])
 
+    def test_correcting_a_step_does_not_recount_the_other_steps(self):
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+            steps = Steps()
+
+        def report(index, **usage):
+            steps.spend(dict(step_update=dict(step_index=index, model="m", usage=usage)))
+
+        for n in range(100):
+            report(n, input_tokens=1)
+        self.assertEqual(steps.used(), [dict(model="m", input=100)])
+        with patch.object(steps, "add_usage", wraps=steps.add_usage) as added:
+            for n in range(1, 101):
+                report(0, input_tokens=1, output_tokens=n)
+                self.assertEqual(steps.used(), [dict(model="m", input=100, output=n)])
+        self.assertEqual(added.call_count, 100)
+        report(0, input_tokens=2)
+        self.assertEqual(steps.used(), [dict(model="m", input=101)])
+        report(0, input_tokens=2, speed="fast")
+        self.assertEqual(steps.used(), [dict(model="m", input=99), dict(model="m", input=2, fast=True)])
+
     def test_a_streamed_reply_only_adds_up_new_token_counts(self):
         with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
             steps = Steps()
@@ -831,6 +851,7 @@ pathlib.Path('new.py').write_text('x')
     def test_setup_gets_no_keys_and_the_agent_no_more_than_before(self):
         given = {"NPM_TOKEN": "hunter2", "npm_config_password": "hunter2", "MYSQL_PWD": "hunter2",
                  "RABBITMQ_DEFAULT_PASS": "hunter2", "db_pass": "hunter2",
+                 "AZURE_DEVOPS_EXT_PAT": "hunter2", "github_pat": "hunter2",
                  "REDISCLI_AUTH": "hunter2", "npm_config__auth": "hunter2", "SPOOL_KEYS": "2"}
         given["SSLKEYLOGFILE"] = str(self.home / "keys")
         given["SPOOL_PROJECT"] = str(self.home / "other")

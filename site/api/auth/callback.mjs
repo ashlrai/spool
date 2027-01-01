@@ -1,5 +1,5 @@
 import {
-  clearCookie, cookie, oauthCookie, origin, randomToken, redirect, seal, sessionCookie, setCookie, sha256, signIns,
+  clearCookie, cookie, oauthCookie, randomToken, redirect, seal, sessionCookie, setCookie, sha256, signIns,
 } from '../../lib/cloud.mjs'
 import { guard, runtime } from '../../lib/runtime.mjs'
 
@@ -37,6 +37,7 @@ export function handler(options = {}) {
     const ctx = runtime(options)
     const blocked = await guard(request, '/api/auth/callback', 'GET', ctx, { limit: 20, bucket: 'auth-callback' })
     if (blocked) return blocked
+    const { origin, staging } = ctx
     const url = new URL(request.url)
     const code = url.searchParams.get('code'), state = url.searchParams.get('state')
     const all = signIns(ctx.env.SESSION_SECRET, cookie(request, oauthCookie))
@@ -67,21 +68,31 @@ export function handler(options = {}) {
             code, redirect_uri: origin + '/api/auth/callback', code_verifier: stored.verifier,
           }),
         })
+        if (staging && !tokenResponse.ok) return null
         const tokenBody = await tokenResponse.json()
         return tokenBody?.access_token ? await githubUser(ctx.fetcher, tokenBody.access_token, signal) : null
       })
-      if (!profile) return redirect(origin + '/account?error=signin', over)
+      const refused = () => redirect(origin + '/account?error=signin', over)
+      if (!profile || (staging && !staging.admits(profile.github_id))) return refused()
       const existing = await ctx.store.userByGithub(profile.github_id)
+      if (staging && !staging.admits(existing ? existing.github_id : profile.github_id)) return refused()
       const user = existing && existing.login === profile.login && existing.name === profile.name
         ? existing
         : await ctx.store.upsertUser({ user_id: existing?.user_id ?? ('usr_' + randomToken(16)), ...profile })
+      if (staging && !staging.admits(user.github_id)) return refused()
       const token = randomToken(32)
       const sessionHash = sha256(token)
-      const maxAge = 14 * 24 * 3600
+      const issued = Math.floor(ctx.now() / 1000)
+      const maxAge = Math.min(14 * 24 * 3600, (staging?.until ?? Infinity) - issued)
+      if (maxAge <= 0) return refused()
       await ctx.store.createSession({
         session_hash: sessionHash, user_id: user.user_id,
-        expires_at: Math.floor(ctx.now() / 1000) + maxAge,
+        expires_at: issued + maxAge,
       })
+      if (staging && !staging.admits(user.github_id)) {
+        await ctx.store.deleteSession(sessionHash)
+        return refused()
+      }
       const previous = cookie(request, sessionCookie)
       if (previous && sha256(previous) !== sessionHash) {
         try {

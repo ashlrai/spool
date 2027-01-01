@@ -14,7 +14,7 @@ import { SlackReview, type OpenReview } from './SlackReview'
 import { pressureTones, type ComputeSample } from './Compute'
 import { Dot, Empty, IconButton, Spin, useMore } from './ui'
 import type { App } from './useSpool'
-import type { InboxThread } from './types'
+import type { InboxThread, Snapshot } from './types'
 import { useReport } from './useReport'
 
 export type BusReport={
@@ -292,6 +292,58 @@ function Slice<T>({rows,step,render,empty}:{rows:T[]; step:number; render:(row:T
   </>
 }
 
+// This factory's local observations have no bus message ID. Keep the two
+// namespaces separate. Use the pool alias, since two accounts can have the same provider.
+type Work={key:string; name:string; label:string; at?:number; warn:boolean}
+function teammateWork(mates:Snapshot['teammates'],now:number){
+  const rows=new Map<string,Work>()
+  const observed=(at?:number):at is number=>at!=null&&Number.isSafeInteger(at)&&at>0&&at<=now
+  for(const [name,mate] of Object.entries(mates??{})){
+    if(!/^[A-Za-z0-9_-]{1,96}$/.test(name)||!mate)continue
+    const add=(source:string,label:string,at?:number,warn=false)=>{
+      const key=name+':'+source
+      rows.set(key,{key,name,label,at,warn})
+    }
+    if(mate.closed===true)add('blocked','Messages read blocked',undefined,true)
+    if(mate.talk===name&&mate.seen==='Answered in Messages'&&observed(mate.seen_at))add('reply:'+mate.seen_at,'Messages reply',mate.seen_at)
+    if(mate.failed){
+      add('failed','GitHub read failed',undefined,true)
+      continue
+    }
+    if(!observed(mate.checked_at)||!Array.isArray(mate.open))continue
+    for(const item of mate.open){
+      // Only typed GitHub observations can identify work. Never inspect the reply or display a title or URL.
+      const match=typeof item?.url==='string'&&/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(pull|issues)\/([1-9]\d*)$/.exec(item.url)
+      if(!match||!Number.isSafeInteger(item.number)||String(item.number)!==match[2])continue
+      add(match[1]+':'+match[2],(match[1]==='pull'?'Pull request':'Issue')+' #'+item.number,mate.checked_at)
+    }
+  }
+  return [...rows.values()].sort((a,b)=>Number(b.warn)-Number(a.warn)||(b.at??0)-(a.at??0))
+}
+
+function TeammateWork({rows,now}:{rows:Work[];now:number}){
+  const [shown,more]=useMore(5,5,'teammateWork')
+  if(!rows.length)return null
+  const groups=new Map<string,Work[]>()
+  for(const row of rows.slice(0,shown)){
+    const group=groups.get(row.name)??[]
+    group.push(row)
+    groups.set(row.name,group)
+  }
+  return <section aria-label="Teammate work">
+    <div className="sectionHead"><h2>Teammate work</h2></div>
+    <p className="caption">Seen in this factory. Replies have no confirmed link to open GitHub work.</p>
+    <div>{[...groups].map(([name,items])=><div className="bsRoute" key={name} role="group" aria-label={name}>
+      <span className="bsMain"><b>{name}</b></span>
+      {items.map(row=><div className="bsLine" key={row.key}>
+        <span className={row.warn?'caption warn':'caption'}>{row.label}</span>
+        {row.at&&<small title={absolute(row.at)}>{elapsed(row.at,now)}</small>}
+      </div>)}
+    </div>)}</div>
+    {more(rows.length)}
+  </section>
+}
+
 type NetworkProps={app:App; openInbox:(target:InboxThread)=>void; initialThread?:InboxThread}
 export function Bus({app,openInbox,initialThread}:NetworkProps){
   if(!app.session?.access.trusted)return <Empty icon={Network} title="Not trusted yet" body="Review the access of this factory to see what its agents tell each other.">
@@ -302,7 +354,8 @@ export function Bus({app,openInbox,initialThread}:NetworkProps){
 function NetworkView({app,openInbox,initialThread}:NetworkProps){
   const name=useMemberName()
   const {data,busy,error,load}=useReport<BusReport>(app,{op:'bus'},5000)
-  const [paused,setPaused]=useState<BusReport|null>(null)
+  const [pause,setPause]=useState<{report:BusReport; work:Work[]}|null>(null)
+  const paused=pause?.report
   const [person,setPerson]=useLasting('bus.person','')
   const [kind,setKind]=useLasting('bus.kind','')
   const [receipts,setReceipts]=useLasting('bus.receipts',!!initialThread)
@@ -315,18 +368,22 @@ function NetworkView({app,openInbox,initialThread}:NetworkProps){
   // A restored project can restart its cursor. Never revive the old pause
   // when the new activity stream eventually catches up with that sequence.
   useEffect(()=>{
-    if(paused&&data&&(!data.enabled||data.head<paused.head))setPaused(null)
+    if(paused&&data&&(!data.enabled||data.head<paused.head))setPause(null)
   },[paused,data])
   const agents=useMemo(()=>new Map((report?.agents??[]).map(a=>[a.id,a])),[report])
   const ledger=useMemo(()=>new Map((report?.deliveries??[]).map(d=>[d.id,d])),[report])
   const check=()=>void load({op:'bus'})
   if(!data||!report)return error?<Empty icon={Network} title="Network unavailable" body="Could not read activity from this factory.">
     <button className="btn" disabled={busy} onClick={check}>Retry network</button></Empty>:<Spin text="Reading agent activity…"/>
-  if(!report.enabled)return <Empty icon={Network} title="No team network yet"
-    body="Once agents form a team, this page shows who writes to whom and which computers they use.">
-    <button className="btn" onClick={()=>app.navigate('memory')}>Set up a team</button></Empty>
-
   const frozen=paused===report
+  const bound=app.reportedFactsBound&&!app.loading&&!app.readError&&!app.barred&&app.snapshot?.pool_sha256===report.pool_sha256
+  const work=!bound?[]:frozen&&pause?pause.work:teammateWork(app.snapshot?.teammates,app.now)
+  if(!report.enabled)return <div className="bs">
+    <TeammateWork rows={work} now={app.now}/>
+    <Empty icon={Network} title="No team network yet"
+      body="Once agents form a team, this page shows who writes to whom and which computers they use.">
+      <button className="btn" onClick={()=>app.navigate('memory')}>Set up a team</button></Empty>
+  </div>
   const now=frozen?report.as_of:app.now
   const selected=agents.has(person)?person:''
   const agent=agents.get(selected)
@@ -410,7 +467,7 @@ function NetworkView({app,openInbox,initialThread}:NetworkProps){
       </div>
       <div className="bsButtons">
         <button className="btn" title={frozen?'Show latest activity. Count includes all new network events.':'Freeze this view while agents continue working'}
-          onClick={()=>setPaused(frozen?null:report)}>
+          onClick={()=>setPause(frozen?null:{report,work})}>
           {frozen?<><Play size={16}/>Resume{delta>0?', '+formatNum(delta)+' new':''}</>:<><Pause size={16}/>Pause view</>}
         </button>
         <IconButton icon={RefreshCw} text="Refresh network" busy={busy} run={check}/>
@@ -451,13 +508,14 @@ function NetworkView({app,openInbox,initialThread}:NetworkProps){
         {receipts&&<p className="caption">Messages to services outside this computer, such as Slack, and how far each one got.
           {drafts.length>0&&' '+drafts.length+' awaiting review.'} {deliveries.filter(d=>d.state==='submitted').length} awaiting a service receipt.</p>}
         <div className="bsRows" role="region" aria-label={title} key={JSON.stringify([receipts,selected,kind])}>
-          {receipts?<Slice rows={deliveries} step={18} empty="No message left this computer yet."
+          {receipts?<Slice rows={deliveries} step={18} empty="No team deliveries to show."
             render={d=><Delivery row={d} people={people} controls={controls} saved={d===saved} key={d.id}/>}/>:
             <Slice rows={events} step={24} empty={kind||selected?'Nothing like that happened.':'Nothing happened yet. What agents tell each other shows up here.'}
               render={e=><EventRow key={e.seq} event={e} people={people} delivery={e.id?ledger.get(e.id):undefined}/>}/>}
         </div>
       </div>
       <aside className="bsDirectory" aria-label="Network directory" key={selected}>
+        {!selected&&<TeammateWork rows={work} now={now}/>}
         <section>
           <div className="sectionHead"><h2>Routes</h2></div>
           <Slice rows={routes} step={5} empty="No agent has a route yet. A route is how a message reaches it, such as Slack."
