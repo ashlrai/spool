@@ -169,10 +169,8 @@ class Person:
         if self.container:
             text = re.sub(rf"{re.escape(self.container)}(?!\.*[\w-])", "spool-newcomer", text)
         cwd = self.at["cwd"]
-        if cwd:
-            normalized = os.path.join(os.path.dirname(cwd), "spool-newcomer")
-            text = re.sub(rf"{re.escape(cwd)}(?!\.*[\w-])", lambda _: normalized, text)
-        return text
+        normalized = os.path.join(os.path.dirname(cwd), "spool-newcomer")
+        return re.sub(rf"{re.escape(cwd)}(?!\.*[\w-])", lambda _: normalized, text)
 
     def run(self, line):
         return start(*self.inside, *self.shell, line, **self.at)
