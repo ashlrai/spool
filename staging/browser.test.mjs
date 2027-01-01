@@ -70,6 +70,7 @@ test('a private browser can sign in and out with no other routes, scripts or per
   await page.keyboard.press('Enter')
   await leave.waitFor()
   assert.equal(await page.locator('#login').textContent(), '@invited')
+  await expect(page.getByText('Signed in as @invited', { exact: true })).not.toBeFocused()
   assert.equal(await page.locator('time').getAttribute('datetime'), new Date((first + 90) * 1000).toISOString())
   assert.deepEqual(await page.evaluate(() => [document.cookie, localStorage.length, sessionStorage.length]), ['', 0, 0])
   const cookies = await context.cookies()
@@ -113,7 +114,7 @@ test('the preview explains how to check a linked project without claiming a stan
 })
 
 test('a stalled account check after GitHub can be retried without signing in again', async t => {
-  const { page, enter, leave, f, paths } = await preview(t)
+  const { page, enter, leave, f, paths } = await preview(t, { viewport: { width: 320, height: 300 } })
   // Let the callback set its cookie, then leave the first account request unanswered.
   const account = origin + '/api/account'
   await page.route(account, () => {}, { times: 1 })
@@ -126,9 +127,18 @@ test('a stalled account check after GitHub can be retried without signing in aga
   assert.equal(await page.getByRole('status').textContent(), 'The sign-in check timed out.')
   assert.equal(await page.locator('#login').textContent(), '')
   assert.equal(await enter.isVisible(), false)
-  await retry.click()
+  await page.keyboard.press('Tab')
+  await expect(retry).toBeFocused()
+  await page.keyboard.press('Enter')
   await leave.waitFor()
   assert.equal(await page.locator('#login').textContent(), '@invited')
+  const identity = page.getByText('Signed in as @invited', { exact: true })
+  await expect(identity).toBeFocused()
+  await expect(identity).toBeInViewport()
+  await page.keyboard.press('Tab')
+  await expect(page.getByText('Check a linked project', { exact: true })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(page.getByText('spool cloud status', { exact: true })).toBeVisible()
   assert.deepEqual(paths.filter(path => path === start || path === callback), [start, callback])
   assert.equal(f.calls.length, 2)
 })
