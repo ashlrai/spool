@@ -696,6 +696,10 @@ print(json.dumps(dict(event="redraw")))
             self.assertEqual(result["edits"], {})
             self.assertTrue(result["brief"].endswith("☃\n\n" + ask), result["brief"][-60:])
             self.assertLessEqual(len(result["brief"].encode()), 4096)
+        for changes in (None, False, 0, "", {}):
+            reply = dict(brief=ask, replacements=changes)
+            with self.subTest(changes=changes), self.assertRaises(worker.Refusal):
+                worker.proposal(REQUEST, json.dumps(reply), None, replace=True)
 
     def test_an_agent_that_needs_nothing_asks_nothing(self):
         def asks(text):

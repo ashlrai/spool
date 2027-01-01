@@ -773,7 +773,7 @@ def proposal(request, content, tokens, *, replace=False, hands=False):
     result["brief"] = brief.encode()[:BRIEF].decode(errors="ignore")
     if field == "replacements":
         changes = result.pop(field)
-        result["edits"] = expand_replacements(request, changes) if changes or not question else {}
+        result["edits"] = {} if question and changes == [] else expand_replacements(request, changes)
     edits = result["edits"]
     require(string_map(edits))
     # Whoever worked in the files and left them all as they are says why, and Spool keeps that.
