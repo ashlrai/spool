@@ -1970,3 +1970,17 @@ class Dashboard(unittest.TestCase):
             result = D["normalize"]("claude", rows, ZONE, NOW, ["24-hour limit=day"])
         self.assertEqual(result["windows"]["day"]["reset_at"], NOW + (21 * 60 + 8) * 60)
         clock.fromtimestamp.assert_called_once_with(NOW, ZONE)
+
+    def test_date_only_grants_skip_round_trip_for_unambiguous_dates(self):
+        rows = [
+            ["Dec 1, 2029", "Active", "$40 / $40", f"Jan {day}, 2030"]
+            for day in range(2, 22)
+        ]
+        clock = mock.Mock(wraps=datetime.datetime)
+        with mock.patch.dict(D["date_time"].__globals__, {"datetime": clock}):
+            result = D["grants"]("openai", rows, ZONE, NOW, None)
+        self.assertEqual(
+            result,
+            (10000, int(datetime.datetime(2030, 1, 2, tzinfo=ZONE).timestamp())),
+        )
+        self.assertEqual(clock.fromtimestamp.call_count, 0)

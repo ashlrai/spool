@@ -106,8 +106,10 @@ def date_time(value, zone):
         # If midnight is skipped or repeated, fold=0 is the date's first instant.
         month, day, year = parts.groups()
         first = datetime(int(year), MONTHS.index(month) + 1, int(day))
-        epoch = int(first.replace(tzinfo=zone, fold=0).timestamp())
-        require(datetime.fromtimestamp(epoch, zone).date() == first.date())
+        aware = first.replace(tzinfo=zone, fold=0)
+        epoch = int(aware.timestamp())
+        if aware.utcoffset() != aware.replace(fold=1).utcoffset():
+            require(datetime.fromtimestamp(epoch, zone).date() == first.date())
         return epoch
     clock, shown = value.rsplit(" ", 1)
     shown = offset_key(shown)
