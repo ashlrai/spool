@@ -394,7 +394,7 @@ class Native:
                 said.seek(0)
                 # All else that it says can name a path of this computer.
                 told = decode(said.read(9999)).get("tell")
-                if told:
+                if told and visible(told):
                     raise Told(told)
             require(output[0])
             if public:

@@ -580,6 +580,32 @@ print(json.dumps(packet))
             self.assertTrue(reply["result"]["isError"])
             self.assertNotIn("PRIVATE", str(reply))
 
+    def test_native_tell_errors_cannot_carry_control_or_bidi_marks(self):
+        self.native = m.Native(SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=False,
+                                               spool=sys.executable, pool=str(Path(__file__).resolve())))
+        for told in ("PRIVATE\x1b[0m", "PRIVATE\u202e", "PRIVATE\rreset", ["PRIVATE"]):
+            with patch.object(subprocess, "Popen") as run:
+                child = run.return_value
+                child.stdout.read.return_value = b""
+                child.returncode = child.wait.return_value = child.poll.return_value = 1
+
+                def fail(*args, stderr, told=told, child=child, **kwargs):
+                    stderr.write(m.encode({"tell": told}))
+                    return child
+
+                run.side_effect = fail
+                [reply] = self.exchange(call(1, "inbox"))
+            self.assertTrue(reply["result"]["isError"])
+            self.assertNotIn("PRIVATE", str(reply))
+        with patch.object(subprocess, "Popen") as run:
+            child = run.return_value
+            child.stdout.read.return_value = b""
+            child.returncode = child.wait.return_value = child.poll.return_value = 1
+            run.side_effect = lambda *args, stderr, **kwargs: (stderr.write(m.encode({"tell": "Inbox is locked."})), child)[1]
+            [reply] = self.exchange(call(1, "inbox"))
+        self.assertTrue(reply["result"]["isError"])
+        self.assertEqual(reply["result"]["content"][0]["text"], "Inbox is locked.")
+
     def test_missing_launch_options_name_what_is_missing(self):
         errors = io.StringIO()
         argv = ["team_mcp.py", "--spool", "spool"]
