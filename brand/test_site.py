@@ -781,6 +781,25 @@ class Site(unittest.TestCase):
         thread = {a["data-mark"]: a.get("data-thread") for _, a in HOME.tags if "data-mark" in a}
         self.assertEqual(thread["claude"], thread["claude-code"], "Claude is orange, as an agent and as a model")
 
+    def test_readme_product_pictures_are_small_in_both_themes(self):
+        source = (REPO / "README.md").read_text()
+        markdown = (OUT / "index.md").read_text()
+        for suffix in ("", "-dark"):
+            total = 0
+            for stem in ("docs/images/readme-pool", "site/images/phone-usage"):
+                path = stem + suffix + ".webp"
+                public = path.removeprefix("site/")
+                if suffix:
+                    self.assertIn(f'srcset="{path}"', source)
+                else:
+                    self.assertIn(f'src="{path}"', source)
+                    self.assertIn(f"]({OURS}/{public})", markdown)
+                data = (REPO / path).read_bytes()
+                self.assertEqual(data[8:12], b"WEBP")
+                self.assertEqual((OUT / public).read_bytes(), data)
+                total += len(data)
+            self.assertLess(total, 128 * 1024)
+
     def test_readme_links_each_worker_under_its_recorded_status(self):
         source = (REPO / "README.md").read_text()
         texts = [(OUT / file).read_text() for file in ("index.md", "llms-full.txt")]
@@ -1106,7 +1125,7 @@ class Site(unittest.TestCase):
             self.assertLessEqual(set(re.findall(r'(?:href="|url\()#([^")]+)', text)), ids)
             self.assertNotIn("http", text.replace("http://www.w3.org/", ""))
             self.assertEqual("still" in name, "<animate" not in text)
-            self.assertIn(f"docs/images/{name}.svg", (ROOT / "README.md").read_text())
+            self.assertIn(f'"{name}.svg"', (ROOT / "docs/images/readme-capture.md").read_text())
 
     def test_every_tool_on_the_loop_shows_whole(self):
         text = (ROOT / "docs/images/story-still.svg").read_text()
