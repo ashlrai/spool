@@ -117,7 +117,7 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
   const state = { id: tab.id, windowId: tab.windowId, source, url, lease };
   owned.set(tab.id, state);
   try {
-    if (!inspect(state, tab)) return null;
+    if (!inspect(state, tab) || ticket !== generation) return null;
     // Name the tab at once. If Chrome kills this worker during the read, the
     // pause ends once that tab is closed.
     await chrome.storage.session.set({ [marker(source)]: tab.id });
