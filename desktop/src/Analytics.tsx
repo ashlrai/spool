@@ -95,10 +95,19 @@ function jobDayBar(d:Sum){
   return {value:d.verified,rest:d.writer_runs-d.verified,
     says:[count(d.verified,'recorded pass','recorded passes'),count(d.writer_runs-d.verified,'other writer-job day')]}
 }
+const incomplete=({coverage}:AnalyticsReport)=>coverage.truncated||coverage.unreadable>0
+function tokenCoverage(r:AnalyticsReport){
+  const {calls,token_samples:samples,tokens}=r.workload
+  const recorded=count(calls,'recorded job call')
+  const known=samples?count(tokens,'token')+' reported by '+formatNum(samples)+' of '+recorded+'.':'No token counts for '+recorded+'.'
+  return known+(samples===calls&&!incomplete(r)?'':' The period total is unknown.')
+}
 function Answer({report:r}:{report:AnalyticsReport}){
   const w=r.workload
-  return <><p className="lead">{!w.writer_runs?'No job was worked on':w.verified?share(rate(w))+' of the jobs passed':'No job passed yet'}</p>
-    <p title={absolute(r.as_of)}>The work of {range(r)}, updated {updated.format(r.as_of*1000)} UTC. {w.writer_runs>0&&rateChange(r)}</p></>
+  const empty=!w.calls&&incomplete(r)?'Job activity is unknown':'No job was worked on'
+  return <><p className="lead">{!w.writer_runs?empty:w.verified?share(rate(w))+' of the jobs passed':'No job passed yet'}</p>
+    <p title={absolute(r.as_of)}>The work of {range(r)}, updated {updated.format(r.as_of*1000)} UTC. {w.writer_runs>0&&rateChange(r)}</p>
+    {w.calls>0&&<p>{tokenCoverage(r)}</p>}</>
 }
 /** What came out and what it took. A chart needs two days, or it repeats the number above it. */
 function Results({report:r}:{report:AnalyticsReport}){
@@ -278,7 +287,6 @@ export function ReportPage({name,head,data,snapshot,busy,days,onDays,onRefresh,c
   const options=[...new Set([1,7,14,30,90,365,days])].sort((a,b)=>a-b)
   const fresh=data?.pool_sha256===snapshot.pool_sha256?data:null, kept=useKept(fresh,snapshot.pool_sha256)
   const r=fresh??(busy?kept:null)
-  const partial=r&&(r.coverage.truncated||r.coverage.unreadable>0)
   return <div className="view analytics" aria-busy={busy}>
     <div className="intro">
       <div><h1>{name}</h1>{head(r)}</div>
@@ -291,7 +299,7 @@ export function ReportPage({name,head,data,snapshot,busy,days,onDays,onRefresh,c
     </div>
     {!r?(busy?<Spin text="Reading what was done"/>:<Empty icon={ChartNoAxesCombined}
       title={data?'The pool has changed':'No report yet'} body="Refresh to read what was done on this computer."/>):<>
-      {partial&&<div className="anPartial" role="status"><Info size={16}/>Not everything is in here.
+      {incomplete(r)&&<div className="anPartial" role="status"><Info size={16}/>Not everything is in here.
         {r.coverage.truncated&&' There is more than one report can read, so the oldest work is missing.'}
         {r.coverage.unreadable>0&&' '+count(r.coverage.unreadable,'record')+' could not be read.'}</div>}
       {children(r)}
@@ -307,7 +315,8 @@ export function Analytics({children,onWorker,app,...page}:Props){
         <Results report={r} key={r.days}/>
         <Compare report={r} snapshot={page.snapshot} onWorker={onWorker}/>
         {children}
-      </>:<Empty icon={ChartNoAxesCombined} title="Nothing was done in this period"
+      </>:incomplete(r)?<Empty icon={ChartNoAxesCombined} title="No job calls to show"
+        body="Refresh Analytics or choose another period."/>:<Empty icon={ChartNoAxesCombined} title="Nothing was done in this period"
         body="Choose a longer period or add a job. Chats with the leader and tests of models do not count here."/>}
       <Coverage report={r}/>
     </>}
