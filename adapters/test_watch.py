@@ -223,6 +223,23 @@ class WatchTests(unittest.TestCase):
         )
         self.assertFalse(self.calls.exists())
 
+    def test_directory_as_source_says_how_to_fix_it(self):
+        self.source.unlink()
+        self.source.mkdir()
+        (failure,) = self.once(code=1)
+        self.assertEqual(
+            failure,
+            dict(
+                version=1,
+                event="unstable",
+                mission=1,
+                code=1,
+                reason="input_not_regular",
+                action="make the listed paths regular files, then run watch again",
+            ),
+        )
+        self.assertFalse(self.calls.exists())
+
     def test_oversized_sources_are_not_reported_as_unstable(self):
         self.source.write_bytes(b"a" * (watch.MAX + 1))
         (failure,) = self.once(code=1)

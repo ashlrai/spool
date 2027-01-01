@@ -83,9 +83,14 @@ def decode(raw):
     return data
 
 
+class NotRegular(ValueError):
+    pass
+
+
 def stamp(path):
     info = path.lstat()
-    require(stat.S_ISREG(info.st_mode))
+    if not stat.S_ISREG(info.st_mode):
+        raise NotRegular()
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_nlink
 
 
@@ -297,6 +302,7 @@ class Mission:
         updates = {}
         self.gone = False
         self.unreadable = False
+        self.not_regular = False
         try:
             require(directory(self.root, False) == self.root_inode)
             for folder in self.dirs:
@@ -322,6 +328,9 @@ class Mission:
                 remaining -= entry[0][2]
                 require(remaining >= 0)
                 marks.append(entry)
+        except NotRegular:
+            marks = None
+            self.not_regular = True
         except PermissionError:
             marks = None
             self.unreadable = True
@@ -349,6 +358,8 @@ class Mission:
             return None, 0, None
         stable = same_content(current, previous)
         if current is None or (app.once and not stable):
+            if self.not_regular and not self.gone:
+                return "unstable", 1, "input_not_regular"
             if self.unreadable and not self.gone:
                 return "unstable", 1, "input_unreadable"
             try:
@@ -500,6 +511,10 @@ def main():
                     "input_too_large": (
                         "shrink the listed files to at most 2 MiB in total",
                         ", then restart watch",
+                    ),
+                    "input_not_regular": (
+                        "make the listed paths regular files",
+                        ", then run watch again",
                     ),
                     "input_unreadable": (
                         "make the listed files readable",
