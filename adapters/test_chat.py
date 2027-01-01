@@ -954,6 +954,19 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(ended.waits, [7, 7])
         said.assert_called_once_with(event="trouble", state="slow_down")
 
+    def test_a_malformed_answer_to_a_reply_is_reported(self):
+        class Never:
+            def wait(self, _):
+                pass
+
+        wire, on = through((200, dict(ok=True)))
+        bot = chat.Telegram(TELEGRAM)
+        with on, patch.object(chat, "say") as said:
+            arrived = chat.deliver(bot, dict(chat="70", text="hi"), Never())
+        self.assertIs(arrived, False)
+        said.assert_called_once_with(event="trouble", state="unexpected_reply")
+        self.assertEqual(len(wire.sent), 1)
+
     def test_mail_open_recovers_when_smtp_closes_on_quit(self):
         class FakeSMTP:
             closed = False
