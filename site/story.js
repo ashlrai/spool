@@ -341,8 +341,7 @@ function story(canvas) {
   /* Where the page is: the number of a shape, and how far on to the next. */
   function where() {
     const regions = steps.map(el => el.getBoundingClientRect())
-    // The pool and proof cover the canvas between the map and the night.
-    if (regions[1].bottom <= 0 && regions[2].top >= innerHeight) return null
+    if (regions[3].bottom <= 0) return null
     const away = regions.map(r => r.top + min(r.height, innerHeight) / 2 - innerHeight / 2)
     if (away[1] > 0) return clamp(1 - away[1] / innerHeight)
     if (away[2] > 0) return 1 + clamp(1 - away[2] / innerHeight)
@@ -676,11 +675,10 @@ function story(canvas) {
     wind()
   }
   const wind = () => turns.style.setProperty('--wound', calm ? 1 : clamp((scrollY + innerHeight * .7 - length[0]) / length[1]))
-  // The receipt and zoomable map can move later pictures without resizing them.
-  // Refresh their positions on layout changes, never in the scroll handler.
+  // Opening the receipt or enlarging the fleet map can move the thread without resizing it.
   const positions = new ResizeObserver(lay)
   positions.observe(turns)
-  positions.observe(root)
+  positions.observe(one('main'))
 
   // A backing canvas may lose its pixels while hidden or when the browser
   // restores its drawing context. Rebuild the shared atlas and visible films

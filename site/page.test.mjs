@@ -420,12 +420,16 @@ describe('site pages', { concurrency: 6 }, () => {
     }
     proto.fillText = function (text, ...args) {
       if (text === 'Agents') this.canvas.frame.labels = this.globalAlpha
+      if (/merged$/i.test(text)) this.canvas.frame.graph = this.globalAlpha
       if (text === 'Models') this.canvas.frame.modelsEnd = args[0] + this.measureText(text).width
       if (text === 'Your computers') this.canvas.frame.computersStart = args[0]
       return fillText.call(this, text, ...args)
     }`
 
-  test('The desktop opens with loose providers, forms the map and rests behind the plan chart', () => withPage({
+  const advance = (page, screens) => page.evaluate(n => scrollBy({ top: innerHeight * n, behavior: 'instant' }), screens)
+  const loopDrawn = canvas => canvas.evaluate(({ frame }) => frame.marks > 20 && !frame.tilted && !frame.labels && !frame.graph)
+
+  test('The desktop draws the map, the night and the loop before the plan chart', () => withPage({
     viewport: { width: 1440, height: 900 }, reducedMotion: 'no-preference',
   }, async page => {
     const canvas = page.locator('.stage canvas')
@@ -438,12 +442,24 @@ describe('site pages', { concurrency: 6 }, () => {
     }), 'the headline stays clear')
     assert.ok(await canvas.evaluate(el => el.frame.tilted > 20 && el.frame.labels === 0))
     const visit = selector => page.locator(selector).first().evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }))
-    await page.evaluate(() => scrollTo({ top: innerHeight / 2, behavior: 'instant' }))
+    await advance(page, .5)
     await expect.poll(() => canvas.evaluate(el => el.frame.labels > 0 && el.frame.labels < 1)).toBe(true)
     await visit('.words .step')
     await expect.poll(() => canvas.evaluate(el => el.frame.labels)).toBe(1)
+    // Scroll by distance so that jumping to a heading cannot skip an intervening panel.
+    await advance(page, .5)
+    await expect.poll(() => canvas.evaluate(el => el.frame.labels > 0 && el.frame.graph > 0)).toBe(true)
+    await advance(page, .5)
+    await expect.poll(() => canvas.evaluate(el => el.frame.graph)).toBe(1)
+    await expect(page.getByRole('heading', { name: 'A good night’s work' })).toBeInViewport({ ratio: 1 })
+    await advance(page, .5)
+    await expect.poll(() => canvas.evaluate(el => el.frame.graph > 0 && el.frame.marks > 10)).toBe(true)
+    await advance(page, .5)
+    await expect.poll(() => loopDrawn(canvas)).toBe(true)
+    await expect(page.getByRole('heading', { name: 'Then round the loop again' })).toBeInViewport({ ratio: 1 })
     await visit('.spools')
     await expect(page.locator('.spools')).toBeInViewport()
+    await expect(canvas).not.toBeInViewport()
     const covered = await draws()
     await page.waitForTimeout(200)
     assert.equal(await draws(), covered)
@@ -479,23 +495,23 @@ describe('site pages', { concurrency: 6 }, () => {
         return motion
       }`))
 
-  for (const width of [320, 390, 768, 1111, 1440]) test(`Providers lead to plans, proof, phone and timeline at ${width}px`, () => withPage({
+  for (const width of [320, 390, 768, 1111, 1440]) test(`The workflow finishes before plans, proof and phone at ${width}px`, () => withPage({
     viewport: { width, height: 844 }, javaScriptEnabled: false,
   }, async page => {
     const order = await page.locator('main h1, main h2').allTextContents()
     assert.deepEqual(order.slice(0, 13).map(t => t.replace(/\s+/g, ' ')), [
-      'Every tool in one loop', 'Room for all of them', 'Every plan in one pool', 'A good model for each job',
-      '1,423 verified changes overnight', 'Check in from your phone',
-      'A good night’s work', 'Then round the loop again', 'Look in whenever you like',
+      'Every tool in one loop', 'Room for all of them', 'A good night’s work', 'Then round the loop again',
+      'Every plan in one pool', 'A good model for each job',
+      '1,423 verified changes overnight', 'Check in from your phone', 'Look in whenever you like',
       'Get Spool', 'Use keys without holding them', 'The engineering flywheel', 'Find your tools',
     ])
-    const sections = await page.locator('#story > .step, .pool, #change, .words .step, #app, #get, .keys, .flywheel, #tools').evaluateAll(nodes =>
+    const sections = await page.locator('#story .step, .pool, #change, #app, #get, .keys, .flywheel, #tools').evaluateAll(nodes =>
       nodes.map(node => ({ name: node.id || node.classList[0], top: node.getBoundingClientRect().top, bottom: node.getBoundingClientRect().bottom })))
-    assert.deepEqual(sections.map(s => s.name), ['step', 'step', 'pool', 'change', 'step', 'step', 'app', 'get', 'capabilities', 'flywheel', 'tools'])
+    assert.deepEqual(sections.map(s => s.name), ['step', 'step', 'step', 'step', 'pool', 'change', 'app', 'get', 'capabilities', 'flywheel', 'tools'])
     for (const [i, section] of sections.entries()) if (i) assert.ok(section.top >= sections[i - 1].bottom, section.name)
     const gaps = await page.evaluate(() => {
       const box = selector => document.querySelector(selector).getBoundingClientRect()
-      return [box('.pool h2').top - box('.words .step').bottom,
+      return [box('.pool h2').top - box('#story').bottom,
         box('.spools + .beside').top - box('.spools').bottom,
         box('#change h2').top - box('#change').top,
         box('#tools h2').top - box('.flywheel').bottom]
@@ -509,6 +525,8 @@ describe('site pages', { concurrency: 6 }, () => {
     const tab = browser.browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab'
     const next = async locator => { await page.keyboard.press(tab); await expect(locator).toBeFocused() }
     await page.locator('.words summary').first().focus()
+    await next(page.locator('.step:has(.night) p a'))
+    await next(page.locator('details[aria-label="Spool graph"] summary'))
     await next(page.locator('.pool a[href="/docs/all-in#who-gets-the-next-job"]'))
     const rail = page.getByRole('group', { name: 'Example resource sidebar' })
     const rings = rail.locator('summary')
@@ -940,7 +958,24 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect.poll(labels).toBe(0)
     await page.locator('.words summary').first().focus()
     await page.keyboard.press(browser.browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab')
-    await expect(page.locator('.pool a').first()).toBeFocused()
+    await expect(page.locator('.step:has(.night) p a')).toBeFocused()
+  }, providerFrames))
+
+  test('A phone scrolls straight from the map to the night and back to the loop', () => withPage({
+    viewport: { width: 390, height: 844 }, reducedMotion: 'no-preference', hasTouch: true,
+  }, async page => {
+    await expect(page.locator('.hole.live')).toHaveCount(4)
+    const [map, graph, loop] = await page.locator('.words canvas').all()
+    await map.evaluate(el => scrollBy({ top: el.getBoundingClientRect().top + innerHeight * .7, behavior: 'instant' }))
+    await expect(map).toBeInViewport({ ratio: 1 })
+    await expect.poll(() => map.evaluate(el => el.frame.labels)).toBe(1)
+    await advance(page, .75)
+    await expect(graph).toBeInViewport({ ratio: 1 })
+    await expect.poll(() => graph.evaluate(el => el.frame.graph)).toBe(1)
+    await advance(page, .75)
+    await expect(loop).toBeInViewport({ ratio: 1 })
+    await expect.poll(() => loopDrawn(loop)).toBe(true)
+    await expect(page.locator('#change')).not.toBeInViewport()
   }, providerFrames))
 
   test('A late script starts with loose providers when the map is already visible', () => withPage({
@@ -2253,7 +2288,7 @@ describe('site speed', { skip: browser.browserType().name() !== 'chromium' && 'o
     let most = Infinity
     for (let i = 0; i < 5 && most > 50; i++) {
       await withPage(phone, async page => {
-        most = Math.min(most, await longest(page, await page.locator('.story').evaluate(el => el.offsetHeight)))
+        most = Math.min(most, await longest(page, await page.locator('#app').evaluate(el => el.offsetTop)))
       }, watch)
     }
     assert.ok(most <= 50, `the longest task takes ${most} ms`)
