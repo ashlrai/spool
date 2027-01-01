@@ -330,14 +330,10 @@ class Mission:
                 remaining -= entry[0][2]
                 require(remaining >= 0)
                 marks.append(entry)
-        except NotRegular:
-            marks = None
-            self.not_regular = True
-        except PermissionError:
-            marks = None
-            self.unreadable = True
         except (OSError, ValueError, RuntimeError) as error:
             marks = None
+            self.not_regular = isinstance(error, NotRegular)
+            self.unreadable = isinstance(error, PermissionError)
             # A missing file cannot be sized, so poll need not measure the others.
             self.gone = isinstance(error, FileNotFoundError)
         if directory(self.root, False) != self.root_inode or not all(
