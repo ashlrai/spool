@@ -81,6 +81,8 @@ def forms(secret):
     # http.client sends header values as Latin-1.
     if not text.isascii() and all(ord(c) < 256 for c in text):
         found.add(text.encode("latin-1"))
+        found.add(html.escape(text).encode("latin-1"))
+        found.add(html.escape(text, quote=False).encode("latin-1"))
     return [form for form in found if form]
 
 

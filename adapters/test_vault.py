@@ -366,6 +366,12 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(scrub.feed(b"<p>sk-&lt;real&gt;&amp;&quot;0123&quot;</p>", True), b"<p>[KEY]</p>")
         self.assertEqual(scrub.feed(b'<p>sk-&lt;real&gt;&amp;"0123"</p>', True), b"<p>[KEY]</p>")
 
+    def test_a_latin_1_html_escaped_key_in_an_answer_is_scrubbed(self):
+        secret = 'sk-r\u00e9al&"0123456789"'
+        scrub = vault.Scrub([{"name": "KEY", "secret": secret}])
+        self.assertEqual(scrub.feed(b'sk-r\xe9al&amp;&quot;0123456789&quot;', True), b"[KEY]")
+        self.assertEqual(scrub.feed(b'sk-r\xe9al&amp;"0123456789"', True), b"[KEY]")
+
     def test_a_lowercase_percent_encoded_key_in_an_answer_is_scrubbed(self):
         scrub = vault.Scrub([{"name": "KEY", "secret": "sk+real/0123"}])
         self.assertEqual(scrub.feed(b"url=sk%2breal%2f0123", True), b"url=[KEY]")
