@@ -968,6 +968,15 @@ class UpkeepTests(unittest.TestCase):
         self.assertEqual(len(keys), 1)
         self.assertEqual(calls, ["/usr/bin/python3"])
 
+    def test_a_process_row_without_a_pid_cannot_hide_an_app_helper(self):
+        app = u.Install("grok-bot", "1.14.0", "app", u.MAC_APPS / "Grok Bot.app")
+        raw = f"1 /sbin/launchd\n{app.path}/Contents/Frameworks/Helper".encode()
+        with (
+            patch.object(u, "command", return_value=raw),
+            self.assertRaisesRegex(u.Refusal, "process_state_unavailable"),
+        ):
+            u.ensure_stopped(app, self.root)
+
     def test_a_process_row_without_a_name_blocks_the_update(self):
         with (
             patch.object(u, "discover", return_value=self.claude),
@@ -2013,7 +2022,7 @@ class UpkeepTests(unittest.TestCase):
             "1.261214,123",
         )
         image = str(app.path / "Contents/MacOS/Aibo").encode()
-        with patch.object(u, "command", return_value=image) as launch:
+        with patch.object(u, "command", return_value=b"22 " + image) as launch:
             self.assertEqual(u.apply(app, "1.261220")["state"], "running")
         self.assertEqual(launch.call_count, 1)
         cask = {
