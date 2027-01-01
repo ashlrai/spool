@@ -2025,6 +2025,9 @@ class VisibleTests(unittest.TestCase):
         rows[0][2] = "$0.19"
         self.read.return_value = (json.dumps(rows) + "\n").encode()
         self.assertEqual(visible.capture_dashboard("safari", "openai"), rows)
+        rows[0][2] = "$1,000,000,000,000.00"
+        self.read.return_value = (json.dumps(rows) + "\n").encode()
+        self.assertEqual(visible.capture_dashboard("safari", "openai"), rows)
         for balance in ("$15 / $3.48", "$0 / $0", "$0.00 / $0.00",
                         "$05 / $15", "$3.48 / $015", "not dollars"):
             rows[0][2] = balance
