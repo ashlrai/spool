@@ -905,7 +905,13 @@ def main():
     want = None if busy else args.free
     storage, freed = Storage(args.seconds), 0
     kinds = {kind: dict(NONE) for kind in ("work", "checks", "caches")}
-    disk = os.stat(storage.home).st_dev
+    try:
+        disk = os.stat(storage.home).st_dev
+    except OSError as error:
+        disk = None
+        storage.refused[storage.home] = (
+            f"cannot be measured ({error.strerror}), so the home disk cannot be told, "
+            "check that this home folder exists and can be reached, and clean again")
 
     def sweep(rows, allowed=True):
         """Add them up. Then take what can go, oldest use first, until there is enough."""

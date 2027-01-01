@@ -945,6 +945,22 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(list(report["refused"]), [str(lost)])
         self.assertIn("check that this temp folder exists", report["refused"][str(lost)])
 
+    def test_a_home_folder_that_is_not_there_is_reported(self):
+        self.target()
+        stat = os.stat
+
+        def missing(path, *args, **more):
+            if path == str(self.home):
+                raise FileNotFoundError(2, "No such file or directory")
+            return stat(path, *args, **more)
+
+        with patch.object(storage.os, "stat", missing):
+            report = self.sweep("--free", 1)
+        self.assertIn(str(self.home), report["refused"])
+        self.assertIn("cannot be measured", report["refused"][str(self.home)])
+        self.assertIn("check that this home folder exists", report["refused"][str(self.home)])
+        self.assertEqual(report["kinds"]["caches"]["freed"], 0)
+
     def test_a_folder_that_a_build_takes_away_does_not_hide_what_was_freed(self):
         busy, inner, work = self.target("busy"), self.target("busy/other"), self.made()
         (busy / "incremental").mkdir()
