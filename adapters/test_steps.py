@@ -95,8 +95,12 @@ GROK = [
 CODEX = [
     {"type": "thread.started", "thread_id": "1"}, {"type": "turn.started"}, 0.2,
     item("completed", id="0", type="reasoning", text="the hidden plan"),
+    # The newest models write a small program for their tools. What it starts says more than that.
+    item("started", id="p", type="tool_call", tool="exec"),
     item("started", id="a", type="command_execution", command="bash -lc 'cat sum.py'", exit_code=None, status="in_progress"), 0.1,
-    item("completed", id="a", type="command_execution", command="bash -lc 'cat sum.py'", exit_code=0, status="completed"), 0.1,
+    item("started", id="w", type="tool_call", tool="wait"), item("completed", id="w", type="tool_call", tool="wait"),
+    item("completed", id="a", type="command_execution", command="bash -lc 'cat sum.py'", exit_code=0, status="completed"),
+    item("completed", id="p", type="tool_call", tool="exec"), 0.1,
     item("started", id="b", type="command_execution", command="bash -lc 'cargo test --key hunter2'", exit_code=None), 0.2,
     item("completed", id="b", type="command_execution", command="bash -lc 'cargo test --key hunter2'", exit_code=101, status="failed"), 0.1,
     item("completed", id="c", type="file_change", changes=[{"path": "sum.py", "kind": "update"}], status="completed"), 0.1,

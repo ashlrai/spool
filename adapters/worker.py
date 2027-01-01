@@ -592,6 +592,8 @@ class Steps:
                     self.say("thought" if name == "reasoning" else "text", "\n\n" + item.get("text", ""))
                     self.did("thinking" if name == "reasoning" else "replying")
                 return
+            if name == "tool_call" and item.get("tool") in ("exec", "wait"):
+                return  # Each command in such a program is an item of its own.
             if item["id"] not in self.open:
                 given = item if "command" in item else item.get("arguments") or {}
                 if item.get("changes"):
