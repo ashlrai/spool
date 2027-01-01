@@ -930,6 +930,23 @@ class PacketTests(unittest.TestCase):
                         bus.bridge(self.args)
                 self.assertEqual(listed.call_count, expected_calls)
 
+    def test_parent_traversal_guidance_names_dot_dot_segments(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            sub = Path(root) / "sub"
+            sub.mkdir()
+            engine.touch(mode=0o700)
+            traversing = sub / ".." / "spool"
+            cmd = ["--spool", str(traversing), "--pool", str(engine), "--expect-pool", "a" * 64,
+                   "--id", "task", "--target", "instinct", "preview"]
+            stdout = io.StringIO()
+            with patch.object(bus.subprocess, "run") as runner, redirect_stdout(stdout):
+                self.assertEqual(bus.main(cmd), 2)
+            result = json.loads(stdout.getvalue())
+            self.assertEqual(result["reason"], "invalid_paths")
+            self.assertIn("without '..' segments", result["next"])
+            runner.assert_not_called()
+
     def test_foreign_owned_trusted_files_are_held_before_the_engine_runs(self):
         with tempfile.TemporaryDirectory() as root:
             engine = Path(root) / "spool"
