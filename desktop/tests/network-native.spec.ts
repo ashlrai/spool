@@ -2,9 +2,48 @@ import { expect } from '@playwright/test'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { TeamReport } from '../src/Team'
-import type { Operation } from '../src/types'
+import type { Operation, Workspace } from '../src/types'
 import { visit } from './app'
 import { createFleet, test } from './native'
+
+test('a committed local message wakes Shared memory before the next poll',async({native,page})=>{
+  createFleet(native.root)
+  const initial=await native.invoke<Workspace>({token:'',request:{op:'bootstrap'}})
+  const wait={op:'teamWait' as const,poolSha256:'0'.repeat(64),after:0}
+  await expect(native.invoke({token:initial.token,request:wait})).rejects.toThrow(/Review this pool/)
+  const {token}=await native.trust()
+  const call=<T,>(request:Operation)=>native.invoke<T>({token,request})
+  await call({op:'teamInit',shareAll:true})
+  const sent=await call<TeamReport>({op:'teamSend',id:'ask',to:'codex',text:'Review locally.'})
+  await expect(call(wait)).rejects.toThrow(/pool changed/)
+  await expect(call({...wait,poolSha256:sent.pool_sha256,after:999999})).rejects.toThrow(/cursor outside retention/)
+  const wakes:unknown[]=[]
+  await native.load(page,async(request,said)=>{
+    if(request.op==='teamWait')wakes.push([request.after,said])
+    return said
+  })
+  await visit(page,'Shared memory')
+  const team=page.getByRole('region',{name:'Team workspace'})
+  await team.getByRole('button',{name:'Local mailbox 1'}).click()
+  native.input({text:'Private reply.'},'team','send','--from','codex','--to','operator','--reply-to','ask','--id','answer')
+  await expect(team.getByRole('button',{name:'Read message answer'})).toContainText('reply to ask',{timeout:5000})
+  await expect(team).not.toContainText('Private reply.')
+  expect(wakes).toEqual([[sent.bus_head,native.cli('bus','status').head]])
+  expect(native.cli('team','inbox','--agent','operator').messages.map((m:{id:string})=>m.id)).toEqual(['answer'])
+})
+
+test('only one team wait can run and revoking trust during it drops the signal',async({native})=>{
+  createFleet(native.root)
+  const {token}=await native.trust()
+  const team=await native.invoke<TeamReport>({token,request:{op:'teamInit',shareAll:true}})
+  const request={op:'teamWait' as const,poolSha256:team.pool_sha256,after:team.bus_head!}
+  const wait=()=>native.invoke<number>({token,request}).catch((e:Error)=>e.message)
+  const waits=[wait(),wait()]
+  expect(await Promise.race(waits)).toContain('Already waiting')
+  await native.invoke({token,request:{op:'settings',access:{trusted:false,allIn:false,autoRefresh:false}}})
+  native.input({text:'Local only.'},'team','send','--from','codex','--to','operator','--id','one')
+  expect(await Promise.all(waits)).toContainEqual(expect.stringContaining('Review this pool'))
+})
 
 test('native team work validates the exact review, preserves other requests and recovers without replay',async({native})=>{
   createFleet(native.root)

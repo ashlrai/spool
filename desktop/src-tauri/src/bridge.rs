@@ -123,6 +123,7 @@ pub struct Bridge {
     pub worker: Mutex<()>,
     leader: Mutex<()>,
     refresh: Mutex<()>,
+    team_wait: Mutex<()>,
     browser_reader: Mutex<()>,
     usage_access: Mutex<()>,
     maintenance: Mutex<()>,
@@ -201,6 +202,7 @@ impl Bridge {
             worker: Mutex::new(()),
             leader: Mutex::new(()),
             refresh: Mutex::new(()),
+            team_wait: Mutex::new(()),
             browser_reader: Mutex::new(()),
             usage_access: Mutex::new(()),
             maintenance: Mutex::new(()),
@@ -542,6 +544,8 @@ impl Bridge {
             // Polling a cached snapshot never launches a worker. Keep it
             // available while a native folder choice is open.
             Request::Snapshot { refresh: false, .. }
+            // A local event wait must not hold up a factory or access change.
+            | Request::TeamWait { .. }
             | Request::Catalog {}
             | Request::Demo { .. }
             | Request::CheckCase {}
@@ -771,6 +775,32 @@ impl Bridge {
             Request::Team {} => {
                 ws.trusted()?;
                 call(&["team", "status"])
+            }
+            Request::TeamWait { pool_sha256, after } => {
+                ws.trusted()?;
+                ensure!(digest(&pool_sha256), "Invalid team pool");
+                let _reading = self
+                    .team_wait
+                    .try_lock()
+                    .map_err(|_| anyhow::anyhow!("Already waiting for team activity"))?;
+                let page = call(&[
+                    "bus",
+                    "--expect-pool",
+                    &pool_sha256,
+                    "events",
+                    "--after",
+                    &after.to_string(),
+                    "--limit",
+                    "1",
+                    "--wait",
+                    "30",
+                ])?;
+                // A wake carries no event data. Read the current mailbox separately
+                // through the ordinary trusted request, even after a cursor gap.
+                self.workspace(token)?.trusted()?;
+                ensure!(page["pool_sha256"] == pool_sha256, CHANGED);
+                let head = page["head"].as_u64().context("Missing event cursor")?;
+                Ok(json!(head))
             }
             Request::AddClient {
                 pool_sha256,

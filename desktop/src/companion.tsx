@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { ChevronDown, ChevronUp, ArrowUpRight } from 'lucide-react'
 import { invoke } from '@tauri-apps/api/core'
 import { characters as signs, draw as characters, type Cell } from './looks/characters'
 import { draw as drawn } from './looks/drawn'
 import { LeaderAvatar, leaderName, useLeaderIdentity } from './LeaderProfile'
 import { ARRIVES, chosenLook, moves, type Look, type Scene } from './looks/look'
+import { Wordmark } from './Spools'
+import { Kbd, MetricBar, shortcut } from './ui'
 import { Tips } from './Tip'
 import './style.css'
 import './companion.css'
@@ -13,21 +16,18 @@ const looks:Record<string,Look>={characters,drawn}
 
 const FRAME=1000/12,ASK=2500,EDGE=8,WIDE=7,HIGH=12
 const wish=<T,>(wish:'look'|'drag'|'open'|'resize'|'pointer',extra?:{edge?:string})=>invoke<T>('companion',{wish,...extra})
-type Picture=Omit<Scene,'status'>&{caption?:{work:string;limit:string}}
+type Caption={work:string;limit:string;pool:string;left?:number}
+type Picture=Omit<Scene,'status'>&{caption?:Caption}
 type Pointer={x:number;y:number;inside:boolean}
-const unknown:Picture={tip:'Spool: Status unknown',waits:false,threads:[],caption:{work:'Status unknown',limit:''}}
+const unknown=(pool='No reading'):Picture=>({tip:'Spool: Status unknown',waits:false,threads:[],caption:{work:'Status unknown',limit:'',pool}})
 
 /** Keep the summary legible without putting names on the desktop. */
 function words({tip,threads,caption}:Picture){
-  if(caption){
-    const results=[true,false].map(passed=>{
-      const n=threads.filter(t=>t.passed===passed).length
-      return n?n+(passed?' passed':' failed'):''
-    }).filter(Boolean).join(', ')
-    return [tip,caption.limit,results].filter(Boolean).join('\n')
-  }
-  const lines=threads.slice(0,6).map(t=>t.name+(t.passed===null?t.agent&&', '+t.agent:t.passed?', passed':', failed'))
-  return [tip,...lines,...threads.length>6?[threads.length-6+' more']:[]].join('\n')
+  const results=[true,false].map(passed=>{
+    const n=threads.filter(t=>t.passed===passed).length
+    return n?n+(passed?' passed':' failed'):''
+  }).filter(Boolean).join(', ')
+  return [tip,caption?.limit,results].filter(Boolean).join('\n')
 }
 
 const shadowed=(color:string)=>{
@@ -78,7 +78,9 @@ function paintSigns(to:CanvasRenderingContext2D,scene:Scene,now:number,w:number,
 
 function Companion(){
   const {profile}=useLeaderIdentity(),custom=profile.name.trim()||profile.avatar||profile.image
-  const [scene,setScene]=useState<Picture>({...unknown})
+  const [scene,setScene]=useState<Picture>(()=>unknown())
+  const [expanded,setExpanded]=useState(false)
+  const toggle=useRef<HTMLButtonElement>(null)
   const canvas=useRef<HTMLCanvasElement>(null),pressed=useRef<[number,number]>(null),pulling=useRef('')
   const grid=useRef<(Cell|undefined)[][]|null>(null),heard=useRef(0),seen=useRef('')
   const [look,setLook]=useState(chosenLook)
@@ -93,15 +95,22 @@ function Companion(){
     function show(next:Scene){
       if(!alive)return
       clearTimeout(expiry)
-      const {status:s,...base}=next,now=Date.now()/1000
+      const {status:s,tip,waits}=next,now=Date.now()/1000
+      // The wide terminal look paints labels. Give every look only public facts.
+      const threads=next.threads.map(({mark,at,passed})=>({id:'',name:'Job',agent:'Worker',mark,at,passed}))
+      const base={tip,waits,threads}
       let picture:Picture=base
       if(s!==undefined){
-        picture=unknown
-        if(s&&Number.isSafeInteger(s.asOf)&&s.asOf>0&&s.asOf<=now&&now<s.asOf+30&&Number.isSafeInteger(s.running)&&s.running>=0){
-          const {lowest}=s
-          const known=lowest!==null&&Number.isInteger(lowest)&&lowest>=0&&lowest<=10000&&s.until>now
-          const limit=s.limits===0?'No limits listed':known?(s.limits>1?'Lowest ':'')+lowest/100+'% left':'Limits unknown'
-          picture={...base,caption:{work:s.running?s.running+' running':'None running',limit}}
+        const dated=s&&Number.isSafeInteger(s.asOf)&&s.asOf>0&&s.asOf<=now
+        picture=unknown(dated&&now>=s.asOf+30?'Reading expired':undefined)
+        if(dated&&now<s.asOf+30&&Number.isSafeInteger(s.running)&&s.running>=0){
+          const {lowest,limits,until}=s
+          const counted=Number.isSafeInteger(limits)&&limits>=0
+          const measured=counted&&limits>0&&lowest!==null&&Number.isInteger(lowest)&&lowest>=0&&lowest<=10000&&Number.isSafeInteger(until)
+          const known=measured&&until>now
+          const limit=limits===0?'No limits listed':known?(limits>1?'Lowest ':'')+lowest/100+'% left':'Limits unknown'
+          const pool=!counted?'Count unknown':measured&&!known?'Limit expired':limits+(limits===1?' limit':' limits')
+          picture={...base,caption:{work:s.running?s.running+' running':'None running',limit,pool,left:known?lowest/100:undefined}}
           // Expire the reading locally even if the next bridge reply gets stuck.
           const end=Math.min(s.asOf+30,known?s.until:Infinity)
           expiry=window.setTimeout(()=>show(next),Math.ceil(end*1000-Date.now()))
@@ -112,7 +121,7 @@ function Companion(){
       if(key!==last){last=key;setScene(picture)}
     }
     async function ask(){
-      if(!document.hidden)try{show(await wish<Scene>('look'))}catch{show({...unknown,status:null})}
+      if(!document.hidden)try{show(await wish<Scene>('look'))}catch{show({...unknown(),status:null})}
       if(alive)timer=window.setTimeout(ask,ASK)
     }
     void ask()
@@ -210,10 +219,27 @@ function Companion(){
       if(pulling.current){pulling.current='';void wish('resize',{edge:''});return}
       if(pressed.current){pressed.current=null;void wish('open')}
     }}/>
-    {caption?<span className="companionStatus" aria-hidden="true">
-      {custom&&<LeaderAvatar profile={profile} size={16}/>}
-      <span><b>{caption.work}</b>{caption.limit&&<span>{caption.limit}</span>}</span>
-    </span>:custom&&<span className="companionLeader" aria-hidden="true"><LeaderAvatar profile={profile}/><span>{leaderName(profile)}</span></span>}
+    {caption?<div className="companionPool" onKeyDown={e=>{
+      if(e.key==='Escape'&&expanded){setExpanded(false);toggle.current?.focus()}
+    }}>
+      <div className="companionRow">
+        <span className="companionMark" aria-hidden="true">{custom?<LeaderAvatar profile={profile} size={16}/>:<Wordmark height={22}/>}</span>
+        <span className="companionStatus"><b>{caption.work}</b>{caption.limit&&<span>{caption.limit}</span>}</span>
+        <button ref={toggle} type="button" aria-label="Resource pool" title="Resource pool" aria-expanded={expanded}
+          aria-controls="companion-details" onClick={()=>setExpanded(!expanded)}>
+          {expanded?<ChevronDown size={16}/>:<ChevronUp size={16}/>}
+        </button>
+      </div>
+      <section id="companion-details" aria-label="Resource pool" hidden={!expanded}>
+        <div className="between"><b>Resource pool</b>{caption.pool}</div>
+        {caption.left!==undefined&&<div role="meter" aria-label="Lowest limit left" aria-valuenow={caption.left} aria-valuetext={caption.left+'% left'}>
+          <MetricBar value={caption.left}/>
+        </div>}
+        <button type="button" className="btn primary" aria-description={'Leader in Spool, '+shortcut('L').replace('Meta','Command')}
+          onClick={()=>void wish('open')}>Open Spool <ArrowUpRight size={16}/></button>
+        <small><span>Leader<span> in Spool</span></span> <Kbd command>L</Kbd></small>
+      </section>
+    </div>:custom&&<span className="companionLeader" aria-hidden="true"><LeaderAvatar profile={profile}/><span>{leaderName(profile)}</span></span>}
   </>
 }
 createRoot(document.getElementById('root')!).render(<><Companion/><Tips/></>)

@@ -629,6 +629,31 @@ exec git "$@"
 }
 
 #[test]
+fn a_member_with_an_open_proposal_names_it_before_it_changes() {
+    let lab = Lab::new();
+    lab.share();
+    let member = json!({"version":1,"agents":[{"id":"peer","role":"reviewer","channel":"mcp",
+        "provider":"custom","parent":"leader"}]});
+    lab.write("members.json", member.to_string());
+    let import = ["team", "import", "members.json"];
+    let refused = lab.cmd(&import, None, 2);
+    let refused = refused.as_str().unwrap();
+    assert!(
+        refused.contains("peer has the open proposal sample"),
+        "{refused}"
+    );
+    assert!(refused.contains("proposal close --id sample"), "{refused}");
+    let digest = lab.row()["close_sha256"].take();
+    lab.with_pin("close", digest.as_str().unwrap(), 0);
+    let preview = lab.cmd(&import, None, 0)["preview_sha256"].take();
+    let expect = ["--expect", preview.as_str().unwrap()];
+    let team = lab.cmd(&[&import[..], &expect].concat(), None, 0);
+    let mut members = team["agents"].as_array().unwrap().iter();
+    let peer = members.find(|a| a["id"] == "peer").unwrap();
+    assert_eq!(peer["role"], "reviewer");
+}
+
+#[test]
 fn disabling_sharing_revokes_pending_packets_even_after_reenable() {
     let t = Lab::new();
     let review = t.stage("CASE_CORRECT\n");

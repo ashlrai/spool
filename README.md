@@ -1,13 +1,14 @@
-<p align="center">
 <picture>
-  <source media="(prefers-reduced-motion: no-preference) and (prefers-color-scheme: dark)" srcset="docs/images/readme-app-loop-dark.gif">
-  <source media="(prefers-reduced-motion: no-preference)" srcset="docs/images/readme-app-loop.gif">
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-pool-dark.webp">
-  <img src="docs/images/readme-pool.webp" width="480" alt="Spool Home groups 18 sample jobs by tool. The rings show remaining allowances and three dashed marks show separate local activity reports.">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ashlrai/spool/main/brand/spool-lockup-dark.svg">
+    <img src="https://raw.githubusercontent.com/ashlrai/spool/main/brand/spool-lockup.svg" width="260" alt="Spool">
 </picture>
-<br>
-<sub>18 sample jobs across six tools · <a href="https://github.com/ashlrai/spool/blob/main/docs/images/readme-capture.md">Time-lapse notes</a></sub>
-</p>
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/images/story-still-dark.svg">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/story-still.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/story-dark.svg">
+  <img src="docs/images/story.svg" alt="Every tool in one loop. Sixty-four tools start in a tangle, line up on a map around Spool, work through a historical night and end as beads on one endless loop.">
+</picture>
 
 # Spool
 
@@ -99,8 +100,8 @@ See which machines can run each model on the [fleet map](docs/map.md).
 
 <p align="center">
 <picture>
-  <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="site/images/workshop/live-narrow-dark.webp">
-  <source media="(max-width: 700px)" srcset="site/images/workshop/live-narrow.webp">
+  <source media="(max-width: 1024px) and (prefers-color-scheme: dark)" srcset="site/images/workshop/live-narrow-dark.webp" width="420">
+  <source media="(max-width: 1024px)" srcset="site/images/workshop/live-narrow.webp" width="420">
   <source media="(prefers-color-scheme: dark)" srcset="site/images/workshop/live-dark.webp">
   <img src="site/images/workshop/live.webp" width="860" alt="Live shows the last hour of calls in a sample project. Blue bars are running, green bars passed their checks and striped bars failed.">
 </picture>
@@ -135,6 +136,15 @@ Claude usage reader. The last two commands check sign-ins, allowances and reset
 times. No worker has started yet. Read [what all-in allows](docs/all-in.md#what-you-allow)
 before giving it work.
 
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-pool-dark.webp">
+  <img src="docs/images/readme-pool.webp" width="480" alt="Spool Home groups 18 sample jobs by tool. The rings show remaining allowances and three dashed marks show separate local activity reports.">
+</picture>
+<br>
+<sub>18 sample jobs across six tools · <a href="https://github.com/ashlrai/spool/blob/main/docs/images/readme-capture.md">Home capture notes</a></sub>
+</p>
+
 For a local model, start with `spool init factory --model NAME`.
 [Follow the setup guide](docs/start.md) to run your first job.
 
@@ -148,8 +158,8 @@ or apply it yourself.
 
 <p align="center">
 <picture>
-  <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="site/images/workshop/changes-narrow-dark.webp">
-  <source media="(max-width: 700px)" srcset="site/images/workshop/changes-narrow.webp">
+  <source media="(max-width: 1024px) and (prefers-color-scheme: dark)" srcset="site/images/workshop/changes-narrow-dark.webp" width="420">
+  <source media="(max-width: 1024px)" srcset="site/images/workshop/changes-narrow.webp" width="420">
   <source media="(prefers-color-scheme: dark)" srcset="site/images/workshop/changes-dark.webp">
   <img src="site/images/workshop/changes.webp" width="860" alt="In the example invoice patch, the writer adds the line items first and rounds once. A regression test checks two half-cent items.">
 </picture>

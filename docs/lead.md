@@ -31,6 +31,30 @@ stands beside every page:
 `refresh`, `pause`, `resume`, `checkpoint`, `drain` or `none`. `verified` only means
 that the answer has the right form. Check it before you act on it.
 
+## Open and arrange the chat
+
+With a factory open in the app, press **Command+L** on a Mac or **Control+L** on
+Windows or Linux to focus the leader's message field. If you start from the
+[desktop companion](live.md#on-your-desktop), open Spool first.
+
+Choose **Collapse leader to avatar** in the leader's title bar. Click the avatar
+or focus it and press Enter to open the chat over your work. Press Escape to
+return to the avatar. Reopen it to continue your draft.
+
+In v0.1.61 you can move the avatar. To move and resize the open chat without
+moving the avatar, you need v0.1.62 or later. Spool restores the chat's size
+and position when you reopen it.
+
+- Drag the title to move the chat. Drag any edge or corner to resize it.
+- Press Tab or Shift+Tab to reach **Resize leader**, the bottom-right grip.
+  Use the arrow keys to resize the chat or Shift with the arrow keys to move it.
+- With the grip focused, press Home to reset the size and position. You can also
+  double-click the grip.
+
+Choose **Dock leader in sidebar** in the chat or **Show leader in sidebar** in
+the top bar to return to the right sidebar. The **Floating** option under
+**Move leader** is a separate layout.
+
 ## Who answers
 
 `--resource` names up to 16 workers, the first choice first. Only these see the
@@ -175,9 +199,9 @@ In a terminal, `spool trace lead-1` shows both for each call, also while it work
 
 ## Dictate a message
 
-In the app, press Command+L on a Mac or Control+L on other computers to focus the
-leader's message field. On the phone, tap the field. Use your system's dictation if
-it is available, just as you would in another text field:
+[Focus the message field](#open-and-arrange-the-chat) in the app or tap it on
+your phone. Use your system's dictation if it is available, just as you would
+in another text field.
 
 - [Mac Dictation](https://support.apple.com/guide/mac-help/mh40584/mac): use the
   microphone key or your configured Dictation shortcut.

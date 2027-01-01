@@ -141,6 +141,10 @@ enum Event {
     Trouble {
         state: String,
     },
+    /// What waits is told to this device.
+    Arrived {
+        notice: String,
+    },
     /// The adapter moved its reading position without a message to act on.
     Cursor {
         cursor: String,
@@ -567,6 +571,7 @@ fn connect(server: &Arc<Server>, settings: &Settings) -> Result<Arc<Line>> {
                     server.chat_state(service, &state);
                 }
                 Event::Invite { .. } => {}
+                Event::Arrived { notice } => server.arrived(&notice),
                 Event::Cursor { cursor } => {
                     let _ = commit(&server, &mine, &cursor);
                 }
@@ -991,6 +996,15 @@ impl Server {
             line.send(&message.chat, &text, &message.id);
             return;
         }
+        // Only a mail can be without any.
+        if message.text.trim().is_empty() {
+            line.send(
+                &message.chat,
+                "There are no words of yours in this mail, so nothing was done. Write them above the quoted text.",
+                &message.id,
+            );
+            return;
+        }
         let what = self.picked(&device, &message.text);
         let what = what.unwrap_or_else(|| order(&self.spoken(&message.text)));
         if what != Order::Ask {
@@ -1197,7 +1211,7 @@ impl Server {
                     book.devices.retain(|d| d.id != device.id);
                     Ok(())
                 })?;
-                self.number(device, vec![]);
+                self.number(&device.id, vec![]);
                 self.log(&device.id, "unlinked", None);
                 "This chat is no longer linked".into()
             }
@@ -1223,7 +1237,7 @@ impl Server {
         let steps: Vec<_> = steps.filter(may).collect();
         let answer =
             |step: &&Value| json!({"turn":turn["id"], "step":step["n"], "label":step["says"]});
-        self.number(device, steps.iter().map(answer).collect());
+        self.number(&device.id, steps.iter().map(answer).collect());
         let row = |(n, step): (usize, &&Value)| {
             let mut row = format!("{}: {}", n + 1, said(step, "says"));
             if !said(step, "text").is_empty() {
@@ -1390,6 +1404,10 @@ pub(super) fn numbers(state: &Path) -> Numbers {
     kept
 }
 
+fn answers(notice: &Value) -> Vec<Value> {
+    notice["answers"].as_array().cloned().unwrap_or_default()
+}
+
 /// How much waits and of what kind. What is asked stays out of it, because the chat
 /// service keeps what it carries. An answer that needs no reading has a number.
 fn asked(notice: &Value) -> String {
@@ -1413,20 +1431,36 @@ fn asked(notice: &Value) -> String {
 
 impl Server {
     /// What waits, for this chat. From now on a number means one of these answers.
-    pub(super) fn asks(&self, device: &Device, notice: &Value) -> String {
-        self.number(
-            device,
-            notice["answers"].as_array().cloned().unwrap_or_default(),
-        );
+    fn asks(&self, device: &Device, notice: &Value) -> String {
+        self.number(&device.id, answers(notice));
         asked(notice)
     }
 
-    fn number(&self, device: &Device, answers: Vec<Value>) {
+    /// The same without having been asked. Its numbers hold once it arrived.
+    pub(super) fn notify(&self, device: &Device, notice: &Value) {
+        let mut coming = self.coming.lock().expect("chat numbers");
+        coming.insert(device.id.clone(), answers(notice));
+        drop(coming);
+        self.write_to(device, json!({"text":asked(notice), "notice":device.id}));
+    }
+
+    fn arrived(&self, device: &str) {
+        let answers = self.coming.lock().expect("chat numbers").remove(device);
+        // Without them the chat got newer ones since.
+        if let Some(answers) = answers {
+            self.number(device, answers);
+        }
+        // If that fails, it is only said twice.
+        let _ = tell::arrived(&self.state, device, true);
+    }
+
+    fn number(&self, device: &str, answers: Vec<Value>) {
+        self.coming.lock().expect("chat numbers").remove(device);
         let mut numbers = self.numbers.lock().expect("chat numbers");
         let old = match answers.is_empty() {
-            true => numbers.remove(&device.id).unwrap_or_default(),
+            true => numbers.remove(device).unwrap_or_default(),
             false => numbers
-                .insert(device.id.clone(), answers.clone())
+                .insert(device.to_owned(), answers.clone())
                 .unwrap_or_default(),
         };
         if old != answers {
@@ -1456,24 +1490,24 @@ impl Server {
         Some(Order::Answer(part("ids")?, part("id")?))
     }
 
-    /// Whether the message is on its way to this chat.
-    pub(super) fn write_to(&self, device: &Device, text: &str) -> bool {
+    /// Send this to the chat, if its service is connected.
+    fn write_to(&self, device: &Device, mut row: Value) {
         let lines = self.lines.lock().expect("chat lines");
         let line = lines
             .values()
             .find(|line| line.service.owns(device) && !line.ended.load(Ordering::Acquire));
         let (Some(line), Some(chat)) = (line.cloned(), &device.chat) else {
-            return false;
+            return;
         };
         drop(lines);
-        line.send(chat, text, "");
-        true
+        row["chat"] = json!(chat);
+        line.write(&row);
     }
 
     fn tell(&self, text: &str) {
         let Ok(book) = load(&self.state) else { return };
         for device in book.devices.iter().filter(|d| !d.muted) {
-            self.write_to(device, text);
+            self.write_to(device, json!({"text":text}));
         }
     }
 }

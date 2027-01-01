@@ -1,3 +1,14 @@
+.activityStrip,.activityStrip figure,.activityStrip figure>span{display:flex;align-items:center;flex-wrap:wrap}
+.activityStrip{margin-bottom:8px;gap:8px 24px;color:var(--soft);font-size:12px;font-variant-numeric:tabular-nums}
+.activityStrip figure{margin:0;gap:4px 8px;max-width:100%}
+.activityStrip figure>span{gap:4px}
+.activityStrip [role=img]{display:grid;place-items:center;position:relative;isolation:isolate;width:20px;height:20px;border-radius:4px}
+.activityStrip [role=img]::before{content:"";position:absolute;inset:0;z-index:-1;border-radius:inherit;background:var(--thread);opacity:.2}
+.activityStrip .unverified [role=img]{border:1px dashed var(--quiet)}
+.activityStrip .unverified [role=img]::before{display:none}
+@container(max-width:360px){
+  .activityStrip figure>span{gap:2px}
+  .activityStrip [role=img]{width:16px;height:16px}}
 .nowList{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(440px,100%),1fr));gap:0 32px;list-style:none;margin:0;padding:0}
 .nowList li,.laneNow li{display:flex;align-items:center;gap:4px;min-width:0}
 .nowList li{height:48px}

@@ -93,6 +93,8 @@ pub(in crate::team::bus) fn receive_page(
     );
     let mut result = json!({"version":1,"pool_sha256":hash(pool)?,"id":id});
     let mut imported = 0;
+    let mut corrected = 0;
+    let mut late = vec![];
     let mut stale = false;
     let commit = edit(pool, state, None, |team| {
         let d = team.bus.deliveries.get(id).context("unknown delivery")?;
@@ -124,8 +126,11 @@ pub(in crate::team::bus) fn receive_page(
             ensure!(next > previous, "Slack page must advance");
             previous = next;
             after = Some(data.external_id.clone());
-            if apply(team, id, expect, data, true, at)?.changed {
-                imported += 1;
+            let applied = apply(team, id, expect, data, true, true, at)?;
+            match (applied.corrected, applied.changed) {
+                (true, true) => corrected += 1,
+                (true, false) => late.push(applied.id),
+                (false, new) => imported += usize::from(new),
             }
         }
         // An explicit replay can fill a gap without advancing or rewinding
@@ -142,7 +147,7 @@ pub(in crate::team::bus) fn receive_page(
                 return Ok(true);
             }
         }
-        Ok(imported > 0)
+        Ok(imported + corrected > 0)
     });
     match commit {
         Err(e) if e.is::<state::MailboxFull>() => result["state"] = json!("mailbox_full"),
@@ -155,6 +160,8 @@ pub(in crate::team::bus) fn receive_page(
         Ok(_) => {
             result["state"] = json!("recorded");
             result["imported"] = json!(imported);
+            result["corrected"] = json!(corrected);
+            result["too_late"] = json!(late);
             return Ok(result);
         }
     }

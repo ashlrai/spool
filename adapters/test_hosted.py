@@ -788,6 +788,23 @@ class ServiceTests(unittest.TestCase):
                         (200, dict(latestRunId="run-1")), (200, dict(status="FINISHED"))]
         self.assertEqual(self.say("grok", "stop"), dict(version=1, state="stopped"))
 
+    def test_a_session_that_somebody_deleted_at_its_maker_is_over(self):
+        agent = (200, dict(latestRunId="run-1"))
+        for status in 404, 410:
+            gone = status, {}
+            for maker, *before in (self.DEVIN,), (("grok",),), (("grok",), agent):
+                self.replies = [*before, gone]
+                self.assertEqual(self.say(*maker, "look"), dict(version=1, state="ended"))
+            # Nobody can end it a second time, and a look says why.
+            for maker, *before in (self.DEVIN, gone), (("grok",),), (("grok",), agent, gone):
+                self.replies = [*before, gone]
+                self.assertEqual(self.say(*maker, "stop"), dict(version=1, state="stopped"))
+        # A key that is refused or a service that is down says nothing about the session.
+        for status in 401, 403, 429, 500:
+            for action in "look", "stop":
+                self.replies = [(status, {})] * 2
+                self.assertEqual(self.say(*self.DEVIN, action), dict(version=1, state="unknown"))
+
     def test_a_session_failed_only_where_its_maker_says_so(self):
         why = "The session failed."
         for status, detail, more in [

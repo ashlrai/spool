@@ -89,9 +89,9 @@ impl Server {
         };
         devices.retain(|d| due.contains(&d.id));
         for chat in devices.iter().filter(|d| d.chat.is_some()) {
-            if !self.write_to(chat, &self.asks(chat, &notice)) {
-                tell::again(&self.state, &chat.id)?;
-            }
+            // It counts once the adapter says that it arrived.
+            tell::arrived(&self.state, &chat.id, false)?;
+            self.notify(chat, &notice);
         }
         let phones = devices.into_iter().filter_map(|d| Some((d.id, d.push?)));
         let phones: BTreeMap<_, _> = phones.collect();

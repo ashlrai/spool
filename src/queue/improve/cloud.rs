@@ -77,6 +77,17 @@ pub struct Session {
     by_hand: bool,
 }
 
+/// What only a person can do about a session.
+#[derive(Clone, Copy, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Need {
+    Answer,
+    /// It is to end, and its maker has no way for Spool.
+    Unneeded,
+    /// It was told to stop, and nobody knows whether it did.
+    Unstopped,
+}
+
 /// What a worker was told to do for a job.
 struct Errand {
     number: u64,
@@ -250,24 +261,41 @@ impl Session {
         }
     }
 
+    /// What only a person can do about it now, and until when that helps.
+    pub(super) fn needs(&self) -> Option<(Need, u64)> {
+        self.id.as_ref()?;
+        let (need, until) = match self.over {
+            false if self.by_hand => (Need::Unneeded, self.at + SHIFT),
+            false if self.waits => (Need::Answer, self.at + SHIFT),
+            true if self.stops > 0 => (Need::Unstopped, self.looked + DAY),
+            _ => return None,
+        };
+        (now() < until).then_some((need, until))
+    }
+
     /// What only a person can end now. It is said for as long as it may run, or for a day.
     pub(super) fn stuck(&self) -> Option<String> {
         let id = self.id.as_ref()?;
         let page = self.url.as_deref().unwrap_or("its page");
-        let (until, why) = match self.over {
-            false if self.by_hand => (
-                self.at + SHIFT,
-                format!(
-                    "Nobody needs session {id} any more, and Spool cannot stop it. If it still runs, stop it on {page}. It keeps its place for up to six hours after it began."
-                ),
+        let why = match self.needs()?.0 {
+            Need::Answer => return None,
+            Need::Unneeded => format!(
+                "Nobody needs session {id} any more, and Spool cannot stop it. If it still runs, stop it on {page}. It keeps its place for up to six hours after it began."
             ),
-            true if self.stops > 0 => (
-                self.looked + DAY,
-                format!("Session {id} could not be stopped and may still run. Stop it on {page}."),
-            ),
-            _ => return None,
+            Need::Unstopped => {
+                format!("Session {id} could not be stopped and may still run. Stop it on {page}.")
+            }
         };
-        (now() < until).then(|| line(&format!("{}: {why}", self.worker), 300))
+        Some(line(&format!("{}: {why}", self.worker), 300))
+    }
+
+    /// The same for the inbox.
+    pub(super) fn asks(&self, number: u64) -> Option<Value> {
+        let (need, until) = self.needs()?;
+        Some(
+            json!({"issue":number,"worker":self.worker,"need":need,"at":self.at,"until":until,
+            "url":self.url}),
+        )
     }
 
     /// What there is to do about it.
@@ -420,14 +448,19 @@ fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<bool> {
     readings(p);
     let (pool, state) = (p.pool, p.q.state);
     let offers = &p.progress.tracker.offers;
-    let free = |offer: &Offer| {
-        let known = p.program.area(&offer.area).is_some();
-        known && offer.over.is_none() && offer.session.is_none() && !offer.taken()
+    let free = |number: u64, offer: &Offer| {
+        let area = p.program.area(&offer.area);
+        // What GitHub does not list yet can have come second.
+        watch.found.contains_key(&number)
+            && area.is_some_and(|area| offers.first(number, area).is_none())
+            && offer.over.is_none()
+            && offer.session.is_none()
+            && !offer.taken()
     };
     let mut waiting = offers
         .jobs
         .iter()
-        .filter(|(_, offer)| free(offer))
+        .filter(|(number, offer)| free(**number, offer))
         .peekable();
     if waiting.peek().is_none() {
         return Ok(false);

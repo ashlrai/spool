@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { AppWindow, ArrowRight, Check, CircleSlash, Coffee, MessageSquarePlus, MessageSquareText, Pause, Radio, Unplug, X } from 'lucide-react'
-import { absolute, blockedBy, count, duration, elsewhere, failing, jobName, jobsOf, ownName, runJob, runName, running, shared, staleQueue, time, usd, waits, workerName, workName, workOf } from './model'
+import { absolute, blockedBy, count, duration, elsewhere, failing, jobName, jobsOf, jobTitle, ownName, runJob, runName, running, shared, staleQueue, time, usd, waits, workerName, workName, workOf } from './model'
 import { useLasting } from './lasting'
 import { Slide } from './motion'
 import type { AtWork } from './inventory'
@@ -9,7 +9,7 @@ import { openTrace, traceSays } from './Trace'
 import { AgentLabel, Empty, JobName, useWidth, WorkerLabel, WorkerMark } from './ui'
 import './live.css'
 import { outsideKey, outsideWorkLabel, outsideWorking } from './Outside'
-import { Brand } from './brands'
+import { Brand, brandKey } from './brands'
 import { mateActive, mateWork } from './accounts'
 import { cloudReportLabel, reportedCloudWorking } from './reportedCloud'
 import { useSeconds, type App } from './useSpool'
@@ -148,6 +148,29 @@ export function PersistentEvidence({app,mates}:{app:App;mates:Account[]}){
         {stale?' Current status not confirmed.':' Recent reported work.'}</li>
     })}</ul></section>
 }
+/** Same snapshot and order as the rows, including those behind Show all. */
+function ActivityStrip({all,local,outside,cloudReports}:{all:AtWork;local:Account[];outside:Outside[];cloudReports:ReportedCloud[]}){
+  // Leave the detail list in reach even for a large queue.
+  const limit=24
+  const caption=(total:number,one:string,many?:string)=><figcaption>{count(total,one,many)}{total>limit&&' (first '+limit+' shown)'}</figcaption>
+  const square=(key:string,mark:string,label:string)=><span key={key} role="img" data-thread={brandKey(mark)??''} title={label} aria-label={label}><Brand id={mark} size={12}/></span>
+  const reports=[
+    ...local.map(a=>square('mate:'+a.id,a.mark??'local',a.name+', owner-local activity report (provider session unverified)')),
+    ...outside.map(a=>square('outside:'+outsideKey(a),a.mark,outsideWorkLabel(a))),
+    ...cloudReports.map(a=>square('cloud-report:'+a.id,a.mark,cloudReportLabel(a))),
+  ]
+  if(!all.length&&!reports.length)return null
+  return <div className="activityStrip" role="group" aria-label="Current activity">
+    {!!all.length&&<figure><span>{all.slice(0,limit).map(({key,row,job})=>{
+      const id=row.worker!,who=[...new Set([row.tool,row.account,workName(id,workOf(job,id))].filter(Boolean))]
+      const what=job.away?'hosted session for':doing(job.calling)
+      return square(key,row.mark,[...who,what+' '+jobTitle(runJob(job.run))].join(', '))
+    })}</span>{caption(all.length,'observed work entry','observed work entries')}</figure>}
+    {!!reports.length&&<figure className="unverified"><span>{reports.slice(0,limit)}</span>
+      {caption(reports.length,'unverified report')}</figure>}
+  </div>
+}
+
 /** Home shows the longest work entries first, with an inline option to show all. */
 export function WorkingNow({app,all,local=[],outside=[],cloudReports=[]}:{app:App;all:AtWork;local?:Account[];outside?:Outside[];cloudReports?:ReportedCloud[]}){
   // The jobs say who works. Only what agents do in apps needs the record, and it is dear to read.
@@ -161,6 +184,7 @@ export function WorkingNow({app,all,local=[],outside=[],cloudReports=[]}:{app:Ap
   const places=used.filter(at=>at>app.now-120).length
   return <section aria-label="Working now"><div className="sectionHead"><h2>Working now</h2>{!expanded&&all.length>FEW&&<span className="secondary">{FEW} of {all.length}</span>}<span className="push"/>
       <button ref={viewAll} className="link" aria-label="View all in Live" onClick={()=>app.navigate('live')}>View all</button></div>
+      <ActivityStrip all={all} local={local} outside={outside} cloudReports={cloudReports}/>
       <Slide as="ul" className="nowList">{open.map(({key,row,job,since})=>{const id=row.worker!,work=workOf(job,id)
         return <li key={key}><NowCall app={app} run={{run:job.run,job:job.away?null:job.id}} worker={id} work={work} hosted={!!job.away} call={job.calling} since={since} took={duration(app.now-since)}><AgentLabel id={id} work={work}/></NowCall></li>})}
         {Array.from({length:Math.max(0,places-open.length)},(_,i)=><li key={i} aria-hidden/>)}</Slide>

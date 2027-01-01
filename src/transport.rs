@@ -86,6 +86,15 @@ pub(crate) fn leave_if_interrupted() {
     unix::leave_if_interrupted();
 }
 
+/// End this program and all calls that it started, as a request from the system does.
+#[cfg(unix)]
+pub(crate) fn leave() {
+    // SAFETY: it only sends this process a signal.
+    unsafe {
+        libc::raise(libc::SIGTERM);
+    }
+}
+
 // Use the standard local installer name when generating commands. Literal
 // commands supplied by operators, including SSH argv, are never rewritten.
 pub const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
@@ -112,6 +121,13 @@ pub(crate) fn with_runtime(script: &str) -> String {
     }
     out.push_str(&body);
     out
+}
+
+/// An adapter without its comments. Windows takes 32,767 letters for a whole command line, and
+/// the paths and options need some of them.
+pub(crate) fn uncommented(script: &str) -> String {
+    let code = |line: &&str| !line.trim_start().starts_with('#');
+    script.lines().filter(code).collect::<Vec<_>>().join("\n")
 }
 
 pub(crate) fn with_runtime_bytes(script: &[u8]) -> Vec<u8> {

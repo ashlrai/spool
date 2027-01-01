@@ -1,7 +1,13 @@
 import { expect, test } from './app'
-import { demo } from './demo'
+import { calm, demo } from './demo'
 
 const small={width:585,height:430}
+// A focused field can still be below the panel or behind its sticky title.
+const covered=(el:Element)=>['#leader-message','#leader-model','.send','#leader-dictation'].filter(selector=>{
+  const child=el.querySelector(selector)!,r=child.getBoundingClientRect(),pane=el.getBoundingClientRect()
+  return r.top<pane.top||r.bottom>pane.bottom||!child.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))
+})
+
 for(const resize of [false,true])
 test('the message stays in reach when '+(resize?'the bottom leader stacks':'moving the leader to the bottom'),async({page})=>{
   await page.setViewportSize(resize?{width:790,height:580}:small)
@@ -20,11 +26,7 @@ test('the message stays in reach when '+(resize?'the bottom leader stacks':'movi
     for(let i=0;i<4;i++)await page.keyboard.press('Shift+ArrowLeft')
     await page.setViewportSize(small)
   }
-  // A focused field can still be below the panel or behind its sticky title.
-  await expect.poll(()=>panel.evaluate(el=>['#leader-message','#leader-model','.send','#leader-dictation'].filter(selector=>{
-    const child=el.querySelector(selector)!,r=child.getBoundingClientRect(),pane=el.getBoundingClientRect()
-    return r.top<pane.top||r.bottom>pane.bottom||!child.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))
-  }))).toEqual([])
+  await expect.poll(()=>panel.evaluate(covered)).toEqual([])
   await expect(message).toBeFocused()
   await page.keyboard.insertText('green')
   await expect(message).toHaveValue(resize?'Use green':'green')
@@ -53,4 +55,76 @@ test('Escape returns from a position choice to Move leader in a '+(compact?'narr
   await choices.getByRole('button',{name:'Floating'}).press('Enter')
   await expect(message).toBeFocused()
   await expect(message).toHaveValue('Use blue')
+})
+
+// The avatar, its open chat and the docked sidebar each keep their own geometry.
+test('drag the open avatar chat by its title, edge and corner, then dock it',async({page})=>{
+  await demo(page,{...calm,history:{turns:[],unreadable:0}})
+  const button=(name:string)=>page.getByRole('button',{name,exact:true})
+  const panel=page.getByRole('complementary',{name:'Leader'}),orb=button('Open leader')
+  const message=panel.getByRole('textbox',{name:'Message the leader'})
+  const box=async()=>(await panel.boundingBox())!
+  const drag=async(x:number,y:number,dx:number,dy:number)=>{
+    await page.mouse.move(x,y);await page.mouse.down()
+    await page.mouse.move(x+dx,y+dy,{steps:5});await page.mouse.up()
+  }
+  const sidebar=await box()
+  await message.fill('Review this first')
+  await button('Collapse leader to avatar').click()
+  const node=await orb.boundingBox()
+  await orb.press('Enter')
+  await expect(message).toBeFocused()
+  const start=await box()
+  await drag(start.x+40,start.y+24,-240,-120)
+  const moved=await box()
+  expect(moved).toEqual({...start,x:start.x-240,y:start.y-120})
+  await drag(moved.x+3,moved.y+120,-80,0)
+  const wider=await box()
+  expect(wider).toEqual({...moved,x:moved.x-80,width:moved.width+80})
+  await drag(wider.x+wider.width-8,wider.y+wider.height-8,96,48)
+  const sized=await box()
+  expect(sized).toEqual({...wider,width:wider.width+96,height:wider.height+48})
+  await expect(message).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(orb).toBeFocused()
+  expect(await orb.boundingBox()).toEqual(node)
+  await orb.press('Enter')
+  expect(await box()).toEqual(sized)
+  await expect(message).toHaveValue('Review this first')
+  await button('Dock leader in sidebar').press('Enter')
+  expect(await box()).toEqual(sidebar)
+  await expect(message).toBeFocused()
+  await expect(message).toHaveValue('Review this first')
+})
+
+test('the avatar chat resizes by keyboard and fits a smaller window',async({page})=>{
+  await page.addInitScript(()=>localStorage.setItem('spool.layout',JSON.stringify({orb:true})))
+  await demo(page,{history:{turns:[],unreadable:0}})
+  const panel=page.getByRole('complementary',{name:'Leader'})
+  const message=panel.getByRole('textbox',{name:'Message the leader'})
+  await page.getByRole('button',{name:'Open leader'}).press('Enter')
+  await message.fill('Still here')
+  const box=async()=>(await panel.boundingBox())!
+  const screen=page.viewportSize()!
+  const start=await box(),grip=panel.getByRole('separator',{name:'Resize leader'})
+  await expect(grip).toBeVisible()
+  await grip.press('ArrowLeft')
+  await grip.press('ArrowUp')
+  await grip.press('Shift+ArrowRight')
+  const sized=await box()
+  expect(sized).toEqual({...start,x:start.x+16,width:start.width-16,height:start.height-16})
+  await expect(grip).toHaveAttribute('aria-valuetext',sized.width+' px wide, '+sized.height+' px high')
+  await page.setViewportSize({width:320,height:390})
+  const smallBox=await box()
+  expect(smallBox.x+smallBox.width).toBeLessThanOrEqual(312)
+  expect(smallBox.y+smallBox.height).toBeLessThanOrEqual(382)
+  await expect(grip).toBeFocused()
+  await expect.poll(()=>panel.evaluate(covered)).toEqual([])
+  await page.keyboard.press('ControlOrMeta+l')
+  await expect(message).toBeFocused()
+  await expect(message).toHaveValue('Still here')
+  await page.setViewportSize(screen)
+  expect(await box()).toEqual(sized)
+  await grip.press('Home')
+  expect(await box()).toEqual(start)
 })
