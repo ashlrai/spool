@@ -1419,11 +1419,36 @@ class WatchTests(unittest.TestCase):
         ):
             with patch.object(subprocess, "run", run), patch.object(Path, "resolve", count):
                 self.assertEqual(watch.main(), 0)
-        self.assertEqual(resolves, 623)
+        self.assertEqual(resolves, 84)
         self.assertEqual(
             [json.loads(x)["event"] for x in output.getvalue().splitlines()],
             ["queued"] * 50,
         )
+
+    def test_shared_verify_files_are_not_resolved_for_every_mission(self):
+        checks = []
+        for i in range(32):
+            name = f"v{i}.py"
+            (self.root / name).write_text("ok")
+            checks.append(name)
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, verify_files=checks)))
+        second = self.root / "second.json"
+        second.write_bytes(self.mission.read_bytes())
+        pins = watch.Pins()
+        seen = {}
+        watch.Mission(self.mission, pins, seen)
+        real_resolve = Path.resolve
+        resolves = 0
+
+        def count(path, strict=False):
+            nonlocal resolves
+            resolves += 1
+            return real_resolve(path, strict=strict)
+
+        with patch.object(Path, "resolve", count):
+            watch.Mission(second, pins, seen)
+        self.assertEqual(resolves, 1)
 
     def test_verify_file_containment_is_checked_for_every_mission(self):
         nested = self.root / "nested"

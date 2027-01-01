@@ -53,15 +53,27 @@ def locate(path, kind):
 def contained(parent, name, kind, cache):
     candidate = parent / name
     key = (parent, candidate)
+    cached = cache.get(key)
+    if cached is not None:
+        found, identity = cached
+        try:
+            info = os.stat(candidate)
+        except OSError:
+            info = None
+        if info is not None and (info.st_dev, info.st_ino) == identity:
+            return candidate, found
     resolved = candidate.resolve()
     require(resolved.is_relative_to(parent))
-    if cache.get(key) == resolved:
-        return candidate, resolved
     require((found := locate(candidate, kind)).is_relative_to(parent))
     if any(part.lower() == ".git" for part in found.parts):
         raise Refused("invalid", "mission",
                       action="use a mission and its inputs outside .git, then restart watch")
-    cache[key] = found
+    try:
+        info = os.stat(found)
+    except OSError:
+        pass
+    else:
+        cache[key] = found, (info.st_dev, info.st_ino)
     return candidate, found
 
 
