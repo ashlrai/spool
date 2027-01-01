@@ -310,7 +310,15 @@ pub fn ours(command: &str) -> bool {
         let real = |path: &Path| path.canonicalize().ok();
         return first.is_some_and(|first| real(&first).is_some() && real(&first) == real(&program));
     }
-    command == program || command == lasting(program)
+    let same = |path: &Path| {
+        path == command
+            || path
+                .canonicalize()
+                .ok()
+                .zip(command.canonicalize().ok())
+                .is_some_and(|(there, named)| there == named)
+    };
+    same(&program) || same(&lasting(program))
 }
 
 /// The same command with this program as it is now, for a check of Spool's own that was
@@ -998,6 +1006,20 @@ mod tests {
         let gone = folder.join(name).to_str().unwrap().to_owned();
         let replaced = format!("{here}{GONE}");
         assert!(ours(here) && ours(&replaced) && !ours(&gone));
+        // A Mac also reaches `/tmp` as `/private/tmp`, and `/var` as `/private/var`.
+        #[cfg(unix)]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let link = dir.path().join("bin");
+            std::os::unix::fs::symlink(std::path::Path::new(here).parent().unwrap(), &link)
+                .unwrap();
+            let through = link.join(name);
+            assert!(
+                ours(through.to_str().unwrap()),
+                "{} is this program",
+                through.display()
+            );
+        }
         for old in [&gone, &replaced] {
             for rest in [&["check-lead"][..], &["prove", "--original", "a"]] {
                 let new = renewed(&words(&[&[old.as_str()], rest].concat())).into_owned();
