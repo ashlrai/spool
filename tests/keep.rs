@@ -3,6 +3,7 @@
 //! are found first. No network, no account and no home folder of a person.
 #![cfg(unix)]
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
@@ -1185,6 +1186,270 @@ fn a_pause_for_an_update_waits_for_one_call_and_not_for_the_whole_job() {
         does.contains(&"works") && !does.contains(&"other"),
         "{places}"
     );
+}
+
+/// The calls of the account `slow` last until the file `release` is there.
+const TWO: &str = r#"
+import json, sys, time
+from pathlib import Path
+root, who = Path(sys.argv[1]), sys.argv[2]
+if "--probe" in sys.argv:
+    print(json.dumps(dict(version=1, state="available", evidence="worker_ready")))
+    sys.exit(0)
+json.load(sys.stdin)
+with (root / "calls").open("a") as log:
+    print(who, file=log)
+deadline = time.monotonic() + 100
+while who == "slow" and not (root / "release").exists() and time.monotonic() < deadline:
+    time.sleep(0.02)
+# As an adapter starts another one only when it needs that.
+script = Path(sys.argv[3])
+with (root / "read").open("a") as log:
+    print(who, script, script.exists() and script.read_bytes() == b"earlier\n", file=log)
+print(json.dumps(dict(brief="done", edits={"code":"fixed\n"})))
+"#;
+
+/// A factory of two accounts with one place each. `spool service` keeps its queue in short
+/// rounds, and this test stands in for the system that would start it.
+struct Kept {
+    // Before the folder goes, all of it has ended.
+    supervisor: Ended,
+    tool: PathBuf,
+    computer: Computer,
+}
+
+impl Kept {
+    const FOLDER: &str = "my factory";
+
+    fn new(round: u64) -> Self {
+        let computer = Computer::new();
+        let tool = computer.tool("home");
+        let dir = computer.path(Self::FOLDER);
+        fs::create_dir_all(dir.join(".spool")).unwrap();
+        // Only one test is about the agents' own programs.
+        fs::write(dir.join(".spool/software-looked"), "").unwrap();
+        fs::write(dir.join("agent.py"), TWO).unwrap();
+        fs::write(dir.join("code"), "broken\n").unwrap();
+        let worker = |who: &str| {
+            json!({"group":who,"units":1,"context_bytes":8192,"probe":true,
+                "command":["python3","-I","-S",dir.join("agent.py"),dir,who,dir.join("visible.py")]})
+        };
+        let account = json!({"billing":"local","slots":1,"limit":30});
+        let pool = json!({"version":1,"default":"slow",
+            "resources":{"slow":worker("slow"),"quick":worker("quick")},
+            "groups":{"slow":account,"quick":account},
+            "actions":{"slow":{"writer":"slow"},"quick":{"writer":"quick"}}});
+        fs::write(dir.join("pool.json"), pool.to_string()).unwrap();
+        // What `spool service start` writes down.
+        let path = std::env::var("PATH").unwrap();
+        let path = format!("{}:{path}", computer.path("bin").display());
+        let order = json!({"args":["queue","work"],"seconds":round,"folder":dir,
+            "pool":dir.join("pool.json"),"path":path,"stops":0,"turn":1});
+        let book = json!({"version":1,"program":tool,"commands":{"queue":order}});
+        fs::write(dir.join(".spool/service.json"), book.to_string()).unwrap();
+        let supervisor = Self::supervise(&computer, &tool);
+        Self {
+            supervisor,
+            tool,
+            computer,
+        }
+    }
+
+    fn supervise(computer: &Computer, tool: &Path) -> Ended {
+        let mut run = Self::command(computer, tool, &["service", "run"]);
+        run.stdout(Stdio::null()).stderr(Stdio::null());
+        Ended(run.spawn().unwrap())
+    }
+
+    fn command(computer: &Computer, tool: &Path, args: &[&str]) -> Command {
+        let pool = computer.path(Self::FOLDER).join("pool.json");
+        let mut command = computer.command(tool, &["--pool", pool.to_str().unwrap()]);
+        // A round is over long before a shift makes a pause by itself.
+        command.args(args).env("SPOOL_TEST_UPDATES", "600");
+        command
+    }
+
+    fn at(&self, name: &str) -> PathBuf {
+        self.computer.path(Self::FOLDER).join(name)
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        let out = Self::command(&self.computer, &self.tool, args);
+        let out = { out }.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?} {said}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    /// A job that only this account may do.
+    fn add(&self, id: &str, who: &str) {
+        let mission = json!({"version":1,"family":"repair","goal":"fix","root":".","files":["code"],
+            "writable":["code"],"verify":["grep","-qx","fixed","code"],"budget":2,
+            "timeout_ms":120_000,"allow_resources":[who]});
+        let file = self.at(&format!("{id}.json"));
+        fs::write(&file, mission.to_string()).unwrap();
+        self.json(&["queue", "add", file.to_str().unwrap(), "--id", id]);
+    }
+
+    fn job(&self, id: &str) -> (String, u64) {
+        let job = self.json(&["queue", "status", id]);
+        let status = job["status"].as_str().unwrap().to_owned();
+        (status, job["units"].as_u64().unwrap())
+    }
+
+    /// How often this account was asked to work.
+    fn calls(&self, who: &str) -> usize {
+        let calls = fs::read_to_string(self.at("calls")).unwrap_or_default();
+        calls.lines().filter(|line| *line == who).count()
+    }
+
+    /// The version that gives out jobs now.
+    fn gives(&self) -> Option<String> {
+        let raw = fs::read(self.at(".spool/queue/worker.json")).ok()?;
+        let said: Value = serde_json::from_slice(&raw).ok()?;
+        Some(said["version"].as_str()?.to_owned())
+    }
+
+    /// The programs that older shifts still go on with.
+    fn older(&self) -> Vec<PathBuf> {
+        let files = fs::read_dir(self.at(".spool/queue/older"));
+        let files = files.into_iter().flatten().flatten().map(|f| f.path());
+        files.filter(|file| file.extension().is_none()).collect()
+    }
+
+    /// The scripts beside the pool are those of the version that works.
+    fn scripts_of_an_earlier_version(&self) {
+        let digest = format!("{:x}", Sha256::digest(b"earlier\n"));
+        fs::write(self.at("visible.py"), "earlier\n").unwrap();
+        fs::write(
+            self.at(".scripts.json"),
+            json!({"visible.py":[digest]}).to_string(),
+        )
+        .unwrap();
+    }
+
+    /// For each call that ended the script that it read, and whether that was the earlier one.
+    fn read(&self, who: &str) -> Vec<(PathBuf, bool)> {
+        let read = fs::read_to_string(self.at("read")).unwrap_or_default();
+        let read = read.lines().filter_map(|line| line.strip_prefix(who));
+        read.map(|line| {
+            let (path, earlier) = line.trim().rsplit_once(' ').unwrap();
+            (path.into(), earlier == "True")
+        })
+        .collect()
+    }
+
+    /// The same as `wait`, and says how things stand if it was in vain.
+    fn until(&self, what: &str, done: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            let read = |file: PathBuf| fs::read_to_string(file).unwrap_or_default();
+            assert!(
+                start.elapsed() < Duration::from_secs(90),
+                "no {what}\n{}\n{}",
+                read(self.computer.record()),
+                read(self.at(".spool/service.log"))
+            );
+            sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn look(&self) {
+        self.computer.later();
+        self.json(&["status"]);
+    }
+
+    fn end(mut self) {
+        self.json(&["service", "stop"]);
+        assert!(self.supervisor.0.wait().unwrap().success());
+        assert_eq!(self.older(), [""; 0].map(PathBuf::from));
+        let left = fs::read_dir(self.at(".spool/queue/finishing"));
+        assert_eq!(left.into_iter().flatten().count(), 0);
+    }
+}
+
+/// #767
+#[test]
+fn the_next_version_gives_out_jobs_while_the_old_one_ends_a_long_call() {
+    let kept = Kept::new(6);
+    kept.add("long", "slow");
+    kept.add("short", "quick");
+    // The same account has only one place, whoever gives out its jobs.
+    kept.add("after", "slow");
+    kept.until("the long call", || kept.calls("slow") == 1);
+    kept.until("the short job", || {
+        kept.job("short") == ("verified".into(), 1)
+    });
+    kept.scripts_of_an_earlier_version();
+    kept.computer.release();
+    kept.look();
+    kept.until("the exchange", || version(&kept.tool) == newer());
+    kept.add("other", "quick");
+    kept.until("a job of the new version", || {
+        kept.job("other") == ("verified".into(), 1)
+    });
+    // Between two rounds nobody does for a moment.
+    kept.until("the new version", || kept.gives() == Some(newer()));
+    // The older one still has its call, and its own program for what comes after that.
+    assert_eq!(kept.job("long").0, "running");
+    kept.until(
+        "the program of the older one",
+        || matches!(&kept.older()[..], [only] if version(only) == OLD),
+    );
+    // Rounds come and go meanwhile.
+    sleep(Duration::from_secs(8));
+    assert_eq!((kept.calls("slow"), kept.job("after").1), (1, 0));
+    fs::write(kept.at("release"), "").unwrap();
+    for id in ["long", "after"] {
+        kept.until(id, || kept.job(id) == ("verified".into(), 1));
+    }
+    assert_eq!((kept.calls("slow"), kept.calls("quick")), (2, 2));
+    // Each version reads its own scripts, and nobody replaced one that a call still needed.
+    let beside = (kept.at("visible.py"), true);
+    assert_eq!(kept.read("slow")[0], beside);
+    let own = [kept.read("slow").remove(1), kept.read("quick").remove(1)];
+    for (script, earlier) in own {
+        assert!(
+            script.starts_with(kept.at(".spool/kit")) && !earlier,
+            "{script:?}"
+        );
+    }
+    kept.end();
+}
+
+/// The power goes, or somebody ends the supervisor, just as the older shift has let go. The
+/// next supervisor puts the version in place that waited, and no job is done twice.
+#[test]
+fn an_update_goes_on_after_the_supervisor_was_killed_beside_an_older_shift() {
+    let mut kept = Kept::new(5);
+    kept.add("long", "slow");
+    kept.until("the long call", || kept.calls("slow") == 1);
+    // The installer waits here, so the supervisor dies in the middle of the exchange.
+    fs::write(kept.computer.path("hold"), "").unwrap();
+    kept.computer.release();
+    kept.computer.later();
+    let _ = fs::remove_file(kept.computer.path("asked"));
+    kept.until("the older shift", || kept.older().len() == 1);
+    kept.until("the installer", || kept.computer.path("asked").exists());
+    kept.supervisor = Kept::supervise(&kept.computer, &kept.tool);
+    fs::remove_file(kept.computer.path("hold")).unwrap();
+    kept.add("other", "quick");
+    kept.until("another job", || {
+        kept.job("other") == ("verified".into(), 1)
+    });
+    assert_eq!(
+        (kept.job("long").0, kept.calls("slow")),
+        ("running".into(), 1)
+    );
+    kept.look();
+    kept.until("the exchange", || version(&kept.tool) == newer());
+    kept.until("the new version", || kept.gives() == Some(newer()));
+    fs::write(kept.at("release"), "").unwrap();
+    kept.until("the long job", || {
+        kept.job("long") == ("verified".into(), 1)
+    });
+    assert_eq!(kept.calls("slow"), 1);
+    kept.end();
 }
 
 /// A client keeps such a bridge for days.

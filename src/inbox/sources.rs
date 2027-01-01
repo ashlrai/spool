@@ -636,7 +636,7 @@ impl<'a> See<'a> {
             let words: Vec<_> = draft.request.split_whitespace().collect();
             let mut why =
                 "Its check passed before anybody began, so Spool took it as done.".to_owned();
-            write!(why, " Its mission is {mission}.").expect("a string");
+            write!(why, "{MISSION}{mission}.").expect("a string");
             Some(Entry {
                 job: Some(id.into()),
                 since: row["updated_at"].as_u64(),
@@ -815,9 +815,10 @@ impl<'a> See<'a> {
                 ..Entry::new("start", &about, ask, why)
             });
         }
-        for (name, why, queue) in service::failing(self.state) {
+        for (name, why, queue, since) in service::failing(self.state) {
             let what = if queue { "the queue" } else { &name };
             out.push(Entry {
+                since,
                 waiting: if queue { waiting } else { 0 },
                 answers: vec![
                     Answer::open("See what runs", "queue", &["service", "status"]),
@@ -828,7 +829,7 @@ impl<'a> See<'a> {
                     &name,
                     format!("Look at why {what} cannot run."),
                     format!(
-                        "It failed, and Spool keeps trying. It said: {}",
+                        "It failed, and Spool keeps trying.{BROKE}{}",
                         show::plain(&why)
                     ),
                 )
@@ -865,12 +866,8 @@ impl<'a> See<'a> {
                 since: Some(event.since),
                 waiting: event.evidence["jobs"].as_u64().unwrap_or(0) as usize,
                 answers: vec![Answer::open("", "usage", &["usage", "--refresh"])],
-                ..Entry::new(
-                    "unread",
-                    "accounts",
-                    "See why nobody can read what is left of your accounts.",
-                    format!("Spool asks every minute, and nothing useful comes back: {why}."),
-                )
+                cause: Some(why),
+                ..Entry::new("unread", "accounts", "", "")
             }
         };
         events.into_iter().map(entry).collect()
@@ -938,6 +935,7 @@ impl<'a> See<'a> {
             out.push(Entry {
                 host: Some(host.clone()),
                 waiting: waits.count(),
+                since: row["since"].as_u64(),
                 answers: vec![Answer::open("See what takes the space", "disk", &run)],
                 ..Entry::new(
                     "disk",

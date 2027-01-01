@@ -1,6 +1,39 @@
 # README application captures
 
-## Current loop, Live and fleet map (v0.1.44)
+## Desktop Home and phone Usage
+
+Both desktop Home images come from the UI built from
+[source revision 983a5e0](https://github.com/ashlrai/spool/commit/983a5e088a3fe3e9493f7960301b20050129ebb1)
+(package version 0.1.60) and rendered in Chromium.
+The example in `desktop/tests/site-factory.ts` supplies 18
+jobs across six tools and eight resource rings. The three dashed marks represent
+local activity reports. They are separate from the job count.
+
+To reproduce, build the desktop UI with its locked Vite version. Run the
+Home portion of `desktop/tests/site-pictures.spec.ts` with `SPOOL_SITE_CAPTURE=1`
+and an installed Chromium. It writes `loop.webp` and `loop-dark.webp` before
+opening Live. Copy those files as `readme-pool.webp` and `readme-pool-dark.webp`.
+Each is 840 × 604 pixels at 2× density.
+
+The phone uses the [website’s example](../../brand/phone-preview.md).
+Running its capture helper with the source revision above as the reference
+reproduced both Usage files byte for byte. The phone shows a separate,
+fictional set of plans. Both views used offline browser fixtures. No packaged
+desktop app, real account, live factory or paired device was involved.
+
+## Original animated tour
+
+The original animation and its reduced-motion still show the tools, a historical
+night of work and the loop.
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="story-still-dark.svg">
+  <source media="(prefers-reduced-motion: reduce)" srcset="story-still.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="story-dark.svg">
+  <img src="story.svg" alt="Every tool in one loop. Sixty-four tools start in a tangle, line up on a map around Spool, work through a historical night and end as beads on one endless loop.">
+</picture>
+
+## Earlier loop, Live and fleet map (v0.1.44)
 
 The loop, Live, fleet and Changes captures use the actual desktop renderer at
 [`e87ed621e24a2e2729f0724cb1bc44bebac14bd2`](https://github.com/ashlrai/spool/commit/e87ed621e24a2e2729f0724cb1bc44bebac14bd2).

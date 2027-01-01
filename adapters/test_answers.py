@@ -92,6 +92,18 @@ class Answers(unittest.TestCase):
         self.assertEqual(self.texts(("+15550100009", 0)), [])
         self.assertEqual(self.texts(("%", 0)), [])
 
+    def test_a_tapback_is_no_answer_but_an_emoji_sent_as_a_message_is(self):
+        self.fill()
+        self.say(1, "Take this", mine=1)
+        # Love to emoji are 2000 to 2006, and taking one back is 3000 more.
+        for tap in (*range(2000, 2007), *range(3000, 3007)):
+            self.say(1, "Reacted 👍 to “Take this”", tap=tap)
+        self.assertEqual(self.texts(("+15550100000", AT)), [])
+        self.say(1, "👍", at=AT + 1)
+        self.say(1, "RESULT: the pull request is open", at=AT + 2)
+        self.assertEqual([text for _, text in self.texts(("+15550100000", AT))],
+                         ["👍", "RESULT: the pull request is open"])
+
     def test_the_text_of_newer_systems_is_read_too(self):
         self.fill()
         long = "Größer als hundert Zeichen 🎉. " * 12

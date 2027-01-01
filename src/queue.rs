@@ -830,7 +830,8 @@ impl Queue<'_> {
     // Only the consumer that holds worker.lock can clear this flag at startup.
     // Legacy stops stored a bare true, which means drain to completion.
     pub(crate) fn checkpoint_requested(&self) -> Result<bool> {
-        Ok(self.changing.load(Ordering::Acquire) || self.stop_says("checkpoint")?)
+        let changing = self.changing.load(Ordering::Acquire) || crate::service::last_calls();
+        Ok(changing || self.stop_says("checkpoint")?)
     }
     /// Whether the shift should let a new one start while it finishes its jobs.
     fn hand_over_requested(&self) -> Result<bool> {

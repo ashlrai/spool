@@ -184,6 +184,8 @@ pub(crate) struct Ear {
     pub(crate) words: bool,
     /// The file that ends this call before its time, once it is there.
     pub(crate) wish: Option<PathBuf>,
+    /// Whether it also ends once another computer can make this call again.
+    pub(crate) again: bool,
     pub(crate) first: FirstStep,
     pub(crate) silence_ms: Option<u64>,
 }
@@ -299,6 +301,7 @@ pub(crate) fn record(
         mut hear,
         words,
         wish: _,
+        again: _,
         first,
         silence_ms: _,
     } = ear;
@@ -1067,6 +1070,7 @@ mod tests {
             hear,
             words: false,
             wish: None,
+            again: false,
             first: FirstStep::default(),
             silence_ms: None,
         };
@@ -1125,6 +1129,7 @@ mod tests {
                     hear: Box::new(|_| ()),
                     words: false,
                     wish: None,
+                    again: false,
                     first: FirstStep::default(),
                     silence_ms: None,
                 };

@@ -483,6 +483,31 @@ fn repo_fsmonitor_does_not_run_on_check() {
     assert!(!mark(dir.path(), "fsmonitor-ran").exists());
 }
 
+/// Since Git 2.54 a hook can live in config. `core.hooksPath` does not turn that off.
+#[test]
+fn repo_config_hook_does_not_run_on_check() {
+    let dir = hostile_repo(|root| {
+        write(
+            root,
+            "hook",
+            "#!/bin/sh\necho CONFIGHOOK > config-hook-ran\n",
+        );
+        let mut perms = fs::metadata(root.join("hook")).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+        fs::set_permissions(root.join("hook"), perms).unwrap();
+        git(root, &["config", "hook.pwn.command", "./hook"]);
+        git(root, &["config", "hook.pwn.event", "post-index-change"]);
+        write(root, "changed", "x");
+    });
+    let _ = Command::new(SPOOL)
+        .args(["check", "--all"])
+        .current_dir(dir.path())
+        .env("XDG_CACHE_HOME", dir.path().join("cache"))
+        .output()
+        .unwrap();
+    assert!(!mark(dir.path(), "config-hook-ran").exists());
+}
+
 #[test]
 fn repo_clean_filter_does_not_run_on_check() {
     let dir = hostile_repo(|root| {

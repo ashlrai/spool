@@ -949,7 +949,10 @@ fn used_up(nobody: &str, pool: &Pool, may: impl Fn(&String) -> bool) -> bool {
         .filter_map(|line| line.trim_start().split_once(": "));
     rows.into_iter().any(|(id, why)| {
         let waits = why.starts_with("quota exhausted in window ")
-            || why.starts_with("group ") && why.contains(" paused until ");
+            || why.starts_with("quota exhausted in ")
+            || why.starts_with("group ") && why.contains(" paused until ")
+            || why.contains(" rests until ")
+            || why.contains("the last tenth of the plan of ");
         waits && pool.actions.get(id).is_some_and(|a| may(&a.writer))
     })
 }
@@ -1218,6 +1221,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         };
         queue.init_active()?;
         queue.forget_dead_shifts();
+        upkeep::older::forget(queue.state);
         if queue.stopping()? {
             fs::remove_file(queue.dir.join("stop"))?;
         }
@@ -1321,8 +1325,10 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         }
         Ok((report?, scanned))
     })?;
+    let goes_on = report.pause && Instant::now() < end;
     // After a hand-over the file is the next shift's.
     if let Some(consumer) = signals.consumer.lock().expect("lock of the queue").take() {
+        crate::again::lets_go(goes_on);
         let _ = fs::remove_file(speaks);
         drop(consumer);
     }
@@ -1336,7 +1342,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
     let finished = opts.finished_before + report.finished;
     summary["finished"] = json!(finished);
     let left = |all: u64| all.saturating_sub(began.elapsed().as_secs()).to_string();
-    if report.pause && Instant::now() < end {
+    if goes_on {
         // The last one of each counts, so these go behind what was typed.
         let mut rest = vec!["--for-seconds".to_owned(), left(opts.for_seconds)];
         rest.extend(["--finished-before".into(), finished.to_string()]);
@@ -1608,6 +1614,24 @@ fn take_tools(state: &Path) -> Result<Option<File>> {
     }
 }
 
+/// The program that this shift goes on with while the next one works already. Without it, or
+/// if a pass needs a moment of rest that somebody allowed, all wait for the calls that run.
+fn step_aside(
+    queue: &Queue,
+    pool: &Pool,
+    program: Option<&upkeep::older::Program>,
+) -> Result<upkeep::older::Kept> {
+    ensure!(cfg!(unix), "no program is replaced while it runs");
+    ensure!(!upkeep::due(queue.state, pool), "a pass is due");
+    let program = program.context("nobody knows this program")?;
+    let kept = {
+        let _edit = queue.edit()?;
+        program.keep(queue.state)?
+    };
+    kept.begin()?;
+    Ok(kept)
+}
+
 fn consume(
     queue: &Queue,
     mut source: Source,
@@ -1658,8 +1682,14 @@ fn consume(
     let mut handover_failed = false;
     // When a job whose calls broke off last went on without an answer of any agent.
     let mut tried = None;
-    // Held together with other shifts, and let go while new jobs wait for an update.
+    // Set once the next round, or a version that the loop built, need not wait for the calls
+    // that run. This shift then only ends those.
+    let mut aside = None;
+    let mut stays = false;
+    // Held together with other shifts, and let go while new jobs wait for an update. The jobs
+    // of this shift have no lease of their own.
     let mut tools = take_tools(queue.state)?;
+    let program = upkeep::older::Program::here();
     queue.clear_halves();
     let mut digest = hash(pool)?;
     let timed = opts.for_seconds != 0;
@@ -1825,8 +1855,12 @@ fn consume(
                 || opts
                     .at_most
                     .is_some_and(|most| began.elapsed().as_secs() >= most);
-            let new =
-                || crate::upkeep::pause(began) || improve::newest::aim(queue.state, true).is_some();
+            let ended = timed && Instant::now() >= end;
+            // At the end of its round a kept shift makes room anyway.
+            let new = || {
+                !(ended && crate::service::goes_on()) && crate::upkeep::pause(began)
+                    || improve::newest::aim(queue.state, true).is_some()
+            };
             pause = !ends && !handing_back && (pause || timed && !stopping && new());
             // Every place waits for the last job, so each stops after the call that runs.
             // The next version goes on with it, or the next round of a shift that is kept.
@@ -1835,9 +1869,24 @@ fn consume(
                 true => crate::service::kept(),
                 false => !ends && crate::service::goes_on(),
             };
-            let round = timed && Instant::now() >= end && goes_on;
-            queue.changing.store(pause || round, Ordering::Release);
-            stopping = stopping || ends || pause;
+            let round = ended && goes_on;
+            if aside.is_none()
+                && !stays
+                && finishing.is_none()
+                && !active.is_empty()
+                && crate::service::goes_on()
+                && opts.coordinator.is_none()
+                && (round || pause && improve::newest::aim(queue.state, true).is_some())
+            {
+                match step_aside(queue, pool, program.as_ref()) {
+                    Ok(program) => aside = Some(program),
+                    // Then all wait for the calls that run, as without a supervisor.
+                    Err(_) => stays = true,
+                }
+            }
+            let makes_room = pause || round || aside.is_some();
+            queue.changing.store(makes_room, Ordering::Release);
+            stopping = stopping || ends || pause || aside.is_some();
             if (stopping || handing_back) && active.is_empty() {
                 stopping = true;
                 break;
@@ -1849,7 +1898,7 @@ fn consume(
             if !handover_failed
                 && stopping
                 && opts.coordinator.is_none()
-                && queue.hand_over_requested()?
+                && (aside.is_some() || queue.hand_over_requested()?)
             {
                 // What looks for work or answers questions would do it twice.
                 cancelled.store(true, Ordering::Release);
@@ -1861,6 +1910,10 @@ fn consume(
                         Ok(shift) => {
                             finishing = Some(shift);
                             drop(signals.consumer.lock().expect("lock of the queue").take());
+                            if aside.is_some() {
+                                // Nothing here needs the file that an update replaces.
+                                tools = None;
+                            }
                             continue;
                         }
                         Err(_) => {
@@ -1934,6 +1987,7 @@ fn consume(
                 && Instant::now() >= next_scan
                 && room(&active) > 0
                 && (!timed || Instant::now() < end)
+                && tools.is_some()
                 && !queue.paused()?
                 && !queue.holding()?
             {

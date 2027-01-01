@@ -10,6 +10,10 @@
 .tip.over{pointer-events:none}
 .tipBody{position:absolute;left:0;top:0;width:max-content;max-width:min(320px,calc(100vw - 24px));padding:8px 12px;display:flex;align-items:flex-start;gap:8px;
   font-weight:430;overflow-wrap:anywhere;-webkit-user-select:text;user-select:text;cursor:text;animation:tipWords var(--move) var(--ease)}
+.tipBody.poolTip{max-width:min(320px,var(--pool-room));max-height:calc(100vh - 18px);overflow:auto;overscroll-behavior:contain}
+.poolTip.compact{padding-block:6px}
+.poolTip.compact .accountTip{gap:8px}
+.poolTip.compact .accountTip :is(h4,p,li,small){line-height:16px}
 @keyframes tipWords{from{opacity:0}}
 .tipThread{position:absolute;border-radius:2px;background:var(--thread-left)}
 :is([data-side=below],[data-side=above])>.tipThread{left:calc(var(--at) - 1.5px);width:3px;height:14px}

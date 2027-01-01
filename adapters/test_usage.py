@@ -4,7 +4,7 @@ import contextlib
 from datetime import datetime, timezone
 import io
 import json
-from os import pathsep
+from os import defpath, pathsep
 from pathlib import Path
 import shlex
 import subprocess
@@ -35,9 +35,6 @@ NO_GROUP = ("The configured agy group is not in the usage report. List the exact
             "names with --inventory.")
 TWO_LIMITS = ("Your plan has a second limit, which this pool does not know. Start over in a new "
               "folder with spool init.")
-# usage.py prints this and exits when main() raises. Kept here so a direct call
-# still produces the same stderr the process would.
-OBSERVATION = "No observation. Check the snapshot, mappings and reset times with --help."
 ARGUMENTS = "No observation. The command line is invalid. Check it with --help."
 _DIRECT = threading.Lock()
 
@@ -73,17 +70,20 @@ class UsageTests(unittest.TestCase):
     def setUp(self):
         self.env = {}
 
+    def run_filter(self, raw, *args):
+        return subprocess.run(
+            [sys.executable, "-I", "-B", "-S", FILTER, *args],
+            input=raw,
+            env=self.env,
+            capture_output=True,
+            timeout=5,
+        )
+
     def invoke(self, data, *args):
         raw = data if isinstance(data, bytes) else json.dumps(data).encode()
         # A fetch arms a deadline and launches a CLI, so it has to be a process.
         if "--fetch" in args:
-            return subprocess.run(
-                [sys.executable, "-I", "-B", "-S", FILTER, *args],
-                input=raw,
-                env=self.env,
-                capture_output=True,
-                timeout=5,
-            )
+            return self.run_filter(raw, *args)
         out = io.BytesIO()
         err = io.StringIO()
         stdout = io.TextIOWrapper(out, encoding="utf-8", write_through=True)
@@ -96,15 +96,12 @@ class UsageTests(unittest.TestCase):
                 contextlib.redirect_stderr(err),
             ):
                 try:
-                    usage.main()
-                except usage.Reason as why:
-                    code = usage.refuse(why)
-                except usage.Arguments:
-                    print(ARGUMENTS, file=sys.stderr)
-                    code = 1
-                except Exception:
-                    print(OBSERVATION, file=sys.stderr)
-                    code = 1
+                    usage.cli()
+                except SystemExit as stopped:
+                    code = stopped.code
+                    if isinstance(code, str):
+                        print(code, file=sys.stderr)
+                        code = 1
             stdout.flush()
             payload, message = out.getvalue(), err.getvalue().encode()
         stdout.detach()
@@ -237,6 +234,10 @@ if asked:
             dict(valid, defaultReasoningEffort="medium\n" + PRIVATE),
             dict(valid, supportedReasoningEfforts=[{"reasoningEffort": "--flag"}]),
             dict(valid, model="gpt-6.2-sol", isDefault=False,
+                 defaultServiceTier=False),
+            dict(valid, model="gpt-6.2-sol", isDefault=False,
+                 defaultReasoningEffort="persistent",
+                 supportedReasoningEfforts=[{"reasoningEffort": "persistent"}],
                  defaultServiceTier=False),
         ):
             self.fake_cli("codex", answer % (report, {"id": 3, "result": {"data": [valid, bad]}}))
@@ -686,8 +687,10 @@ Path(os.environ["HOME"], "helper").write_text(str(child.pid))
         )
         self.reject({}, *AGY, "--fetch", "--timeout", "1", why=LATE)
         ps = ["ps", "-o", "stat=", "-p", (home / "helper").read_text()]
+        # Tests beside this one change the environment of the process while `ps` begins with it.
+        env = {"PATH": defpath}
         end = time.monotonic() + 5
-        while (state := subprocess.run(ps, capture_output=True, text=True).stdout.strip()[:1]) not in ("", "Z"):
+        while (state := subprocess.run(ps, env=env, capture_output=True, text=True).stdout.strip()[:1]) not in ("", "Z"):
             self.assertLess(time.monotonic(), end, state)
 
     def test_stop_accepts_a_group_that_ends_just_before_the_signal(self):
@@ -1318,6 +1321,17 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         self.assertIn(b"agy --map requires the exact name of an enabled group", help_text)
         self.assertIn(b"Use --inventory instead of --group and --map", help_text)
 
+    def test_agy_map_without_a_group_says_how_to_list_exact_names(self):
+        why = ("No observation. agy --map requires --group with the exact name "
+               "of an enabled group. List the exact group names with --inventory.")
+        raw = json.dumps(agy()).encode()
+        for run in (self.run_filter, self.invoke):
+            with self.subTest(run=run.__name__):
+                result = run(raw, "agy", "--map", "5h=short")
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, b"")
+                self.assertEqual(result.stderr, (why + "\n").encode())
+
     def test_an_absent_agy_group_says_how_to_list_exact_names(self):
         self.reject(
             agy(), "agy", "--group", "No Such Group", "--map", "5h=short", why=NO_GROUP
@@ -1904,6 +1918,31 @@ print(json.dumps(%r))
         self.assertTrue(models["gpt-6.0-sol"]["faster"])
         self.assertEqual(len(scans), 2 * len(rows))
 
+    def test_read_codex_drops_models_with_malformed_service_tiers(self):
+        limits = {"rateLimits": {"primary": {"usedPercent": 55, "resetsAt": RESET}}}
+        base = {
+            "model": "gpt-6.3-astra",
+            "isDefault": True,
+            "defaultReasoningEffort": "medium",
+            "supportedReasoningEfforts": [{"reasoningEffort": "medium"}],
+        }
+        for place, (tiers, tier) in enumerate((
+            (PRIVATE, "priority"),
+            ([PRIVATE], "priority"),
+            ([{"id": 1}], None),
+            ([{}], None),
+            (False, None),
+            (0, None),
+        )):
+            row = dict(base, serviceTiers=tiers)
+            if tier is not None:
+                row["defaultServiceTier"] = tier
+            ask = Mock(side_effect=[{}, limits, {"data": [row]}])
+            with self.subTest(place=place), _DIRECT, patch.dict(
+                usage.os.environ, {"SPOOL_MODELS": "1"}
+            ), patch.object(usage, "rpc_client", return_value=(Mock(), ask)):
+                self.assertEqual(usage.read_codex(Mock()), (limits, {}))
+
     def test_read_codex_validates_a_repeated_effort_once_per_model(self):
         rows = [
             {
@@ -2123,9 +2162,19 @@ print(json.dumps(%r))
         failed = dict(valid, model="gpt-6.2-sol", isDefault=False, error=PRIVATE)
         bad = dict(valid, supportedReasoningEfforts=[{"reasoningEffort": "max", "error": PRIVATE}])
         tiers = [{"id": "priority"}, {"id": "fast", "error": PRIVATE}]
+        skipped = dict(
+            valid,
+            model="gpt-6.2-sol",
+            isDefault=False,
+            defaultReasoningEffort="persistent",
+            supportedReasoningEfforts=[{"reasoningEffort": "persistent"}],
+            defaultServiceTier="priority",
+            serviceTiers=[{"id": "priority", "error": PRIVATE}],
+        )
         for listing in (
             {"data": [valid], "error": PRIVATE},
             {"data": [valid, failed]},
+            {"data": [valid, skipped]},
             {"data": [bad]},
             {"data": [dict(bad, defaultReasoningEffort="ultra")]},
             {"data": [dict(valid, serviceTiers=[{"id": "priority", "error": PRIVATE}])]},
@@ -2277,7 +2326,9 @@ runpy.run_path(sys.argv[0], run_name="__main__")
             if process.poll() is None:
                 process.kill()
                 process.wait()
-        stderr = process.stderr.read()
+        # One that nobody closes is a warning in what a test beside this one reads.
+        with process.stderr as said:
+            stderr = said.read()
         self.assertNotEqual(code, 0)
         self.assertEqual(
             stderr.strip(), b"No observation. Writing to standard output failed."
@@ -2300,7 +2351,8 @@ runpy.run_path(sys.argv[0], run_name="__main__")
             if process.poll() is None:
                 process.kill()
                 process.wait()
-        stderr = process.stderr.read()
+        with process.stderr as said:
+            stderr = said.read()
         self.assertEqual(code, 1)
         self.assertEqual(
             stderr.strip(), b"No observation. Writing to standard output failed."
@@ -2322,7 +2374,8 @@ runpy.run_path(sys.argv[0], run_name="__main__")
             if process.poll() is None:
                 process.kill()
                 process.wait()
-        stderr = process.stderr.read()
+        with process.stderr as said:
+            stderr = said.read()
         self.assertEqual(code, 75)
         self.assertEqual(
             stderr.strip(), b"No observation. Writing to standard output failed."
