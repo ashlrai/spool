@@ -75,7 +75,8 @@ never given with `--enqueue`, leave that out and alternate with `spool queue wor
 
 ## A big task as jobs that depend on each other
 
-A plan above does one step at a time. To split a big task into jobs that run at once, use
+A plan above does one step at a time. If you know the jobs yourself, [add each with
+`--after`](queue.md#let-a-job-wait-for-others). To split a big task into jobs that run at once, use
 `adapters/plan_graph.py` in the [source](https://github.com/ashlrai/spool). It takes up to 32
 jobs, each with `after`, the jobs that it waits for. An agent can write that plan. You write
 which files, checks and budget it may use:

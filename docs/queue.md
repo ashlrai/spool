@@ -119,6 +119,7 @@ spend](all-in.md) first.
 | Read what a job is | `spool queue describe ID` |
 | See who got a job and why, or what it waits for | `spool queue status ID` |
 | See what happened in a job so far | `spool trace q-ID` |
+| Add one that starts once others have passed | [`--after FIRST,SECOND`](#let-a-job-wait-for-others) with `spool queue add` |
 | Put a new one before others | `--priority 10` with `spool queue add`, up to 255 |
 | Put one that waits before all others | `spool queue first ID`, and `--back` puts it where it was |
 | Take no new jobs for now | `spool queue pause`, then `spool queue resume` |
@@ -296,6 +297,41 @@ oldest are left out. `spool queue notes ID` shows who has read them.
 To keep a note out of the list of running programs, leave out the text and give
 `{"text": "..."}` on standard input.
 
+## Let a job wait for others
+
+Some work needs other work first. Say so when you add it:
+
+```sh
+spool queue add new.json --id new
+spool queue add stock.json --id stock --after new
+spool queue add orders.json --id orders --after new
+spool queue add old.json --id old --after stock,orders
+```
+
+Here two agents work on `stock` and `orders` at once as soon as `new` has passed, and `old` comes
+last. A job can wait for up to 32 others, which are in the queue already or have ended. It starts
+from the files as they were when you added it, with the changes of all jobs before it, also of
+those that they waited for. Its folder has to be theirs, or one inside or around it. Nothing is
+written into your project.
+
+If two of the changes meet in one file, both stay as long as they change other lines, or only add
+some at the same place. If they do not go together, no agent is asked, and `spool queue status
+old` names the two. Send one of them back.
+
+If a job fails, those behind it wait. Once [another try](#send-a-patch-back) of it has passed, they
+start from that, without a word from you. One that was cancelled goes on after
+`spool queue retry`. [Your inbox](inbox.md) says how many wait behind a job that failed.
+`spool queue cancel` names those that still wait for the job, as `behind`, and leaves them in the
+queue. `spool queue first old` brings all that it waits for along.
+
+`spool queue land old` takes the jobs before it along, each as a commit of its own, since its
+patch alone would not fit. A shift of an older Spool leaves a job that waits alone, so let the
+queue run with this one.
+
+An agent can split a big task for you, and a list of such jobs can have checks over all of them.
+Read [a big task as jobs that depend on each
+other](advance.md#a-big-task-as-jobs-that-depend-on-each-other).
+
 ## Send a patch back
 
 If a finished change is almost right, say what to do differently:
@@ -409,6 +445,8 @@ What only you can change is also in [your inbox](inbox.md), with a button for ea
 | `blocked` with `disk_full` | The computers that could take it have no space left | [See what takes the space](storage.md). It goes on by itself once there is room |
 | `blocked` with `signed_out` | An agent that could take it is signed out | Sign in to it there, then run `spool access --refresh`. A running queue also finds out by itself, after about ten minutes |
 | `blocked` with `other_computer` | What its check needs is only on [the computer that it came from](three-macs.md#go-on-while-the-laptop-is-away) | Nothing. It goes on there. Or put what is missing here in its place, and the next shift tries it again. If that computer is gone for good, say `spool cloud standby --off` |
+| `blocked` with `waits_for_jobs` | It [waits for other jobs](#let-a-job-wait-for-others) | `spool queue status ID` names them. If one of them failed or was cancelled, it says what helps |
+| `blocked` with `changes_do_not_fit` | Two of the changes it needs do not go together, or one does not fit its files | `spool queue status ID` names them. [Send one back](#send-a-patch-back), and it goes on once that has passed |
 | `blocked` with `plan_unreadable` | A file of [its plan](advance.md) is gone or damaged | `spool queue status ID` names it. Put it back as it was, and the next shift goes on. One that runs does so by itself |
 | `paused` with `signed_out` | It found out that its agent is signed out. The refused call takes nothing from its budget | The same |
 | `paused` | It waits for capacity. `waiting_for` names whose, and `until` when that should be back, if a clock can tell | With `--for-seconds` it goes on by itself. Otherwise start `queue work` again later |
