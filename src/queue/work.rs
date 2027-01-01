@@ -943,7 +943,10 @@ fn used_up(nobody: &str, pool: &Pool, may: impl Fn(&String) -> bool) -> bool {
         .filter_map(|line| line.trim_start().split_once(": "));
     rows.into_iter().any(|(id, why)| {
         let waits = why.starts_with("quota exhausted in window ")
-            || why.starts_with("group ") && why.contains(" paused until ");
+            || why.starts_with("quota exhausted in ")
+            || why.starts_with("group ") && why.contains(" paused until ")
+            || why.contains(" rests until ")
+            || why.contains("the last tenth of the plan of ");
         waits && pool.actions.get(id).is_some_and(|a| may(&a.writer))
     })
 }
