@@ -1148,6 +1148,23 @@ mod tests {
     }
 
     #[test]
+    fn a_command_whose_folder_is_gone_says_so() {
+        let gone = Path::new("/no/such/spool-folder-for-a-test");
+        let text = match invoke(
+            &["/bin/sh".into(), "-c".into(), "true".into()],
+            gone,
+            b"",
+            PATIENT,
+            1024,
+            &[],
+        ) {
+            Ok(_) => panic!("a missing folder cannot start the command"),
+            Err(err) => format!("{err:#}"),
+        };
+        assert!(text.contains("folder") && text.contains("gone"), "{text}");
+    }
+
+    #[test]
     fn a_script_longer_than_an_argument_starts_and_still_gets_its_input() {
         let long = "# Windows takes 32 KB, and Linux 128 KB.\n".repeat(5_000);
         let text = format!("{long}import json, sys\nprint(sys.argv[1], json.load(sys.stdin))\n");
