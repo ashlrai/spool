@@ -175,6 +175,7 @@ def strongest(*levels):
 
 # Keys and files that name a person or a machine. Never open or keep them.
 PRIVATE = re.compile(
+    r"(?<![\w.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![\w.])|"
     r"(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}|(?:[0-9a-f]{4}\.){2}[0-9a-f]{4}|"
     r"[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|"
     r"\S+@(?:[\w-]+\.)+[a-z]{2,}|[/\\](?:home|users)[/\\]|"
@@ -389,7 +390,7 @@ def linux_cpu(raw, selected=None):
             continue
         parts = line.split()
         counters = parts[1:9]
-        if len(counters) < 4 or any(len(value) > 20 for value in counters):
+        if len(counters) < 4 or any(not value.isdecimal() or len(value) > 20 for value in counters):
             return None
         numbers = list(map(int, counters))
         if min(numbers) < 0 or max(numbers) >= 2**64:

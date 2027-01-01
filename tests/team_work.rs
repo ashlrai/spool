@@ -1449,6 +1449,82 @@ fn a_refused_import_names_the_saved_note_it_collides_with() {
 }
 
 #[test]
+fn a_note_revised_by_hand_cannot_block_a_project_refresh() {
+    let f = Fixture::new();
+    f.init();
+    fs::create_dir(f.path("docs")).unwrap();
+    f.write("docs/AGENTS.md", "Old check.");
+    f.write("docs/CLAUDE.md", "Retired rule.");
+    f.bring("docs");
+    let read = |id: &str| f.ok(&["read", "--kind", "memory", "--id", id])["text"].clone();
+    let id = "project-agents-01";
+    let saved = f.ok(&["read", "--kind", "memory", "--id", id]);
+    let digest = saved["sha256"].as_str().unwrap();
+    let update = [
+        "remember", "--agent", "operator", "--id", id, "--expect", digest,
+    ];
+    let out = f
+        .child(&update, Some(json!({"text":"My own note."})))
+        .wait_with_output()
+        .unwrap();
+    Fixture::result(out, true);
+    f.write("docs/AGENTS.md", "Current check.");
+    fs::remove_file(f.path("docs/CLAUDE.md")).unwrap();
+    let preview = f.ok(&["project", "docs"]);
+    assert_eq!(preview["removed"], json!(["project-claude-01"]));
+    assert_eq!(read("project-claude-01"), "Retired rule.");
+    let fresh = preview["memories"][0]["id"].as_str().unwrap();
+    assert_ne!(fresh, id);
+    let checked = preview["preview_sha256"].as_str().unwrap();
+    f.ok(&["project", "docs", "--expect", checked]);
+    assert_eq!(read(fresh), "Current check.");
+    assert_eq!(read(id), "My own note.");
+    assert_eq!(f.ok(&["project", "docs"])["changes"], false);
+    let brief = f.ok(&["brief", "--agent", "operator"]);
+    assert_eq!(brief["total"], 2);
+    assert!(!brief.to_string().contains("Retired rule."));
+    fs::remove_file(f.path("docs/AGENTS.md")).unwrap();
+    assert_eq!(f.bring("docs"), [id]);
+    assert_eq!(read(id), "My own note.");
+}
+
+#[test]
+fn matching_author_and_source_do_not_make_an_import_a_project_note() {
+    let f = Fixture::new();
+    f.init();
+    let id = "project-agents-01";
+    let note = json!({"id":id,"author":"operator","source":"agents","text":"Kept separately."});
+    let packet = json!({"version":1,"memories":[note]});
+    f.write("notes.json", &packet.to_string());
+    let preview = f.ok(&["import", "notes.json"]);
+    f.ok(&[
+        "import",
+        "notes.json",
+        "--expect",
+        preview["preview_sha256"].as_str().unwrap(),
+    ]);
+    f.write("AGENTS.md", "New project rule.");
+    assert_eq!(f.bring(".").len(), 2);
+    fs::create_dir(f.path("other")).unwrap();
+    f.write("other/AGENTS.md", "Another project rule.");
+    assert_eq!(f.bring("other").len(), 3);
+    fs::remove_file(f.path("AGENTS.md")).unwrap();
+    assert_eq!(f.bring(".").len(), 2);
+    let kept = f.ok(&["read", "--kind", "memory", "--id", id]);
+    assert_eq!(kept["text"], "Kept separately.");
+    // Opening either name must not rename another project's reviewed note.
+    assert_eq!(f.ok(&["project", "other"])["changes"], false);
+    f.ok(&[
+        "forget",
+        "--id",
+        id,
+        "--expect",
+        kept["sha256"].as_str().unwrap(),
+    ]);
+    assert_eq!(f.ok(&["project", "other"])["changes"], false);
+}
+
+#[test]
 fn each_of_several_projects_has_its_own_rules_in_the_team() {
     let f = Fixture::new();
     f.init();

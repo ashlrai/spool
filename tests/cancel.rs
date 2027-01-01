@@ -1,5 +1,6 @@
-//! What happens to the agent of a job that somebody cancels while it works. The worker
-//! is the real one. Its agent, and the way to another computer, are made up.
+//! What happens to the agent of a job that somebody cancels while it works, or that another
+//! computer with the same queue does again. The worker is the real one. Its agent, and the way to
+//! another computer, are made up.
 #![cfg(unix)]
 use serde_json::{Value, json};
 use std::{
@@ -56,6 +57,10 @@ struct Factory(tempfile::TempDir);
 
 impl Factory {
     fn new(elsewhere: bool) -> Self {
+        Self::with(elsewhere, 3)
+    }
+
+    fn with(elsewhere: bool, budget: u64) -> Self {
         let factory = Self(tempfile::tempdir().unwrap());
         let root = factory.0.path();
         // Over SSH a worker looks here first, so it never finds a real agent.
@@ -76,7 +81,7 @@ impl Factory {
             "groups":{"plan":{"slots":1,"limit":20,"billing":"local"}},
             "resources":{"agent":agent}});
         let mission = json!({"version":1,"root":".","files":["code"],"writable":["code"],
-            "family":"test","goal":"repair","timeout_ms":1_200_000,"budget":3,"attempts":3,
+            "family":"test","goal":"repair","timeout_ms":1_200_000,"budget":budget,"attempts":3,
             "verify":["false"]});
         fs::write(root.join("code"), "old").unwrap();
         fs::write(root.join("pool.json"), pool.to_string()).unwrap();
@@ -104,8 +109,14 @@ impl Factory {
 
     /// A shift whose agent works by now.
     fn works(&self) -> (Child, [i32; 2]) {
-        let mut shift = self.command(&["queue", "work", "--for-seconds", "300", "--allow", "ssh"]);
-        let shift = shift.stdout(Stdio::null()).spawn().unwrap();
+        self.works_with(&[])
+    }
+
+    fn works_with(&self, more: &[&str]) -> (Child, [i32; 2]) {
+        let work = ["queue", "work", "--for-seconds", "300", "--allow", "ssh"];
+        let mut shift = self.command(&[more, &work].concat());
+        shift.stdin(Stdio::piped()).stdout(Stdio::null());
+        let shift = shift.spawn().unwrap();
         let note = self.0.path().join("works");
         until("the start of the agent", 30, || note.exists());
         let ids = fs::read_to_string(note).unwrap();
@@ -215,4 +226,69 @@ fn a_worker_that_does_not_say_that_it_ends_keeps_its_place_for_the_whole_call() 
         .saturating_sub(now());
     assert!(left > 1000, "{left}");
     factory.stop(shift);
+}
+
+/// What the supervisor writes once the other computer can do again what is under way here. Its
+/// command only finishes its jobs by then, and nobody can speak to it any more.
+fn turn_is_over(factory: &Factory, shift: &mut Child) {
+    drop(shift.stdin.take());
+    thread::sleep(Duration::from_secs(1));
+    let lost = factory.0.path().join(".spool/turn-lost.json");
+    fs::write(lost, r#"{"last":1,"over":1}"#).unwrap();
+}
+
+#[test]
+fn a_call_that_another_computer_makes_again_ends_with_all_it_started() {
+    for elsewhere in [false, true] {
+        let factory = Factory::new(elsewhere);
+        let (mut shift, agents) = factory.works_with(&["--kept"]);
+        turn_is_over(&factory, &mut shift);
+        until("the end of the agents", 20, || !agents.iter().any(runs));
+        until("the end of the shift", 20, || {
+            shift.try_wait().unwrap().is_some()
+        });
+        let job = factory.job();
+        let record = factory.0.path().join(".spool/runs/q-long/record.json");
+        let record: Value = serde_json::from_slice(&fs::read(record).unwrap()).unwrap();
+        let events = record["events"].as_array().unwrap();
+        let ended = events.iter().find(|e| e["event"] == "unknown").unwrap();
+        let why = ended["detail"]["why"].as_str().unwrap();
+        assert!(why.contains("The other computer that shares this queue"));
+        // Its place is taken until a worker elsewhere has surely stopped.
+        let (status, seconds) = match elsewhere {
+            true => ("uncertain", 60),
+            false => ("paused", 0),
+        };
+        assert_eq!(job["status"], status, "{job}");
+        let end = job["until"].as_u64().unwrap_or(0);
+        assert!(end <= now() + seconds, "{job}");
+        // Nothing of it says that the agent is unreliable.
+        let ledger = fs::read(factory.0.path().join(".spool/capacity.json")).unwrap();
+        let ledger: Value = serde_json::from_slice(&ledger).unwrap();
+        let rests = ledger["rests"].as_object();
+        assert!(rests.is_none_or(|all| all.is_empty()), "{ledger}");
+
+        // The job goes on with its next call, by the same agent.
+        fs::remove_file(factory.0.path().join("works")).unwrap();
+        if !elsewhere {
+            let (next, _) = factory.works();
+            assert_eq!(factory.job()["units"], 2);
+            factory.cli(&["queue", "cancel", "long"]);
+            factory.stop(next);
+        }
+    }
+}
+
+#[test]
+fn a_call_goes_on_if_no_other_computer_can_make_it_again() {
+    // Nobody can pay for this call twice, so it is the only one. A shift by hand asks no lease.
+    for (budget, more) in [(1, &["--kept"][..]), (3, &[])] {
+        let factory = Factory::with(false, budget);
+        let (mut shift, agents) = factory.works_with(more);
+        turn_is_over(&factory, &mut shift);
+        thread::sleep(Duration::from_secs(3));
+        assert!(agents.iter().all(runs), "{more:?}");
+        factory.cli(&["queue", "cancel", "long"]);
+        factory.stop(shift);
+    }
 }

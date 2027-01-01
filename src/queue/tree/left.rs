@@ -2,6 +2,8 @@
 //! its own locks away again, and all that comes after it fails. Whoever is here has Spool's
 //! lock for this folder, so nobody else works in it or on its branch.
 use super::*;
+#[cfg(target_os = "macos")]
+use std::os::unix::ffi::OsStringExt;
 
 /// A lock younger than this can belong to a Git that goes on without the Spool that started it.
 const FRESH: Duration = Duration::from_secs(3);
@@ -100,28 +102,237 @@ fn patient(began: Instant, dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// All programs that run here, each as its folder. Only Linux tells.
-fn programs() -> impl Iterator<Item = PathBuf> {
-    let all = fs::read_dir("/proc").into_iter().flatten().flatten();
-    all.map(|one| one.path())
+/// Every program that runs here. Linux lists them in `/proc`. A Mac has no such
+/// folder, and recover would then take a lock or a worktree from a Git that is
+/// still at work, after which Git cannot start in a folder that is gone.
+fn pids() -> Vec<i32> {
+    #[cfg(target_os = "linux")]
+    {
+        fs::read_dir("/proc")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|one| one.file_name().to_str()?.parse().ok())
+            .collect()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut all = vec![0; 16384];
+        // SAFETY: fills a buffer of the given size.
+        let count =
+            unsafe { libc::proc_listallpids(all.as_mut_ptr().cast(), (all.len() * 4) as i32) };
+        all.truncate(count.max(0) as usize);
+        all
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        Vec::new()
+    }
+}
+
+fn same(one: &Path, two: &Path) -> bool {
+    one == two
+        || one
+            .canonicalize()
+            .ok()
+            .zip(two.canonicalize().ok())
+            .is_some_and(|(one, two)| one == two)
 }
 
 /// Whether a Git works in this folder, or makes it.
 fn works(dir: &Path) -> bool {
-    let name = dir.as_os_str().as_encoded_bytes();
-    programs().any(|program| {
-        let read = |what| fs::read(program.join(what)).unwrap_or_default();
-        read("comm").starts_with(b"git")
-            && (fs::read_link(program.join("cwd")).is_ok_and(|at| at == dir)
-                || read("cmdline").split(|b| *b == 0).any(|word| word == name))
+    pids().into_iter().any(|pid| {
+        git(pid)
+            && (cwd(pid).is_some_and(|at| same(&at, dir))
+                || args(pid).split(|b| *b == 0).any(|word| {
+                    word == dir.as_os_str().as_encoded_bytes()
+                        || std::str::from_utf8(word).is_ok_and(|word| {
+                            let path = Path::new(word);
+                            // A relative word belongs to that Git's folder, not ours.
+                            path.is_absolute() && same(path, dir)
+                        })
+                }))
     })
 }
 
 /// Whether a program has this file open.
 fn open(file: &Path) -> bool {
-    let files = programs().flat_map(|program| fs::read_dir(program.join("fd")));
-    let mut files = files.flatten().flatten().map(|one| one.path());
-    files.any(|one| fs::read_link(one).is_ok_and(|at| at == file))
+    pids().into_iter().any(|pid| holds(pid, file))
+}
+
+fn git(pid: i32) -> bool {
+    name(pid).is_some_and(|name| name.starts_with(b"git"))
+}
+
+#[cfg(target_os = "linux")]
+fn name(pid: i32) -> Option<Vec<u8>> {
+    fs::read(format!("/proc/{pid}/comm")).ok()
+}
+
+#[cfg(target_os = "macos")]
+fn name(pid: i32) -> Option<Vec<u8>> {
+    let mut buf = [0u8; 256];
+    // SAFETY: fills a buffer of the given size.
+    let used = unsafe { libc::proc_name(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    (used > 0).then(|| buf[..used as usize].to_vec())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn name(_: i32) -> Option<Vec<u8>> {
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn cwd(pid: i32) -> Option<PathBuf> {
+    fs::read_link(format!("/proc/{pid}/cwd")).ok()
+}
+
+#[cfg(target_os = "macos")]
+fn cwd(pid: i32) -> Option<PathBuf> {
+    // SAFETY: a plain record of numbers, for which zeros are fine.
+    let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of_val(&info) as i32;
+    // SAFETY: fills a record of the given size.
+    let used = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDVNODEPATHINFO,
+            0,
+            (&raw mut info).cast(),
+            size,
+        )
+    };
+    (used == size).then(|| vip_path(&info.pvi_cdir))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn cwd(_: i32) -> Option<PathBuf> {
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn args(pid: i32) -> Vec<u8> {
+    fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default()
+}
+
+#[cfg(target_os = "macos")]
+fn args(pid: i32) -> Vec<u8> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    let mut size = 0usize;
+    // SAFETY: asks for the length of this process's arguments.
+    let asked = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            std::ptr::null_mut(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if asked != 0 || size == 0 {
+        return Vec::new();
+    }
+    let mut buf = vec![0u8; size];
+    // SAFETY: fills a buffer of the size just asked for.
+    let read = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buf.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if read != 0 {
+        return Vec::new();
+    }
+    buf.truncate(size);
+    buf
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn args(_: i32) -> Vec<u8> {
+    Vec::new()
+}
+
+#[cfg(target_os = "linux")]
+fn holds(pid: i32, file: &Path) -> bool {
+    fs::read_dir(format!("/proc/{pid}/fd"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|one| fs::read_link(one.path()).is_ok_and(|at| same(&at, file)))
+}
+
+#[cfg(target_os = "macos")]
+fn holds(pid: i32, file: &Path) -> bool {
+    // SAFETY: asks for the length of this process's file list.
+    let asked =
+        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+    if asked <= 0 {
+        return false;
+    }
+    let mut fds = vec![
+        libc::proc_fdinfo {
+            proc_fd: 0,
+            proc_fdtype: 0,
+        };
+        asked as usize / std::mem::size_of::<libc::proc_fdinfo>() + 8
+    ];
+    let size = (fds.len() * std::mem::size_of::<libc::proc_fdinfo>()) as i32;
+    // SAFETY: fills a buffer of the given size.
+    let used =
+        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, fds.as_mut_ptr().cast(), size) };
+    if used <= 0 {
+        return false;
+    }
+    fds.truncate(used as usize / std::mem::size_of::<libc::proc_fdinfo>());
+    fds.into_iter()
+        .filter(|fd| fd.proc_fdtype == libc::PROX_FDTYPE_VNODE as u32)
+        .any(|fd| vnode(pid, fd.proc_fd).is_some_and(|at| same(&at, file)))
+}
+
+#[cfg(target_os = "macos")]
+fn vnode(pid: i32, fd: i32) -> Option<PathBuf> {
+    #[repr(C)]
+    struct FileInfo {
+        fi_openflags: u32,
+        fi_status: u32,
+        fi_offset: i64,
+        fi_type: i32,
+        fi_guardflags: u32,
+    }
+    #[repr(C)]
+    struct VnodeFd {
+        pfi: FileInfo,
+        pvip: libc::vnode_info_path,
+    }
+    const PATH: i32 = 2;
+    // SAFETY: a plain record of numbers, for which zeros are fine.
+    let mut info: VnodeFd = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of_val(&info) as i32;
+    // SAFETY: fills a record of the given size.
+    let used = unsafe { libc::proc_pidfdinfo(pid, fd, PATH, (&raw mut info).cast(), size) };
+    (used == size).then(|| vip_path(&info.pvip))
+}
+
+#[cfg(target_os = "macos")]
+fn vip_path(path: &libc::vnode_info_path) -> PathBuf {
+    let bytes: Vec<u8> = path
+        .vip_path
+        .iter()
+        .flatten()
+        .map(|byte| *byte as u8)
+        .take_while(|byte| *byte != 0)
+        .collect();
+    PathBuf::from(std::ffi::OsString::from_vec(bytes))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn holds(_: i32, _: &Path) -> bool {
+    false
 }
 
 /// The project was moved, or the folder that has both. Each of the two still names the other
@@ -208,7 +419,7 @@ fn forget(repo: &Path, dir: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::process::{Command, Stdio};
@@ -240,6 +451,52 @@ mod tests {
         assert!(!works(&tree));
         free(&lock, &tree)?;
         assert!(!lock.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_git_in_another_folder_is_not_at_work_here() -> Result<()> {
+        // A relative word is looked up from Spool's folder. A Git elsewhere
+        // that names that word is not at work in this folder.
+        let cwd = std::env::current_dir()?;
+        let name = format!("left-tree-{}", std::process::id());
+        let tree = cwd.join(&name);
+        fs::create_dir(&tree)?;
+        let tree = tree.canonicalize()?;
+        struct Gone(PathBuf);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _gone = Gone(tree.clone());
+        let other = tempfile::tempdir()?;
+        assert!(
+            Command::new("git")
+                .current_dir(other.path())
+                .args(["init", "-q"])
+                .status()?
+                .success()
+        );
+        let mut busy = Command::new("git")
+            .current_dir(other.path())
+            .args(["--work-tree", &name, "cat-file", "--batch"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()?;
+        let began = Instant::now();
+        while !args(busy.id() as i32)
+            .split(|b| *b == 0)
+            .any(|word| word == name.as_bytes())
+        {
+            assert!(busy.try_wait()?.is_none());
+            assert!(began.elapsed() < PATIENCE);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let found = works(&tree);
+        drop(busy.stdin.take());
+        busy.wait()?;
+        assert!(!found);
         Ok(())
     }
 }

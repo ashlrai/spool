@@ -9,7 +9,7 @@ use super::{
 use crate::{
     Permissions,
     engine::billing,
-    health, hosted,
+    health, hosted, meter,
     quota::Debit,
     spec::{Map, Pool, is_false, unlimited},
     store::{Ledger, change, now},
@@ -362,8 +362,22 @@ fn prefer_included(pool: &Pool, ids: &mut [impl AsRef<str>]) {
     });
 }
 
+/// Read the plans that cloud sessions draw on. A shift is not always there to do it.
+fn readings(p: &Round) {
+    if !p.pool.collectors.is_empty() {
+        let _ = meter::refresh(p.pool, p.q.state);
+    }
+}
+
+/// A stale or missing reading is why nothing starts. A full place is not.
+fn unread(error: &anyhow::Error) -> bool {
+    let said = error.to_string();
+    said.contains("stale observation") || said.contains("missing observation")
+}
+
 /// Whether one more offer has a place on a verified hosted worker.
 pub fn has_place(p: &mut Round, errands: &mut Errands) -> Result<bool> {
+    readings(p);
     let at = now();
     let ledger = Ledger::load(p.q.state)?;
     let mut ids: Vec<_> = p.program.cloud.iter().collect();
@@ -374,18 +388,24 @@ pub fn has_place(p: &mut Round, errands: &mut Errands) -> Result<bool> {
             continue;
         }
         let units = u64::from(p.pool.resources[id].units);
-        if p.affords(units)
-            && ledger
-                .clone()
-                .stage_at(p.pool, std::slice::from_ref(id), at)
-                .is_ok()
+        if !p.affords(units) {
+            continue;
+        }
+        if let Err(error) = ledger
+            .clone()
+            .stage_at(p.pool, std::slice::from_ref(id), at)
         {
-            match ready(p.pool, p.q.state, id, &mut errands.readiness) {
-                Ok(()) => return Ok(true),
-                Err(error) => {
-                    let why = (now() + REST, line(&error.to_string(), 300));
-                    p.progress.tracker.offers.resting.insert(id.clone(), why);
-                }
+            if unread(&error) {
+                let why = (now() + LOOK, line(&error.to_string(), 300));
+                p.progress.tracker.offers.resting.insert(id.clone(), why);
+            }
+            continue;
+        }
+        match ready(p.pool, p.q.state, id, &mut errands.readiness) {
+            Ok(()) => return Ok(true),
+            Err(error) => {
+                let why = (now() + REST, line(&error.to_string(), 300));
+                p.progress.tracker.offers.resting.insert(id.clone(), why);
             }
         }
     }
@@ -397,6 +417,7 @@ fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<bool> {
     if p.program.cloud.is_empty() {
         return Ok(false);
     }
+    readings(p);
     let (pool, state) = (p.pool, p.q.state);
     let offers = &p.progress.tracker.offers;
     let free = |offer: &Offer| {
@@ -441,7 +462,11 @@ fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<bool> {
         if !p.affords(units) {
             continue;
         }
-        if stage(&mut ledger.clone(), now()).is_err() {
+        if let Err(error) = stage(&mut ledger.clone(), now()) {
+            if unread(&error) {
+                let why = (now() + LOOK, line(&error.to_string(), 300));
+                p.progress.tracker.offers.resting.insert(id.clone(), why);
+            }
             continue;
         }
         // Somebody can have taken it since the issues were last read.

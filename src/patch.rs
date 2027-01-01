@@ -42,6 +42,17 @@ pub(crate) fn diff(before: &Map<String>, after: &Map<String>) -> Result<Vec<u8>>
     diff_for(before, after, false)
 }
 
+/// The same for whoever reads it and applies it nowhere. Git shows no line of a text that has a
+/// NUL in it, so that gets a sign of its own.
+pub(crate) fn readable(before: &Map<String>, after: &Map<String>) -> Result<String> {
+    let plain = |files: &Map<String>| -> Map<String> {
+        let plain = |(name, text): (&String, &String)| (name.clone(), text.replace('\0', "␀"));
+        files.iter().map(plain).collect()
+    };
+    let shown = diff(&plain(before), &plain(after)).or_else(|_| diff(before, after))?;
+    Ok(String::from_utf8(shown)?)
+}
+
 /// The same for a repository that names what it keeps with `sha256`. Git finds there what a
 /// change began from only by such a name.
 pub(crate) fn diff_for(before: &Map<String>, after: &Map<String>, sha256: bool) -> Result<Vec<u8>> {

@@ -245,7 +245,14 @@ spool service start queue work --all-in --live
   If that one works at the moment, it finishes what it began. Whichever you end, the lease still
   gets what was done last.
 - A computer that cannot reach the lease starts nothing new after 20 seconds, because the other
-  one may work by then. That holds from the day on which both were there once.
+  one may work by then. A job that is at work there waits after the call that runs. That holds from
+  the day on which both were there once.
+- A call of the laptop that still runs after 80 seconds ends there, right before the other computer
+  makes it again. Its job keeps what it had before, and only this call begins anew. It counts like
+  any other. After a sleep the laptop asks the lease first.
+- The call goes on if the laptop is back before that, because then the other computer waits for it.
+  It also does if that computer was not there either, and with a lease in the cloud as long as that
+  does not answer.
 - One computer is the laptop and one is the standby. A third one that joins, or a new Mac with a
   copy of your home folder, hears that its place is taken, and does nothing until the one that has
   it is quiet for 25 seconds. Then it takes over what that one did. A copy of a second computer
@@ -276,7 +283,10 @@ both do the same jobs.
 
 If the laptop is awake and only the way between the two is broken, both can do the same job: one
 that the laptop had under way or began in its last 20 seconds. When they meet again the one that
-passed stays, and every call counts.
+passed stays, and every call counts, also one that the laptop ended.
+
+If the second computer goes off just then, the laptop ends its long calls for nothing, because it
+cannot tell the two apart. Their jobs go on once that computer is back or the laptop goes on alone.
 
 ## When a connection breaks
 

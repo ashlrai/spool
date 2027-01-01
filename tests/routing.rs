@@ -66,6 +66,7 @@ impl Fleet {
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
         command.current_dir(self.root()).args(args);
+        command.env_remove("SPOOL_WORKER");
         command
     }
 
