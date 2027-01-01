@@ -155,3 +155,43 @@ print(json.dumps(dict(brief="fix", edits=dict(code="fixed"))))
     assert_eq!(work["jobs"][0]["writer"], "a");
     assert_eq!(plan["action"], work["jobs"][0]["writer"]);
 }
+
+#[test]
+fn a_live_probe_that_outlasts_a_reading_still_returns_the_forecast() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let worker = root.join("worker.py");
+    fs::write(
+        &worker,
+        r#"import json, sys, time
+if "--probe" in sys.argv:
+    time.sleep(3)
+    print(json.dumps(dict(version=1, state="available", evidence="worker_ready")))
+    raise SystemExit
+sys.stdin.read()
+print(json.dumps(dict(brief="fix", edits=dict(code="fixed"))))
+"#,
+    )
+    .unwrap();
+    let pool = json!({
+        "version":1,"default":"a",
+        "windows":{"week":{"kind":"observed","limit":100,"max_age_seconds":2}},
+        "groups":{"a":{"billing":"subscription","slots":1,"limit":100,"windows":["week"]}},
+        "resources":{"a":{"command":["python3","-I","-S",worker,"a"],"group":"a","probe":true,"units":1,"context_bytes":8192}},
+        "actions":{"a":{"writer":"a"}}
+    });
+    fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+    mission(root);
+    let at = now();
+    let sample = json!({"version":1,"observed_at":at,"windows":{
+        "week":{"remaining_bps":5000,"reset_at":at+3600}
+    }});
+    spool(root, &["observe"], Some(&sample.to_string()));
+    let plan = spool(
+        root,
+        &["plan", "job.json", "--all-in", "--forecast", "--live"],
+        None,
+    );
+    assert_eq!(plan["action"], "a");
+    assert!(plan["forecast"].is_object());
+}

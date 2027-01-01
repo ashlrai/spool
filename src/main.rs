@@ -1196,6 +1196,9 @@ fn app(cli: Cli) -> Result<Value> {
     if refresh || (permissions.all_in && id.is_some()) || stale_plan {
         meter::refresh(&pool, state)?;
     }
+    // A probe can span a debit or reset. The forecast uses this instant, so a
+    // reading that was good when the choice began is still good for the forecast.
+    let chosen_at = forecast.then(now);
     let choice = route
         .map(|r| {
             let policy: Option<Policy> = r.policy.as_deref().map(read).transpose()?;
@@ -1224,10 +1227,11 @@ fn app(cli: Cli) -> Result<Value> {
         if let Some(pace) = &c.pace {
             report["pace"] = json!(pace);
         }
-        if forecast {
-            // A probe can span a debit or reset. The forecast describes the
-            // capacity the choice just saw.
-            let (ledger, at) = (Ledger::load(state)?, now());
+        if let Some(at) = chosen_at {
+            // Recovery can change the ledger during the choice. The instant stays
+            // the one the choice began with, so a probe cannot expire the reading
+            // out from under the forecast and throw the plan away.
+            let ledger = Ledger::load(state)?;
             report["forecast"] = queue::forecast(&e, &c, &ledger, at)?;
         }
         report["cloud"] = flow::requests::cloud(&pool, state, &m, &e.files)?;
