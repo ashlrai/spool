@@ -1455,6 +1455,29 @@ describe('site pages', { concurrency: 6 }, () => {
     }
   }))
 
+  for (const [width, jump] of [[320, 'usage rates'], [1440, 'Cloud plans']]) test(`Pricing leads back to the download and both inquiries at ${width}px`, () => withPage({
+    viewport: { width, height: 800 }, javaScriptEnabled: width !== 320, reducedMotion: 'reduce',
+  }, async page => {
+    const tab = browser.browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab'
+    await page.goto('/pricing')
+    await page.getByRole('link', { name: jump }).press('Enter')
+    await expect(page.locator('main h2:target')).toBeInViewport()
+    await page.locator('main summary').press('Enter')
+    await page.keyboard.press(tab)
+    const back = page.locator(':focus')
+    await expect(back).toHaveAccessibleName('Back to download and contact options')
+    const box = await back.boundingBox()
+    assert.ok(box.height >= 44 && box.x >= 0 && box.x + box.width <= width)
+    await page.keyboard.press('Enter')
+    const choices = page.getByRole('group', { name: 'Download and contact options' })
+    await expect(choices).toBeFocused()
+    await expect(choices).toBeInViewport()
+    for (const href of ['/#get', '/contact?topic=spool-cloud', '/contact']) {
+      await page.keyboard.press(tab)
+      await expect(choices.locator(`a[href="${href}"]`)).toBeFocused()
+    }
+  }))
+
   for (const [width, colorScheme] of [[320, 'light'], [1280, 'dark']]) for (const beta of [false, true]) test(`Enterprise inquiry requests a stored receipt at ${width}px in ${colorScheme}, ${beta ? 'private beta' : 'general contact'}`, () => withPage({ viewport: { width, height: 844 }, colorScheme, canonicalContact: true }, async page => {
     if (beta) await page.goto('/contact?topic=spool-cloud')
     const section = page.locator('#contact'), form = section.locator('form')

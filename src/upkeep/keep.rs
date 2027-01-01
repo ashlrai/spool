@@ -312,11 +312,12 @@ pub fn ours(command: &str) -> bool {
     }
     let same = |path: &Path| {
         path == command
-            || path
-                .canonicalize()
-                .ok()
-                .zip(command.canonicalize().ok())
-                .is_some_and(|(there, named)| there == named)
+            || (command.is_absolute()
+                && path
+                    .canonicalize()
+                    .ok()
+                    .zip(command.canonicalize().ok())
+                    .is_some_and(|(there, named)| there == named))
     };
     same(&program) || same(&lasting(program))
 }
@@ -1018,6 +1019,18 @@ mod tests {
                 ours(through.to_str().unwrap()),
                 "{} is this program",
                 through.display()
+            );
+        }
+        // A relative name is looked up from the folder of the command that
+        // starts it, which is not always this process's folder.
+        let cwd = std::env::current_dir().unwrap();
+        if let Ok(relative) = std::path::Path::new(here).strip_prefix(&cwd)
+            && relative.components().count() > 1
+        {
+            assert!(
+                !ours(relative.to_str().unwrap()),
+                "{} is a relative name",
+                relative.display()
             );
         }
         for old in [&gone, &replaced] {

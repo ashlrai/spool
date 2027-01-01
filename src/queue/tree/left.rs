@@ -146,7 +146,11 @@ fn works(dir: &Path) -> bool {
             && (cwd(pid).is_some_and(|at| same(&at, dir))
                 || args(pid).split(|b| *b == 0).any(|word| {
                     word == dir.as_os_str().as_encoded_bytes()
-                        || std::str::from_utf8(word).is_ok_and(|word| same(Path::new(word), dir))
+                        || std::str::from_utf8(word).is_ok_and(|word| {
+                            let path = Path::new(word);
+                            // A relative word belongs to that Git's folder, not ours.
+                            path.is_absolute() && same(path, dir)
+                        })
                 }))
     })
 }
@@ -447,6 +451,52 @@ mod tests {
         assert!(!works(&tree));
         free(&lock, &tree)?;
         assert!(!lock.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_git_in_another_folder_is_not_at_work_here() -> Result<()> {
+        // A relative word is looked up from Spool's folder. A Git elsewhere
+        // that names that word is not at work in this folder.
+        let cwd = std::env::current_dir()?;
+        let name = format!("left-tree-{}", std::process::id());
+        let tree = cwd.join(&name);
+        fs::create_dir(&tree)?;
+        let tree = tree.canonicalize()?;
+        struct Gone(PathBuf);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _gone = Gone(tree.clone());
+        let other = tempfile::tempdir()?;
+        assert!(
+            Command::new("git")
+                .current_dir(other.path())
+                .args(["init", "-q"])
+                .status()?
+                .success()
+        );
+        let mut busy = Command::new("git")
+            .current_dir(other.path())
+            .args(["--work-tree", &name, "cat-file", "--batch"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()?;
+        let began = Instant::now();
+        while !args(busy.id() as i32)
+            .split(|b| *b == 0)
+            .any(|word| word == name.as_bytes())
+        {
+            assert!(busy.try_wait()?.is_none());
+            assert!(began.elapsed() < PATIENCE);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let found = works(&tree);
+        drop(busy.stdin.take());
+        busy.wait()?;
+        assert!(!found);
         Ok(())
     }
 }
