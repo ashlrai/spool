@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { fixture, simulatedEmail, first, origin, start, callback, signout } from './fixture.mjs'
 
-const { chromium, webkit } = createRequire(new URL('../desktop/package.json', import.meta.url))('playwright')
+const { chromium, expect, webkit } = createRequire(new URL('../desktop/package.json', import.meta.url))('playwright/test')
 const executablePath = process.env.SPOOL_TEST_CHROME
 const engine = executablePath || process.platform !== 'darwin' ? chromium : webkit
 const browser = await engine.launch({ executablePath })
@@ -273,6 +273,11 @@ async function linkEmail(t) {
       assert.ok((await input.boundingBox()).height >= 44)
       assert.equal(await input.getAttribute('autocomplete'), 'one-time-code')
       assert.equal(await input.evaluate(el => el === document.activeElement), true)
+      await expect(input).toHaveAccessibleDescription(await page.getByText(/six digits/).innerText())
+      await input.fill(code.slice(0, -1))
+      await input.press('Enter')
+      assert.ok(await input.evaluate(el => el === document.activeElement && el.validity.patternMismatch))
+      assert.equal(await input.getAttribute('title'), 'Enter six digits.')
       await input.fill(code)
       await input.press('Enter')
     }
