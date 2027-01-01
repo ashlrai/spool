@@ -1606,6 +1606,8 @@ sys.stdin.read()"""
         self.assertEqual([row["name"] for row in report["models"]], ["Chat-4bit"])
         self.assertTrue(kept.exists())
         self.assertNotIn("caches", report["kinds"])
+        why = "is a model or inside one, list a folder outside the model instead"
+        self.assertEqual(report["refused"], {str(model): why, str(model / "parts"): why})
 
     def test_a_cache_scan_does_not_read_a_model_tree(self):
         model = self.root / "cache/huggingface/hub/models--org--name"
