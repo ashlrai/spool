@@ -2,26 +2,26 @@
  "version": 1,
  "repository": "ashlrai/spool",
  "branch": "main",
- "commit": "c81eeb3f5f1ed8380439f863dbc84936219fc6bb",
- "read_at": "2027-01-01T23:50:49Z",
+ "commit": "34dc0d03d5c349b8fa8f9627d0e19eecb12f992e",
+ "read_at": "2027-01-01T23:53:35Z",
  "started_at": "2026-12-21T06:02:03Z",
  "days": 11,
- "changes": 7916,
- "verified": 7748,
+ "changes": 7929,
+ "verified": 7761,
  "verified_since": "2026-12-22T08:44:16Z",
  "written_by_loop": 4412,
  "last_7_days": {
-  "changes": 2598,
-  "verified": 2563
+  "changes": 2611,
+  "verified": 2576
  },
- "merges": 1787,
- "verified_merges": 1771,
+ "merges": 1789,
+ "verified_merges": 1773,
  "required_checks": [
   "Verified"
  ],
  "minutes_to_land": 42,
  "minutes_to_release": 339,
- "changes_not_released": 20,
+ "changes_not_released": 33,
  "releases": 51,
  "stars": 148,
  "agents": [
@@ -29,7 +29,7 @@
    "id": "claude",
    "name": "Claude Code",
    "mark": "claude-code",
-   "changes": 2529
+   "changes": 2538
   },
   {
    "id": "agy",
@@ -53,7 +53,7 @@
    "id": "cursor",
    "name": "Cursor",
    "mark": "cursor",
-   "changes": 216
+   "changes": 218
   },
   {
    "id": "anthropic",
@@ -179,16 +179,16 @@
     null
    ],
    [
-    "2027-01-01T23:50:49Z",
-    7916,
-    7748,
+    "2027-01-01T23:53:35Z",
+    7929,
+    7761,
     null
    ]
   ]
  },
  "star_history": {
   "kind": "observed_github_counts",
-  "observed_at": "2027-01-01T23:50:50Z",
+  "observed_at": "2027-01-01T23:53:36Z",
   "count": 148,
   "rows": [
    [
@@ -228,7 +228,7 @@
     118
    ],
    [
-    "2027-01-01T23:50:50Z",
+    "2027-01-01T23:53:36Z",
     148
    ]
   ]
@@ -3140,6 +3140,11 @@
     1798846200,
     5,
     5
+   ],
+   [
+    1798847100,
+    13,
+    13
    ]
   ]
  },
@@ -3490,7 +3495,7 @@
  },
  "downloads": {
   "kind": "github_release_assets",
-  "observed_at": "2027-01-01T23:51:16Z",
+  "observed_at": "2027-01-01T23:54:01Z",
   "total": 15086,
   "platforms": {
    "macOS": {
