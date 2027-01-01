@@ -54,16 +54,13 @@ in the same folder.
 
 ```sh
 spool remote connect
-```
-
-`connect` prints the private address. If you want the Home Screen web app,
-add it and open its icon as in step 3 before you run the next command.
-
-```sh
 spool remote pair
 ```
 
-`pair` prints a QR code, a link and a code to type.
+`pair` registers the private address and prints it along with a QR code, a
+link and a code to type. For the Home Screen web app, open just the address
+as in step 3. Enter the unused code only after you open the icon. If the code
+expires, repeat just the last command.
 
 ## What it may do
 
