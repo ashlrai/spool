@@ -37,6 +37,17 @@ function forecastWords(s:Snapshot,l:Limit,now:number):string|undefined{
 /** Without what its group and its mark already say. */
 const short=(a:Account)=>a.kind==='Persistent agent'?a.name.replace(/^(Claude|OpenAI) /,''):a.name.replace(/ (subscription|organization)\b/,'')
 
+/** The clock can cross a reset while the next snapshot is still pending. Keep the
+ * original account for actions and reports. Its old balance cannot carry over. */
+function poolRow(source:Account,now:number){
+  const limits=source.limits.map((l):Limit=>{
+    if((l.resets_at??l.ends_at??Infinity)>now||!['current','old','used_up'].includes(l.state))return l
+    return {...l,state:l.resets_at!=null?'started_over':'ended',percent_left:undefined,units_left:undefined,
+      dollars_left:undefined,runs_out_at:undefined,lasts_until_reset:undefined}
+  })
+  return {...source,source,limits}
+}
+
 /** What this factory draws from, always in sight: every account with what is left and when it starts over. */
 export function Pool({app,state}:{app:App;state:LayoutState}){
   const {pool}=state.layout,{mini}=state
@@ -75,7 +86,7 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
   // An older engine has no list.
   if(!accounts)return null
   const numbers=(rows:Account[])=>rows.map(tightest).filter(l=>l?.percent_left!=null)
-  const visible=groups.map(g=>({name:g.name,rows:g.accounts.filter(a=>listed.includes(a.id))})).filter(g=>g.rows.length)
+  const visible=groups.map(g=>({name:g.name,rows:g.accounts.filter(a=>listed.includes(a.id)).map(a=>poolRow(a,app.now))})).filter(g=>g.rows.length)
   // All groups share the columns, so only the first one with numbers names them, and one where they mean something else.
   const top=visible.find(g=>!closed(g.name)&&numbers(g.rows).length),fact=shut?gist(visible.flatMap(g=>g.rows),app.now,pool.used):undefined
   // The button that was pressed can be gone then, so the next one takes its place for the keyboard.
@@ -120,7 +131,7 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
 const messagesBlocked=(a:Account)=>a.teammate?.closed===true
 const messagesBlockedWords='Last reported Messages check was blocked in one launcher. Retry from Inbox to check this launcher, or use GitHub without Messages.'
 
-function Row({app,a,mini,full,used,quiet,stop,onStop}:{app:App;a:Account;mini:boolean;full:boolean;used:boolean;quiet:boolean;stop:boolean;onStop:()=>void}){
+function Row({app,a,mini,full,used,quiet,stop,onStop}:{app:App;a:ReturnType<typeof poolRow>;mini:boolean;full:boolean;used:boolean;quiet:boolean;stop:boolean;onStop:()=>void}){
   const {now}=app,s=app.snapshot!,l=tightest(a),mate=a.teammate,help=helpFor(a),threads=drawn(a),allowance=mateAllowance(a,s.accounts,used,now)
   const busy=a.groups.reduce((n,id)=>n+(s.groups[id]?.active??0),0),{known,word,number,time}=glance(a,now,used,busy,allowance),wait=lacks(a),models=modelsOf(s,a),here=modelHere(a,models)
   // Everything is the usual case, so the row names a share or leftovers only.
@@ -128,9 +139,9 @@ function Row({app,a,mini,full,used,quiet,stop,onStop}:{app:App;a:Account;mini:bo
   const own=a.kind==='Subscription'?outsideOf(app,a.id):null,context=part||own
   // With room for them, each limit has a line of its own, and the first line says how long all of it lasts.
   const lines=full?a.limits:[],out=Math.min(...a.limits.map(l=>!l.only_for&&l.runs_out_at||Infinity)),sign=full&&mate?.seen_at?(mate.seen??'Seen')+', '+roughly(now-mate.seen_at)+' ago':''
-  const facts=useReportedFacts(app,a)
+  const facts=useReportedFacts(app,a.source)
   const on=useTip(()=><AccountTip s={s} a={a} now={now} used={used} queueCurrent={!staleQueue(s,app.readError)} outside={own?.tip} facts={facts}/>,quiet)
-  const open=()=>help?help[2](app,a):talks(a)?app.requireTrust()&&app.open({type:'talk',id:a.id}):mate?.url?app.copy(mate.url):/^(Organization|API credit)$/.test(a.kind)&&creditOf(a)?app.requireTrust()&&app.open({type:'credit',account:a}):a.limits.length?app.navigate('usage'):a.workers.length===1?app.open({type:'agent',id:a.workers[0]}):app.navigate('agents')
+  const open=()=>help?help[2](app,a.source):talks(a)?app.requireTrust()&&app.open({type:'talk',id:a.id}):mate?.url?app.copy(mate.url):/^(Organization|API credit)$/.test(a.kind)&&creditOf(a)?app.requireTrust()&&app.open({type:'credit',account:a.source}):a.limits.length?app.navigate('usage'):a.workers.length===1?app.open({type:'agent',id:a.workers[0]}):app.navigate('agents')
   return <button className={'account'+(appearanceResting(a,now)?' resting':'')+(lines.length||sign?' full':threads.length?'':' plain')+(context&&!mini?' part':'')+(mate?' mate '+mate.state:allowance?' mate':'')} data-thread={a.mark??''} data-account={a.id} aria-label={spoken(a,now,used,allowance)+(models.length?', uses '+models.map(m=>m.words).join(' and '):'')+(part?', '+part:'')+(own?'. '+own.words+(own.agents?', '+count(own.agents,'agent'):''):'')+(messagesBlocked(a)?'. '+messagesBlockedWords:'')+(help?'. '+help[1]:talks(a)?'. Open the talk with it':mate?.url?'. Copy the link to that':'')}
     aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" tabIndex={stop?0:-1} onClick={open} {...on} onFocus={onStop}>
     {mini?<Ring a={a}/>:<>{messagesBlocked(a)?<span className="messagesCheckMark"><Brand id={a.mark??'local'} size={16}/><em aria-hidden="true">!</em></span>:<Brand id={a.mark??'local'} size={16}/>}<b className={known?undefined:'wide'}>{here?.name??short(a)}</b>
@@ -223,6 +234,7 @@ export function AccountTip({s,a,now,used,queueCurrent,outside,facts=[]}:{s:Snaps
         <Strand l={l}/>
         <p>{l.units_left!=null&&formatNum(l.units_left)+' of '+formatNum(l.units??0)+' units are left. '}
           {end&&(l.state==='blocked'?'Opens again ':l.resets_at?over?'Reset ':'Resets ':over?'Ended ':'Ends ')+clock(end,now)+(over?'. ':', in '+duration(end-now)+'. ')}
+          {l.state==='started_over'&&'Current limit unknown. '}
           {l.dollars!=null&&(!duet||validDollar)&&'It was $'+formatNum(l.dollars)+' at first. '}
           {duet&&!validDollar&&'Dollar amount unconfirmed. '}
           {duet&&validDollar&&l.state==='used_up'&&creditDollars(l,used)+(l.percent_left!=null?' ('+share({...l,dollars:undefined,dollars_left:undefined},used)+')':'')+(used?' used. ':' left. ')}
