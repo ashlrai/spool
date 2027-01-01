@@ -99,6 +99,10 @@ class NotRegular(ValueError):
     pass
 
 
+class TooLarge(ValueError):
+    pass
+
+
 def stamp(path):
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode):
@@ -135,6 +139,8 @@ def open_flags():
 def fingerprint(path, collect=None):
     digest = hashlib.sha256()
     before = stamp(path)
+    if collect is not None and before[2] > MAX:
+        raise TooLarge()
     # A rename between lstat and open must not redirect us to a link or block on a FIFO.
     fd = os.open(path, open_flags())
     with os.fdopen(fd, "rb") as stream:
@@ -177,6 +183,9 @@ class Pins:
         contents = bytearray() if kind == "mission" else None
         try:
             self.files[path] = (target, *fingerprint(target, contents), kind)
+        except TooLarge:
+            raise Refused("invalid", "mission",
+                          action="shrink the mission file to at most 2 MiB, then restart watch") from None
         except PermissionError:
             raise Refused("unreadable", kind) from None
         except (OSError, ValueError):

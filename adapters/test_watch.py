@@ -782,6 +782,25 @@ class WatchTests(unittest.TestCase):
         self.mission.write_bytes(raw)
         self.assertEqual(self.once()[0]["event"], "queued")
 
+    def test_oversized_mission_is_refused_without_being_opened(self):
+        self.mission.write_bytes(b" " * (watch.MAX + 1))
+        target = self.mission.resolve()
+        real_open = os.open
+        opened = []
+
+        def count(path, flags, *args, **kwargs):
+            if Path(path) == target:
+                opened.append(path)
+            return real_open(path, flags, *args, **kwargs)
+
+        with patch.object(sys, "argv", self.command("--once")), patch.object(
+            watch.os, "open", count
+        ):
+            with self.assertRaises(watch.Refused) as raised:
+                watch.main()
+        self.assertEqual(raised.exception.fields["reason"], "invalid")
+        self.assertEqual(opened, [])
+
     def test_undecodable_mission_is_named(self):
         spec = json.loads(self.mission.read_text())
         bad_budget = json.dumps(dict(spec, budget=float("nan")))
