@@ -169,7 +169,6 @@ function inventory(rows) {
     if (!match) continue;
     check(key === "default" || key === id || key === match[1]);
     const prev = seen.get(key);
-    if (prev === id) continue;
     check(!prev);
     let group = groups.get(id);
     if (!group) {

@@ -771,6 +771,16 @@ test("a slow model inventory never holds back the reading", async () => {
   assert.ok(!("models" in sample));
 });
 
+test("reject repeated model names with conflicting effort levels", async () => {
+  const rows = [
+    { value: "opus", resolvedModel: "claude-opus-5-6", supportedEffortLevels: ["low"] },
+    { value: "opus", resolvedModel: "claude-opus-5-6", supportedEffortLevels: ["max"] },
+  ];
+  const sample = await collect(mock([builtin], events(), {}, rows), { names: true }, {});
+  assert.equal(sample.windows["claude-week"].remaining_bps, 3998);
+  assert.ok(!("models" in sample));
+});
+
 test("a full model id stays in the list beside an alias that resolves to it", async () => {
   const rows = [
     { value: "opus", resolvedModel: "claude-opus-5-6" },
@@ -821,7 +831,7 @@ test("a full model list is read in one pass instead of rescanning for every mode
       return {
         get value() {
           reads++;
-          return "opus";
+          return "default";
         },
         resolvedModel: "claude-opus-1",
         supportedEffortLevels: ["max"],
@@ -847,7 +857,7 @@ test("a full model list is read in one pass instead of rescanning for every mode
 
   const sample = await collect(mock([builtin], events(), {}, rows), options, {});
   assert.equal(reads, rows.length);
-  assert.equal(Object.keys(sample.models.claude).length, 255);
+  assert.equal(Object.keys(sample.models.claude).length, 256);
   assert.deepEqual(sample.models.claude.opus, {
     model: "claude-opus-1",
     place: 0,
