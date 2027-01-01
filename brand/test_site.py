@@ -273,6 +273,10 @@ class Site(unittest.TestCase):
         guide = " ".join("".join(PAGES["/docs/phone"].text).split())
         self.assertIn("not a hosted factory", guide)
         self.assertIn("remote server running and reachable", guide)
+        # The Home Screen web app can keep its pairing separately from Safari.
+        browser, _, app = guide.partition("Add to Home Screen")
+        self.assertRegex(browser, r"Safari.*Pair this phone")
+        self.assertRegex(app, r"Open as Web App.*icon.*code.*Pair this phone")
 
     def test_desktop_preview_controls_name_the_group_and_figures(self):
         preview, = [attrs for attrs in HOME.all("div") if attrs.get("class") == "views"]
