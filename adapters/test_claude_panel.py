@@ -281,7 +281,9 @@ precondition(panelFailure(["--reload"], PanelError.automation).contains("--reque
 for error in [PanelError.accessibility, PanelError.automation] {
     precondition(panelFailure(["--reload"], error).contains("the Pool sha256 that `spool pool` prints"))
 }
-precondition(panelFailure(["--redeem-free","15","5"], PanelError.unavailable).contains("if the This week meter already reset, do not try again"))
+let redeemFailure = panelFailure(["--redeem-free","15","5"], PanelError.unavailable)
+precondition(redeemFailure.contains("If the This week meter already reset, the reset deadline has passed, or the free reset is no longer shown, do not try again"))
+precondition(redeemFailure.contains("Otherwise, close other dialogs and extra copies"))
 precondition(panelFailure(["--reload"], PanelError.chromeNotRunning).contains("Google Chrome is not running"))
 precondition(panelFailure(["--reload"], PanelError.chromeNotRunning).contains("then try again"))
 precondition(panelFailure(["--behind","--reload"], PanelError.chromeActive).contains("--behind"))

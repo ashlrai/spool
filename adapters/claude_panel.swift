@@ -1138,7 +1138,7 @@ func panelFailure(_ arguments: [String], _ error: Error = PanelError.unavailable
         return "Two organization grants on \(page) expire at the same time, so Spool cannot tell them apart. Remove this grant source from `browser.json`.\n"
     case .unavailable:
         if arguments.first == "--redeem-free" {
-            return "Spool did not confirm a free weekly reset on \(page). Read that page again before trying again; if the This week meter already reset, do not try again. If it did not, close other dialogs and extra copies and leave one signed-in copy of that page, in English, alone in a normal Chrome window that is not minimized.\n"
+            return "Spool did not confirm a free weekly reset on \(page). Read that page again. If the This week meter already reset, the reset deadline has passed, or the free reset is no longer shown, do not try again. Otherwise, close other dialogs and extra copies and leave one signed-in copy of that page, in English, alone in a normal Chrome window that is not minimized; then try again.\n"
         }
         return "Spool could not verify the \(site) reading on \(page). Wait for the page to finish loading, close other dialogs and extra copies, and leave one signed-in copy of that page, in English, alone in a normal Chrome window that is not minimized; then try again.\n"
     }
