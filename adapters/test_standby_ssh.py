@@ -101,10 +101,11 @@ class OverSshTests(Pair):
         self.until("both to be there", lambda: "goes on once it is quiet" in self.standby.says()
                    and "goes on once it is quiet" in self.laptop.says())
 
-    def stopped(self):
-        """The laptop starts nothing more. Its supervisor looks twice a second whether it may."""
-        self.until("the laptop to stop", lambda: not self.laptop.turn()["works"])
-        time.sleep(2)
+    def stopped(self, one):
+        """This one starts nothing more. Its supervisor sees that up to half a second after it says so,
+        and its shift lets go of the queue once it has heard of it."""
+        self.until("the end of its turn", lambda: not one.turn()["works"])
+        self.until("the end of its shift", lambda: not one.spool("queue", "status")["consumer_active"])
 
     def fails(self, computer, *args):
         out = subprocess.run([SPOOL, "--pool", str(computer.pool), "--json", "cloud", "standby", *args],
@@ -294,7 +295,7 @@ class OverSshTests(Pair):
         laptop, standby = self.laptop, self.standby
         # The laptop is awake and could work. Its line is dead, and nothing tells it.
         self.cut()
-        self.stopped()
+        self.stopped(laptop)
         laptop.add("here")
         self.assertIn("go on alone: spool cloud standby --off", laptop.says())
         self.until("the standby", lambda: "The laptop is away" in standby.says())
@@ -320,7 +321,7 @@ class OverSshTests(Pair):
         # Somebody turns the standby off.
         self.cut()
         standby.off()
-        self.stopped()
+        self.stopped(laptop)
         (laptop.root / "hold").unlink()
         self.until("the end of what it began", lambda: laptop.jobs()["second"] == "verified")
         time.sleep(3)
@@ -388,7 +389,7 @@ class OverSshTests(Pair):
         # Half a file is no lease, and then nobody may guess.
         text = book.read_text()
         book.write_text(text[:len(text) // 2])
-        self.until("the end of its turn", lambda: not standby.turn()["works"])
+        self.stopped(standby)
         self.assertIn("Say spool cloud standby --off on both computers", standby.says())
         standby.add("third")
         time.sleep(3)
