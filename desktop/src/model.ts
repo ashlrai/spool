@@ -230,10 +230,14 @@ const answers:Record<string,string>={
 }
 export const sizeHeading='Input too large on every considered route',splitAdvice='Split into smaller jobs with the same checks.'
 type InputSize={role:string;bytes:number;limit:number}
+/** What became of a job that is too large stands last, in a fixed sentence of queue/split.rs. */
+const lastLine=(j:Job)=>typeof j.why==='string'?j.why.split(/\r?\n/).at(-1)!:''
+const splitInto=(j:Job)=>/^Split into ((?:[1-9]\d* )?smaller jobs) with the same checks\.$/.exec(lastLine(j))?.[1]
 /** Match the fixed note in engine::compact_input_size, alone or on line two of the full receipt.
- * The lines after it can contain private worker details. Never copy them to the page. */
+ * The lines after it can contain private worker details. Never copy them to the page.
+ * One that Spool has split keeps the note, but no longer waits for a larger route. */
 export function inputSizes(j:Job):InputSize[]|undefined{
-  if(j.status!=='blocked'||j.reason!=='no_eligible_route'||j.cancels||j.away||typeof j.why!=='string')return
+  if(j.status!=='blocked'||j.reason!=='no_eligible_route'||j.cancels||j.away||typeof j.why!=='string'||splitInto(j))return
   const [first,second]=j.why.split(/\r?\n/,2)
   const line=first==='Nobody can take this job now.'?second:j.why
   const start=sizeHeading+': ',end='. '+splitAdvice
@@ -255,10 +259,11 @@ export function assignmentWhy(s:Snapshot,j:Job){
 }
 /** One job's measurements, as recorded at the last route check. */
 function routeSays(j:Job){
-  const sizes=inputSizes(j)
+  const into=splitInto(j),sizes=inputSizes(j),unpaid=/^Its budget of \d+ does not pay for \d+ smaller jobs\.$/.exec(lastLine(j))??[]
+  if(into)return 'It was too large for every considered route, so Spool split it into '+into+'. It passes once its own checks pass on their changes together.'
   if(!sizes)return 'No route qualified for this job. The specific reason is unknown.'
   return [sizeHeading+'.',...sizes.map(({role,bytes,limit})=>pretty(role)+' minimum request '+formatNum(bytes)+
-    ' bytes, largest rejected limit '+formatNum(limit)+' bytes.'),splitAdvice].join(' ')
+    ' bytes, largest rejected limit '+formatNum(limit)+' bytes.'),splitAdvice,...unpaid].join(' ')
 }
 /** A queue read can be up to thirty seconds apart from the next one. */
 export function staleQueue(s:Snapshot,error:string){
@@ -311,6 +316,7 @@ function waitsFor(s:Snapshot,j:Job):Omit<Wait,'jobs'>{
     case 'blocked':{
       if(j.reason==='no_eligible_route'){
         if(j.pool_sha256!==s.pool_sha256)return {says:'for a route check in this pool',route:true}
+        if(splitInto(j))return {says:'for smaller jobs to pass'}
         const sizes=inputSizes(j)
         return {says:sizes?'because the input is too large':'because no route qualified',route:true,sizes}
       }
