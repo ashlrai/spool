@@ -171,6 +171,24 @@ class IssueTests(unittest.TestCase):
         self.assertTrue(shown.endswith("last"))
         self.assertEqual(seen, ["β"] * 95)
 
+    def test_escape_search_stops_at_the_previous_newline(self):
+        scanned = 0
+
+        class CountedLog(str):
+            def rstrip(self, chars=None):
+                return CountedLog(super().rstrip(chars))
+
+            def rfind(self, sub, start=0, end=None):
+                nonlocal scanned
+                end = len(self) if end is None else end
+                pos = super().rfind(sub, start, end)
+                scanned += end - (start if pos == -1 else pos)
+                return pos
+
+        log = CountedLog("x" * 10000 + "\n" + "y" * 200)
+        self.assertEqual(newcomer.tail(log, 100), "    " + "y" * 100)
+        self.assertLessEqual(scanned, 400)
+
     def test_a_colored_log_is_read_only_until_twenty_whole_lines_fit(self):
         line = "no \x1b[31mPython\u200b\x1b[0m\n"
         log = line * 1000

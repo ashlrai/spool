@@ -278,8 +278,9 @@ def tail(log, most):
     end = len(log)
     start = max(0, end - most)
     while True:
-        while start:
-            esc = max(log.rfind("\x1b", 0, start), log.rfind("\x9b", 0, start))
+        line_start = log.rfind("\n", 0, start) + 1
+        while start > line_start:
+            esc = max(log.rfind("\x1b", line_start, start), log.rfind("\x9b", line_start, start))
             if esc == -1:
                 break
             match = ESCAPES.match(log, esc)
