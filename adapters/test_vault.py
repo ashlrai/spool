@@ -360,6 +360,12 @@ class VaultTests(unittest.TestCase):
         body = json.dumps({"key": secret}, ensure_ascii=False).encode()
         self.assertEqual(json.loads(scrub.feed(body, True))["key"], "[KEY]")
 
+    def test_a_key_with_html_characters_is_scrubbed_in_an_html_answer(self):
+        secret = 'sk-<real>&"0123"'
+        scrub = vault.Scrub([{"name": "KEY", "secret": secret}])
+        self.assertEqual(scrub.feed(b"<p>sk-&lt;real&gt;&amp;&quot;0123&quot;</p>", True), b"<p>[KEY]</p>")
+        self.assertEqual(scrub.feed(b'<p>sk-&lt;real&gt;&amp;"0123"</p>', True), b"<p>[KEY]</p>")
+
     def test_a_lowercase_percent_encoded_key_in_an_answer_is_scrubbed(self):
         scrub = vault.Scrub([{"name": "KEY", "secret": "sk+real/0123"}])
         self.assertEqual(scrub.feed(b"url=sk%2breal%2f0123", True), b"url=[KEY]")

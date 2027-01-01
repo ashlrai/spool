@@ -13,6 +13,7 @@ import base64
 import binascii
 import functools
 import heapq
+import html
 import http.client
 from http.server import BaseHTTPRequestHandler
 import json
@@ -74,6 +75,7 @@ def forms(secret):
     found = {secret, secret.hex().encode(), secret.hex().upper().encode(),
              json.dumps(text)[1:-1].encode(),
              json.dumps(text, ensure_ascii=False)[1:-1].encode(),
+             html.escape(text).encode(), html.escape(text, quote=False).encode(),
              encoded, encoded.rstrip(b"="), urlsafe, urlsafe.rstrip(b"="),
              pct("%%%02X"), pct("%%%02x")}
     # http.client sends header values as Latin-1.
