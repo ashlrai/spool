@@ -44,6 +44,15 @@ function readDashboard(source, account, labels, offers) {
     return ok;
   }
 
+  function knownHidden(el) {
+    const path = [];
+    let p = el.parentElement;
+    for (; p && !visible.has(p); p = p.parentElement) path.push(p);
+    if (!p || visible.get(p)) return false;
+    for (const node of path) visible.set(node, false);
+    return true;
+  }
+
   // Check the displayed grammar here. The native normalizer owns calendar,
   // time zone, grant selection and exact arithmetic.
   function balance(value, separator) {
@@ -214,8 +223,8 @@ function readDashboard(source, account, labels, offers) {
     let count = 0, checked = 0;
     const owners = new Map();
     for (const b of controls) {
-      // A sibling may already have shown that the whole menu is hidden.
-      if (visible.get(b.parentElement) === false) continue;
+      // An earlier control may already have shown that a shared ancestor is hidden.
+      if (knownHidden(b)) continue;
       if (++checked > 64) return false;
       const container = b.closest("form,table");
       if (!container) {

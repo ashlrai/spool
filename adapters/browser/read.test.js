@@ -639,6 +639,41 @@ test("billing searches for a form or table only once in a hidden menu", () => {
   assert.equal(run("openai", [button(), menu, table()]), null);
 });
 
+test("billing skips wrapped controls inside hidden menus", () => {
+  const wrap = b => element("li", {}, [b]);
+  const items = Array.from({ length: 59 }, () => button("Details"));
+  items.push(button("Next page"));
+  const list = element("ul", {}, items.map(wrap));
+  const menu = element("nav", { hidden: "" }, [list]);
+  let walks = 0;
+  const watch = b => {
+    const closest = b.closest;
+    b.closest = function (selector) {
+      walks++;
+      return closest.call(this, selector);
+    };
+    return b;
+  };
+  items.forEach(watch);
+  assert.deepEqual(run("openai", [button(), menu, table()]), [credit]);
+  assert.equal(walks, 1);
+
+  delete menu.attrs.hidden;
+  list.children[0].attrs.hidden = "";
+  assert.equal(run("openai", [button(), menu, table()]), null);
+
+  delete list.children[0].attrs.hidden;
+  menu.attrs.hidden = "";
+  for (let i = 0; i < 5; i++) {
+    const li = wrap(watch(button("Extra " + i)));
+    li.parentElement = list;
+    list.children.push(li);
+  }
+  walks = 0;
+  assert.deepEqual(run("openai", [button(), menu, table()]), [credit]);
+  assert.equal(walks, 1);
+});
+
 test("hidden subtrees and visible ancestors are checked once per read", () => {
   let styles = 0;
   const hidden = Array.from({ length: 60 }, (_, i) => {
