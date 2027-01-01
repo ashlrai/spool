@@ -487,8 +487,6 @@ class Site(unittest.TestCase):
 
     def test_the_first_start_is_told_as_it_is(self):
         self.assertIn("then <a href=\"https://support.apple.com/en-us/102445\">Open Anyway</a>", HOME.source)
-        for words in ("Run anyway</a>", "If Smart App Control is on"):
-            self.assertIn(words, HOME.source)
         file = REPO / "site/release.json"
         try:
             file.write_text(json.dumps(RELEASE | {"notarized": True}))
@@ -497,6 +495,21 @@ class Site(unittest.TestCase):
             file.write_text(json.dumps(RELEASE))
         self.assertNotIn("Open Anyway", text)
         self.assertIn("macOS asks once", text)
+
+    def test_windows_downloads_lead_to_the_release_and_its_checks(self):
+        panel = HOME.source.split('<div data-system="Windows">')[1].split("</div>")[0]
+        guide = "".join(PAGES["/docs/releases"].text)
+        for text in (panel, guide):
+            self.assertNotIn("Run anyway", text)
+            self.assertIn("Stop if", text)
+        self.assertIn(f'href="{HUB}/releases/tag/v{RELEASE["version"]}"', panel)
+        self.assertIn("unsigned", panel)
+        for source in (panel, PAGES["/docs/start"].source):
+            self.assertIn('href="/docs/releases#check-a-download-before-you-run-it"', source)
+        for words in ("Authenticode", "Smart App Control", "Get-FileHash", "SHA256SUMS", "gh attestation verify"):
+            self.assertIn(words, guide)
+        # A lightweight tag has no ^{} line. An annotated tag has both lines.
+        self.assertIn('"refs/tags/$tag" "refs/tags/$tag^{}" | tail -n 1 | cut -f1', guide)
 
     def test_a_mac_is_told_what_to_do_with_the_file_it_gets(self):
         file = REPO / "site/release.json"
@@ -1061,15 +1074,24 @@ class Site(unittest.TestCase):
             self.assertTrue({newcomer.UNIX[0], newcomer.WINDOWS[0]} <= set(lines) <= tried, (name, lines))
 
     def test_copying_the_install_steps_puts_spool_on_the_path_for_the_demo(self):
+        def copied(source):
+            blocks = re.findall(r'<div class="copy"><pre><code>(.*?)</code>', source, re.S)
+            return [html.unescape(re.sub(r"</?span>", "", block)) for block in blocks]
+
         before_demo = PAGES["/docs/start"].source.partition('id="2-see-it-work"')[0]
-        blocks = re.findall(r'<div class="copy"><pre><code>(.*?)</code>', before_demo, re.S)
-        copied = [html.unescape(re.sub(r"</?span>", "", block)) for block in blocks]
         readme = (ROOT / "README.md").read_text().partition("\n## Install\n")[2].partition("\n## ")[0]
         demos = re.findall(r"^```\w*\n(.*?)\n```$", readme, re.M | re.S)
+        first_step = (OUT / "llms.txt").read_text().partition("\n2. ")[0]
         for install, path, *_ in (newcomer.UNIX, newcomer.WINDOWS):
+            demo = f"{install}\n{path}\nspool up spool-demo"
             with self.subTest(install=install):
-                self.assertIn(f"{install}\n{path}", copied)
-                self.assertIn(f"{install}\n{path}\nspool up spool-demo", demos)
+                self.assertIn(f"{install}\n{path}", copied(before_demo))
+                self.assertIn(demo, demos)
+            with self.subTest(install=install, guide="agents"):
+                self.assertIn(demo, copied(PAGES["/agents"].source))
+                self.assertIn(demo, (OUT / "agents.md").read_text())
+            with self.subTest(install=install, guide="llms.txt"):
+                self.assertIn(f"   {install}\n   {path}\n   spool up spool-demo\n", first_step)
 
     def test_public_install_instructions_use_the_canonical_address(self):
         # Published install commands must match the canonical address the newcomer tests exercise.
