@@ -304,7 +304,7 @@ def agy_limits(data, group):
     return unique([(item["window"], item) for item in buckets])
 
 
-def agy_reading(bucket, disabled, now):
+def agy_reading(bucket, disabled, now, balances=None):
     # Keep display-only partial readings separate from the collector's
     # all-or-nothing mappings. A disabled row can retain a stale fraction.
     if "error" in bucket:
@@ -317,7 +317,14 @@ def agy_reading(bucket, disabled, now):
         fraction = bucket.get("remaining_fraction")
         if fraction is None:
             return {"state": "unknown"}
-        bps = remaining_bps(fraction, fraction=True)
+        if balances is None or type(fraction) is not Decimal:
+            bps = remaining_bps(fraction, fraction=True)
+        else:
+            # Equal decimals can have different exponents. Only one may be valid.
+            key = fraction.as_tuple()
+            if key not in balances:
+                balances[key] = remaining_bps(fraction, fraction=True)
+            bps = balances[key]
         result = {"remaining_bps": bps}
         stamp = bucket.get("reset_time")
         if stamp is not None:
@@ -339,6 +346,7 @@ _GROUP = re.compile(r"[A-Za-z0-9][A-Za-z0-9 .,()_+&-]{0,95}")
 
 def agy_inventory(data, now):
     groups = agy_groups(data)
+    balances = {}
     rows = []
     for group in groups:
         name = group["name"]
@@ -356,7 +364,7 @@ def agy_inventory(data, now):
             disabled = False
         row = {"name": name}
         for period in ("5h", "weekly"):
-            row[period] = agy_reading(selected.get(period, {}), disabled, now)
+            row[period] = agy_reading(selected.get(period, {}), disabled, now, balances)
         rows.append(row)
     # Deliberately no top-level windows. This report cannot fund dispatch.
     return {"version": 1, "source": "agy", "observed_at": now, "groups": rows}

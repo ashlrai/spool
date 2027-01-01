@@ -1775,6 +1775,24 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
         self.assertEqual([row["5h"]["remaining_bps"] for row in rows], [9876] * 32)
         self.assertEqual([row["weekly"]["remaining_bps"] for row in rows], [100] * 32)
 
+    def test_agy_inventory_reuses_a_decimal_balance_but_checks_each_reset(self):
+        data = agy()
+        groups = data["command"]["data"]["groups"]
+        short = {"window": "5h", "remaining_fraction": usage.Decimal("0.25"), "reset_time": STAMP}
+        groups[:] = [{"name": f"Group {i}", "buckets": [dict(short)]} for i in range(32)]
+        last = groups[-1]["buckets"]
+        del last[0]["reset_time"]
+        # An equal fraction with an out-of-range exponent must still fail.
+        invalid = usage.Decimal("0.25" + "0" * 127)
+        last.append(dict(short, window="weekly", remaining_fraction=invalid))
+        with _DIRECT, patch.object(usage, "Fraction", wraps=usage.Fraction) as convert:
+            rows = usage.agy_inventory(data, RESET - 60)["groups"]
+        self.assertEqual(convert.call_count, 1)
+        reported = {"state": "reported", "remaining_bps": 2500, "reset_at": RESET}
+        self.assertEqual([row["5h"] for row in rows[:-1]], [reported] * 31)
+        self.assertEqual(rows[-1]["5h"], {"state": "reset_unknown", "remaining_bps": 2500})
+        self.assertEqual(rows[-1]["weekly"], {"state": "unknown"})
+
     def test_agy_inventory_converts_only_decimal_balances_to_fractions(self):
         data = agy()
         groups = data["command"]["data"]["groups"]
