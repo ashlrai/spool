@@ -100,8 +100,8 @@ See which machines can run each model on the [fleet map](docs/map.md).
 
 <p align="center">
 <picture>
-  <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="site/images/workshop/live-narrow-dark.webp">
-  <source media="(max-width: 700px)" srcset="site/images/workshop/live-narrow.webp">
+  <source media="(max-width: 1024px) and (prefers-color-scheme: dark)" srcset="site/images/workshop/live-narrow-dark.webp" width="420">
+  <source media="(max-width: 1024px)" srcset="site/images/workshop/live-narrow.webp" width="420">
   <source media="(prefers-color-scheme: dark)" srcset="site/images/workshop/live-dark.webp">
   <img src="site/images/workshop/live.webp" width="860" alt="Live shows the last hour of calls in a sample project. Blue bars are running, green bars passed their checks and striped bars failed.">
 </picture>
@@ -158,8 +158,8 @@ or apply it yourself.
 
 <p align="center">
 <picture>
-  <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="site/images/workshop/changes-narrow-dark.webp">
-  <source media="(max-width: 700px)" srcset="site/images/workshop/changes-narrow.webp">
+  <source media="(max-width: 1024px) and (prefers-color-scheme: dark)" srcset="site/images/workshop/changes-narrow-dark.webp" width="420">
+  <source media="(max-width: 1024px)" srcset="site/images/workshop/changes-narrow.webp" width="420">
   <source media="(prefers-color-scheme: dark)" srcset="site/images/workshop/changes-dark.webp">
   <img src="site/images/workshop/changes.webp" width="860" alt="In the example invoice patch, the writer adds the line items first and rounds once. A regression test checks two half-cent items.">
 </picture>
