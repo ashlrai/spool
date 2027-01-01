@@ -39,6 +39,9 @@ if action == "status":
     print(json.dumps({"version": 1, "status": json.loads(record.read_text())["status"]}))
     sys.exit(0)
 mission = Path(first)
+if (root / "offline").exists():
+    print(json.dumps({"version": 1, "error": "GitHub does not say that this repository is public. Leave `public` out of the mission"}), file=sys.stderr)
+    sys.exit(2)
 if "budget" not in json.loads(mission.read_text()):
     print(json.dumps({"docs": "x", "error": f"parse {mission}: missing field `budget`"}), file=sys.stderr)
     sys.exit(2)
@@ -62,8 +65,8 @@ print(json.dumps(reply))
 WEDNESDAY = datetime(2026, 12, 30, tzinfo=timezone.utc)
 
 
-def epoch(day=30, hour=0, minute=0):
-    return datetime(2026, 12, day, hour, minute, tzinfo=timezone.utc).timestamp()
+def epoch(day=30, hour=0, minute=0, second=0):
+    return datetime(2026, 12, day, hour, minute, second, tzinfo=timezone.utc).timestamp()
 
 
 class RecurringTests(unittest.TestCase):
@@ -239,6 +242,41 @@ class RecurringTests(unittest.TestCase):
             raise subprocess.TimeoutExpired(argv, 10)
 
         return patch.object(recurring_missions.subprocess, "run", run)
+
+    def test_a_public_mission_waits_for_the_network_inside_grace(self):
+        self.write_schedules(
+            schedule=dict(kind="daily", at="09:00", offset="Z"),
+            grace_seconds=3600,
+        )
+        (self.root / "offline").write_text("1")
+        with contextlib.redirect_stderr(io.StringIO()):
+            (event,) = self.tick(epoch(hour=9, minute=1))
+        self.assertEqual((event["event"], event["reason"]), ("skipped", "submission_failed"))
+        (self.root / "offline").unlink()
+        (event,) = self.tick(epoch(hour=9, minute=20))
+        self.assertEqual(event["event"], "queued")
+        self.assertEqual(self.adds(), 1)
+
+    def test_a_look_while_the_clock_was_ahead_does_not_stop_later_times(self):
+        self.write_schedules(grace_seconds=3600)
+        (event,) = self.tick(epoch(hour=11, minute=20))
+        self.assertEqual(event["event"], "queued")
+        self.finish()
+        events = self.tick(epoch(hour=9, minute=20))
+        self.assertEqual(
+            [(event["event"], event.get("reason")) for event in events],
+            [("skipped", "clock_ahead"), ("queued", None)],
+        )
+        self.assertEqual(self.adds(), 2)
+
+    def test_a_short_grace_still_runs_on_the_first_look_after_due(self):
+        self.write_schedules(
+            schedule=dict(kind="daily", at="09:00", offset="Z"),
+            grace_seconds=30,
+        )
+        (event,) = self.tick(epoch(hour=9, minute=0, second=45))
+        self.assertEqual(event["event"], "queued")
+        self.assertEqual(self.adds(), 1)
 
     def test_a_slow_queue_costs_no_run(self):
         self.write_schedules(daily_limit=1)

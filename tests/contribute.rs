@@ -28,6 +28,14 @@ def comment(name, number, id, when=stamp):
     return dict(author=dict(login=name), body="Taking this. (agent)", createdAt=when,
                 url=f"{repo}/issues/{number}#issuecomment-{id}")
 
+def issue(number, comments):
+    body = state.get("body", "PRIVATE_TASK #999")
+    if args[1] == "view":
+        body = state.get("late_body", body)
+    row = dict(number=number, title="A\u200b title @not-a-person", body=body,
+               createdAt=state.get("createdAt", stamp), comments=comments)
+    return {key: row[key] for key in args[args.index("--json") + 1].split(",")}
+
 if args[:2] == ["api", "user"]:
     assert os.environ["GH_TOKEN"] == "PRIVATE_TEST_TOKEN"
     if mode == "signed-out":
@@ -118,10 +126,7 @@ elif args[:2] == ["issue", "list"]:
     issues = state.get("issues", [])
     if isinstance(issues, dict):
         issues = issues.get(args[args.index("--repo") + 1], [])
-    print(json.dumps([
-        dict(number=n, title="A\u200b title @not-a-person", body=state.get("body", "PRIVATE_TASK #999"),
-             comments=state.get("comments", {}).get(str(n), []))
-        for n in issues]))
+    print(json.dumps([issue(n, state.get("comments", {}).get(str(n), [])) for n in issues]))
 elif args[:2] == ["issue", "comment"]:
     print(comment("operator", int(args[2]), 70)["url"])
 elif args[:2] == ["issue", "view"]:
@@ -129,7 +134,7 @@ elif args[:2] == ["issue", "view"]:
     comments = [comment("operator", number, 70)]
     if mode == "race" and number == 1:
         comments.append(comment("first", number, 69))
-    print(json.dumps(dict(comments=comments)))
+    print(json.dumps(issue(number, comments)))
 elif args[:2] == ["pr", "create"]:
     owner, _, branch = args[args.index("--head") + 1].rpartition(":")
     assert owner == ("" if mode == "may-write" else "operator")
@@ -1068,6 +1073,46 @@ fn a_job_that_somebody_has_is_left_to_them() {
     assert_eq!(result["opened"][0]["issue"], 3);
     assert_eq!(result["status"], "done");
     assert_eq!(lab.calls("issue", "comment").len(), 1);
+}
+
+#[test]
+fn a_claim_in_the_issue_itself_holds_for_a_day() {
+    let lab = Lab::new();
+    let body = "Correct two spelling mistakes.\n\nI take all of them. helper";
+    let out = lab.run(json!({"issues":[1], "body":body}), &["--yes"], "");
+    let result = report(&out);
+    assert_eq!(
+        result["skipped"],
+        json!([{"issue":1,"reason":"taken"}]),
+        "{result}"
+    );
+    assert_eq!(result["attempted"], 0);
+    assert!(lab.calls("issue", "comment").is_empty());
+    assert!(lab.records("checks").is_empty());
+    assert!(lab.records("workers").is_empty());
+    lab.off();
+
+    let old = json!({"issues":[1], "body":body, "createdAt":"2024-02-29T00:00:00Z"});
+    let out = lab.run(old, &["--yes"], "");
+    assert_eq!(report(&out)["opened"][0]["issue"], 1);
+}
+
+#[test]
+fn a_claim_added_to_the_issue_before_the_worker_starts_is_honored() {
+    let lab = Lab::new();
+    let out = lab.run(
+        json!({"issues":[1], "late_body":"Taking this. helper"}),
+        &["--yes"],
+        "",
+    );
+    let result = report(&out);
+    assert_eq!(
+        result["skipped"][0]["reason"], "somebody_else_was_faster",
+        "{result}"
+    );
+    assert_eq!(lab.released(), 1);
+    assert!(lab.records("workers").is_empty());
+    lab.off();
 }
 
 #[test]

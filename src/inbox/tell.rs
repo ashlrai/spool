@@ -24,7 +24,15 @@ const DAY: u64 = 24 * 60;
 pub(crate) const APP: &str = "app";
 /// What somebody settles and what can then come back under its old name. A later
 /// beginning of any other kind can also mean that Spool only looked again.
-const RETURNS: [&str; 5] = [super::HELD, "unclear", "changed", super::MATE, "signin"];
+const RETURNS: [&str; 7] = [
+    super::HELD,
+    "unclear",
+    "changed",
+    super::MATE,
+    "signin",
+    super::FAILING,
+    "disk",
+];
 /// The answers that only let work go on. Nobody has to read the question first.
 const QUICK: [&str; 3] = ["retry", "resume", "yourself"];
 
@@ -58,6 +66,10 @@ pub(crate) struct Choice {
 }
 
 impl Choice {
+    pub(super) fn shows_next(&self) -> bool {
+        self.next
+    }
+
     pub(super) fn looks(&self) -> bool {
         !self.next && self.about.is_none() && self.quiet.is_none() && self.app.is_none()
     }
@@ -226,7 +238,9 @@ pub(crate) fn choose(state: &Path, inbox: &Value, choice: Choice) -> Result<Valu
     let mut entries = rows(inbox, "entries");
     if choice.next {
         let pool = choice.pool_waits.map(|pool| format!("pool-{pool}"));
-        entries.extend(pool.map(|id| json!({"id":id,"kind":"pool"})));
+        // There is no list while the file cannot be read.
+        let kind = if inbox.is_null() { "broken" } else { "pool" };
+        entries.extend(pool.map(|id| json!({"id":id,"kind":kind})));
         let told = next(state, &json!({"entries":entries}), &[APP])?;
         return Ok(json!({"version":1,"notice":told.map(|(_, notice)| notice)}));
     }
@@ -290,6 +304,7 @@ fn called(kind: &str) -> (&'static str, &'static str) {
     match kind {
         "held" => ("a job that broke off", "jobs that broke off"),
         "failed" => ("a failed job", "failed jobs"),
+        "plan" => ("a plan that stopped", "plans that stopped"),
         "review" => ("a change to look at", "changes to look at"),
         "question" => ("a question", "questions"),
         "message" => ("a message", "messages"),
@@ -301,6 +316,10 @@ fn called(kind: &str) -> (&'static str, &'static str) {
         "policy" => ("updates to approve", "updates to approve"),
         "install" => ("a new version of Spool", "new versions of Spool"),
         "pool" => ("a new pool file", "new pool files"),
+        "broken" => (
+            "a pool file that cannot be read",
+            "pool files that cannot be read",
+        ),
         "proposal" => ("a change from a teammate", "changes from teammates"),
         "mate" => (
             "a persistent agent that needs you",
@@ -340,16 +359,17 @@ fn name(id: &str) -> String {
 
 /// All of it in a few words, without any that somebody wrote.
 fn notice(wanted: &[&Value]) -> Value {
-    let mut kinds: Vec<(&str, usize)> = vec![];
-    for kind in wanted.iter().map(|e| said(e, "kind")) {
+    // Several kinds can have the same words.
+    let mut kinds: Vec<((&str, &str), usize)> = vec![];
+    for kind in wanted.iter().map(|e| called(said(e, "kind"))) {
         match kinds.iter_mut().find(|(known, _)| *known == kind) {
             Some((_, count)) => *count += 1,
             None => kinds.push((kind, 1)),
         }
     }
-    let parts = kinds.iter().map(|(kind, count)| match called(kind) {
-        (one, _) if *count == 1 => one.to_owned(),
-        (_, many) => format!("{count} {many}"),
+    let parts = kinds.iter().map(|((one, many), count)| match count {
+        1 => (*one).to_owned(),
+        _ => format!("{count} {many}"),
     });
     let mut parts: Vec<_> = parts.collect();
     let last = parts.pop().unwrap_or_default();
@@ -465,6 +485,14 @@ mod tests {
                 vec![held(0), ask("leader", 0), ask("leader", 0), sign_in],
                 "4 things need you | A job that broke off, 2 questions and a sign-in. \
                  Jobs wait for that. | none",
+            ),
+            // Two kinds with the same words are one.
+            (
+                vec![
+                    entry("start", Value::Null, 1, &[]),
+                    entry("nobody", Value::Null, 0, &[]),
+                ],
+                "2 things need you | 2 kinds of work that no agent does. Jobs wait for that. | none",
             ),
             // Nobody reviewed this version of the pool.
             (

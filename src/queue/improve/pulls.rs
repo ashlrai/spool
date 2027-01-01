@@ -422,7 +422,6 @@ impl Desk<'_, '_> {
             state: State::Landed,
             issue: Some(number),
             title: Some(pull.title.clone()),
-            why: Some(format!("It came in as #{id}, for the job in #{number}.")),
             by: Some(pull.by.clone()),
             commit: Some(commit.into()),
             lines: Some(pull.lines),
@@ -791,7 +790,7 @@ impl Desk<'_, '_> {
         if self.held || !went_by(offer.judged, DAY, now()) || !self.p.affords(2) {
             return Ok(());
         }
-        let diff = String::from_utf8(patch::diff(&fit.was, &fit.with)?)?;
+        let diff = patch::readable(&fit.was, &fit.with)?;
         let mut files = Map::from([
             (DIFF.into(), diff),
             ("request.txt".into(), offer.task(area)),

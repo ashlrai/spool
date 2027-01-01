@@ -56,12 +56,19 @@ can include a token setup link from its registry; that link is not needed to
 connect a provider that already has approved access. Use the provider's own
 secure connection flow rather than sending a token or setup link to a chat.
 
-If the teammate has no Messages address, name the app and a worker whose list
-allows it:
+If the teammate has no Messages address, name the app, its chat there and a worker
+whose list allows the app:
 
 ```json
-"duet": {"kind": "claude-duet", "project": "OWNER/REPO", "app": "Claude Duet", "worker": "maker", "work": "agent ready"}
+"duet": {"kind": "claude-duet", "project": "OWNER/REPO", "app": "Claude Duet", "chat": "Spool", "worker": "maker", "work": "agent ready"}
 ```
+
+`chat` is the name of its chat as it stands in the app. Take one that no other chat there has,
+and not the name of the app itself. Spool writes and listens there only
+while the title of the window, a heading or the selected row says that name. Large and small
+letters and digits do not matter. While another chat is open, Spool writes nothing, keeps
+nothing of what it says, and asks you to open the right one. The same goes for an entry
+without `chat`.
 
 `spool teammates --go-on` then hands over, thanks and asks through that app, and
 opens the app in the background when it has no window.
@@ -73,7 +80,7 @@ the fallback. Chrome on that machine needs a signed-in Duet tab and remote
 debugging.
 
 Spool leaves words alone that you began to write there. It says that a message went
-out only once the page let it go. If the page does not take it, Spool takes it back
+out only once the page or the app let it go. If they do not take it, Spool takes it back
 and says that it was not sent.
 
 With `"answers": true` Spool reads that page or window as well. An app or a window that you
@@ -130,6 +137,9 @@ want that.
   A failed or unconfirmed manual send does not open the history. Groups and all other talks stay unread.
   The talk is found by the address, its handle, or a chat guid such as `any;-;` plus that address.
   A reply whose text is only in `attributedBody`, or a bare link with a rich preview, counts too.
+- A tapback, such as a thumbs up on your message, is not read. To Spool, an agent that only
+  taps back has said nothing, so it can be asked again. A message with only an emoji counts as
+  an answer. Neither one finishes the issue.
 - It opens the database of Messages for reading alone, and changes nothing there.
 - An answer is a sign that the agent is there. If it begins with "Waiting for" or asks you to
   confirm something, it stands in your inbox, as on GitHub.
@@ -174,7 +184,7 @@ before a metered worker. Put the address or the app in the pool file only:
 "instinct": {"kind": "instinct", "project": "OWNER/REPO", "messages": "+15550100000",
   "answers": true, "unlimited": true, "channel": "messages"},
 "duet": {"kind": "claude-duet", "project": "OWNER/REPO", "unlimited": true,
-  "channel": "app", "app": "Chat"}
+  "channel": "app", "app": "Chat", "chat": "Spool"}
 ```
 
 `spool status` shows each one's current assignment and last reply. The address

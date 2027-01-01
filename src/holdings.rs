@@ -149,17 +149,19 @@ pub(crate) fn parts(window: &str) -> (&str, &str) {
 }
 
 /// Whether the time of a limit starts with its first use, and nobody has used it yet.
-/// Until then it has no end, and its reading names one soon that only stands in.
+/// Until then it has no end, and its reading names one soon that only stands in. A report
+/// that knows the readings before it says so itself.
 pub(crate) fn waits(id: &str, row: &Value) -> bool {
     let at = |key: &str| row[key].as_u64();
     let soon = at("reset_at").zip(at("observed_at"));
     let soon = soon.and_then(|(end, read)| end.checked_sub(read));
-    row["observed_remaining_bps"] == 10_000
-        && match id {
-            "duet-day" | "glm-short" | "glm-week" => soon.is_some_and(|soon| soon < HOUR),
-            // `adapters/claude-usage/read.mjs` says exactly that.
-            _ => is(id, "claude-code") && soon == Some(300),
-        }
+    row["unbegun"] == true
+        || row["observed_remaining_bps"] == 10_000
+            && match id {
+                "duet-day" | "glm-short" | "glm-week" => soon.is_some_and(|soon| soon < HOUR),
+                // `adapters/claude-usage/read.mjs` says exactly that.
+                _ => is(id, "claude-code") && soon == Some(300),
+            }
 }
 
 fn is(window: &str, mark: &str) -> bool {
@@ -761,7 +763,7 @@ impl View<'_> {
             _ if said["counted"] == true => {
                 "Spool took off what its own calls cost. It cannot see what else used it."
             }
-            _ if waits => "Its time starts with the first use.",
+            _ if waits => "It has not started. Its time begins with the first request.",
             _ if matches!(window, Window::Rolling { .. }) => "What is used comes back bit by bit.",
             "collector unavailable" => "The last try to read it failed.",
             "disabled by provider" => "It waits for another limit of this account.",

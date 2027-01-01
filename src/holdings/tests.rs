@@ -530,7 +530,10 @@ fn the_credit_of_duet_is_an_account_of_its_own() {
         (&day["percent_left"], &day["resets_at"]),
         (&json!(100.0), &Value::Null)
     );
-    assert_eq!(day["note"], "Its time starts with the first use.");
+    assert_eq!(
+        day["note"],
+        "It has not started. Its time begins with the first request."
+    );
     assert!(day["lasts_until_reset"].is_null());
     assert_eq!(one(&list, "Claude Duet")["state"], "ready");
     // They have not started over when that reading gets old.

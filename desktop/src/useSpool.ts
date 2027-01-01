@@ -24,6 +24,13 @@ const same=(a:unknown,b:unknown):boolean=>a===b||!!a&&!!b&&typeof a==='object'&&
   Object.entries(a).every(([key,value])=>same(value,(b as Record<string,unknown>)[key]))
 const errorText=(e:unknown)=>e instanceof Error ? e.message : String(e)
 type Last={session:Workspace;snapshot:Snapshot}
+type HomeResults={page:'changes'|'queue';since:number;through:number;left:boolean;pool:string}
+/** Only the time window goes through a reload of this view. The jobs come from the factory. */
+function startPage(last:Last|null):Page|HomeResults{
+  const row=window.history.state?.homeResults
+  return last&&row?.pool===last.snapshot.pool_sha256&&(row.page==='queue'||row.page==='changes')&&
+    Number.isFinite(row.since)&&Number.isFinite(row.through)?row:'overview'
+}
 const lastKey='spool.last'
 /** The factory as it stood here last. It is there at once, while the engine still starts. Another version of Spool may read it
     differently, and one that broke the start may not do so again, so each is used once and only by the version that kept it. */
@@ -88,7 +95,12 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
   learnNames(snapshot)
   const [history,setHistory]=useState<History>(emptyHistory)
   const [sheet,setSheet]=useState<Sheet|null>(null)
-  const [page,setPage]=useLasting<Page>('page','overview')
+  const [route,setRoute]=useLasting<Page|HomeResults>('page',startPage(last))
+  const page=typeof route==='string'?route:route.page, results=typeof route==='string'?null:route
+  useEffect(()=>{
+    if(!results&&!window.history.state?.homeResults)return
+    try{window.history.replaceState({...window.history.state,homeResults:results},'')}catch{/* A webview may not keep history. */}
+  },[results])
   const [panel,setPanel]=useLasting('panel',initialPanel)
   const [theme,setTheme]=useState<Theme>(()=>{
     const saved=localStorage.getItem('theme')
@@ -110,7 +122,7 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
   const [chosen,setChosen]=useState(()=>last&&routeOf(last.session))
   const [pending,setPending]=useState<{id:string;message:string;at:number;of?:Asked;file?:string}|null>(null)
   const [sending,setSending]=useState(false)
-  const [query,setQuery]=useLasting('query','')
+  const [query,setQuery]=useLasting(results?'home.query':'query','')
   const [pendingOp,setPendingOp]=useState(false)
   const active=useRef(last?.session.token??'')
   const epoch=useRef(0)
@@ -131,9 +143,7 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
   const report=useCallback((e:unknown)=>{setNotice('');setError(errorText(e))},[])
   const tell=useCallback((txt:string)=>{setError('');setNotice(txt)},[])
   const renewal=useRenewal(loading,!loading&&(!session||!!snapshot||!!readError),tell,report)
-  const [earlier,setEarlier]=useState(false)
-  /** `all` also shows the jobs from before the pool changed, where that page can. */
-  const navigate=useCallback((p:Page,text='',all=false)=>{setPage(p);setSheet(null);setQuery(text);setEarlier(all)},[])
+  const navigate=useCallback((to:Page|HomeResults,text='')=>{setRoute(to);setSheet(null);setQuery(text)},[])
   const close=useCallback(()=>{setSheet(null)},[])
   const open=useCallback((value:Sheet)=>{setError('');setSheet(value)},[])
 
@@ -494,7 +504,7 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
   return {outside,cloudReports,lookOutside,carried,carry,session,loading,barred:barred?.of,forgetBarred:()=>setBarred(null),catalog,snapshot,history,page,panel,setPanel,theme,setTheme,textSize,setTextSize,notice,error,readError,readSlow,reportedFactsBound,now,
     sheet,open,close,refreshing,working,pendingOp,leaders,
     /** Only its own factory shows it, also after the pool file of that one changed. */
-    pending:pending?.file===session?.file?pending:null,sending,query,setQuery,earlier,navigate,
+    pending:pending?.file===session?.file?pending:null,sending,query,setQuery,results,navigate,
     /** When the last live check began. */
     checked:()=>lastLive.current,call,report,tell,pull,pullHistory,perform,signIn,signingIn,requireTrust,choose,openFactory,nameFactory,dismissFactory,allow,practice,create,settings,configureMaintenance,monitorUsage,preview,submit,control,turn,mayUse,leftovers,work,saveRouting,leadFirst,ask,leadStep,copy,...renewal}
 }

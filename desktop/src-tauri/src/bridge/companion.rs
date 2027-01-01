@@ -142,10 +142,15 @@ impl Bridge {
                 .as_ref()
                 .is_some_and(|ws| ws.access.trusted && ws.token == look.source)
         });
-        if !current || look.status.is_none() {
+        if !current || !look.read {
             return unknown();
         }
-        json!({"tip":look.view.tip,"waits":look.view.waits,"threads":look.threads,"status":look.status})
+        let mut scene = json!({"tip":look.view.tip,"waits":look.view.waits,"threads":look.threads});
+        // One damaged job makes the numbers unsure, and nothing else of the report.
+        if let Some(status) = &look.status {
+            scene["status"] = json!(status);
+        }
+        scene
     }
 
     /// Whether the person wants the companion. Off until then, for every factory.
@@ -276,6 +281,29 @@ mod tests {
         report["queue"]["counts"]["running"] = json!(1);
         app.tell(&Ok(report), false, &two);
         assert!(app.scene()["status"].is_null()); // There is no active local consumer.
+
+        // One damaged job makes the numbers unsure. Who works and what waits is still known.
+        let mut report = json!({"as_of":100,"pool_sha256":"same","windows":{},
+            "inbox":{"entries":[{"id":"question-1","ask":"Which color?"}]},
+            "queue":{"counts":{"running":1},"consumer_active":true,"unreadable":1,
+            "jobs":[{"status":"running","id":"work","updated_at":99,"pool_sha256":"same"}]}});
+        app.tell(&Ok(report.clone()), false, &two);
+        let scene = app.scene();
+        assert!(scene["status"].is_null());
+        assert_eq!(
+            (&scene["tip"], &scene["waits"], &scene["threads"][0]["id"]),
+            (
+                &json!("Spool: 1 running. Needs you"),
+                &json!(true),
+                &json!("work")
+            )
+        );
+        // Without a report nothing is.
+        app.tell(&Err(anyhow::anyhow!("unavailable")), false, &two);
+        assert_eq!(app.scene()["threads"], json!([]));
+        report["queue"]["unreadable"] = json!(0);
+        app.tell(&Ok(report), false, &two);
+        assert_eq!(app.scene()["status"]["running"], 1);
         Ok(())
     }
 

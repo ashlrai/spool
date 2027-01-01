@@ -225,7 +225,10 @@ fn five_hours_that_nobody_began_do_not_end_in_five_minutes() {
         .iter()
         .find(|l| l["id"] == "claude-short")
         .unwrap();
-    assert_eq!(short["note"], "Its time starts with the first use.");
+    assert_eq!(
+        short["note"],
+        "It has not started. Its time begins with the first request."
+    );
     let row = f.table();
     let row = row
         .lines()

@@ -644,7 +644,20 @@ impl Usage {
         let Ok(left) = self.remaining(pool, id, at) else {
             return (0, None);
         };
-        (left, self.window_deadline(pool, id, at, 0))
+        // A limit the plan does not have ends at no known time.
+        let end = if self.absent(id) {
+            None
+        } else {
+            self.window_deadline(pool, id, at, 0)
+        };
+        (left, end)
+    }
+
+    pub(crate) fn absent(&self, id: &str) -> bool {
+        self.0
+            .get(id)
+            .and_then(|counter| counter.observation)
+            .is_some_and(|observation| observation.absent)
     }
 
     // A spent rolling history stays stored until its own window is charged.

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { AppWindow, ArrowRight, Check, CircleSlash, Coffee, MessageSquarePlus, MessageSquareText, Pause, Radio, Unplug, X } from 'lucide-react'
-import { absolute, blockedBy, count, duration, elsewhere, failing, jobName, jobsOf, ownName, runJob, runName, running, shared, time, usd, waits, workerName, workName, workOf } from './model'
+import { absolute, blockedBy, count, duration, elsewhere, failing, jobName, jobsOf, ownName, runJob, runName, running, shared, staleQueue, time, usd, waits, workerName, workName, workOf } from './model'
 import { useLasting } from './lasting'
 import { Slide } from './motion'
 import type { AtWork } from './inventory'
@@ -10,7 +10,7 @@ import { AgentLabel, Empty, JobName, useWidth, WorkerLabel, WorkerMark } from '.
 import './live.css'
 import { outsideKey, outsideWorkLabel, outsideWorking } from './Outside'
 import { Brand } from './brands'
-import { mateWork } from './accounts'
+import { mateActive, mateWork } from './accounts'
 import { cloudReportLabel, reportedCloudWorking } from './reportedCloud'
 import { useSeconds, type App } from './useSpool'
 import type { Account, Activity, ActivityCall, ActivityRun, Awake, Outside, ReportedCloud, Snapshot, Work, Worker } from './types'
@@ -26,20 +26,28 @@ function useActivity(app:App,minutes:number,pace=1500){
   const [data,setData]=useState<Activity>()
   const [failure,setFailure]=useState('')
   const call=app.call, busy=!!app.snapshot?.queue.consumer_active||app.working
+  const delay=busy?pace:8000
+  const poll=useRef<{delay:number;wake?:()=>void}>({delay}).current
+  // A change of pace can interrupt the wait between reads. Let a read in progress finish.
+  useEffect(()=>{poll.delay=delay;poll.wake?.()},[delay,poll])
   useEffect(()=>{
     let alive=true
     let timer:ReturnType<typeof setTimeout>
     async function get(){
+      poll.wake=undefined
       if(!document.hidden)try{
         const next=await call<Activity>({op:'activity',minutes})
         if(!alive)return
         setData(next);setFailure('')
       }catch(e){if(alive)setFailure(String(e))}
-      if(alive)timer=setTimeout(get,busy?pace:8000)
+      if(alive){
+        timer=setTimeout(get,poll.delay)
+        poll.wake=()=>{clearTimeout(timer);void get()}
+      }
     }
     void get()
-    return()=>{alive=false;clearTimeout(timer)}
-  },[call,minutes,busy,pace])
+    return()=>{alive=false;clearTimeout(timer);poll.wake=undefined}
+  },[call,minutes,poll])
   return {data,failure}
 }
 
@@ -359,17 +367,24 @@ export function Live({app}:{app:App}){
   const calls=data?data.runs.flatMap(run=>run.calls.map(c=>kind(run,c))):[], of=(k:Kind)=>calls.filter(c=>c===k).length
   const cost=data?spent(data.runs.flatMap(run=>run.calls)):''
   // One agent can have several calls at once.
-  const working=of('working'), agents=new Set(data?.runs.flatMap(run=>run.calls.filter(c=>kind(run,c)==='working').map(c=>c.worker))).size, results=[of('passed')&&of('passed')+' passed the checks',of('failed')&&of('failed')+' failed'].filter(Boolean).join(', ')
-  const awake=app.snapshot?.queue.awake
-  const outside=outsideWorking(app.outside,app.now),cloudReports=reportedCloudWorking(app.cloudReports,app.now),reports=outside.length>0||cloudReports.length>0
+  const active=new Set(data?.runs.flatMap(run=>run.calls.filter(c=>kind(run,c)==='working').map(c=>c.worker)))
+  const working=of('working'), agents=active.size, results=[of('passed')&&of('passed')+' passed the checks',of('failed')&&of('failed')+' failed'].filter(Boolean).join(', ')
+  const s=app.snapshot,awake=s?.queue.awake,current=s&&!staleQueue(s,app.readError)?s:null
+  // A linked worker can be between calls. Don't repeat its job or call it at rest.
+  const observed=(id:string)=>!failure&&active.has(id)||!!current&&jobsOf(current,id).length>0
+  const reported=[...new Map((s?.accounts??[]).map(a=>[a.id,a])).values()].filter(a=>mateActive(a,app.now))
+  const local=reported.filter(a=>!a.workers.some(observed))
+  const outside=outsideWorking(app.outside,app.now),cloudReports=reportedCloudWorking(app.cloudReports,app.now)
+  const external=outside.length>0||cloudReports.length>0
+  const idle=external||reported.length?'No Spool calls at work':'All at rest'
   return <div className="view liveView">
     <h1>Live</h1>
     <div className="intro"><div>
-      <p className="lead" role="status">{!data?failure?'No reading yet':'Reading recent work…':working?count(agents,'agent')+' at work'+(working>agents?' on '+count(working,'call'):''):reports?'No Spool calls at work':'All at rest'}</p>
+      <p className="lead" role="status">{!data?failure?'No reading yet':'Reading recent work…':working?count(agents,'agent')+' at work'+(working>agents?' on '+count(working,'call'):''):idle}</p>
       {data&&<p>{!working&&app.snapshot?.queue.consumer_active&&'The queue is open. '}{calls.length?count(calls.length,'call')+' in '+inLast(minutes)+'.'+(results&&' '+results+'.'):'No call in '+inLast(minutes)+'.'}{cost&&' They took '+cost+'.'}</p>}</div>
       <AwakeChip awake={awake}/></div>
     {failure&&<div className="errorBox" role="alert">{failure} Spool keeps trying.{data&&' Below is the last reading.'}</div>}
-    {reports&&<section aria-label="Outside Spool activity"><div className="sectionHead"><h2>Outside Spool activity</h2></div><ActivityReports app={app} outside={outside} cloudReports={cloudReports}/></section>}
+    {(external||local.length>0)&&<section aria-label="Outside Spool activity"><div className="sectionHead"><h2>Outside Spool activity</h2></div><ActivityReports app={app} local={local} outside={outside} cloudReports={cloudReports}/></section>}
     <IdlePlaces app={app}/>
     {data&&<>
       <Hands app={app} data={data}/>

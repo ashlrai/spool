@@ -501,7 +501,8 @@ class Server:
             idx = frame.get("id") if isinstance(frame, dict) and "method" in frame else None
             return error(idx if valid_id(idx) and idx not in self.pending else None, -32600, "Invalid request")
         method = frame["method"]
-        params = frame.get("params", {})
+        # Some clients write null for what they leave out.
+        params = frame.get("params") or {}
         if "id" not in frame:
             if isinstance(params, dict):
                 self.notify(method, params)
@@ -543,11 +544,11 @@ class Server:
         if modern:
             views["server/discover"] = dict(supportedVersions=[VERSION, *LEGACY], capabilities=CAPABILITIES, **cache)
         if method in views:
-            return invalid if params else self.result(idx, views[method], modern)
+            return invalid if any(params.values()) else self.result(idx, views[method], modern)
         if method != "tools/call":
             return error(idx, -32601, "Method not found")
         name = params.get("name")
-        fields = params.get("arguments", {})
+        fields = params.get("arguments") or {}
         if (params.keys() - {"name", "arguments"} or not isinstance(fields, dict)
                 or not isinstance(name, str) or name not in self.catalog):
             return invalid

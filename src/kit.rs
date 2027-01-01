@@ -3,16 +3,19 @@
 //! repaired one would never reach a pool that is already there.
 use crate::{
     peer,
-    queue::improve::newest,
-    spec::{Map, digest, read},
-    store::{lock, replace, save},
+    queue::{Queue, improve::newest},
+    spec::{Map, Pool, digest, read},
+    store::{lock, lock_file, replace, save, share, wait},
 };
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
 use std::{
+    borrow::Cow,
     collections::BTreeSet,
-    fs,
+    fs::{self, File},
     io::{ErrorKind, IsTerminal, Write},
-    path::Path,
+    path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
 pub(crate) const SCRIPTS: [(&str, &str); 15] = [
@@ -104,8 +107,101 @@ pub(crate) fn add(dir: &Path, name: &str) -> Result<()> {
     put(dir, &script.collect::<Vec<_>>(), notes)
 }
 
+/// What else of a kit is named by its whole path, in the pool or in a mission.
+const ALSO: [&str; 2] = ["check.py", ".spool/claude-console"];
+
+/// The folder of the kit that this word names, and the same file here, where only that is there.
+fn moved(here: &Path, word: &str) -> Option<(PathBuf, PathBuf)> {
+    let path = Path::new(word);
+    if !path.is_absolute() || !matches!(path.try_exists(), Ok(false)) {
+        return None;
+    }
+    let mut names = SCRIPTS.iter().map(|(name, _)| *name).chain(ALSO);
+    let name = names.find(|name| path.ends_with(name))?;
+    let old = path.ancestors().nth(Path::new(name).components().count())?;
+    let new = here.join(name);
+    // Only `spool init` writes this one. A pool that a person wrote can name scripts of their
+    // own by these names, and has at most a few of ours beside it.
+    let whole = here.join("watch.py").exists();
+    (whole && new.exists()).then(|| (old.into(), new))
+}
+
+/// Refuses a command that names a script where it was before somebody moved the factory.
+pub(crate) fn stays(command: &[String]) -> Result<()> {
+    let here = crate::hands::pool().and_then(Path::parent);
+    let old = here.and_then(|here| command.iter().find_map(|word| moved(here, word)));
+    if let Some((old, _)) = old {
+        bail!(
+            "This factory was moved from {}. `spool pool --moved` writes its new place into its pool file.",
+            old.display()
+        );
+    }
+    Ok(())
+}
+
+/// The same for all that the pool starts on this computer.
+pub(crate) fn all_stay(pool: &Pool) -> Result<()> {
+    let own = pool.resources.values().filter(|r| r.host.is_none());
+    own.map(|r| &r.command)
+        .chain(pool.collectors.values().map(|c| &c.command))
+        .try_for_each(|command| stays(command))
+}
+
+/// The commands of a pool or a mission that start something on this computer.
+fn commands(file: &mut Value) -> Vec<&mut Value> {
+    let mut all = vec![];
+    for (key, part) in file.as_object_mut().into_iter().flatten() {
+        match (key.as_str(), part) {
+            ("resources" | "collectors", Value::Object(part)) => {
+                // Elsewhere its path is one of another computer.
+                let here = part.values_mut().filter(|entry| entry["host"].is_null());
+                all.extend(here.filter_map(|entry| entry.get_mut("command")));
+            }
+            ("verify" | "verify_files", part) => all.push(part),
+            _ => {}
+        }
+    }
+    all
+}
+
+/// Write the new place of a factory that was moved into its file, and into the mission that
+/// came with it. Nothing else in them changes.
+pub(crate) fn settle(path: &Path) -> Result<Value> {
+    let here = path.parent().context("no folder")?;
+    let (mut from, mut files) = (BTreeSet::new(), vec![]);
+    for file in [path.to_owned(), here.join("mission.json")] {
+        let Ok(old) = read::<Value>(&file) else {
+            continue;
+        };
+        let mut new = old.clone();
+        for words in commands(&mut new) {
+            for word in words.as_array_mut().into_iter().flatten() {
+                if let Some((old, new)) = word.as_str().and_then(|word| moved(here, word)) {
+                    *word = json!(new.to_str().context("expected a UTF-8 path")?);
+                    from.insert(old.display().to_string());
+                }
+            }
+        }
+        if new != old {
+            files.push((file, new));
+        }
+    }
+    for (file, new) in &files {
+        save(file, new)?;
+    }
+    let summary = match files.is_empty() {
+        true => "All that this factory starts is where its pool file says. Nothing was changed.",
+        false => {
+            "The pool file names the new place of this factory now, and all else in it is as \
+             before. The app asks once about the changed file.\n\n\
+             Start a running `spool queue work` again."
+        }
+    };
+    Ok(json!({"moved_from":from,"pool":path,"summary":summary}))
+}
+
 /// How the workers of this computer are started: Python and the script in the kit.
-pub(crate) fn worker(pool: &crate::spec::Pool) -> Result<[String; 2]> {
+pub(crate) fn worker(pool: &Pool) -> Result<[String; 2]> {
     let commands = pool.resources.values().map(|r| &r.command);
     commands
         .filter(|words| words.len() > 2 && words[2].ends_with("worker.py"))
@@ -115,7 +211,8 @@ pub(crate) fn worker(pool: &crate::spec::Pool) -> Result<[String; 2]> {
 }
 
 /// Bring them up to date and tell a person who sees it. A program expects
-/// nothing here but its answer or one error.
+/// nothing here but its answer or one error. Where that has to wait, this process
+/// starts those of its own version all the same.
 pub fn renew(dir: &Path, state: &Path) {
     let seen = std::io::stderr().is_terminal();
     let told = check(dir, state, seen)
@@ -127,6 +224,10 @@ pub fn renew(dir: &Path, state: &Path) {
         });
     if seen {
         told.iter().for_each(|line| eprintln!("{line}"));
+    }
+    // Without a folder of its own it goes on with those beside the pool, as before there was one.
+    if let Ok(Some(own)) = Own::new(dir, state) {
+        let _ = OWN.set(own);
     }
 }
 
@@ -246,6 +347,10 @@ fn check_after_preview(
     let Ok(_nobody) = lock(&state.join("software.lock")) else {
         return Ok(vec![]);
     };
+    // One that only ends its calls let go of that lock, and they still read these.
+    if !Queue::new(state).finishing().is_empty() {
+        return Ok(vec![]);
+    }
     // Another command, a newer shift, or a person may have changed the
     // scripts or their notes since the preview. Never commit that stale plan.
     let Some(Renewal {
@@ -272,6 +377,113 @@ fn check_after_preview(
         ));
     }
     Ok(told)
+}
+
+/// A shift or a command can begin while the scripts beside the pool are those of another
+/// version, because somebody still works with them. Where a queue never rests that can last for
+/// weeks. Then it starts its own from a folder that never changes.
+struct Own {
+    /// Where the pool is.
+    dir: PathBuf,
+    folder: PathBuf,
+    /// Says that somebody uses the folder.
+    _used: File,
+}
+
+static OWN: OnceLock<Own> = OnceLock::new();
+
+/// Where each version has a folder of its own, below the state.
+const FOLDERS: &str = "kit";
+
+impl Own {
+    fn new(dir: &Path, state: &Path) -> Result<Option<Self>> {
+        let Some(renewal) = plan(dir, state, false)? else {
+            return Ok(None);
+        };
+        // They start each other, so all of them come from one folder. If a person changed one,
+        // that is the one beside the pool.
+        if renewal.old.is_empty() || !changed(dir).is_empty() {
+            return Ok(None);
+        }
+        let folders = state.join(FOLDERS);
+        fs::create_dir_all(&folders)?;
+        let _one = wait(&folders.join("lock"))?;
+        let scripts = || SCRIPTS.iter().filter(|(name, _)| *name != CLAUDE);
+        let name = digest(&serde_json::to_vec(&scripts().collect::<Vec<_>>())?);
+        let folder = folders.join(&name[..16]);
+        let used = |folder: &Path| folder.with_extension("lock");
+        for other in fs::read_dir(&folders)?.flatten().map(|f| f.path()) {
+            if other.is_dir() && other != folder && lock(&used(&other)).is_ok() {
+                fs::remove_dir_all(&other)?;
+                fs::remove_file(used(&other))?;
+            }
+        }
+        let whole = scripts().all(|(name, text)| {
+            fs::read(folder.join(name)).is_ok_and(|there| there == text.as_bytes())
+        });
+        let lock_of_this = lock_file(&used(&folder))?;
+        if !whole {
+            // The power can go before all of it is on the disk. Nobody may use it then.
+            ensure!(
+                lock_of_this.try_lock().is_ok(),
+                "somebody uses these scripts"
+            );
+            if folder.exists() {
+                fs::remove_dir_all(&folder)?;
+            }
+            let new = tempfile::tempdir_in(&folders)?;
+            for (name, text) in scripts() {
+                fs::write(new.path().join(name), text)?;
+            }
+            fs::rename(new.path(), &folder)?;
+        }
+        share(&lock_of_this)?;
+        Ok(Some(Self {
+            dir: dir.canonicalize()?,
+            folder: folder.canonicalize()?,
+            _used: lock_of_this,
+        }))
+    }
+
+    /// The script of this version for one that Spool wrote beside the pool.
+    fn instead(&self, word: &str) -> Option<String> {
+        let path = Path::new(word);
+        let name = path.file_name()?.to_str()?;
+        let (name, _) = SCRIPTS.iter().find(|(id, _)| *id == name)?;
+        if !path.is_absolute() || path.parent()?.canonicalize().ok()? != self.dir {
+            return None;
+        }
+        // Whoever changes one now means the next call. One that is gone would come back.
+        let notes = read::<Notes>(&self.dir.join(NOTES)).unwrap_or_default();
+        let ours = match fs::read(path) {
+            Ok(there) => wrote(name, &digest(&there), notes.get(*name)),
+            Err(error) => error.kind() == ErrorKind::NotFound,
+        };
+        let own = ours.then(|| self.folder.join(name))?;
+        own.to_str().map(str::to_owned)
+    }
+
+    fn swapped<'a>(&self, argv: &'a [String]) -> Cow<'a, [String]> {
+        let mut argv = Cow::from(argv);
+        // There the same path means a file of the other computer.
+        if argv.first().is_none_or(|program| program == "ssh") {
+            return argv;
+        }
+        for at in 1..argv.len() {
+            if let Some(own) = self.instead(&argv[at]) {
+                argv.to_mut()[at] = own;
+            }
+        }
+        argv
+    }
+}
+
+/// The same command with the scripts of this version.
+pub(crate) fn own(argv: &[String]) -> Cow<'_, [String]> {
+    match OWN.get() {
+        Some(own) => own.swapped(argv),
+        None => argv.into(),
+    }
 }
 
 #[cfg(test)]
@@ -413,6 +625,93 @@ mod tests {
         assert_eq!(old.has("usage.py"), "print('an earlier version')\n");
         drop(busy);
         assert_eq!(old.renew().len(), 1);
+    }
+
+    /// As a shift leaves it that only ends its calls.
+    fn older_shift(state: &Path) -> File {
+        let folder = state.join("queue/finishing");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("1-2.json"), r#"["job"]"#).unwrap();
+        lock(&folder.join("1-2.lock")).unwrap()
+    }
+
+    #[test]
+    fn nothing_changes_while_an_older_shift_ends_its_calls() {
+        let old = Old::new();
+        let state = old.dir().join(".spool");
+        let shift = older_shift(&state);
+        assert!(old.renew().is_empty());
+        assert_eq!(old.has("usage.py"), "print('an earlier version')\n");
+        drop(shift);
+        assert!(crate::store::soon(|| Queue::new(&state)
+            .finishing()
+            .is_empty()));
+        assert_eq!(old.renew().len(), 1);
+        assert_eq!(old.has("usage.py"), ours("usage.py"));
+    }
+
+    #[test]
+    fn a_shift_starts_the_scripts_of_its_own_version_while_others_need_the_earlier_ones() {
+        let old = Old::new();
+        // A script finds the others beside itself, also in a folder with a space.
+        let root = old.dir().canonicalize().unwrap();
+        let state = root.join("the state");
+        let own = Own::new(&root, &state).unwrap().expect("a folder");
+        let word = |path: PathBuf| path.to_str().unwrap().to_owned();
+        let python = |words: &[String]| [&["python3".to_owned(), "-I".into()], words].concat();
+        let argv = python(&[word(root.join("usage.py")), "claude".into()]);
+        let new = own.swapped(&argv).into_owned();
+        assert_eq!((&new[..2], &new[3]), (&argv[..2], &argv[3]));
+        assert!(Path::new(&new[2]).starts_with(state.join(FOLDERS)));
+        assert_eq!(fs::read_to_string(&new[2]).unwrap(), ours("usage.py"));
+        let beside = Path::new(&new[2]).with_file_name("fence.py");
+        assert_eq!(fs::read_to_string(beside).unwrap(), ours("fence.py"));
+        assert_eq!(old.has("usage.py"), "print('an earlier version')\n");
+
+        // On another computer, or in another folder, the same name is another file.
+        let far = [&["ssh".to_owned(), "peer".into()], &argv[..]].concat();
+        let other = python(&[word(root.join("elsewhere/usage.py")), "usage.py".into()]);
+        assert_eq!(
+            (own.swapped(&far), own.swapped(&other)),
+            ((&far).into(), (&other).into())
+        );
+        // Whoever changes one means the next call.
+        old.write("usage.py", "print('mine')\n");
+        assert_eq!(own.swapped(&argv), Cow::from(&argv));
+        // Then all of them are the ones beside the pool, also for the next shift.
+        assert!(Own::new(&root, &state).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_folder_of_scripts_is_whole_and_stays_for_as_long_as_somebody_uses_it() {
+        let old = Old::new();
+        let state = old.dir().join(".spool");
+        let new = || Own::new(old.dir(), &state);
+        let another = state.join(FOLDERS).join("another version");
+        fs::create_dir_all(&another).unwrap();
+        fs::create_dir(state.join(FOLDERS).join(".tmp-half")).unwrap();
+        let used = lock(&another.with_extension("lock")).unwrap();
+        let first = new().unwrap().unwrap();
+        let folders = || {
+            let all = fs::read_dir(state.join(FOLDERS)).unwrap().flatten();
+            all.filter(|f| f.path().is_dir()).count()
+        };
+        assert_eq!(folders(), 2, "half a folder is nobody's");
+        // The power went before all of it was on the disk. One at work goes on with what it
+        // has read, and the next one does without.
+        fs::write(first.folder.join("grok.py"), "").unwrap();
+        assert!(new().is_err());
+        let folder = first.folder.clone();
+        drop((first, used));
+        assert!(crate::store::soon(|| new().is_ok()));
+        assert_eq!(
+            fs::read_to_string(folder.join("grok.py")).unwrap(),
+            ours("grok.py")
+        );
+        assert_eq!(folders(), 1);
+        // Once those beside the pool are this version's there is nothing to put aside.
+        old.renew();
+        assert!(new().unwrap().is_none());
     }
 
     #[test]

@@ -164,6 +164,32 @@ if '--probe' not in sys.argv:
         d
     }
 
+    /// A plan whose second step gets no answer that helps before somebody says more.
+    fn failing() -> Self {
+        let d = Self::new(&["fix"]);
+        let worker = d.root().join("fix/worker.py");
+        let source = fs::read_to_string(&worker).unwrap();
+        let read = "req = json.load(sys.stdin)";
+        assert!(source.contains(read));
+        let helpless = format!(
+            "{read}\n    if 'remaining capacity' in req['goal'] and 'Subtract' not in req['goal']:\n        \
+             print(json.dumps(dict(brief='Nothing to do.', edits={{}})))\n        sys.exit(0)"
+        );
+        fs::write(worker, source.replacen(read, &helpless, 1)).unwrap();
+        d
+    }
+
+    /// What waits for a person, by its name.
+    fn inbox(&self) -> Vec<Value> {
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(self.root())
+            .arg("inbox")
+            .output()
+            .unwrap();
+        let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+        said["entries"].as_array().unwrap().clone()
+    }
+
     fn time_is_up(&self) {
         let ledger = |l: &mut Value| l["pending"]["q-seq-fix-1"]["until"] = json!(1);
         self.edit(".spool/capacity.json", ledger);
@@ -337,6 +363,160 @@ fn cancellation_and_input_drift_cannot_create_work() {
         assert_eq!(plans["drift"]["status"], "invalid");
     }
     assert_eq!(d.calls(), 0);
+}
+
+#[test]
+fn a_plan_goes_on_once_its_failed_step_was_sent_back_and_passed() {
+    // Its plan can know already that it failed, or only the job does.
+    for way in ["stopped", "waiting", "by hand"] {
+        let by_hand = way == "by hand";
+        let d = Shift::failing();
+        let step = ["advance", "fix/plan.json", "--id", "fix"];
+        // An all-in shift lets single failed jobs go. This one holds up a plan.
+        let work = ["work", "--all-in", "--live"];
+        if by_hand {
+            for _ in 0..2 {
+                d.run(&step);
+                d.run(&work);
+            }
+            assert_eq!(d.run(&step)["status"], "stopped");
+        } else {
+            d.enqueue("fix", false);
+            let plan = d.run(&work)["plans"]["fix"].take();
+            assert_eq!(
+                (&plan["status"], &plan["job"]),
+                (&json!("stopped"), &json!("seq-fix-2"))
+            );
+            let waits = d.inbox();
+            assert_eq!(waits.len(), 1, "{waits:?}");
+            assert_eq!(waits[0]["id"], "plan-fix-seq-fix-2");
+            assert_eq!(
+                waits[0]["ask"],
+                "A step of the plan fix failed. Try it again?"
+            );
+            let why = waits[0]["why"].as_str().unwrap();
+            assert!(why.starts_with("2 of its 3 checks pass."), "{why}");
+            let ticket = ".spool/queue/registered/fix.json";
+            d.edit(ticket, |t| t["progress"]["status"] = json!(way));
+        }
+        d.run(&[
+            "revise",
+            "seq-fix-2",
+            "--id",
+            "fix-again",
+            "Subtract what is used.",
+        ]);
+        let told = d.inbox();
+        let plan = |entry: &Value| entry["id"].as_str().unwrap().starts_with("plan-");
+        assert!(!told.iter().any(plan), "{told:?}");
+        let report = d.run(&work);
+        let plan = match by_hand {
+            true => d.run(&step),
+            false => report["plans"]["fix"].clone(),
+        };
+        assert_eq!(plan["status"], "verified", "{plan}");
+        assert_eq!(plan["promotions"], json!(["seq-fix-1", "fix-again"]));
+        // The try that failed was paid for too.
+        assert_eq!((&plan["units"], d.calls()), (&json!(3), 3));
+        let patch = d.invoke(&[&step[..], &["--patch"]].concat(), 0);
+        assert!(
+            patch.contains("+    return max(0, limit - used)"),
+            "{patch}"
+        );
+        assert!(patch.contains("+    return sum(costs) <= limit"), "{patch}");
+        assert_eq!(d.run(&work)["finished"], 0);
+    }
+}
+
+#[test]
+fn a_plan_waits_until_a_file_is_as_it_was_and_goes_on() {
+    // Found before its first step, and when that is taken.
+    for blocked in [false, true] {
+        let d = match blocked {
+            true => Shift::blocked(),
+            false => {
+                let d = Shift::new(&["fix"]);
+                d.enqueue("fix", false);
+                d
+            }
+        };
+        let work = ["work", "--allow", "subscription"];
+        let path = d.root().join("fix/solution.py");
+        let original = fs::read_to_string(&path).unwrap();
+        let change = || fs::write(&path, format!("{original}# mine\n")).unwrap();
+        change();
+        for _ in 0..2 {
+            let plan = d.run(&work)["plans"]["fix"].take();
+            assert_eq!(plan["status"], "invalid");
+            assert_eq!(plan["changed"], json!(["solution.py"]), "{plan}");
+            let why = plan["why"].as_str().unwrap();
+            assert!(
+                why.starts_with("solution.py changed since the plan began."),
+                "{why}"
+            );
+        }
+        let waits = d.inbox();
+        assert_eq!(waits.len(), 1, "{waits:?}");
+        let ask = "Put solution.py back as it was for the plan fix.";
+        assert_eq!(waits[0]["ask"], ask);
+        assert_eq!(d.calls(), 0);
+        fs::write(&path, &original).unwrap();
+        verified(&d.run(&work), "fix");
+        assert_eq!(d.calls(), 2);
+        assert_eq!(d.inbox().len(), 0);
+    }
+    // Whoever dropped it meanwhile does not get it back.
+    let d = Shift::blocked();
+    let path = d.root().join("fix/solution.py");
+    let original = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("{original}# mine\n")).unwrap();
+    let plan = d.run(&["work", "--allow", "subscription"])["plans"]["fix"].take();
+    assert!(plan["changed"].is_array(), "{plan}");
+    d.run(&["cancel-plan", "fix"]);
+    fs::write(&path, &original).unwrap();
+    d.remains_cancelled("cancelled");
+    assert_eq!(d.inbox().len(), 0);
+}
+
+#[test]
+fn a_long_shift_goes_on_with_a_plan_whose_file_is_back() {
+    let d = Shift::new(&["fix"]);
+    let path = d.root().join("fix/solution.py");
+    let original = fs::read_to_string(&path).unwrap();
+    d.enqueue("fix", false);
+    fs::write(&path, format!("{original}# mine\n")).unwrap();
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| d.run(&["work", "--for-seconds", "60"]));
+        let status = || d.run(&["status"])["plans"]["fix"]["status"].take();
+        wait_until(|| status() == "invalid");
+        fs::write(&path, &original).unwrap();
+        wait_until(|| status() == "verified");
+        d.run(&["stop"]);
+        verified(&worker.join().unwrap(), "fix");
+    });
+    assert_eq!(d.calls(), 2);
+}
+
+#[test]
+fn what_a_step_has_just_passed_does_not_run_again() {
+    let d = Shift::new(&["fix"]);
+    let names = ["boundary", "balance", "shape"];
+    for name in names {
+        d.edit(&format!("fix/{name}.json"), |m| {
+            let check = m["verify"][4].as_str().unwrap();
+            let log = format!("open({:?}, 'a').write('{name}\\n'); ", d.root().join("ran"));
+            m["verify"][4] =
+                json!(check.replacen("import sys; ", &format!("import sys; {log}"), 1));
+        });
+    }
+    d.enqueue("fix", false);
+    verified(&d.run(&["work"]), "fix");
+    let ran = fs::read_to_string(d.root().join("ran")).unwrap();
+    // All three before the first step. Then each step has its own before and after its answer,
+    // and once more those that have to stay as they are. Of the rest, one is left after the
+    // first step and none after the second.
+    let ran: Vec<_> = names.map(|name| ran.matches(name).count()).into();
+    assert_eq!(ran, [4, 4, 3]);
 }
 
 #[test]
