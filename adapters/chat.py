@@ -651,26 +651,26 @@ class Email:
         self.validity = validity
         return changed, nxt
 
-    def fetch(self, box, uid):
+    # One FETCH command and its parts, or offline.
+    @staticmethod
+    def fetch_parts(box, *args):
         try:
-            status, parts = box.uid("FETCH", str(uid), "(BODY.PEEK[]<0.262144>)")
+            status, parts = box.uid("FETCH", *args)
         except (imaplib.IMAP4.error, OSError):
             raise Trouble("offline") from None
         if status != "OK":
             raise Trouble("offline")
-        return next((part[1] for part in parts or () if isinstance(part, tuple) and len(part) > 1), None)
+        return list(parts or ())
+
+    def fetch(self, box, uid):
+        items = self.fetch_parts(box, str(uid), "(BODY.PEEK[]<0.262144>)")
+        return next((part[1] for part in items if isinstance(part, tuple) and len(part) > 1), None)
 
     def fetch_many(self, box, uids):
         if len(uids) == 1:
             return {uids[0]: self.fetch(box, uids[0])}
-        try:
-            status, parts = box.uid("FETCH", ",".join(map(str, uids)),
-                                    "(UID BODY.PEEK[]<0.262144>)")
-        except (imaplib.IMAP4.error, OSError):
-            raise Trouble("offline") from None
-        if status != "OK":
-            raise Trouble("offline")
-        found, items = {}, list(parts or ())
+        items = self.fetch_parts(box, ",".join(map(str, uids)), "(UID BODY.PEEK[]<0.262144>)")
+        found = {}
         for i, part in enumerate(items):
             if not isinstance(part, tuple) or len(part) <= 1:
                 continue
