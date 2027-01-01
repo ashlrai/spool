@@ -114,8 +114,7 @@ function readDashboard(source, account, labels, offers) {
 
   function usage() {
     if ((account != null && account !== "") || (!offers && !labels.length) ||
-        labels.length > names.length || new Set(labels).size !== labels.length ||
-        !labels.every(label => names.includes(label))) return null;
+        new Set(labels).size !== labels.length || !labels.every(label => names.includes(label))) return null;
     const needed = offers ? [...new Set([...labels, "This week"])] : labels;
     // Never examine chat text, including on /new. Start only at an open dialog.
     // One pass per dialog finds every node the read may look at. The ancestors
