@@ -139,6 +139,8 @@ def api(token, method, params):
                 if (isinstance(needed, str)
                         and re.fullmatch(r"[a-z][a-z0-9_.:-]{0,63}", needed)):
                     details["needed_scope"] = needed
+            elif code == "not_in_channel":
+                details["next"] = "invite_sender"
             raise Hold(code if code in ("not_in_channel", "channel_not_found", "missing_scope",
                                         "invalid_auth", "token_revoked",
                                         "service_unavailable") else "service_declined", **details)

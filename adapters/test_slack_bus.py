@@ -751,6 +751,22 @@ class SlackTests(unittest.TestCase):
         self.assertEqual(held.exception.details,
                          {"next": "grant_scope", "needed_scope": "channels:read"})
 
+    def test_not_in_channel_names_the_invite_step_even_after_a_claim(self):
+        body = json.dumps({"ok": False, "error": "not_in_channel"}).encode("utf8")
+        with patch.object(bus.http.client, "HTTPSConnection") as http:
+            response = http.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = body
+            with self.assertRaisesRegex(bus.Hold, "not_in_channel") as held:
+                bus.api(TOKEN, "conversations.replies", {})
+            self.assertEqual(held.exception.details, {"next": "invite_sender"})
+            packet = dict(ROUTE, pool_sha256="0" * 64, id="issue", text=BODY, expect="2" * 64)
+            local = SimpleNamespace(call=lambda action, msg, digest=None, data=None, **kw: packet)
+            with patch.object(bus, "connected", return_value=(USER, 1700000000)):
+                with self.assertRaisesRegex(bus.Hold, "not_in_channel") as held:
+                    bus.publish(local, TOKEN, "issue", packet["expect"], USER)
+            self.assertEqual(held.exception.details, {"next": "invite_sender"})
+
     def test_malformed_json_or_utf8_bodies_hold_as_invalid_receipt(self):
         for body in (b"", b"<html>error</html>", b'{"ok":', b"\xff"):
             with self.assertRaisesRegex(bus.Hold, "invalid_receipt"):
