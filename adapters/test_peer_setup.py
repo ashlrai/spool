@@ -60,6 +60,15 @@ class PeerSetupTests(unittest.TestCase):
         self.worker.write_bytes(OLD)
         self.worker.chmod(0o755)
 
+    def foreign_stat(self, info):
+        fields = list(info)
+        fields[4] = os.geteuid() + 1
+        return os.stat_result(fields, {
+            "st_atime_ns": info.st_atime_ns,
+            "st_mtime_ns": info.st_mtime_ns,
+            "st_ctime_ns": info.st_ctime_ns,
+        })
+
     def test_embedded_protocol_inert_source_and_real_payload(self):
         source = Path(peer.__file__).read_text(encoding="utf-8")
         data = Path(peer.__file__).with_name("worker.py").read_bytes()
@@ -1292,7 +1301,8 @@ class PeerSetupTests(unittest.TestCase):
         stages = []
 
         def count(fd, src, dest, exchange):
-            stages.append(sum(name.startswith(".worker-stage-") for name in os.listdir(self.folder)))
+            if dest in (self.backup.name, "worker.py"):
+                stages.append(sum(name.startswith(".worker-stage-") for name in os.listdir(self.folder)))
             original(fd, src, dest, exchange)
 
         with patch.object(peer, "move", count):
@@ -1622,7 +1632,17 @@ class PeerSetupTests(unittest.TestCase):
         stage.write_bytes(b"foreign stage")
         old_backup.write_bytes(b"foreign backup")
         foreign = {stage.name, old_backup.name}
+        foreign_ids = {(path.stat().st_dev, path.stat().st_ino)
+                       for path in (stage, old_backup)}
         original = os.scandir
+        original_stat = os.stat
+        foreign_stat = self.foreign_stat
+
+        def stat_file(path, *args, **kwargs):
+            info = original_stat(path, *args, **kwargs)
+            if (info.st_dev, info.st_ino) in foreign_ids:
+                return foreign_stat(info)
+            return info
 
         class Entry:
             def __init__(self, entry):
@@ -1633,9 +1653,7 @@ class PeerSetupTests(unittest.TestCase):
                 info = self._entry.stat(follow_symlinks=follow_symlinks)
                 if self.name not in foreign:
                     return info
-                fields = list(info)
-                fields[4] = os.geteuid() + 1
-                return os.stat_result(fields)
+                return foreign_stat(info)
 
         class Scan:
             def __init__(self, entries):
@@ -1647,8 +1665,57 @@ class PeerSetupTests(unittest.TestCase):
             def __exit__(self, *args):
                 return self._entries.__exit__(*args)
 
-        with patch.object(os, "scandir", side_effect=lambda path: Scan(original(path))):
+        with patch.object(os, "stat", stat_file), \
+                patch.object(os, "scandir", side_effect=lambda path: Scan(original(path))):
             self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
         self.assertEqual(stage.read_bytes(), b"foreign stage")
         self.assertEqual(old_backup.read_bytes(), b"foreign backup")
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup, stage, old_backup})
+
+    def test_a_stage_file_replaced_after_the_scan_survives(self):
+        self.prior()
+        stage = self.folder / f".worker-stage-{'1' * 32}"
+        stage.write_bytes(b"stale")
+        foreign_ids = set()
+        original = os.scandir
+        original_stat = os.stat
+        foreign_stat = self.foreign_stat
+        replaced = []
+
+        def stat_file(path, *args, **kwargs):
+            info = original_stat(path, *args, **kwargs)
+            if (info.st_dev, info.st_ino) in foreign_ids:
+                return foreign_stat(info)
+            return info
+
+        class Entry:
+            def __init__(self, entry):
+                self._entry = entry
+                self.name = entry.name
+
+            def stat(self, *, follow_symlinks=True):
+                info = self._entry.stat(follow_symlinks=follow_symlinks)
+                if self.name == stage.name and not replaced:
+                    replaced.append(True)
+                    stage.unlink()
+                    stage.write_bytes(b"outside")
+                    current = stage.stat()
+                    foreign_ids.add((current.st_dev, current.st_ino))
+                return info
+
+        class Scan:
+            def __init__(self, entries):
+                self._entries = entries
+
+            def __enter__(self):
+                return (Entry(entry) for entry in self._entries.__enter__())
+
+            def __exit__(self, *args):
+                return self._entries.__exit__(*args)
+
+        scanning = patch.object(os, "scandir", side_effect=lambda path: Scan(original(path)))
+        with patch.object(os, "stat", stat_file), scanning:
+            self.call("upgraded", BEFORE, PAYLOAD, current=AFTER, backup=BEFORE)
+        self.assertEqual(replaced, [True])
+        self.assertEqual(stage.read_bytes(), b"outside")
+        self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup, stage})

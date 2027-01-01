@@ -377,6 +377,20 @@ def setup(worker_sha256, expected, payload_hex):
         # the disk. Old backups go only once the upgrade holds.
         outdated = []
         uid = os.geteuid()
+
+        def discard(name, seen, ctime):
+            with suppress(OSError, Changed, Unsafe):
+                current = os.stat(name, dir_fd=folder, follow_symlinks=False)
+                if stamp(current) == seen and current.st_ctime_ns == ctime:
+                    aside = ".worker-prune-" + secrets.token_hex(16)
+                    move(folder, name, aside, False)
+                    with suppress(OSError):
+                        current = os.stat(aside, dir_fd=folder, follow_symlinks=False)
+                        if stamp(current) == seen:
+                            os.unlink(aside, dir_fd=folder)
+                            return
+                    move(folder, aside, name, False)
+
         with suppress(OSError), os.scandir(folder) as entries:
             for entry in entries:
                 name = entry.name
@@ -389,23 +403,13 @@ def setup(worker_sha256, expected, payload_hex):
                         info = entry.stat(follow_symlinks=False)
                         if stat.S_ISREG(info.st_mode) and info.st_uid == uid:
                             if stage:
-                                os.unlink(name, dir_fd=folder)
+                                discard(name, stamp(info), info.st_ctime_ns)
                             else:
                                 outdated.append((name, stamp(info), info.st_ctime_ns))
 
         def prune():
             for name, seen, ctime in outdated:
-                with suppress(OSError, Changed, Unsafe):
-                    current = os.stat(name, dir_fd=folder, follow_symlinks=False)
-                    if stamp(current) == seen and current.st_ctime_ns == ctime:
-                        aside = ".worker-prune-" + secrets.token_hex(16)
-                        move(folder, name, aside, False)
-                        with suppress(OSError):
-                            current = os.stat(aside, dir_fd=folder, follow_symlinks=False)
-                            if stamp(current) == seen:
-                                os.unlink(aside, dir_fd=folder)
-                                continue
-                        move(folder, aside, name, False)
+                discard(name, seen, ctime)
         if not previous:
             # A crash must not lose a new folder, even one left by an earlier attempt.
             os.fsync(root)
