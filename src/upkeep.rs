@@ -8,6 +8,7 @@
 //! output cannot extend an update policy.
 mod hosts;
 mod keep;
+pub(crate) mod older;
 mod self_update;
 pub(crate) mod tools;
 pub(crate) mod vendor;
@@ -23,7 +24,9 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 #[cfg(windows)]
 pub(crate) use keep::ORIGINAL;
-pub(crate) use keep::{asks, begin, go_on, lasting, off, pause, program, text};
+pub(crate) use keep::{
+    asks, begin, go_on, lasting, off, ours, pause, program, renewed, spool, text,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -32,7 +35,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-pub(crate) use tools::{stalled, stuck};
+pub(crate) use tools::{broken, seen, stalled, stuck};
 
 #[derive(clap::Subcommand)]
 pub enum Action {
@@ -361,6 +364,16 @@ pub(crate) struct Lapsed {
     pub(crate) again: Vec<String>,
 }
 
+/// What keeps the tools from their updates that somebody asked Spool to keep up to date.
+pub(crate) fn hindered(state: &Path, pool: &Pool, seen: &tools::Seen) -> Vec<tools::Hindered> {
+    let Ok(Some(policy)) = Policy::load(state, pool) else {
+        return vec![];
+    };
+    tools::hindered(seen)
+        .filter(|row| policy.hosts.contains(&row.host) && policy.tools.contains(&row.tool))
+        .collect()
+}
+
 pub(crate) fn lapsed(state: &Path, pool: &Pool) -> Result<Option<Lapsed>> {
     if let Some(policy) = Policy::load(state, pool)? {
         let changed = policy.improve.filter(|improve| !improve.unchanged());
@@ -509,7 +522,21 @@ pub(crate) fn idle(state: &Path) -> Result<File> {
         at_rest(state).context("updates could not confirm the queue is at rest")?,
         "updates wait until the queue has stopped or holds new work"
     );
+    // It let go of that lock for another version of Spool, and for nothing else.
+    ensure!(
+        Queue::new(state).finishing().is_empty(),
+        "updates wait until an older shift has ended its jobs"
+    );
     Ok(guard)
+}
+
+/// Whether a pass that somebody allowed is due. It wants a moment in which nobody works.
+pub(crate) fn due(state: &Path, pool: &Pool) -> bool {
+    match Policy::load(state, pool) {
+        Ok(None) => false,
+        Ok(Some(policy)) => policy.next(state).map_or(true, |at| now() >= at),
+        Err(_) => true,
+    }
 }
 
 fn at_rest(state: &Path) -> Result<bool> {
@@ -791,7 +818,9 @@ pub fn standalone(action: Action, path: &Path) -> Result<Value> {
         _ => unreachable!(),
     };
     let mut out = json!({"version":1,"spool":keep::report(known)});
-    if done["status"] == "error" {
+    // One that could not look has ended as it should, but whoever asked has no answer.
+    let blind = done["status"] == "complete" && done["reason"].is_string();
+    if blind || done["status"] == "error" {
         out["status"] = json!("error");
         out["reason"] = json!(keep::why(done["reason"].as_str().unwrap_or("nothing said")));
     }
@@ -1021,6 +1050,16 @@ mod tests {
         clear_hold(state)?;
         drop(worker);
         assert!(idle(state).is_ok());
+        let folder = state.join("queue/finishing");
+        fs::create_dir_all(&folder)?;
+        save(&folder.join("1-2.json"), &["job"])?;
+        let older = lock(&folder.join("1-2.lock"))?;
+        assert_eq!(
+            refusal(),
+            "updates wait until an older shift has ended its jobs"
+        );
+        drop(older);
+        assert!(crate::store::soon(|| idle(state).is_ok()));
         Ok(())
     }
 
@@ -1051,6 +1090,44 @@ mod tests {
         assert!(now() > began);
         assert!(now() < began + 8);
         assert!(Queue::new(state).hold().unwrap().is_none());
+    }
+
+    #[test]
+    fn only_a_pass_that_somebody_allowed_can_be_due() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let state = dir.path();
+        let mut pool: Pool = serde_json::from_value(json!({
+            "version":1, "default":"solo",
+            "groups":{"account":{"billing":"local","slots":1}},
+            "resources":{"worker":{"group":"account","units":1,"context_bytes":100,"command":["unused"]}},
+            "actions":{"solo":{"writer":"worker"}}
+        }))?;
+        assert!(!due(state, &pool));
+        let policy: Policy = serde_json::from_value(json!({
+            "version":1, "pool_sha256":hash(&pool)?, "hosts":[LOCAL], "tools":[], "models":false,
+            "qualify":false, "integrations":true, "spool_cli":false, "spool_desktop":false,
+            "source":false, "interval_hours":6
+        }))?;
+        save(&Policy::path(state, &pool)?, &policy)?;
+        assert!(due(state, &pool), "it never went");
+        let last = |at, retry| Last {
+            at,
+            retry,
+            updates: Value::Null,
+            storage: Value::Null,
+            releases: Value::Null,
+        };
+        save(&policy.receipt(state)?, &last(now() - 1000, false))?;
+        assert!(!due(state, &pool));
+        save(&policy.receipt(state)?, &last(now() - 1000, true))?;
+        assert!(
+            due(state, &pool),
+            "something was missing, so it goes again soon"
+        );
+        // One for another version of the pool does nothing.
+        pool.resources.get_mut("worker").unwrap().units = 2;
+        assert!(!due(state, &pool));
+        Ok(())
     }
 
     #[test]

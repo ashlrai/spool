@@ -84,17 +84,21 @@ spool usage --refresh
 ```
 
 ```text
-Window             Used      Left  Units left   Reset/end  Reading
-claude-week      42.00%    58.00%        5800      3d 14h  0s ago
-codex-primary    31.00%    69.00%        6900      4d 14h  0s ago
+Window            Used      Left  Units left   Reset/end  Reading
+claude-short    12.00%    88.00%        8800       3h 0m  0s ago
+claude-week     42.00%    58.00%        5800      3d 14h  0s ago
+codex-week      31.00%    69.00%        6900      4d 14h  0s ago
 Percentages come from providers. Units include local reservations.
 ```
+
+`short` is a limit for five hours. You see the limits that your plans have.
 
 Does a row say `unavailable`? Then that reading failed, and the lines below the
 table say why and what to do. After correcting the cause, try
 `spool usage --refresh` again. To make a separate factory, choose a new folder
 name and use it throughout the rest of this guide. Keep your existing factory
-and its work records.
+and its work records. Did you begin with one account? In the factory,
+`spool pool --connect codex --track codex` adds the next one.
 [Accounts and models](providers.md) has every other choice.
 
 ## 4. Take a project
@@ -228,15 +232,17 @@ until you update.
 - **Watch.** Open the [app](../desktop/README.md), [Live](live.md) or your
   [phone](phone.md).
 - **Find it again.** `spool factories` lists the factories of this computer, the one
-  at work first, and starts nothing. With `--names` it looks into none of them. With
-  `--everywhere` it also asks the [other computers](three-macs.md) of this pool over SSH which
-  ones they have, and says which computer has none or gives no answer. The app
+  at work first, and starts nothing. One on a disk that is away comes back with its disk.
+  With `--names` it looks into none of them. With `--everywhere` it also asks the
+  [other computers](three-macs.md) of this pool over SSH which ones they have, and says
+  which computer has none and which gives no answer that it can read. The app
   [switches between them](../desktop/README.md#switch-factory).
 - **Know the limits.** Read [what all-in may spend](all-in.md) before you connect
   an account that costs money.
 - **Link this factory to Spool Cloud.** `spool cloud login` prints a short code.
   Then `spool cloud link` and `spool cloud status`. The token stays in the Spool
-  home and is not printed again.
+  home and is not printed again. `spool cloud unlink` takes the factory out of your
+  account, and `spool cloud logout` ends the sign-in of this computer.
 - **Go on while the laptop is closed.** A second computer
   [takes over by itself](three-macs.md#let-that-happen-by-itself) and gives the work back.
 

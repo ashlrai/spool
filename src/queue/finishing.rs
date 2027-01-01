@@ -1,7 +1,7 @@
 //! A shift that let go of the queue and still finishes the jobs it had begun.
 //! The next one leaves those alone for as long as this one lives.
 use super::{Queue, open_receipt};
-use crate::store::{now, replace, sync_directory};
+use crate::store::{held, now, replace, sync_directory};
 use anyhow::{Result, anyhow, ensure};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 static NEXT_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -28,17 +28,25 @@ pub(crate) enum Inventory {
     Unknown,
 }
 
-/// Why one look at the files of these shifts tells nothing.
+/// The file that keeps one look at these shifts from telling anything.
 enum Half {
-    /// One of them writes them just now.
-    Changing,
+    /// One of them writes it just now.
+    Changing(PathBuf),
     /// Nobody does, or it cannot be read.
-    Broken,
+    Broken(PathBuf),
 }
 
 impl Inventory {
     pub(crate) fn is_known(&self) -> bool {
         matches!(self, Self::Known(_))
+    }
+
+    /// How many are known.
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::Known(jobs) => jobs.len(),
+            Self::Unknown => 0,
+        }
     }
 
     pub(crate) fn protects(&self, id: &str) -> bool {
@@ -444,29 +452,54 @@ impl Drop for Finishing {
     }
 }
 
-impl Queue<'_> {
-    fn scan_finishing_entries(&self) -> Result<BTreeMap<String, Pair>> {
-        let folder = self.dir.join("finishing");
-        match fs::symlink_metadata(&folder) {
-            Ok(meta) => ensure!(meta.is_dir(), "invalid finishing folder"),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
-            Err(e) => return Err(e.into()),
+/// What the files say once nobody is at work on them. Only the rests between the looks count:
+/// on a busy computer a single look can take longer than all of them, and says nothing about
+/// the shift that writes.
+fn settled(
+    mut look: impl FnMut() -> std::result::Result<BTreeSet<String>, Half>,
+) -> Result<BTreeSet<String>> {
+    let (mut waited, mut wait) = (Duration::ZERO, LOCK_WAIT);
+    loop {
+        match look() {
+            Ok(jobs) => return Ok(jobs),
+            Err(Half::Changing(_)) if waited < PATIENCE => thread::sleep(wait),
+            Err(Half::Changing(file) | Half::Broken(file)) => anyhow::bail!(
+                "nothing new starts, because {} does not say which jobs an older shift still \
+                 finishes. If no other Spool works here, move it away",
+                file.display()
+            ),
         }
-        let entries = match fs::read_dir(&folder) {
+        waited += wait;
+        wait = (wait * 2).min(Duration::from_millis(50));
+    }
+}
+
+impl Queue<'_> {
+    /// Fails with the file or folder that no shift can have made.
+    fn scan_finishing_entries(&self) -> std::result::Result<BTreeMap<String, Pair>, PathBuf> {
+        let folder = self.dir.join("finishing");
+        let entries = match fs::symlink_metadata(&folder) {
+            Ok(meta) if !meta.is_dir() => return Err(folder),
+            Ok(_) => fs::read_dir(&folder),
+            Err(e) => Err(e),
+        };
+        let entries = match entries {
             Ok(entries) => entries,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
-            Err(e) => return Err(e.into()),
+            Err(_) => return Err(folder),
         };
         let mut pairs: BTreeMap<String, Pair> = BTreeMap::new();
         for item in entries {
-            let entry = item?;
-            ensure!(entry.file_type()?.is_file(), "unsafe finishing entry");
+            let entry = item.map_err(|_| folder.clone())?;
+            if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                return Err(entry.path());
+            }
             let file_name = entry.file_name();
             if is_stray(&file_name) {
                 continue;
             }
             let Some((stem, kind)) = parse_entry_name(&file_name) else {
-                anyhow::bail!("unsafe finishing entry name");
+                return Err(entry.path());
             };
             let slot = pairs.entry(stem.to_owned()).or_default();
             match kind {
@@ -480,15 +513,13 @@ impl Queue<'_> {
     /// The jobs that an older shift still works on. One that begins, drops a job or ends
     /// just now changes its files one after the other, so who sees half of that looks again.
     pub(crate) fn finishing(&self) -> Inventory {
-        let (began, mut wait) = (Instant::now(), LOCK_WAIT);
-        loop {
-            match self.look_at_finishing() {
-                Ok(jobs) => return Inventory::Known(jobs),
-                Err(Half::Changing) if began.elapsed() < PATIENCE => thread::sleep(wait),
-                Err(_) => return Inventory::Unknown,
-            }
-            wait = (wait * 2).min(Duration::from_millis(50));
-        }
+        self.known_finishing()
+            .map_or(Inventory::Unknown, Inventory::Known)
+    }
+
+    /// The same, or an error that names the file in the way.
+    pub(super) fn known_finishing(&self) -> Result<BTreeSet<String>> {
+        settled(|| self.look_at_finishing())
     }
 
     fn look_at_finishing(&self) -> std::result::Result<BTreeSet<String>, Half> {
@@ -496,43 +527,54 @@ impl Queue<'_> {
         // it keeps its name until that is over, and nobody can open it meanwhile.
         let gone = |path: &Path| match is_absent(path) || cfg!(windows) && File::open(path).is_err()
         {
-            true => Half::Changing,
-            false => Half::Broken,
+            true => Half::Changing(path.into()),
+            false => Half::Broken(path.into()),
         };
-        let pairs = self.scan_finishing_entries().map_err(|_| Half::Broken)?;
+        let pairs = self.scan_finishing_entries().map_err(Half::Broken)?;
         let folder = self.dir.join("finishing");
         let mut live = BTreeSet::new();
         for (stem, pair) in pairs {
+            let list = folder.join(format!("{stem}.json"));
             let Some(lock_path) = pair.lock else {
                 // The list goes first, so nobody leaves one without its lock behind.
-                return Err(pair.json.map_or(Half::Broken, |list| gone(&list)));
+                return Err(gone(&list));
             };
+            let broken = || Half::Broken(lock_path.clone());
             let lock = open_finishing_file(&lock_path, false).map_err(|_| gone(&lock_path))?;
-            let lock_id = FileId::of_file(&lock).map_err(|_| Half::Broken)?;
+            let lock_id = FileId::of_file(&lock).map_err(|_| broken())?;
             let is_held = match lock.try_lock_shared() {
                 Ok(()) => false,
                 Err(fs::TryLockError::WouldBlock) => true,
-                Err(_) => return Err(Half::Broken),
+                Err(_) => return Err(broken()),
             };
-            if let Some(list) = pair.json {
+            if pair.json.is_some() {
                 // Its owner puts another one in its place each time.
                 let (_, jobs) = read_list(&list).map_err(|_| match is_held {
-                    true => Half::Changing,
+                    true => Half::Changing(list.clone()),
                     false => gone(&list),
                 })?;
                 if is_held {
                     live.extend(jobs);
                 }
-            } else if is_held || !is_absent(&folder.join(format!("{stem}.json"))) {
+            } else if is_held || !is_absent(&list) {
                 // Somebody begins or ends. A lock that nobody holds and that has no list
                 // is what a dead one left. `forget_dead_shifts` takes it away later.
-                return Err(Half::Changing);
+                return Err(Half::Changing(lock_path));
             }
             if !same_single_link_file(&lock_path, lock_id) {
                 return Err(gone(&lock_path));
             }
         }
         Ok(live)
+    }
+
+    /// Whether this process let go of the queue and only ends what it began.
+    pub(crate) fn finishes(&self, process: u32) -> bool {
+        let process = process.to_string();
+        let own = |stem: &str| stem.split('-').nth(1) == Some(&*process);
+        let entries = self.scan_finishing_entries().unwrap_or_default();
+        let mut entries = entries.iter().filter(|(stem, _)| own(stem));
+        entries.any(|(_, pair)| pair.lock.as_deref().is_some_and(held))
     }
 
     /// Remove what shifts that died have left. The caller holds the edit lock.
@@ -602,6 +644,7 @@ impl Queue<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
     use tempfile::tempdir;
 
     #[test]
@@ -992,6 +1035,21 @@ mod tests {
         });
     }
 
+    /// The one who looks can lose its turn for that long, too.
+    #[test]
+    fn a_look_that_takes_long_is_not_the_last_one() {
+        let mut looks = 0;
+        let jobs = settled(|| {
+            looks += 1;
+            if looks == 1 {
+                thread::sleep(PATIENCE);
+                return Err(Half::Changing("list".into()));
+            }
+            Ok(BTreeSet::new())
+        });
+        assert!(jobs.unwrap().is_empty());
+    }
+
     /// On a busy computer a program can lose its turn between two steps, for longer than one
     /// would think.
     #[test]
@@ -1072,6 +1130,11 @@ mod tests {
         assert!(crate::store::held(&new_shift.lock_path));
 
         drop(old_lock);
+        // A program that another test starts right now holds a copy of it for a moment.
+        let end = Instant::now() + std::time::Duration::from_secs(5);
+        while crate::store::held(&old_lock_path) && Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         assert_eq!(
             queue.finishing(),
             Inventory::Known(BTreeSet::from(["new-job".into()]))

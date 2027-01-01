@@ -16,6 +16,13 @@ use std::{
 
 const TICK: Duration = Duration::from_millis(20);
 const LONGEST: u64 = 1 << 20;
+/// So long can an answer take from when its turn begins.
+const TURN: Duration = Duration::from_millis(match cfg!(test) {
+    true => 500,
+    false => 1000 * (LONGEST_WAIT + 2 * START.as_secs()),
+});
+/// So many turns can pass before that, because an agent can ask for more than one thing at once.
+const TURNS: u32 = 4;
 
 #[derive(Deserialize)]
 struct Asked {
@@ -50,9 +57,14 @@ pub fn ask(folder: &Path, verb: &Verb) -> Result<(String, Option<PathBuf>)> {
     let locked = file.try_lock().is_ok();
     file.write_all(json!({"verb":verb,"locked":locked}).to_string().as_bytes())?;
     fs::rename(&new, at("ask"))?;
-    let end = Instant::now() + Duration::from_secs(LONGEST_WAIT) + START * 2;
+    let last = Instant::now() + TURN * TURNS;
+    let mut end = None;
     while !at("answer").exists() {
-        if Instant::now() > end {
+        // Whoever answers takes the request away first.
+        if end.is_none() && !at("ask").exists() {
+            end = Some(Instant::now() + TURN);
+        }
+        if Instant::now() > end.unwrap_or(last) {
             let _ = fs::remove_file(at("ask"));
             bail!("No answer. Finish without using apps.");
         }
@@ -79,8 +91,9 @@ pub fn serve(mut hands: Hands, folder: &Path) -> Result<()> {
     });
     while !client.closed.load(Relaxed) {
         answer_all(&mut hands, Path::new("."))?;
-        sleep(TICK);
+        sleep(if hands.late() { TICK * 10 } else { TICK });
     }
+    hands.leave();
     Ok(())
 }
 

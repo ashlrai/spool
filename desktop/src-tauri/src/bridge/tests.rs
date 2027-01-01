@@ -601,6 +601,55 @@ fn each_factory_keeps_the_access_that_was_given_to_it() -> Result<()> {
 }
 
 #[test]
+fn a_full_disk_closes_no_factory_and_keeps_nobody_from_taking_access_away() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    let opens = |app: &Bridge| app.handle("", Request::Bootstrap {});
+    let full = root.path().join("app/full");
+    fs::write(&full, "")?;
+    // Nothing is new, so nothing has to be written.
+    assert_eq!(opens(&setup(root.path())?)?["access"]["trusted"], true);
+    let settings = |access| Request::Settings { access };
+    app.handle(&ws.token, settings(ws.access.clone()))?;
+    let refused = app.handle(&ws.token, settings(all_in())).unwrap_err();
+    assert!(refused.to_string().contains("No space left"));
+    assert_eq!(opens(&app)?["access"]["allIn"], false);
+
+    // It opens with a new version of its file too, for an app that is open and for the next one.
+    rewrite(&ws.file, |pool| pool["groups"]["cpu"]["limit"] = json!(2))?;
+    for app in [&app, &setup(root.path())?] {
+        let now = opens(app)?;
+        assert_eq!(now["access"]["trusted"], true);
+        app.handle(now["token"].as_str().unwrap(), pause())?;
+    }
+    assert_eq!(app.allowed_version(&ws.file).unwrap(), ws.token);
+    // Once there is room, a shift finds that version as well.
+    fs::remove_file(&full)?;
+    let token = app.selected()?.unwrap().token;
+    app.handle(&token, pause())?;
+    assert_eq!(app.allowed_version(&ws.file), Some(token));
+
+    // To take all of it away needs no room, whichever version the disk knows.
+    for limit in [2, 1] {
+        opens(&app)?;
+        fs::write(&full, "")?;
+        rewrite(&ws.file, |pool| {
+            pool["groups"]["cpu"]["limit"] = json!(limit)
+        })?;
+        let now = opens(&app)?;
+        assert_eq!(now["access"]["trusted"], true);
+        let token = now["token"].as_str().unwrap();
+        let none = app.handle(token, settings(Access::default()))?;
+        assert_eq!(none["access"]["trusted"], false);
+        assert_eq!(opens(&setup(root.path())?)?["access"]["trusted"], false);
+        fs::remove_file(&full)?;
+        app.handle(token, settings(ws.access.clone()))?;
+    }
+    Ok(())
+}
+
+#[test]
 fn what_an_earlier_spool_saved_about_access_still_counts() -> Result<()> {
     let root = tempfile::tempdir()?;
     let start = || setup(root.path())?.handle("", Request::Bootstrap {});
@@ -675,7 +724,7 @@ fn a_changed_pool_says_what_is_different_and_takes_one_answer() -> Result<()> {
             "higher":["cpu","week"], "other":["check_inside","groups","resources","storage"],
         })
     );
-    // It can be looked at, and does nothing.
+    // It can be looked at and stopped, and starts nothing.
     let now = token(&changed);
     app.handle(
         &now,
@@ -684,7 +733,8 @@ fn a_changed_pool_says_what_is_different_and_takes_one_answer() -> Result<()> {
             since: 0,
         },
     )?;
-    assert!(app.handle(&now, pause()).is_err());
+    let resume = request(json!({"op":"control","action":"resume","id":null}));
+    assert!(app.handle(&now, resume).is_err());
     // The answer is for the version that was shown.
     assert!(app.handle(&token(&allowed), Request::Allow {}).is_err());
     let answer = app.handle(&now, Request::Allow {})?;
@@ -769,7 +819,8 @@ fn a_phone_watches_a_changed_pool_and_acts_once_it_is_allowed() -> Result<()> {
         let token = app.current()?.pool.clone().unwrap().token;
         app.handle(&token, request)
     };
-    // How many servers there were, and whether the last one runs and may act.
+    // How many servers there were, whether the last one runs, and whether this person
+    // let a phone start work.
     let phone = || -> Result<_> {
         ask(Request::Bootstrap {})?;
         let status = app.phone_status(&app.selected()?.unwrap())?;
@@ -788,22 +839,83 @@ fn a_phone_watches_a_changed_pool_and_acts_once_it_is_allowed() -> Result<()> {
     limit(2)?;
     assert_eq!(phone()?, (2, true, true));
     limit(4)?;
-    assert_eq!(phone()?, (2, true, false));
+    assert_eq!(phone()?, (2, true, true));
     ask(Request::Allow {})?;
     assert_eq!(phone()?, (3, true, true));
 
     // It ends with another factory, and with the access of its own.
     limit(5)?;
-    assert_eq!(phone()?, (3, true, false));
+    assert_eq!(phone()?, (3, true, true));
     ask(Request::OpenFactory { id: other })?;
     assert_eq!(phone()?, (3, false, false));
     ask(Request::OpenFactory { id: first })?;
-    assert_eq!(phone()?, (3, false, false));
-    ask(Request::Allow {})?;
     assert_eq!(phone()?, (4, true, true));
+    ask(Request::Allow {})?;
+    assert_eq!(phone()?, (5, true, true));
+    // To take it away needs no yes to the new version, and to give more does.
+    limit(6)?;
+    assert_eq!(phone()?, (5, true, true));
+    let refused = |request| ask(request).unwrap_err().to_string();
+    let policy = json!({"start":true,"leaders":[]});
+    let on = || request(json!({"op":"phoneAccess","policy":policy}));
+    for more in [on(), request(json!({"op":"phonePair"}))] {
+        assert!(refused(more).starts_with("Review this pool"));
+    }
+    let gone = refused(request(json!({"op":"phoneRevoke","id":"lost"})));
+    assert_eq!(gone, "no phone has that ID");
+    ask(request(json!({"op":"chatApps"})))?;
+    let off = ask(request(json!({"op":"phoneAccess","policy":null})))?;
+    assert_eq!(
+        (&off["running"], &off["policy"]),
+        (&json!(false), &Value::Null)
+    );
+    ask(Request::Allow {})?;
+    assert_eq!(phone()?, (5, false, false));
+
+    ask(on())?;
+    assert_eq!(phone()?, (6, true, true));
     let access = Access::default();
     ask(Request::Settings { access })?;
-    assert_eq!(phone()?, (4, false, false));
+    assert_eq!(phone()?, (6, false, false));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_phone_watches_a_changed_pool_also_after_the_app_started_again() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    // What the engine gets, and a port that is free.
+    let script =
+        r#"case "$*" in *"remote serve"*) echo "$*" >> serves; set -- "$@" --port 0;; esac"#;
+    wrap(root.path(), &mut app, script)?;
+    let policy = json!({"start":true,"leaders":["local"]});
+    let on = request(json!({"op":"phoneAccess","policy":policy}));
+    assert_eq!(app.handle(&ws.token, on)?["running"], true);
+    drop(app);
+    // The leader that was chosen is not there any more in the version that waits.
+    rewrite(&ws.file, |pool| {
+        let resources = pool["resources"].as_object_mut().unwrap();
+        let worker = resources.remove("local").unwrap();
+        resources.insert("other".into(), worker);
+        pool["actions"]["solo"]["writer"] = json!("other");
+    })?;
+    let mut app = setup(root.path())?;
+    app.engine.0 = root.path().join("wrapped");
+    let now = app.handle("", Request::Bootstrap {})?;
+    assert_eq!(now["access"]["trusted"], false);
+    let token = now["token"].as_str().unwrap();
+    let phone = app.handle(token, request(json!({"op":"phone"})))?;
+    assert_eq!(
+        (&phone["running"], &phone["policy"]),
+        (&json!(true), &policy)
+    );
+    // The engine takes from this file what a phone may act on. It still names the old one.
+    let serves = fs::read_to_string(root.path().join("serves"))?;
+    let access = app.access(&ws.file).display().to_string();
+    assert!(serves.lines().count() == 2 && serves.lines().all(|args| args.contains(&access)));
+    assert_eq!(app.allowed_version(&ws.file), Some(ws.token));
     Ok(())
 }
 
@@ -817,13 +929,97 @@ fn a_shift_stops_neither_a_look_at_a_new_version_nor_the_answer() -> Result<()> 
     let changed = app.handle(&ws.token, Request::Bootstrap {})?;
     assert_eq!(changed["access"]["trusted"], false);
     let now = changed["token"].as_str().unwrap();
-    // Without access, nobody could stop the shift.
-    assert!(app.handle(now, pause()).is_err());
+    // It can be stopped without a yes to that version, and not be let go on.
+    app.handle(now, pause())?;
+    let resume = request(json!({"op":"control","action":"resume","id":null}));
+    assert!(app.handle(now, resume).is_err());
     let answer = app.handle(now, Request::Allow {})?;
     assert_eq!(answer["access"]["trusted"], true);
     app.handle(now, pause())?;
     drop(shift);
     Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_review_at_work_keeps_nobody_from_a_new_version_nor_from_a_pause() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    let script =
+        r#"case "$*" in *" proposal "*) touch begun; until [ -e go ]; do sleep 0.02; done;; esac"#;
+    wrap(root.path(), &mut app, script)?;
+    let status = app.engine.json(Some(&ws.file), &["status"], None)?;
+    let review = json!({"op":"reviewProposal","poolSha256":status["pool_sha256"],"id":"one"});
+    thread::scope(|s| {
+        let review = s.spawn(|| app.handle(&ws.token, request(review)));
+        until(|| root.path().join("begun").exists());
+        // Less of the same, and something that waits for a yes.
+        let stops = [(2, true), (9, false)].map(|(limit, trusted)| -> Result<()> {
+            let limit = |pool: &mut Value| pool["groups"]["cpu"]["limit"] = json!(limit);
+            rewrite(&ws.file, limit)?;
+            let now = app.handle("", Request::Bootstrap {})?;
+            ensure!(now["access"]["trusted"] == trusted, "{now}");
+            let token = now["token"].as_str().unwrap();
+            for action in ["pause", "handsStop", "drain"] {
+                let stop = json!({"op":"control","action":action,"id":null});
+                app.handle(token, request(stop))?;
+            }
+            Ok(())
+        });
+        fs::write(root.path().join("go"), "")?;
+        assert!(review.join().unwrap().is_err());
+        stops.into_iter().collect()
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn a_slow_download_of_spool_holds_up_no_change_of_factory_or_access() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    let (_, other) = neighbour(&app, "other")?;
+    let script = r#"case "$*" in
+*"self update --unasked"*) touch loads; until [ -e go ]; do sleep 0.02; done; echo '{}'; exit;;
+*"upkeep check"*) touch checked;;
+esac"#;
+    wrap(root.path(), &mut app, script)?;
+    thread::scope(|s| {
+        let check = request(json!({"op":"upkeep","refresh":true}));
+        let check = s.spawn(|| app.handle(&ws.token, check));
+        until(|| root.path().join("loads").exists());
+        let access = Access::default();
+        let (sent, changed) = std::sync::mpsc::channel();
+        let (app, token) = (&app, &ws.token);
+        s.spawn(move || {
+            let none = app.handle(token, Request::Settings { access });
+            let _ =
+                sent.send(none.and_then(|_| app.handle("", Request::OpenFactory { id: other })));
+        });
+        let changed = changed.recv_timeout(Duration::from_secs(5));
+        fs::write(root.path().join("go"), "")?;
+        assert_ne!(changed??["file"], json!(ws.file));
+        // Nobody allows the rest of it any more.
+        assert!(check.join().unwrap().is_err());
+        assert!(!root.path().join("checked").exists());
+        Ok(())
+    })
+}
+
+#[test]
+fn what_an_operation_leaves_after_a_change_counts_no_more() {
+    let gate = Gate::<Option<u8>>::default();
+    *gate.try_lock().unwrap() = Some(1);
+    assert_eq!(*gate.try_lock().unwrap(), Some(1));
+    let mut at_work = gate.try_lock().unwrap();
+    assert!(gate.try_lock().is_err());
+    gate.clear();
+    *at_work = Some(2);
+    drop(at_work);
+    assert_eq!(*gate.try_lock().unwrap(), None);
+    *gate.try_lock().unwrap() = Some(3);
+    assert_eq!(*gate.try_lock().unwrap(), Some(3));
 }
 
 #[test]
@@ -1436,6 +1632,80 @@ fn a_person_enters_what_is_left_of_a_credit() -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn words_to_an_agent_go_out_once_and_stand_in_no_list_of_programs() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir()?;
+    let mut app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    rewrite(&ws.file, |pool| {
+        pool["teammates"] =
+            json!({"dot":{"kind":"chatgpt-dot","project":"acme/app","messages":"+15550100000"}});
+    })?;
+    // Messages is made up. It keeps what it gets, and nothing leaves this folder.
+    let bin = root.path().join("bin");
+    fs::create_dir(&bin)?;
+    let script = "#!/bin/sh\ncat >> \"$(dirname \"$0\")/../sent\"\necho sent\n";
+    fs::write(bin.join("osascript"), script)?;
+    fs::set_permissions(bin.join("osascript"), fs::Permissions::from_mode(0o700))?;
+    wrap(
+        root.path(),
+        &mut app,
+        "echo \"$*\" >> asked\nexport PATH=\"$PWD/bin:$PATH\"",
+    )?;
+    let read = |name: &str| fs::read_to_string(root.path().join(name)).unwrap_or_default();
+    let mut ws = Workspace::open(&ws.file)?;
+    app.select(ws.clone())?;
+    let ask = |ws: &Workspace, data: Value| app.handle(&ws.token, request(data));
+    let words = "Is it --done, or is \"more\" to come?\nTake your time.";
+    let write = json!({"op":"talkWrite","name":"dot","text":words});
+    let talk = json!({"op":"talk","name":"dot"});
+
+    // Nobody looked at this pool yet, so nothing is read and nothing goes out.
+    for data in [&write, &talk] {
+        let error = ask(&ws, data.clone()).unwrap_err().to_string();
+        assert!(error.contains("Review this pool"), "{error}");
+    }
+    assert_eq!(read("sent"), "");
+
+    ws.configure(Access {
+        trusted: true,
+        ..Access::default()
+    })?;
+    app.select(ws.clone())?;
+    assert_eq!(ask(&ws, write.clone())?["sent"], true);
+    // The same words again are a mistake, or a click too many.
+    let error = ask(&ws, write).unwrap_err().to_string();
+    assert!(error.contains("within the last day"), "{error}");
+    let sent = read("sent");
+    assert_eq!(sent.matches("Take your time.").count(), 1, "{sent}");
+    let lines = ask(&ws, talk)?["lines"].take();
+    assert_eq!(lines.as_array().unwrap().len(), 1);
+    assert_eq!(
+        (&lines[0]["by"], &lines[0]["text"], &lines[0]["sent"]),
+        (&json!("you"), &json!(words), &json!(true))
+    );
+
+    let asked = read("asked");
+    assert!(asked.contains("teammates --write dot\n"), "{asked}");
+    assert!(asked.contains("teammates --talk dot\n"), "{asked}");
+    assert!(
+        !asked.contains("time") && !asked.contains("+1555"),
+        "{asked}"
+    );
+    // A name is a name, and no option of the engine.
+    for op in ["talk", "talkWrite"] {
+        let mut data = json!({"op":op,"name":"--go-on"});
+        if op == "talkWrite" {
+            data["text"] = json!("Hello");
+        }
+        assert!(ask(&ws, data).is_err());
+    }
+    assert_eq!(read("asked"), asked);
+    Ok(())
+}
+
 #[test]
 fn a_person_sets_how_many_cores_checks_and_builds_may_use() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1556,6 +1826,51 @@ fn what_waits_is_answered_with_a_button_or_words_once_the_pool_is_trusted() -> R
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn an_answer_that_takes_long_is_on_its_way_until_it_is_there_or_failed() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    let id = app
+        .engine
+        .json(Some(&ws.file), &["ask", "What now?"], None)?["id"]
+        .clone();
+    // It ends as the file `go` says, on a full disk with no word of that in the list.
+    let script = r#"case "$*" in *"inbox answer"*)
+    until [ -e go ]; do sleep 0.02; done
+    [ -s go ] || { cat > /dev/null; echo '{"error":"No space left on device"}' >&2; exit 2; };;
+esac"#;
+    wrap(root.path(), &mut app, script)?;
+    app.patience = Duration::from_millis(100);
+    let send = |data: Value| app.handle(&ws.token, request(data));
+    let entry = || {
+        let report = send(json!({"op":"snapshot","refresh":false})).unwrap();
+        report["inbox"]["entries"][0].clone()
+    };
+    let words = json!({"op":"answer","ids":id,"text":"All that I typed"});
+    let restart = || send(json!({"op":"restart","page":null,"seen":true}));
+    assert_eq!(send(words.clone())?["pending"], true);
+    assert_eq!(entry()["doing"]["says"], "Your answer is on its way.");
+    // Who asked would hear it twice, and nobody would hear how it went.
+    assert!(send(words.clone()).is_err() && restart().is_err());
+
+    let go = root.path().join("go");
+    fs::write(&go, "")?;
+    until(|| entry()["failed"] == "No space left on device");
+    assert_eq!(entry()["doing"], Value::Null);
+    restart()?;
+    fs::remove_file(&go)?;
+    assert_eq!(send(words)?["pending"], true);
+    assert_eq!(entry()["failed"], Value::Null);
+    fs::write(root.path().join("went"), "yes")?;
+    fs::rename(root.path().join("went"), &go)?;
+    until(|| entry().is_null());
+    // The question is gone as soon as the answer is written, and a moment later the engine ends.
+    until(|| app.answers.lock().unwrap().is_empty());
+    Ok(())
+}
+
 #[test]
 fn maintenance_approved_again_from_the_inbox_goes_on_in_the_app() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -1646,6 +1961,124 @@ fn a_notification_ends_with_the_factory_that_it_came_from() -> Result<()> {
     app.select(there.clone())?;
     assert_eq!(ask(&there)?, Vec::<String>::new());
     assert_eq!(app.look.lock().unwrap().waits.as_ref(), Some(&first));
+    Ok(())
+}
+
+#[test]
+fn what_goes_on_in_the_background_goes_on_with_a_new_version_that_nobody_looks_at() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    app.handle("", Request::MenuBar { on: Some(false) })?;
+    for (limit, trusted) in [(2, true), (9, false)] {
+        rewrite(&ws.file, |pool| {
+            pool["groups"]["cpu"]["limit"] = json!(limit)
+        })?;
+        assert!(app.selected().is_err() && app.glance().is_none());
+        let now = app.watched().unwrap();
+        assert_eq!(now.token, Workspace::open(&ws.file)?.token);
+        assert_eq!(now.access.trusted, trusted);
+    }
+    // One that is cut off while somebody writes it is looked at again.
+    let text = fs::read(&ws.file)?;
+    fs::write(&ws.file, "{")?;
+    assert!(app.watched().is_none());
+    fs::write(&ws.file, text)?;
+    assert!(app.watched().is_some());
+    Ok(())
+}
+
+#[test]
+fn regular_checks_of_a_usage_page_stay_after_an_edit_so_that_the_window_can_say_it() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let mut ws = local_workspace(root.path(), &app)?;
+    let openai = crate::session::GrantSource::OpenAi;
+    ws.maintenance = Some("c".repeat(64));
+    ws.grok_binding = Some("a".repeat(64));
+    ws.grant_bindings.insert(openai, "b".repeat(64));
+    ws.grant_pools.insert(openai, "d".repeat(64));
+    app.select(ws.clone())?;
+    let checks = |now: &Value| {
+        let of = |name: &str| now[name]["openai"].clone();
+        json!([
+            now["grokBinding"],
+            of("grantBindings"),
+            of("grantPools"),
+            now["maintenance"]
+        ])
+    };
+    let [grok, grant, pool, upkeep] = ["a", "b", "d", "c"].map(|digit| json!(digit.repeat(64)));
+    let all = json!([grok, grant, pool, upkeep]);
+    assert_eq!(checks(&app.handle("", Request::Bootstrap {})?), all);
+    // The upkeep asks anew for each version. These say in the window that they ended.
+    let kept = json!([grok, grant, pool, null]);
+    let limit = |to: u64| rewrite(&ws.file, |pool| pool["groups"]["cpu"]["limit"] = json!(to));
+    limit(2)?;
+    assert_eq!(checks(&app.handle("", Request::Bootstrap {})?), kept);
+    // A version that waits for a yes has none, and with the yes they are there again.
+    limit(9)?;
+    let now = app.handle("", Request::Bootstrap {})?;
+    assert_eq!(now["access"]["trusted"], false);
+    assert_eq!(checks(&now), json!([null, null, null, null]));
+    let token = now["token"].as_str().unwrap();
+    assert_eq!(checks(&app.handle(token, Request::Allow {})?), kept);
+    // Without access nothing of it is left.
+    let access = Access::default();
+    let now = app.handle(token, Request::Settings { access })?;
+    assert_eq!(checks(&now), json!([null, null, null, null]));
+    Ok(())
+}
+
+#[test]
+fn a_changed_pool_that_waits_for_a_yes_is_told_once_and_with_it_what_else_waits() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    app.handle(&ws.token, request(json!({"op":"tell","app":true})))?;
+    // As the monitor does it, where macOS would show it.
+    let shown = |later: u64| -> Result<Vec<String>> {
+        let book = root.path().join(".spool/inbox.json");
+        rewrite(&book, |book| {
+            let Some(app) = book["tell"]["places"].get_mut("app") else {
+                return;
+            };
+            let back = |at: &mut Value| *at = json!(at.as_u64().unwrap().saturating_sub(later));
+            back(&mut app["last"]);
+            let known = app["known"].as_object_mut().unwrap();
+            known.values_mut().for_each(|known| back(&mut known[0]));
+        })?;
+        app.handle("", Request::Bootstrap {})?;
+        let ws = app.watched().unwrap();
+        app.handle(&ws.token, request(json!({"op":"snapshot","refresh":false})))?;
+        app.look.lock().unwrap().pool_told = None;
+        app.notified(&ws, true);
+        Ok(app.look.lock().unwrap().shown.clone().unwrap())
+    };
+    assert_eq!(shown(0)?, [""; 0]);
+    rewrite(&ws.file, |pool| pool["groups"]["cpu"]["limit"] = json!(9))?;
+    let token = Workspace::open(&ws.file)?.token;
+    let pool = format!("pool-{}", &token[..16]);
+    assert_eq!(shown(0)?, [""; 0]);
+    assert_eq!(shown(700)?, [&*pool]);
+    // Nothing else is quiet because of it.
+    let args = ["ask", "May I go on?", "--from", "claude"];
+    app.engine.json(Some(&ws.file), &args, None)?;
+    assert_eq!(shown(0)?, [&*pool]);
+    assert_eq!(shown(700)?.len(), 2);
+    // With the yes only the question is left, and with its answer nothing.
+    app.handle(&token, Request::Allow {})?;
+    let left = shown(700)?;
+    assert!(left.contains(&pool) && left.len() == 2);
+    let ids = left.iter().find(|id| **id != pool);
+    let answer = json!({"op":"answer","ids":ids,"answer":"yourself"});
+    app.handle(&token, request(answer))?;
+    assert_eq!(shown(0)?, [""; 0]);
+
+    // One that nobody has ever allowed is no news.
+    let (_, other) = neighbour(&app, "other")?;
+    app.handle("", Request::OpenFactory { id: other })?;
+    assert!(app.watched().is_none());
     Ok(())
 }
 
@@ -2217,6 +2650,21 @@ else:
         app.handle(token, Request::Team {})?["revision"],
         team["revision"]
     );
+    // Nobody but the leader's person can put its mail away.
+    let ack = |more: Value| -> Result<Value> {
+        let mut body = json!({"op":"teamAck","id":"other"});
+        body.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        app.handle(token, serde_json::from_value(body)?)
+    };
+    assert!(ack(json!({})).is_err());
+    let team = ack(json!({"leader":true}))?;
+    let done = |id: &str| {
+        let all = team["messages"].as_array().unwrap();
+        !all.iter().find(|m| m["id"] == id).unwrap()["acknowledged_at"].is_null()
+    };
+    assert!(done("other") && !done("review"));
     Ok(())
 }
 
@@ -2307,19 +2755,28 @@ fn proposal_bridge_requires_native_files_and_an_exact_single_review() -> Result<
             .handle(export(pin), call, |_| Some(file.clone()))
             .is_err()
     );
-    fs::write(
-        &reply,
-        serde_json::to_vec(
-            &json!({"version":1,"request_sha256":packet["request_sha256"],
-        "edits":{"answer.txt":"expected\n"}}),
-        )?,
-    )?;
     let import = || {
         request(
             json!({"op":"importProposal","poolSha256":pool,"agent":"local",
         "id":id,"requestSha256":packet["request_sha256"]}),
         )
     };
+    let edits = |edits: Value| {
+        let answer = json!({"version":1,"request_sha256":packet["request_sha256"],"edits":edits});
+        fs::write(&reply, answer.to_string())
+    };
+    // Whoever wrote the answer hears what is wrong with it, and nobody where it is.
+    let refused = || {
+        let said = app.proposal.handle(import(), call, |_| Some(reply.clone()));
+        said.unwrap_err().to_string()
+    };
+    fs::write(&reply, "Here is my answer: {}")?;
+    assert_eq!(refused(), "expected a versioned proposal object");
+    fs::write(&reply, " ".repeat(300 * 1024))?;
+    assert!(refused().starts_with("cannot read the answer file return.json: "));
+    edits(json!({"example.txt":"x\n"}))?;
+    assert!(refused().starts_with("the answer edits a file outside writable"));
+    edits(json!({"answer.txt":"expected\n"}))?;
     assert_eq!(
         app.proposal
             .handle(import(), call, |_| Some(reply.clone()))?["status"],
@@ -2334,8 +2791,14 @@ fn proposal_bridge_requires_native_files_and_an_exact_single_review() -> Result<
     assert!(patch().is_err());
     assert!(verify().is_err());
     assert_eq!(review()?, check);
-    app.proposal.clear()?;
+    app.proposal.clear();
     assert!(verify().is_err());
+    let says = "cannot read /private/some/x.py: gone";
+    let broken = |_: &[&str]| -> Result<Value> { bail!(says) };
+    let op = json!({"op":"verifyProposal","poolSha256":pool,"id":id,"reviewSha256":pin});
+    assert_eq!(review()?, check);
+    let said = app.proposal.handle(request(op), broken, |_| None);
+    assert_eq!(said.unwrap_err().to_string(), "cannot read x.py: gone");
     assert_eq!(review()?, check);
     assert_eq!(verify()?["status"], "verified");
     assert!(verify().is_err());
@@ -2395,6 +2858,64 @@ fn proposal_bridge_requires_native_files_and_an_exact_single_review() -> Result<
     );
     assert!(!root.path().join("closed.json").exists());
     assert_eq!(fs::read_to_string(item)?, "original\n");
+    Ok(())
+}
+
+#[test]
+fn a_failed_check_of_a_proposal_says_why_and_what_it_printed() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    let call = |args: &[&str]| app.engine.json(Some(&ws.file), args, None);
+    let pool = call(&["team", "init", "--share-all"])?["pool_sha256"].clone();
+    let run = |op| app.handle(&ws.token, request(op));
+    fs::write(root.path().join("answer.txt"), "original\n")?;
+    fs::write(root.path().join("example.txt"), "expected\n")?;
+    let (file, reply) = (
+        root.path().join("mission.json"),
+        root.path().join("return.json"),
+    );
+    let differs = json!([
+        "git",
+        "diff",
+        "--no-index",
+        "--",
+        "answer.txt",
+        "example.txt"
+    ]);
+    let verdict = |id: &str, verify: Value| -> Result<Value> {
+        let mission = json!({
+            "version":1,"family":"check","goal":"Correct the file","root":".",
+            "files":["answer.txt","example.txt"],"writable":["answer.txt"],
+            "verify":verify,"budget":1,"timeout_ms":5000
+        });
+        fs::write(&file, mission.to_string())?;
+        let mut op = json!({"op":"chooseProposal","id":id,"agent":"local","poolSha256":pool});
+        let preview = app
+            .proposal
+            .handle(request(op.clone()), call, |_| Some(file.clone()))?;
+        op["op"] = json!("shareProposal");
+        op["offerSha256"] = preview["offer_sha256"].clone();
+        let sha = run(op.clone())?["request_sha256"].clone();
+        let edits = json!({"answer.txt":"different\n"});
+        let answer = json!({"version":1,"request_sha256":sha,"edits":edits});
+        fs::write(&reply, answer.to_string())?;
+        op.as_object_mut().unwrap().remove("offerSha256");
+        op["op"] = json!("importProposal");
+        op["requestSha256"] = sha;
+        app.proposal
+            .handle(request(op), call, |_| Some(reply.clone()))?;
+        let review = run(json!({"op":"reviewProposal","poolSha256":pool,"id":id}))?;
+        run(json!({"op":"verifyProposal","poolSha256":pool,"id":id,
+            "reviewSha256":review["review_sha256"]}))
+    };
+    let wrong = verdict("wrong", differs)?;
+    assert_eq!(wrong["status"], "failed");
+    assert_eq!(wrong["reason"], "check_failed");
+    assert!(wrong["output"].as_str().unwrap().contains("+expected"));
+    let empty = verdict("empty", json!(["git", "--version"]))?;
+    assert_eq!(empty["reason"], "passed_before");
+    assert!(empty["why"].as_str().unwrap().contains("old files"));
     Ok(())
 }
 

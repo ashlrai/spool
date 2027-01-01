@@ -11,6 +11,7 @@ import plistlib
 import re
 import shutil
 import ssl
+import subprocess
 import sys
 import tempfile
 import tracemalloc
@@ -478,6 +479,23 @@ exit "$RESULT"
                 with self.assertRaisesRegex(release.ReleaseError, reason):
                     release.stage(TAG, target, self.root, engine, self.root / reason)
 
+    def test_a_disk_that_a_mac_still_looks_into_is_taken_away_a_little_later(self):
+        for code, busy, asked in ((16, 2, 3), (1, 1, 2), (16, 99, 6), (2, 99, 1)):
+            with self.subTest(code=code, busy=busy):
+                calls, rests = [], []
+
+                def run(*argv, **_):
+                    calls.append(argv[1])
+                    if argv[1] == "detach" and calls.count("detach") <= busy:
+                        raise release.Lost("still busy") from subprocess.CalledProcessError(code, argv)
+
+                with patch.object(release, "run", run), patch.object(release.time, "sleep", rests.append), \
+                        self.assertRaises(release.Lost) if busy == 99 else contextlib.nullcontext():
+                    with release.mounted("Spool.dmg", "disk"):
+                        calls.append("read")
+                self.assertEqual(calls, ["attach", "read"] + ["detach"] * asked)
+                self.assertEqual(len(rests), asked - 1)
+
     @unittest.skipUnless(sys.platform == "darwin", "Only a Mac makes disk images.")
     def test_a_mac_app_comes_on_a_disk_that_opens_as_a_window(self):
         app, package, image = self.root / "Spool.app", self.root / "Spool.app.zip", self.root / "Spool.dmg"
@@ -639,6 +657,29 @@ exit "$RESULT"
         with patch.dict(self.workflow, {"status": "in_progress", "conclusion": None}):
             with self.assertRaisesRegex(release.Unfinished, "has not finished"):
                 release.wait_ci(SHA, minutes=0)
+
+    def test_a_lost_answer_does_not_end_the_wait_for_the_checks(self):
+        good = release.api
+        for lost, goes in ((14, True), (15, False)):
+            left = [release.Lost("gh api did not complete successfully"), ValueError("no JSON")] * 8
+            left = left[:lost]
+
+            def api(route=""):
+                if left and "ci.yml" in route:
+                    raise left.pop()
+                return good(route)
+
+            with self.subTest(lost=lost), patch.object(release, "api", api), patch.object(release.time, "sleep"):
+                if goes:
+                    release.wait_ci(SHA)
+                else:
+                    with self.assertRaises((release.Lost, ValueError)):
+                        release.wait_ci(SHA)
+        # What GitHub did answer counts at once.
+        with patch.dict(self.workflow, {"conclusion": "failure"}), patch.object(release.time, "sleep") as sleep:
+            with self.assertRaisesRegex(release.ReleaseError, "ended with failure"):
+                release.wait_ci(SHA)
+        sleep.assert_not_called()
 
     def test_a_draft_waits_for_the_checks_of_its_commit(self):
         self.tag_object = None

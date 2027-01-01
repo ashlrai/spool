@@ -19,6 +19,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// One file for each project, because each of them can have a loop of its own.
+const DIR: &str = "queue/requests";
+/// Where an older Spool kept all of them together.
 const FILE: &str = "queue/requests.json";
 const EVERY: u64 = 120;
 /// GitHub finds out about conflicts only once it is asked, and then in seconds.
@@ -37,6 +40,7 @@ const WAITS: [(&str, &str); 5] = [
 
 const QUERY: &str = "query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
+    nameWithOwner
     open: pullRequests(last: 100, states: OPEN) { nodes {
       number isDraft mergeable
       commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } }
@@ -62,6 +66,9 @@ fn is_zero(n: &u8) -> bool {
 
 #[derive(Default, Serialize, Deserialize)]
 struct Record {
+    /// On GitHub, as in "owner/name".
+    #[serde(default)]
+    project: String,
     looked: u64,
     requests: BTreeMap<u64, Seen>,
 }
@@ -155,23 +162,57 @@ pub(crate) fn look(dir: &Path, state: &Path, next: &mut Option<Instant>) -> Resu
     let said: Value = serde_json::from_slice(&out.stdout)?;
     let found = &said["data"]["repository"];
     found.as_object().context("GitHub gave no repository")?;
-    let path = state.join(FILE);
-    let mut record: Record = read(&path).unwrap_or_default();
-    *next = Some(Instant::now() + Duration::from_secs(record.take(found, now())));
+    *next = Some(Instant::now() + Duration::from_secs(keep(state, found, now())?));
+    Ok(())
+}
+
+/// Returns in how many seconds to look again.
+fn keep(state: &Path, found: &Value, at: u64) -> Result<u64> {
+    let project = found["nameWithOwner"].as_str().unwrap_or_default();
+    let path = state.join(DIR);
     // No job may have been there yet.
-    fs::create_dir_all(state.join("queue"))?;
-    save(&path, &record)
+    fs::create_dir_all(&path)?;
+    let path = path.join(format!("{}.json", project.replace('/', "--")));
+    // The first loop that looks goes on with what it finds of its own project there.
+    let before = Some(state.join(FILE)).filter(|before| !path.exists() && before.exists());
+    let mut record: Record = read(before.as_deref().unwrap_or(&path)).unwrap_or_default();
+    record.project = project.into();
+    let next = record.take(found, at);
+    save(&path, &record)?;
+    if let Some(before) = before {
+        fs::remove_file(before)?;
+    }
+    Ok(next)
+}
+
+fn kept(state: &Path) -> Vec<Record> {
+    let files = fs::read_dir(state.join(DIR))
+        .into_iter()
+        .flatten()
+        .flatten();
+    let files = files.map(|file| file.path());
+    // One without its whole name is still being written, or was cut off.
+    let files = files.filter(|file| file.extension().is_some_and(|end| end == "json"));
+    let mut files: Vec<_> = files.chain([state.join(FILE)]).collect();
+    files.sort();
+    files.iter().filter_map(|file| read(file).ok()).collect()
 }
 
 /// What those that were merged in the last day waited for.
 pub(crate) fn report(state: &Path) -> Value {
-    let record: Record = read(&state.join(FILE)).unwrap_or_default();
-    day(&record, now())
+    day(&kept(state), now())
 }
 
-fn day(record: &Record, at: u64) -> Value {
+fn day(records: &[Record], at: u64) -> Value {
     let last = |seen: &Seen| seen.merged.is_some_and(|merged| merged + DAY > at);
-    let all: Vec<_> = record.requests.iter().filter(|(_, s)| last(s)).collect();
+    let all: Vec<_> = records
+        .iter()
+        .flat_map(|record| {
+            let requests = record.requests.iter().filter(|(_, s)| last(s));
+            requests.map(|(number, seen)| ((&record.project, number), seen))
+        })
+        .collect();
+    let several = all.iter().any(|((project, _), _)| *project != all[0].0.0);
     if all.is_empty() {
         return Value::Null;
     }
@@ -190,9 +231,13 @@ fn day(record: &Record, at: u64) -> Value {
         slowest.truncate(3);
         let total: u64 = all.iter().map(|(_, seen)| took(seen)).sum();
         let (p50, p90) = spread(all.iter().map(|(_, seen)| took(seen)).collect());
-        let slowest = slowest
-            .iter()
-            .map(|(number, seen)| json!({"number":number, "ms":took(seen) * 1000}));
+        let slowest = slowest.iter().map(|((project, number), seen)| {
+            let mut row = json!({"number":number, "ms":took(seen) * 1000});
+            if several {
+                row["project"] = json!(project);
+            }
+            row
+        });
         rows.push(json!({"waits":id, "what":what, "requests":stood, "share_bps":total * 10_000 / sum.max(1),
             "mean_ms":total * 1000 / many, "p50_ms":p50, "p90_ms":p90, "slowest":slowest.collect::<Vec<_>>()}));
     }
@@ -342,7 +387,8 @@ mod tests {
         let next = looks.map(|(n, found)| record.take(found, at + 120 * n as u64));
         assert_eq!(next.collect::<Vec<_>>(), [EVERY, EVERY, SOON, EVERY, EVERY]);
         assert!(!record.requests.contains_key(&9));
-        let said = day(&record, at + 600);
+        let records = [record];
+        let said = day(&records, at + 600);
         assert_eq!(said["merged"], 2);
         let of = |id: &str| {
             let rows = said["waits"].as_array().unwrap();
@@ -356,7 +402,61 @@ mod tests {
             said["says"],
             "1 of 2 merged pull requests stood green but in conflict, 4 min each."
         );
-        assert_eq!(day(&record, at + 2 * DAY), Value::Null);
+        assert_eq!(day(&records, at + 2 * DAY), Value::Null);
+    }
+
+    #[test]
+    fn a_file_that_has_not_got_its_name_yet_counts_no_request_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, at) = (dir.path(), 10 * DAY);
+        for (n, said) in [found(&[(7, "SUCCESS", "MERGEABLE")], &[]), found(&[], &[7])]
+            .iter_mut()
+            .enumerate()
+        {
+            said["nameWithOwner"] = json!("one/app");
+            keep(state, said, at + 60 * n as u64).unwrap();
+        }
+        let own = state.join(DIR).join("one--app.json");
+        fs::copy(own, state.join(DIR).join(".tmpA1b2C3")).unwrap();
+        assert_eq!(day(&kept(state), at + 120)["merged"], 1);
+    }
+
+    #[test]
+    fn two_projects_with_a_loop_each_do_not_forget_each_others_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, at) = (dir.path(), 10 * DAY);
+        fs::create_dir_all(state.join("queue")).unwrap();
+        // An older Spool kept what one of them had seen so far.
+        let mut before = Record::default();
+        before.take(&found(&[(7, "FAILURE", "MERGEABLE")], &[]), at - 60);
+        save(&state.join(FILE), &before).unwrap();
+        for n in 0..3 {
+            let look = |project: &str, checks: &str| {
+                let mut said = match n {
+                    2 => found(&[], &[7]),
+                    _ => found(&[(7, checks, "MERGEABLE")], &[]),
+                };
+                said["nameWithOwner"] = json!(project);
+                keep(state, &said, at + 120 * n).unwrap();
+            };
+            look("one/app", "FAILURE");
+            look("two/site", "SUCCESS");
+        }
+        let said = day(&kept(state), at + 300);
+        assert_eq!(said["merged"], 2);
+        assert_eq!(
+            said["waits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| &row["slowest"])
+                .collect::<Vec<_>>(),
+            [
+                &json!([{"number":7, "ms":300_000, "project":"one/app"}]),
+                &json!([{"number":7, "ms":240_000, "project":"two/site"}]),
+            ]
+        );
+        assert!(!state.join(FILE).exists());
     }
 
     #[test]

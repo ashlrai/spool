@@ -11,7 +11,9 @@ export type Page = 'overview'|'live'|'queue'|'changes'|'agents'|'usage'|'compute
 export type Access = {trusted:boolean; allIn:boolean; autoRefresh:boolean; monitorCompute?:boolean; monitorOffers?:boolean; redeemFree?:boolean}
 export type GrantSource = 'anthropic'|'openai'
 export type Workspace = {name:string; file:string; token:string; access: Access; maintenance?:string|null;
-  grokBinding?:string|null; grantBindings?:Partial<Record<GrantSource,string>>; changed?:Changed}
+  grokBinding?:string|null; grantBindings?:Partial<Record<GrantSource,string>>;
+  /** The pool that each grant was reviewed for. */
+  grantPools?:Partial<Record<GrantSource,string>>; changed?:Changed}
 /** What is different in a pool file since this person allowed it: agents, accounts and plans by their ID. */
 export type Changed = Partial<Record<'added'|'removed'|'commands'|'higher'|'other',string[]>>
 /** The numbers are null if this Spool cannot read the pool, also while a newer one works with it. */
@@ -32,6 +34,8 @@ export type GrantCheck = {binding_sha256:string; checked_at:number; status:'obse
 /** What a plan had left at its last reset, and on average over four weeks. An unread reset is `null`, not zero. */
 export type AtResets = {last_bps:number|null; average_bps:number|null; under_goal?:boolean|null; read?:number; unread?:number; says?:string}
 export type Reading = {kind:string; limit:number; seconds?:number; used:number|null; remaining:number; observed_at:number|null; observed_remaining_bps:number|null; reset_at:number|null; expires_at:number|null; expired:boolean; error:string|null; valid_until:number|null;
+  /** Whether its time begins with the first request, and there was none yet. The end it names only stands in. */
+  unbegun?:boolean
   unavailable_at?:number|null; grant_check?:GrantCheck|null; reads?:boolean; doubt?:boolean; forecast?:unknown; at_resets?:AtResets|null}
 export type WorkerInfo = {billing:string; group:string; remote:boolean; windows:string[]; peer?:string|null
   kind?:'cli'|'local_api'|'api'|'worker'|'external'; provider?:string|null; tool?:string|null; model?:string|null
@@ -51,8 +55,10 @@ export type Limit = {id:string; name:string; state:'current'|'used_up'|'old'|'st
 /** How much Spool may use. `own` is a choice for this account alone, and `lost_until` when what is given now would be lost. */
 export type MayUse = {how:'all'|'share'|'leftover'; percent?:number; until?:number; own?:boolean; lost_until?:number; says?:string}
 /** One job that an agent did for another project. */
-export type Contribution = {at:number; repo:string; issue:number; title:string; account:string; agent:string; model:string; url?:string; state:string}
-export type Yes = {projects:string[]; most:number; open:number; accounts:string[]}
+export type Contribution = {at:number; repo:string; issue:number; title:string; account:string; agent:string; model:string; url?:string; state:string
+  /** Who waits there for whom, while it is open. */
+  waits?:{on:'you'|'spool'; why:string}}
+export type Yes = {projects:string[]; most:number; open:number; accounts:string[]; answers?:boolean}
 export type Leftovers = {yes:Yes|null; runs:boolean; welcome:string|null;
   landed:number; open:number; tried:number; took:Record<string,number>; latest:Contribution[]}
 export type Account = {id:string; name:string; kind:string; maker?:string; mark?:string; tool?:string; about?:string; state:string; note?:string; paused_until?:number
@@ -61,13 +67,16 @@ export type Account = {id:string; name:string; kind:string; maker?:string; mark?
   /** How a persistent agent is, and the account it draws from. */
   teammate?:Teammate; uses?:string
   /** What a job takes of it, in a sentence, and from how many jobs somebody knows that. */
-  cost?:{says:string;jobs?:number}
+  cost?:{says:string;jobs?:number;seconds_per_job?:number}
+  /** What the model of each worker on a computer of one's own takes there, as far as somebody saw it. */
+  sizes?:Record<string,{disk_bytes?:number;memory_bytes?:number}>
   may_use?:MayUse; free_reset?:{use_by:number;read_at:number}; groups:string[]; workers:string[]; limits:Limit[]; models?:Model[]}
 /** A session that the person has with an agent outside Spool. The one they typed in last is steered. */
 export type Outside = {id?:string; tool:string; mark:string; app?:'desktop'|'terminal'|'editor'; folder:string; workbench?:string; title?:string
   since:number; seen:number; asked?:number; agents:number; working:boolean; steered?:boolean}
 /** A short-lived owner-local assertion about externally started cloud activity. */
-export type ReportedCloud = {id:string;tool:'Devin'|'Codex';mark:'devin'|'codex';source:'owner_local';observed_at:number;until:number;working:boolean}
+export type ReportedCloud = {id:string;tool:'Devin'|'Codex';mark:'devin'|'codex';source:'owner_local';observed_at:number;until:number;working:boolean
+  requested_model?:string;requested_mode?:string;observed_model?:string;observed_mode?:string}
 /** What the leader was told of such a session, in the words of a copy of it. */
 export type Carried = {tool:string; text:string; at:number}
 /** Whom a message is for: a worker, and what it is told where another model is asked for than its own. */
@@ -127,8 +136,9 @@ export type Snapshot = {
     hold?:{reason:'update'; until:number}
     /** Jobs that ended longer ago than the ten thousand that are listed. */
     older?:number
-    // Starts again after each shift, until somebody stops it. The last one can have failed.
-    kept?:{error:string|null}|null}
+    // Starts again after each shift, until somebody stops it. The last one can have failed, or
+    // another computer that shares the queue works on it now.
+    kept?:{error:string|null;waits?:string}|null}
   inbox?:Inbox
   /** What stands still, the most expensive first. Nothing while all goes on. */
   still?:Still[]
@@ -141,8 +151,16 @@ export type Teammate = {kind:string;state:'working'|'waits'|'idle'|'unseen';seen
   asks?:string;open:{number:number;title:string;url:string}[];checked_at?:number;failed?:string
   /** Last reported shared Messages read was blocked; absent is not proof of access. */
   closed?:boolean|null
+  /** Its name for a talk, where the pool has an address of it. The address itself never comes here. */
+  talk?:string
   /** Owner-local, display-only status; never evidence of a provider session or a queue job. */
   activity?:{source:'owner_local';at:number;until:number}}
+/** One line of a talk with it. Who wrote it is "you", "spool" or its own name. */
+export type TalkLine = {at:number;by:string;text:string;issue?:number;project?:string
+  /** Nothing means that nobody knows, unless it wrote the line itself. */
+  sent?:boolean|null;why?:string
+  /** Written down for whoever reads the talk, and never meant to go out. */
+  note?:boolean}
 export type PhonePolicy = {start:boolean;leaders:string[]}
 export type PhoneStatus = {policy:PhonePolicy|null;running:boolean;error:string|null;address:string|null;pairing_expires_at:number|null
   devices:{id:string;name:string;login:string|null;chat:boolean;paired_at:number;seen_at:number}[]}
@@ -163,10 +181,12 @@ export type Vault = {keys:VaultKey[];accounts:VaultAccount[]}
 export type Awake = {here:string;hosts:Record<string,string>}
 export type ActivityCall = {worker:string;role:string;step:number;start:number;end:number|null;elapsed_ms:number|null;notes:number
   outcome:'working'|'replied'|'quota'|'declined'|'rejected'|'stopped'|'lost';why?:string
-  /** What it worked with, once it ended. */
+  /** What it worked with: from its start where somebody picked that for it, else once it ended. */
   uses?:string
   /** What its tool told until now, in millionths of a dollar at API prices, and who pays: a plan, a credit or a key. */
   tokens?:number|null;micro_usd?:number;billing?:string}
+/** What a call or a job says of its model: in words, or with all its parts. An open one has `end:null`. */
+export type Work = {uses?:string|Omit<Uses,'from'>|null; end?:number|null}
 export type ActivityMark = {at:number;kind:'passed'|'failed'|'handoff'|'paused';step:number;worker?:string;from?:string}
 export type ActivityRun = {run:string;job:string|null;status:string;units:number;calls:ActivityCall[];marks:ActivityMark[]
   hands?:{app:string;at:number;actions:number}}
@@ -207,6 +227,7 @@ export type Sheet =
   | {type:'access'|'work'|'add'|'command'|'route'|'phone'|'switch'|'alone'|'leftovers'}
   | {type:'factory';starter?:StarterProvider}
   | {type:'agent'; id:string; report?:TopologyReport|null}
+  | {type:'talk'; id:string}
   | {type:'node'; id:string; report:TopologyReport}
   | {type:'job'; id:string; diff?:boolean; call?:string}
   | {type:'trace'; run:string; call?:string}
@@ -292,7 +313,8 @@ export type Operation =
   | {op:'teamForget';id:string;expect:string}
   | {op:'teamSend';id:string;to:string;text:string;replyTo?:string}
   | {op:'teamRead';id:string;kind:'message'|'memory'}
-  | {op:'teamAck'|'teamRespond';id:string}
+  | {op:'teamAck';id:string;leader?:true}
+  | {op:'teamRespond';id:string}
   | {op:'teamWork';poolSha256:string;revision:number;agents:string[];messages:string[]}
   | {op:'providers';refresh:boolean;cloud?:boolean}
   | {op:'offers';refresh:boolean;openUsage?:boolean}
@@ -317,6 +339,8 @@ export type Operation =
   | {op:'improveHold';paused:boolean}
   | {op:'work';jobs?:number;seconds:number;keep?:boolean}
   | {op:'note';id:string;text:string}
+  | {op:'talk';name:string}
+  | {op:'talkWrite';name:string;text:string}
   | {op:'revise';id:string;newId:string;text:string;notes?:LineNote[]}
   | {op:'trace';run:string}
   | {op:'describe'|'notes'|'export'|'patch'|'resumeLead';id:string}

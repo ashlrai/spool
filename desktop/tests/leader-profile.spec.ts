@@ -175,3 +175,168 @@ test('the avatar chat keeps its title controls reachable when focused content ov
   await expect(orb).toHaveCount(0)
   await expect(panel).toBeVisible()
 })
+
+test('the top bar opens the right sidebar from the avatar or its chat and keeps the draft',async({page})=>{
+  await demo(page,calm)
+  const button=(name:string)=>page.getByRole('button',{name,exact:true})
+  const message=page.getByRole('textbox',{name:'Message the leader'}),pageWidth=()=>page.locator('.workbench').evaluate(el=>el.clientWidth)
+  await message.fill('Review this before sending')
+  const width=await pageWidth()
+  for(const opened of [false,true]){
+    await button('Collapse leader to avatar').click()
+    if(opened)await button('Open leader').click()
+    expect(await pageWidth()).toBeGreaterThan(width)
+    await page.locator('.topbar').getByRole('button',{name:/Show leader/}).click()
+    await expect(message).toBeFocused()
+    await expect(message).toHaveValue('Review this before sending')
+    expect(await pageWidth()).toBe(width)
+    const panel=(await page.getByRole('complementary',{name:'Leader'}).boundingBox())!
+    expect(panel.x+panel.width).toBe(page.viewportSize()!.width)
+    await expect(button('Open leader')).toHaveCount(0)
+  }
+})
+
+test('the floating avatar keeps its chosen size and stays inside a smaller window',async({page})=>{
+  await demo(page,calm)
+  const button=(name:string)=>page.getByRole('button',{name,exact:true}),orb=button('Open leader')
+  await button('Collapse leader to avatar').click()
+  expect((await orb.boundingBox())!.width).toBe(48)
+  await orb.press('ArrowLeft')
+  await button('Customize').click()
+  const large=page.getByRole('group',{name:'Avatar size'}).getByRole('button',{name:'64 px'})
+  await expect(large).toBeVisible()
+  await large.press('Enter')
+  await expect(large).toHaveAttribute('aria-pressed','true')
+  await button('Close customize').click()
+  await page.reload()
+  await page.setViewportSize({width:585,height:430})
+  const rect=(await orb.boundingBox())!
+  expect([rect.width,rect.height]).toEqual([64,64])
+  expect(rect.x+rect.width).toBeLessThanOrEqual(577)
+  expect(rect.y+rect.height).toBeLessThanOrEqual(422)
+  await orb.press('ArrowLeft')
+  expect((await orb.boundingBox())!.x).toBe(rect.x-16)
+  await orb.click()
+  await expect(page.getByRole('textbox',{name:'Message the leader'})).toBeFocused()
+})
+
+for(const [side,width,height,inbox] of [
+  ['right',585,430,false],['right',1440,740,false],['float',1440,930,false],['bottom',1440,930,false],
+  ['bottom',900,640,true],['bottom',585,430,true],
+] as const)
+test('the leader keeps message controls in reach at '+width+' × '+height+' ('+side+')',async({page})=>{
+  await page.setViewportSize({width,height})
+  await page.addInitScript(side=>localStorage.setItem('spool.layout',JSON.stringify({
+    side,tall:360,low:240,prompts:Array.from({length:6},(_,i)=>'Prompt '+i+' '+('with a long description '.repeat(6))),
+  })),side)
+  await demo(page,{...inbox?{}:calm,history:{turns:[],unreadable:0}})
+  if(width<1140)await page.getByRole('button',{name:'Show leader'}).click()
+  const panel=page.getByRole('complementary',{name:'Leader'}),message=panel.getByRole('textbox',{name:'Message the leader'})
+  await expect(message).toBeEditable()
+  if(inbox){
+    await expect(panel.getByRole('region',{name:'Needs you'})).toBeVisible()
+    await page.keyboard.press('ControlOrMeta+l')
+    await expect(message).toBeFocused()
+  }
+  await expect(message).toHaveAccessibleDescription('Use your keyboard’s dictation, then review and send.')
+  // Visibility alone passes even when an ancestor clips Send.
+  await expect.poll(()=>panel.evaluate(el=>{
+    const pane=el.getBoundingClientRect()
+    return ['.leaderTitle','#leader-message','#leader-model','.send','#leader-dictation'].filter(selector=>{
+      const child=el.querySelector(selector)!,r=child.getBoundingClientRect()
+      return r.top<Math.max(0,pane.top)||r.bottom>Math.min(innerHeight,pane.bottom)||
+        !child.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))
+    })
+  })).toEqual([])
+  if(side!=='right'){
+    const grip=panel.getByRole('separator',{name:'Resize leader'})
+    await panel.evaluate(el=>{el.scrollTop=el.scrollHeight})
+    await expect(grip).toBeInViewport({ratio:1})
+    const p=(await panel.boundingBox())!,r=(await grip.boundingBox())!
+    expect(Math.abs(side==='float'?r.y+r.height-p.y-p.height:r.y-p.y)).toBeLessThanOrEqual(1)
+  }
+  await message.fill('Draft')
+  await expect(panel.getByRole('button',{name:'Send message'})).toBeEnabled()
+})
+
+test('a changed pool explains why the leader cannot chat and leaves approval with the person',async({page})=>{
+  let allowed=0
+  await demo(page,{...calm,bootstrap:{name:'Workshop',file:'/work/workshop/pool.json',token:'a'.repeat(64),
+    access:{trusted:false,allIn:false,autoRefresh:false},changed:{higher:['opus']}},get allow(){allowed++;return null}})
+  const panel=page.getByRole('complementary',{name:'Leader'})
+  await expect(page.getByRole('button',{name:'Allow this version'})).toBeVisible()
+  await expect(panel).toContainText('Review the pool file on Home')
+  await expect(panel).not.toContainText('Ask about your fleet')
+  await expect(panel.getByRole('textbox',{name:'Message the leader'})).toHaveCount(0)
+  expect(allowed).toBe(0)
+})
+
+for(const compact of [false,true])
+test('reopening the leader keeps '+(compact?'the selection after Escape':'the caret after Hide leader'),async({page})=>{
+  if(compact)await page.setViewportSize({width:585,height:430})
+  await demo(page,calm)
+  const button=(name:string)=>page.getByRole('button',{name,exact:true})
+  const message=page.getByRole('textbox',{name:'Message the leader'})
+  if(compact)await button('Show leader').click()
+  const draft='Review the draft.\nUse blue'
+  await message.fill(draft)
+  // Move before the last word, or select it for replacement.
+  for(let i=0;i<4;i++)await page.keyboard.press(compact?'Shift+ArrowLeft':'ArrowLeft')
+  if(compact)await page.keyboard.press('Escape')
+  else await button('Hide leader').click()
+  await expect(button('Show leader')).toBeFocused()
+  if(compact)await page.keyboard.press('ControlOrMeta+l')
+  else await button('Show leader').click()
+  await expect(message).toBeFocused()
+  await expect(message).toHaveValue(draft)
+  await page.keyboard.insertText(compact?'green':'dark ')
+  await expect(message).toHaveValue('Review the draft.\nUse '+(compact?'green':'dark blue'))
+})
+
+test('the last line of a long Leader draft stays in view when reopened',async({page})=>{
+  await page.setViewportSize({width:585,height:430})
+  await demo(page,calm)
+  const show=page.getByRole('button',{name:'Show leader',exact:true})
+  const message=page.getByRole('textbox',{name:'Message the leader'})
+  const lastLine=()=>message.evaluate(field=>
+    field.scrollHeight-field.scrollTop-field.clientHeight<parseFloat(getComputedStyle(field).lineHeight))
+  await show.click()
+  await expect(message).toBeFocused()
+  await page.keyboard.insertText('Earlier line\n'.repeat(24)+'Use blue')
+  for(let i=0;i<4;i++)await page.keyboard.press('Shift+ArrowLeft')
+  await expect.poll(lastLine).toBe(true)
+  await page.getByRole('button',{name:'Close leader'}).click()
+  await show.click()
+  await expect(message).toBeFocused()
+  await expect.poll(lastLine).toBe(true)
+})
+
+for(const action of ['paste','drop'])
+test('the leader keeps the selected text and explains a file '+action,async({page})=>{
+  await page.setViewportSize({width:585,height:430})
+  let sent=0
+  if(action==='drop')await page.addInitScript(()=>localStorage.setItem('spool.layout',JSON.stringify({side:'bottom',low:240})))
+  await demo(page,{...action==='drop'?{}:calm,history:{turns:[],unreadable:0},get lead(){sent++;return null}})
+  await page.getByRole('button',{name:'Show leader',exact:true}).click()
+  const box=page.getByRole('textbox',{name:'Message the leader'}),notice=page.locator('.composer').getByRole('status')
+  await box.fill('Check this word')
+  for(let i=0;i<4;i++)await page.keyboard.press('Shift+ArrowLeft')
+  // A copied picture can carry fallback text. Keep the test independent of the system clipboard.
+  const paste=(picture:boolean)=>box.evaluate((field,picture)=>{
+    const data=new DataTransfer()
+    data.setData('text/plain','other text')
+    if(picture)data.items.add(new File(['fixture'],'sample.png',{type:'image/png'}))
+    return field.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}))
+  },picture)
+  if(action==='paste')expect(await paste(true),'the fallback must not overwrite the selection').toBe(false)
+  else await box.drop({files:{name:'notes.txt',mimeType:'text/plain',buffer:Buffer.from('fixture')}})
+  await expect(notice).toContainText('Files can’t be attached')
+  await expect(page.locator('#leader-dictation')).toBeInViewport({ratio:1})
+  await expect(box).toBeFocused()
+  await expect(box).toHaveValue('Check this word')
+  expect(await paste(false),'ordinary text can still be pasted').toBe(true)
+  await page.keyboard.insertText('draft')
+  await expect(box).toHaveValue('Check this draft')
+  await expect(notice).toBeEmpty()
+  expect(sent).toBe(0)
+})

@@ -163,6 +163,27 @@ with the maker's own updater, or, on a Mac, as an app whose signature it can che
 never installs a new program and never asks for an administrator. With `DISABLE_UPDATES=1`
 in its environment it updates none of them, and not itself.
 
+On a Mac and on Linux, npm can also have put Codex or Gemini CLI in a folder below your
+home, as nvm, fnm or a prefix of your own do. Spool then uses the npm of that folder, or else
+the one in your `PATH`. What mise or asdf installed stays with them.
+
+What npm brings is loaded beside the version you have, and started there. Only if it starts does it
+take that place. If it does not, the update is `failed`, the version you have stays, and Spool
+waits for the next one.
+
+Some things only you can change. If you [let Spool update](#let-it-happen-by-itself) that tool,
+they come into your [inbox](inbox.md) once:
+
+| **Detail** | What helps |
+| --- | --- |
+| `npm_too_old` | Spool needs npm 11 or newer. `npm install --global npm@11` brings it. |
+| `npm_not_found` | Put the folder of `npm` into the `PATH` that Spool starts with. |
+| `not_writable` | `sudo npm` put it there, so only that updates it. Or install it again without `sudo`. |
+| `does_not_start` | Install it again. |
+
+Claude Code stays in the channel that its own settings name, `latest` or `stable`. A new version
+has 10 minutes to load.
+
 Every hour Spool looks by itself, on this computer and on those that your workers run on.
 The app does that for the others only with all-in access. The page **Updates** and `spool
 upkeep status` show what waits, and `since` says since when.
@@ -259,7 +280,8 @@ Work may begin again while a pass looks around. If it finds an update while the 
 work, it asks the queue to hold new jobs. What is running goes on to its end. The pass waits
 at most 15 minutes. If a call is still going then, it puts the update off and the queue goes
 on. A pass that dies lets go within 20 seconds, because the request has an end time that the
-queue reads. `spool queue status` says why the queue waits and until when. The app does the
+queue reads. If the update of a tool breaks off, Spool does not try that version again and says
+so in the inbox. It goes on with the next version. `spool queue status` says why the queue waits and until when. The app does the
 same while it is open, once you allow it there. A change of `pool.json` ends the permission,
 and so does `spool upkeep disable`.
 

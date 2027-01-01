@@ -95,6 +95,12 @@ def adapter(root, args):
         fixture.doCleanups()
 
 
+def stop_once(flag):
+    if flag.exists():
+        subprocess.run([flag.read_text(), "queue", "stop"], cwd=flag.parent, check=True, stdout=subprocess.DEVNULL)
+        flag.unlink()
+
+
 def forge(root, args):
     if (root / "stop-sent").exists():
         (root / "delivery-after-stop").touch()
@@ -102,6 +108,10 @@ def forge(root, args):
         print(json.dumps({"url": FORGE}))
         return
     assert args[:2] in (["pr", "create"], ["pr", "list"]), args
+    if "--head" not in args:
+        # The loop looks for open requests whose cause is gone. Here each of them stays.
+        print("[]")
+        return
     branch = args[args.index("--head") + 1]
     assert args[args.index("--repo") + 1] == FORGE.removeprefix("https://"), args
     name = branch.split("/")[1].removesuffix("-repair-prs")
@@ -111,10 +121,8 @@ def forge(root, args):
     row["url"] = f"{FORGE}/pull/{row['number']}"
     if args[1] == "list":
         exists = receipt.exists() and json.loads(receipt.read_text())["head"] == branch
-        stop = root / "stop-after-repeat"
-        if exists and name == "rubygems" and stop.exists():
-            subprocess.run([stop.read_text(), "queue", "stop"], cwd=root, check=True, stdout=subprocess.DEVNULL)
-            stop.unlink()
+        if exists and name == "rubygems":
+            stop_once(root / "stop-after-repeat")
         print(json.dumps([row] if exists else []))
         return
     assert args[args.index("--base") + 1] == "main"
@@ -125,6 +133,8 @@ def forge(root, args):
                     f"refs/heads/{branch}"], check=True)
     with receipt.open("x") as out:
         json.dump({"at": time.time_ns(), "head": branch, "body": body}, out)
+    if name == "rubygems":
+        stop_once(root / "stop-after-last")
     print(row["url"])
 
 

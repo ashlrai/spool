@@ -88,6 +88,14 @@ elif what == "issue" and verb == "close":
     if int(argv[2]) == load("refuse", None):
         sys.exit(1)
     close(int(argv[2]), after("--reason"), after("--comment") if "--comment" in argv else None)
+elif what == "api" and "/check-runs" in verb:
+    # In `there` is what fails on each commit of the branch it goes to.
+    if load("silent", False):
+        sys.exit("GitHub gives no answer")
+    failed = load("there", {}).get(verb.split("/commits/")[1].split("/")[0], [])
+    whole = "details_url" in argv[-1]
+    rows = [(name, "failure") for name in failed] or [("Linux", "success")] * whole
+    print("\n".join(json.dumps(dict(name=name, conclusion=end)) if whole else name for name, end in rows))
 elif what == "api" and verb.startswith("repos/"):
     print(json.dumps([["1", "completed"]]))
 elif what == "api" and any("isInMergeQueue" in a for a in argv):
@@ -284,6 +292,7 @@ impl Outside {
                 "PATH",
                 format!("{}:{path}", self.root().join("bin").display()),
             )
+            .env("HOME", self.root())
             .env("XDG_CONFIG_HOME", self.root().join("config"))
             .env("XDG_CACHE_HOME", self.root().join("cache"))
             .args(args)
@@ -355,6 +364,16 @@ impl Outside {
         all[number.to_string()] = pull;
         self.write("pulls", &all);
     }
+    /// Somebody else merges something.
+    fn others(&self, file: &str) {
+        if !self.root().join("other").exists() {
+            self.git(".", &["clone", "-q", "hub.git", "other"]);
+        }
+        fs::write(self.root().join("other").join(file), "HERE = 1\n").unwrap();
+        self.git("other", &["add", "-A"]);
+        self.git("other", &["commit", "-qm", "Something else"]);
+        self.git("other", &["push", "-q", "origin", "main"]);
+    }
     /// The agent of a teammate, who shares the account, takes the first job.
     fn take(&self) {
         let take = ["issue", "comment", "41", "--body", "Taking this. codex"];
@@ -413,6 +432,7 @@ fn a_job_for_others_says_all_it_takes_and_the_loop_leaves_its_files_alone() {
         "No new dependencies",
         "Comment `Taking this.`",
         "Branch from `main`. If you cannot comment, push that branch first",
+        "If nothing here needs a change, make none. Say so in a comment, and close this issue if you can",
         "\nJob: improve-main-mean-1\n",
     ] {
         assert!(text.contains(part), "{part} is missing in {text}");
@@ -466,7 +486,7 @@ fn one_round_fills_several_free_offers() {
         f.git("app", &["push", "-q", "origin", "main"]);
         let track = |text: &str| {
             json!({"source":"","next":0,"tried":0,"asked_at":0,
-                "ideas":[{"text":text,"judge":true,"urgent":false}]})
+                "ideas":[{"text":text,"judge":true,"public":true,"urgent":false}]})
         };
         let name = ".spool/improve/main/progress.json";
         fs::create_dir_all(f.root().join(".spool/improve/main")).unwrap();
@@ -646,7 +666,7 @@ fn one_refused_offer_close_does_not_keep_other_stale_offers_open() {
     fs::create_dir_all(f.root().join(".spool/improve/main")).unwrap();
     let track = |text: &str| {
         json!({"source":"","next":0,"tried":0,"asked_at":0,
-            "ideas":[{"text":text,"judge":true,"urgent":false}]})
+            "ideas":[{"text":text,"judge":true,"public":true,"urgent":false}]})
     };
     let mean = track("Handle an empty list.");
     let top = track("Check for ties.");
@@ -680,6 +700,37 @@ fn one_refused_offer_close_does_not_keep_other_stale_offers_open() {
     let areas = &f.read(name)["areas"];
     assert_eq!(areas["mean"]["ideas"], mean["ideas"]);
     assert_eq!(areas["top"]["ideas"], top["ideas"]);
+}
+
+#[test]
+fn what_a_judge_noticed_stands_in_public_only_if_that_judge_says_so() {
+    let name = ".spool/improve/main/progress.json";
+    // The last one is from before anybody was asked.
+    for (idea, issues) in [
+        (json!({"public":true}), 1),
+        (json!({"public":false}), 0),
+        (json!({}), 0),
+    ] {
+        let f = Outside::new(json!({}));
+        fs::create_dir_all(f.root().join(".spool/improve/main")).unwrap();
+        let mut idea = idea;
+        idea["text"] = json!("Anybody can read the key, because /debug prints it.");
+        idea["judge"] = json!(true);
+        let track = json!({"source":"","next":0,"tried":0,"asked_at":0,"ideas":[idea]});
+        f.write(
+            name,
+            &json!({"serial":0,"granted":0,"log":[],"areas":{"mean":track}}),
+        );
+        let done = f.pass();
+        assert_eq!(f.read("issues").as_array().unwrap().len(), issues, "{idea}");
+        // The loop has a job of its own from it then.
+        let own = done["open"].as_array().unwrap();
+        assert_eq!(own.len(), 1 - issues, "{done}");
+        assert!(
+            own.iter().all(|change| change["angle"] == "idea"),
+            "{own:?}"
+        );
+    }
 }
 
 #[test]
@@ -952,6 +1003,104 @@ fn what_is_missing_is_said_there_once_for_each_commit() {
 }
 
 #[test]
+fn what_fails_on_main_too_is_not_up_to_who_handed_it_in() {
+    let f = Outside::new(json!({}));
+    f.pass();
+    let main = || f.git("hub.git", &["rev-parse", "main"]);
+    f.write("there", &json!({main():["Linux"]}));
+    f.write("ci", &json!([{"name":"Linux","conclusion":"FAILURE"}]));
+    f.hand_in(50, json!({}), good);
+    for _ in 0..2 {
+        f.pass();
+    }
+    assert!(f.status(41).contains("That is not up to you"));
+    // Nobody has to do anything about it, so nothing is said at once.
+    assert!(f.said(50).is_empty(), "{:?}", f.said(50));
+
+    // Somebody repairs it. What was checked before that has to be checked again.
+    f.others("far.py");
+    f.later(1200);
+    f.pass();
+    let said = f.said(50);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("Merge `main` into it."), "{said:?}");
+    // What fails only there is up to whoever handed it in.
+    f.write("ci", &json!([{"name":"Docs","conclusion":"FAILURE"}]));
+    f.later(1200);
+    f.pass();
+    assert!(f.said(50)[1].contains("These checks fail on GitHub: `Docs`."));
+}
+
+#[test]
+fn main_can_break_after_somebody_began_and_before_the_checks_ran() {
+    let f = Outside::new(json!({}));
+    f.pass();
+    f.hand_in(50, json!({}), good);
+    f.write(
+        "ci",
+        &json!([{"name":"Linux","conclusion":"FAILURE"},{"name":"Docs","conclusion":"FAILURE"}]),
+    );
+    // Its answer is not there yet, so both seem to be up to the author.
+    f.others("near.py");
+    f.pass();
+    let said = f.said(50);
+    assert!(
+        said[0].contains("These checks fail on GitHub: `Linux`, `Docs`."),
+        "{said:?}"
+    );
+    let main = f.git("hub.git", &["rev-parse", "main"]);
+    f.write("there", &json!({main:["Linux"]}));
+    f.later(1200);
+    f.pass();
+    let said = f.said(50);
+    assert!(
+        said[1].contains("These checks fail on GitHub: `Docs`."),
+        "{said:?}"
+    );
+    f.write("ci", &json!([{"name":"Linux","conclusion":"FAILURE"}]));
+    f.later(1200);
+    f.pass();
+    let said = f.said(50);
+    assert!(said[2].contains("That is not up to you."), "{said:?}");
+
+    // It began while all was well there, and its checks ran together with what broke it.
+    f.others("far.py");
+    f.later(1200);
+    f.pass();
+    let said = f.said(50);
+    assert!(said[3].contains("Merge `main` into it."), "{said:?}");
+}
+
+#[test]
+fn main_can_be_repaired_before_anybody_looks_at_what_began_on_it() {
+    let f = Outside::new(json!({}));
+    f.pass();
+    let main = f.git("hub.git", &["rev-parse", "main"]);
+    f.write("there", &json!({main:["Linux"]}));
+    f.write("ci", &json!([{"name":"Linux","conclusion":"FAILURE"}]));
+    f.hand_in(50, json!({}), good);
+    f.others("far.py");
+    f.pass();
+    let said = f.said(50);
+    assert!(said[0].contains("Merge `main` into it."), "{said:?}");
+}
+
+#[test]
+fn nobody_is_told_whose_a_failed_check_is_while_github_does_not_say_it() {
+    let f = Outside::new(json!({}));
+    f.pass();
+    f.write("ci", &json!([{"name":"Linux","conclusion":"FAILURE"}]));
+    f.write("silent", &json!(true));
+    f.hand_in(50, json!({}), good);
+    f.pass();
+    assert!(f.said(50).is_empty(), "{:?}", f.said(50));
+    f.write("silent", &json!(false));
+    f.later(1200);
+    f.pass();
+    assert!(f.said(50)[0].contains("These checks fail on GitHub: `Linux`."));
+}
+
+#[test]
 fn only_plain_files_of_the_job_go_in() {
     let f = Outside::new(json!({}));
     f.pass();
@@ -1211,6 +1360,33 @@ fn a_session_gets_one_job_and_a_place_of_its_own() {
     assert_eq!(f.state(50), "MERGED");
     let next = &f.started()[1];
     assert_eq!(next["job"], "improve-main-low-2");
+}
+
+#[test]
+fn a_session_that_a_command_connected_waits_for_the_program_to_name_it() {
+    let f = Outside::new(json!({}));
+    let codex = f.root().join("bin/codex");
+    fs::write(&codex, "#!/bin/sh\ntouch \"$0.asked\"\n").unwrap();
+    fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
+    let connect = "pool --connect codex-cloud --environment asenvcfg_7 --limit 3";
+    let connect: Vec<_> = connect.split(' ').collect();
+    assert_eq!(f.json(&connect)["can_start"], true);
+    f.pass();
+    f.pass();
+    let trouble = || f.json(&["improve", "status"])["issues"]["why"].take();
+    assert_eq!(f.status(41), "Open for others.");
+    assert_eq!(trouble(), json!(null));
+
+    f.program(json!({"cloud":["codex-cloud"]}));
+    let plan = f.json(&["improve", "run", "improve.json", "--plan"]);
+    assert_eq!(plan["status"], "plan");
+    assert_eq!(trouble(), json!(null));
+    // Now it is asked. A folder stands in for GitHub here, and there no session finds one.
+    f.pass();
+    let why = trouble();
+    let refused = "codex-cloud: The project is not on github.com";
+    assert!(why.as_str().unwrap_or("").contains(refused), "{why}");
+    assert!(!codex.with_extension("asked").exists());
 }
 
 #[test]
@@ -1826,22 +2002,45 @@ fn whoever_is_paid_for_each_use_starts_only_within_a_limit() {
     }
 }
 
+fn owner_command(home: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_spool"));
+    cmd.env_clear()
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home)
+        .current_dir(home);
+    cmd
+}
+
+fn send_report(home: &Path, provider: &str, body: &Value, worker: bool) -> std::process::Output {
+    use std::{io::Write, process::Stdio};
+    let mut cmd = owner_command(home);
+    if worker {
+        cmd.env("SPOOL_WORKER", "1");
+    }
+    let mut child = cmd
+        .args(["outside", "--report-cloud", provider, "--json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Rejected commands may close stdin before the fixture writes; no real input is needed.
+    if let Err(error) = child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(body.to_string().as_bytes())
+    {
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+    }
+    child.wait_with_output().unwrap()
+}
+
 #[test]
 fn owner_cloud_report_is_display_only_and_respects_outside_off() {
-    use std::{
-        io::Write,
-        process::Stdio,
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use std::time::{SystemTime, UNIX_EPOCH};
     let root = tempfile::tempdir().unwrap();
-    let command = || {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_spool"));
-        cmd.env_clear()
-            .env("HOME", root.path())
-            .env("XDG_CONFIG_HOME", root.path())
-            .current_dir(root.path());
-        cmd
-    };
+    let command = || owner_command(root.path());
     let read = |args: &[&str]| {
         let output = command().args(args).output().unwrap();
         assert!(output.status.success(), "{:?}", output.stderr);
@@ -1852,29 +2051,7 @@ fn owner_cloud_report_is_display_only_and_respects_outside_off() {
         .unwrap()
         .as_secs();
     let body = json!({"observed_at":observed_at,"sessions":[{"id":"b".repeat(64),"working":true}]});
-    let report = |worker: bool| {
-        let mut cmd = command();
-        if worker {
-            cmd.env("SPOOL_WORKER", "1");
-        }
-        let mut child = cmd
-            .args(["outside", "--report-cloud", "devin", "--json"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        // Rejected commands may close stdin before the fixture writes; no real input is needed.
-        if let Err(error) = child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(body.to_string().as_bytes())
-        {
-            assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
-        }
-        child.wait_with_output().unwrap()
-    };
+    let report = |worker| send_report(root.path(), "devin", &body, worker);
     let before = read(&["outside", "--json"]);
     assert_eq!(before["reported_cloud"], json!([]));
     assert!(report(false).status.success());
@@ -1894,7 +2071,7 @@ fn owner_cloud_report_is_display_only_and_respects_outside_off() {
     assert!(!brief.status.success());
     // Run the worker control with a valid fresh input; no receipt change.
     assert!(!report(true).status.success());
-    let receipt = root.path().join("spool/outside-cloud/devin.json");
+    let receipt = root.path().join(".config/spool/outside-cloud/devin.json");
     let bytes = fs::read(&receipt).unwrap();
     let off = read(&["outside", "--off", "--json"]);
     assert_eq!(off["reported_cloud"], json!([]));
@@ -1903,7 +2080,7 @@ fn owner_cloud_report_is_display_only_and_respects_outside_off() {
     assert_eq!(fs::read(&receipt).unwrap(), bytes);
     // Legacy local scanning may still be enabled on a malformed switch, but
     // external owner reports must be fail-closed independently.
-    fs::write(root.path().join("spool/outside.json"), "{").unwrap();
+    fs::write(root.path().join(".config/spool/outside.json"), "{").unwrap();
     let malformed = read(&["outside", "--json"]);
     assert_eq!(malformed["reported_cloud"], json!([]));
     assert!(!report(false).status.success());
@@ -1913,4 +2090,65 @@ fn owner_cloud_report_is_display_only_and_respects_outside_off() {
     assert_eq!(on["reported_cloud"], json!([]));
     assert!(!report(false).status.success());
     assert_eq!(fs::read(receipt).unwrap(), bytes);
+}
+
+#[test]
+fn cloud_observers_replace_only_their_own_snapshot() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let root = tempfile::tempdir().unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let session = |id: &str| json!({"id":id.repeat(64),"working":true});
+    let snapshot = |observer: &str, sessions: Value| json!({"observed_at":now-1,"observer":observer.repeat(64),"sessions":sessions});
+    let report = |body| {
+        let out = send_report(root.path(), "codex", &body, false);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let read = || {
+        let out = owner_command(root.path())
+            .args(["outside", "--json"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["sessions"], json!([]));
+        doc["reported_cloud"].clone()
+    };
+    report(json!({"observed_at":now-2,"sessions":[session("a")]}));
+    let mut marked = session("b");
+    marked["requested_model"] = json!("gpt-6.3-astra");
+    marked["observed_mode"] = json!("persistent");
+    report(snapshot("1", json!([marked])));
+    report(snapshot("2", json!([session("c")])));
+    let all = read();
+    assert_eq!(all.as_array().unwrap().len(), 3);
+    let row = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == format!("codex:{}", "b".repeat(64)))
+        .unwrap();
+    assert_eq!(row["source"], "owner_local");
+    assert_eq!(row["observers"], json!(["1".repeat(64)]));
+    assert_eq!(row["requested_model"], "gpt-6.3-astra");
+    assert_eq!(row["observed_mode"], "persistent");
+    assert!(row.get("observed_model").is_none() && row.get("requested_mode").is_none());
+    let clear = snapshot("1", json!([]));
+    assert!(
+        !send_report(root.path(), "codex", &clear, true)
+            .status
+            .success()
+    );
+    assert_eq!(read(), all);
+    report(clear);
+    report(json!({"observed_at":now,"sessions":[]}));
+    let remaining = read();
+    assert_eq!(remaining.as_array().unwrap().len(), 1);
+    assert_eq!(remaining[0]["id"], format!("codex:{}", "c".repeat(64)));
 }

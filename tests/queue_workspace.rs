@@ -42,6 +42,13 @@ fn invoke(dir: &Path, args: &[&str], code: i32) -> Value {
     })
 }
 
+/// Runs the commands that a refusal names.
+fn take_away(copy: &Path, lines: &str) {
+    let done = Command::new("sh").args(["-ec", lines]).output().unwrap();
+    assert!(done.status.success(), "{lines}: {done:?}");
+    assert!(!copy.exists());
+}
+
 #[test]
 fn queue_add_shows_a_workspace_and_makes_it_only_with_the_hash_it_printed() {
     let room = tempfile::tempdir().unwrap();
@@ -165,6 +172,26 @@ fn queue_add_shows_a_workspace_and_makes_it_only_with_the_hash_it_printed() {
         "{\"made\": true}\n"
     );
 
+    // The mission can lie beside the pool, also when that folder has a repository of its own.
+    let mission = fs::read_to_string(repo.join("mission.json")).unwrap();
+    let mut mission: Value = serde_json::from_str(&mission).unwrap();
+    mission["root"] = json!("../project");
+    let kit = root.join("kit");
+    fs::create_dir(&kit).unwrap();
+    fs::write(kit.join("mission.json"), mission.to_string()).unwrap();
+    let copy = root.join("beside");
+    let beside = || {
+        let mission = "kit/mission.json";
+        let copy = copy.to_str().unwrap();
+        let args = ["add", mission, "--id", "beside", "--workspace", copy];
+        invoke(root, &args, 0)["workspace"]["commit"].take()
+    };
+    assert_eq!(beside(), shown["workspace"]["commit"]);
+    git(&kit, &["init", "-q"]);
+    git(&kit, &["add", "-A"]);
+    git(&kit, &["commit", "-qm", "Settings"]);
+    assert_eq!(beside(), shown["workspace"]["commit"]);
+
     // A setup that fails says why, and where the working copy is.
     fs::write(
         repo.join(".spool-workspace.json"),
@@ -193,11 +220,46 @@ fn queue_add_shows_a_workspace_and_makes_it_only_with_the_hash_it_printed() {
     );
     assert!(!root.join(".spool/jobs/broken").exists());
     // What it says to do makes room for another try.
-    let mut away = Command::new("sh");
     let (_, lines) = text.split_once("take it away first:\n").unwrap();
-    let done = away.args(["-ec", lines]).output().unwrap();
-    assert!(done.status.success(), "{done:?}");
-    assert!(!broken.exists());
+    take_away(&broken, lines);
+    let again = invoke(root, &args, 2);
+    let text = again["error"].as_str().unwrap();
+    assert!(text.contains("ended with 3"), "{text}");
+
+    // So does a hook that fails, as the one of Git LFS without its program. Git runs it
+    // when everything is there.
+    let hook = repo.join(".git/hooks/post-checkout");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(
+        &hook,
+        "#!/bin/sh\necho git-lfs was not found. >&2\nexit 2\n",
+    )
+    .unwrap();
+    let chmod = Command::new("chmod").arg("+x").arg(&hook).status();
+    assert!(chmod.unwrap().success());
+    take_away(&broken, lines);
+    let refused = invoke(root, &args, 2);
+    let text = refused["error"].as_str().unwrap();
+    assert!(
+        text.contains("was not finished: git-lfs was not found. The job was not added.\nThe working copy is in "),
+        "{text}"
+    );
+    assert!(!root.join(".spool/jobs/broken").exists());
+    let (_, lines) = text.split_once("take it away first:\n").unwrap();
+    take_away(&broken, lines);
+
+    // Without a program that writes the files, Git leaves only the branch behind.
+    fs::remove_file(&hook).unwrap();
+    git(&repo, &["config", "filter.big.smudge", "no-such-program"]);
+    git(&repo, &["config", "filter.big.required", "true"]);
+    fs::write(repo.join(".git/info/attributes"), "mean.py filter=big\n").unwrap();
+    let refused = invoke(root, &args, 2);
+    let text = refused["error"].as_str().unwrap();
+    assert!(text.contains("the working copy was not made: "), "{text}");
+    assert!(text.contains("no-such-program"), "{text}");
+    let (_, lines) = text.split_once("take its branch away first:\n").unwrap();
+    take_away(&broken, lines);
+    git(&repo, &["config", "--unset", "filter.big.required"]);
     let again = invoke(root, &args, 2);
     let text = again["error"].as_str().unwrap();
     assert!(text.contains("ended with 3"), "{text}");

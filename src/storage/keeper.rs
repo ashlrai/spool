@@ -1,6 +1,6 @@
 //! The part of a shift that watches the disks of its computers. It frees space
 //! when it gets short, and holds new jobs back where that did not help.
-use super::{Disk, folder::base, name, place, size, tidy};
+use super::{Disk, Look, What, folder::base, name, place, size, tidy};
 use crate::{
     Permissions,
     fleet::LOCAL,
@@ -11,6 +11,7 @@ use crate::{
 use anyhow::Result;
 use serde::Serialize;
 use std::{
+    cell::Cell,
     collections::BTreeSet,
     path::{Path, PathBuf},
     sync::{
@@ -43,15 +44,32 @@ fn look(held: bool) -> Duration {
 struct Hold {
     status: &'static str,
     words: String,
+    /// Which of its disks is full.
+    #[serde(skip)]
+    what: What,
 }
 
 type Holds = Arc<Mutex<Map<Hold>>>;
+
+/// What a watcher waits for between two looks.
+enum Event {
+    Over,
+    Swept(Result<Look>),
+}
 
 /// Watches until it is dropped. A sweep that still runs then ends by itself.
 #[derive(Default)]
 pub(crate) struct Keeper {
     holds: Holds,
-    stop: Vec<Sender<()>>,
+    stop: Vec<Sender<Event>>,
+}
+
+impl Drop for Keeper {
+    fn drop(&mut self) {
+        for watcher in &self.stop {
+            let _ = watcher.send(Event::Over);
+        }
+    }
 }
 
 impl Keeper {
@@ -68,16 +86,17 @@ impl Keeper {
         }
         let hosts = std::iter::once(LOCAL.to_owned()).chain(health::peers(pool, permissions));
         let first = watch_disks(hosts, |host, known| {
-            let (stop, stopped) = mpsc::channel();
-            keeper.stop.push(stop);
+            let (tell, events) = mpsc::channel();
+            keeper.stop.push(tell.clone());
             let watch = Watch {
                 pool: pool.clone(),
                 state: state.to_owned(),
                 file: file.clone(),
                 host,
                 holds: keeper.holds.clone(),
+                unsaved: Cell::new(false),
             };
-            thread::spawn(move || watch.run(&stopped, Some(known)));
+            thread::spawn(move || watch.run(&tell, &events, Some(known)));
         });
         let _ = first.recv_timeout(FIRST);
         keeper
@@ -125,88 +144,148 @@ struct Watch {
     file: PathBuf,
     host: String,
     holds: Holds,
+    // Each watcher retries its own failed write, even if another has since saved.
+    unsaved: Cell<bool>,
 }
 
 impl Watch {
-    fn run(&self, stopped: &Receiver<()>, mut known: Option<Sender<()>>) {
+    fn run(&self, tell: &Sender<Event>, events: &Receiver<Event>, mut known: Option<Sender<()>>) {
         let disk_only = || crate::compute::local_disk(&self.pool);
         let mut first = (self.host == LOCAL).then(disk_only).flatten();
-        if let Some(disk) = first.as_ref() {
-            self.judge(Some(disk), None);
+        if first.is_some() {
+            self.judge(self.fullest(first).as_ref(), None);
             known.take();
         }
         let measure = || Disk::read(&self.pool, &self.state, &self.host);
         let read = || measure().or_else(|| (self.host == LOCAL).then(disk_only).flatten());
         let mut next = Instant::now();
+        // When the sweep that is at work began, and whether that was for a full disk.
+        let mut sweep: Option<(Instant, bool)> = None;
         // What a sweep saw that did not help enough, or that it failed.
         let mut found = None;
         // Another sweep was at work, so the next one waits for its time.
         let mut busy = false;
+        // What was known before a sweep, if nothing can be read after it.
+        let mut before = None;
         loop {
             let first = first.take();
             let disk = first.map_or_else(read, |disk| measure().or(Some(disk)));
-            let mut full = self.judge(disk.as_ref(), found.as_ref());
+            let disk = disk.or(before.take());
+            let full = self.judge(self.fullest(disk).as_ref(), found.as_ref());
             if !full {
                 found = None;
                 busy = false;
             }
             known.take();
-            if Instant::now() >= next || full && found.is_none() && !busy {
-                let began = Instant::now();
-                let look = tidy(&self.pool, &self.state, &self.host, disk.as_ref());
+            let due = Instant::now() >= next || full && found.is_none() && !busy;
+            if due && sweep.is_none() {
+                sweep = Some((Instant::now(), full));
+                self.sweep(disk, tell.clone());
+            }
+            let until = Instant::now() + look(full);
+            loop {
+                let left = until.saturating_duration_since(Instant::now());
+                let look = match events.recv_timeout(left) {
+                    Ok(Event::Swept(look)) => look,
+                    Err(RecvTimeoutError::Timeout) => break,
+                    Ok(Event::Over) | Err(RecvTimeoutError::Disconnected) => return,
+                };
+                let (began, for_full) = sweep.take().expect("a sweep was at work");
                 // Reading millions of files must not become the work itself.
                 next = Instant::now() + SWEEP.max(began.elapsed() * 10);
-                // Settle a hold, and try a missing disk again after the sweep.
+                // Settle a hold, and try a missing disk again after the sweep. One that filled
+                // up meanwhile gets a sweep that knows of it.
                 if full || disk.is_none() {
-                    busy = look.as_ref().is_ok_and(|look| look.busy);
-                    if !busy {
-                        found = Some(look.map(|look| look.takes()));
+                    if for_full || !full {
+                        busy = look.as_ref().is_ok_and(|look| look.busy);
+                        if !busy {
+                            found = Some(look.map(|look| look.takes()));
+                        }
                     }
-                    let fresh = read();
-                    let last = first.filter(Disk::full).and(disk).filter(Disk::full);
-                    full = self.judge(fresh.as_ref().or(last.as_ref()), found.as_ref());
-                    if !full {
-                        found = None;
-                        busy = false;
-                    }
+                    before = disk.filter(Disk::full);
+                    break;
                 }
-            }
-            if stopped.recv_timeout(look(full)) != Err(RecvTimeoutError::Timeout) {
-                return;
             }
         }
     }
 
+    /// Make room beside the looks, because that can take minutes and a disk fills faster.
+    fn sweep(&self, disk: Option<Disk>, tell: Sender<Event>) {
+        let (pool, state, host) = (self.pool.clone(), self.state.clone(), self.host.clone());
+        thread::spawn(move || {
+            let _ = tell.send(Event::Swept(tidy(&pool, &state, &host, disk.as_ref())));
+        });
+    }
+
+    /// The disk that decides, of the home folder and, on this computer, of the factory and
+    /// the temp folder. Those can lie on others.
+    fn fullest(&self, home: Option<Disk>) -> Option<Disk> {
+        if self.host != LOCAL {
+            return home;
+        }
+        let holds = self.holds.lock().expect("disk holds");
+        let held = holds.get(&self.host).map(|hold| hold.what);
+        drop(holds);
+        let all: Vec<_> = home.into_iter().chain(Disk::others(&self.state)).collect();
+        pick(&all, held).or(home)
+    }
+
     /// Hold new jobs back from a full disk, and let go when there is room.
-    /// Without a reading everything stays as it is.
+    /// Without a reading the hold stays as it is.
     fn judge(&self, disk: Option<&Disk>, takes: Option<&Result<String>>) -> bool {
         let mut holds = self.holds.lock().expect("disk holds");
         let old = holds.get(&self.host);
-        let Some(disk) = disk else {
-            return old.is_some();
-        };
-        let full = disk.full() || old.is_some() && !disk.roomy();
-        let new = full.then(|| hold(&self.host, disk, takes));
+        let mut full = old.is_some();
+        let mut needs_save = self.unsaved.get();
+        if let Some(disk) = disk {
+            let same = old.is_some_and(|hold| hold.what == disk.what);
+            full = disk.full() || same && !disk.roomy();
+            let new = full.then(|| hold(&self.host, disk, takes));
+            if new.as_ref() != old {
+                match new {
+                    Some(hold) => holds.insert(self.host.clone(), hold),
+                    None => holds.remove(&self.host),
+                };
+                needs_save = true;
+            }
+        }
         // A full disk may have had no room for the file on the first try.
-        if new.as_ref() != old || full && !self.file.exists() {
-            match new {
-                Some(hold) => holds.insert(self.host.clone(), hold),
-                None => holds.remove(&self.host),
-            };
-            let _ = save(&self.file, &*holds);
+        if needs_save || full && !self.file.exists() {
+            self.unsaved.set(save(&self.file, &*holds).is_err());
         }
         full
     }
 }
 
+/// The fullest disk of those that have no room, or the one that was full and has not enough yet.
+fn pick(all: &[Disk], held: Option<What>) -> Option<Disk> {
+    let share = |disk: &&Disk| u128::from(disk.free) * 10_000 / u128::from(disk.total);
+    let full = all.iter().filter(|disk| disk.full()).min_by_key(share);
+    let short = || all.iter().find(|d| Some(d.what) == held && !d.roomy());
+    full.or_else(short).copied()
+}
+
+/// Why a disk without room can look as if it had some.
+pub(super) const MANY: &str = " If `df` shows room there, it holds as many files as it can. \
+                               Then folders with many small files have to go.";
+
 /// Why no job starts there. `takes` is known after a sweep, and an error when it failed.
 fn hold(host: &str, disk: &Disk, takes: Option<&Result<String>>) -> Hold {
     let (left, enough) = disk.short();
-    let start = format!("The disk of {} has {} left", name(host), size(left));
+    let start = match disk.what {
+        What::Home => format!("The disk of {}", name(host)),
+        other => format!("The {}", other.name()),
+    };
+    let start = match left {
+        0 => format!("{start} has no room for another file"),
+        _ => format!("{start} has {} left", size(left)),
+    };
+    let what = disk.what;
     let Some(takes) = takes else {
         return Hold {
             status: "cleaning",
             words: format!("{start}. Spool is making room, and new jobs wait for that."),
+            what,
         };
     };
     let result = if takes.is_ok() {
@@ -219,6 +298,8 @@ fn hold(host: &str, disk: &Disk, takes: Option<&Result<String>>) -> Hold {
         size(enough)
     );
     match takes {
+        // What it found lies mostly on the disk of the home folder.
+        _ if what != What::Home => words += " Move or delete files there yourself.",
         Ok(takes) if takes.is_empty() => {
             words += " Spool found nothing large to remove. Move or delete files there yourself.";
         }
@@ -230,9 +311,13 @@ fn hold(host: &str, disk: &Disk, takes: Option<&Result<String>>) -> Hold {
         }
         Err(_) => words += " Check the connection and Python there.",
     }
+    if left == 0 {
+        words += MANY;
+    }
     Hold {
         status: "full",
         words,
+        what,
     }
 }
 
@@ -268,6 +353,7 @@ mod tests {
             file: dir.join("storage.json"),
             host: "studio".into(),
             holds: Holds::default(),
+            unsaved: Cell::new(false),
         }
     }
 
@@ -276,6 +362,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let watch = watch(dir.path());
         let disk = Disk {
+            what: What::Home,
             total: 1000 * GIB,
             free: GIB,
             available: GIB,
@@ -295,6 +382,43 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_disk_status_save_is_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let watch = watch(dir.path());
+        let saved = dir.path().join("old.json");
+        let status = || fs::read_to_string(&watch.file).unwrap();
+        let judge = |free, pressure| {
+            let disk = Disk {
+                what: What::Home,
+                total: 1000 * GIB,
+                free,
+                available: free,
+                pressure,
+            };
+            watch.judge(Some(&disk), None)
+        };
+        assert!(judge(GIB, Pressure::Critical));
+        let holds: serde_json::Value = serde_json::from_str(&status()).unwrap();
+        assert_eq!(holds[&watch.host]["status"], "cleaning");
+
+        // A nonempty directory cannot be replaced by the new status file.
+        fs::rename(&watch.file, &saved).unwrap();
+        fs::create_dir(&watch.file).unwrap();
+        fs::write(watch.file.join("block"), "").unwrap();
+        assert!(!judge(11 * GIB, Pressure::Normal));
+        assert!(watch.holds.lock().unwrap().is_empty());
+
+        fs::remove_dir_all(&watch.file).unwrap();
+        fs::rename(&saved, &watch.file).unwrap();
+        assert!(!watch.judge(None, None));
+        assert_eq!(status(), "{}");
+
+        fs::write(&watch.file, "marker").unwrap();
+        assert!(!judge(11 * GIB, Pressure::Normal));
+        assert_eq!(status(), "marker");
+    }
+
+    #[test]
     fn a_full_disk_lets_go_when_there_is_room_to_spare_and_not_for_want_of_a_reading() {
         let dir = tempfile::tempdir().unwrap();
         let watch = watch(dir.path());
@@ -302,6 +426,7 @@ mod tests {
         let judge = |available: u64, pressure, takes| {
             let (total, free) = (1000 * GIB, available * GIB);
             let disk = Disk {
+                what: What::Home,
                 total,
                 free,
                 available: free,
@@ -321,5 +446,65 @@ mod tests {
         assert!(!judge(11, Pressure::Elevated, None));
         assert_eq!(told(), "{}");
         assert!(!watch.judge(None, None));
+    }
+    #[test]
+    fn the_disk_of_the_factory_or_for_temporary_files_holds_jobs_too() {
+        const MIB: u64 = 1 << 20;
+        let dir = tempfile::tempdir().unwrap();
+        let mut watch = watch(dir.path());
+        watch.host = LOCAL.into();
+        let disk = |what, total: u64, free: u64| {
+            let pressure = match what {
+                What::Home => Pressure::Elevated,
+                _ => Pressure::Unknown,
+            };
+            Disk {
+                what,
+                total,
+                free,
+                available: free,
+                pressure,
+            }
+        };
+        let swept = Ok("much".to_owned());
+        let judge = |home: u64, factory: u64, temp: u64| {
+            let all = [
+                disk(What::Home, 1000 * GIB, home * GIB),
+                disk(What::Factory, 100 * GIB, factory * MIB),
+                // In memory.
+                disk(What::Temp, 4 * GIB, temp * MIB),
+            ];
+            let held = watch.holds.lock().unwrap().get(LOCAL).map(|hold| hold.what);
+            watch.judge(pick(&all, held).or(Some(all[0])).as_ref(), Some(&swept))
+        };
+        let told = || fs::read_to_string(&watch.file).unwrap_or_default();
+        // A small folder in memory works well with little left, and so does a disk that only
+        // holds the factory.
+        assert!(!judge(8, 600, 50));
+        assert!(judge(8, 400, 50));
+        assert!(told().contains("The disk with the folder of this factory has 419.4 MB left"));
+        assert!(told().contains("until it has 1.1 GB. Move or delete files there yourself."));
+        // It needs some more before it lets go. The home folder has not to be roomy for that.
+        assert!(judge(8, 900, 50));
+        assert!(!judge(8, 1100, 50));
+        assert_eq!(told(), "{}");
+        // The fullest one is named.
+        assert!(judge(1, 1100, 10));
+        assert!(
+            told().contains("The disk of this computer has 1.1 GB left"),
+            "{}",
+            told()
+        );
+        assert!(judge(8, 1100, 10));
+        assert!(told().contains("The disk for temporary files has 10.5 MB left"));
+        assert!(!judge(8, 1100, 90));
+    }
+
+    #[test]
+    fn a_disk_is_measured_by_the_folder_on_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let disk = Disk::under(What::Factory, dir.path()).unwrap();
+        assert!(disk.total > disk.free && disk.free > 0);
+        assert!(Disk::under(What::Factory, &dir.path().join("none")).is_none());
     }
 }

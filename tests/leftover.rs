@@ -198,10 +198,17 @@ fn an_early_reset_is_known_before_a_second_reading_agrees() {
     assert_eq!(week["past"][0]["early"], true);
     let text = week["summary"].as_str().unwrap();
     // The five days before it tell the pace.
-    let start = "At this pace 23% of Claude's week is left in 7 days. It started over early, ";
+    let start = "At this pace 23% of Claude's week is left in 7 days. \
+                 One reading says that it started over early, ";
     assert!(text.starts_with(start), "{text}");
     let end = " with 45% left. Spool goes on with the new time once another reading says the same.";
     assert!(text.ends_with(end), "{text}");
+    // Until then the jobs go by the one before.
+    let table = plan.text(&["usage", "--table"], "UTC0", true);
+    let table = table.split_whitespace().collect::<Vec<_>>().join(" ");
+    let says = "Early reset reported for claude-week. \
+                Until a second reading confirms it, the one that leaves less counts. Run";
+    assert!(table.contains(says), "{table}");
 }
 
 #[test]
@@ -297,6 +304,8 @@ type Week = (u64, u64, u64);
 
 const LASTS: Week = (5000, 50, 2);
 const GONE: Week = (3000, 200, 2);
+/// Its week begins with the first request. Until then its page names an end that is near.
+const UNTOUCHED: Week = (10_000, 0, 0);
 
 /// Opus with this week and grok, whose week maybe nobody knows.
 fn two_plans(claude: Week, grok: Option<Week>) -> Plan {
@@ -318,13 +327,17 @@ fn two_plans(claude: Week, grok: Option<Week>) -> Plan {
     let (mut lines, mut windows) = (String::new(), json!({}));
     let grok = grok.map(|grok| ("grok-week", grok));
     for (id, (left, per_hour, days)) in [("claude-week", claude)].into_iter().chain(grok) {
-        let end = now() + days * DAY;
+        let end = |at: u64| match days {
+            0 => at + 300,
+            days => now() + days * DAY,
+        };
         for ago in (1..=24).rev() {
-            let level = json!({"window":id,"at":now() - ago * HOUR,
-                "left_bps":left + ago * per_hour,"ends_at":end});
+            let at = now() - ago * HOUR;
+            let level = json!({"window":id,"at":at,
+                "left_bps":left + ago * per_hour,"ends_at":end(at)});
             lines += &format!("{level}\n");
         }
-        windows[id] = json!({"remaining_bps":left,"reset_at":end});
+        windows[id] = json!({"remaining_bps":left,"reset_at":end(now())});
     }
     plan.write(".spool/usage.jsonl", &lines);
     let sample = json!({"version":1,"observed_at":now(),"windows":windows});
@@ -363,11 +376,34 @@ fn what_would_be_lost_goes_before_what_is_used_up_early_anyway() {
         why,
         "grok goes first because the plan of opus is used up before its reset anyway."
     );
+    // Nothing is lost of a week that has not begun, however near its page says that it ends.
+    assert_eq!(first(LASTS, Some(UNTOUCHED)).0, "opus");
+    assert_eq!(first(GONE, Some(UNTOUCHED)).0, "grok");
     // Nobody has a number for the other one. It still spares what runs out.
     assert_eq!(first(GONE, None).0, "grok");
     assert_eq!(first(LASTS, None).0, "opus");
     // If both are used up, the next reset decides again. This computer comes last.
     assert_eq!(first(GONE, Some((3000, 200, 4))).0, "opus");
+}
+
+#[test]
+fn a_week_that_has_not_begun_does_not_go_first_because_somebody_looked_twice() {
+    let plan = two_plans(LASTS, Some(UNTOUCHED));
+    let path = plan.0.path().join(".spool/usage.jsonl");
+    let kept = fs::read_to_string(&path).unwrap();
+    let mut lines: Vec<_> = kept.lines().filter(|l| !l.contains("grok-week")).collect();
+    // A refresh, and then the shift that reads again.
+    let looks = [3, 0].map(|ago| {
+        let at = now() - ago;
+        json!({"window":"grok-week","at":at,"left_bps":10_000,"ends_at":at + 300}).to_string()
+    });
+    lines.extend(looks.iter().map(String::as_str));
+    fs::write(&path, lines.join("\n") + "\n").unwrap();
+    let choice = plan.cli(&["plan", "mission.json", "--all-in"]);
+    assert_eq!(choice["action"], "opus", "{}", choice["why"]);
+    let usage = plan.cli(&["usage"]);
+    assert_eq!(usage["windows"]["grok-week"]["forecast"], Value::Null);
+    assert!(!usage["leftover"].to_string().contains("grok-week"));
 }
 
 /// Two hours from now the clocks go forward, or back, in a place that is made up.
@@ -615,19 +651,17 @@ fn most(seen: &[(u64, u64)]) -> u64 {
 }
 
 #[test]
-fn a_plan_that_would_lose_something_gets_one_place_after_the_other() {
+fn a_plan_that_would_lose_something_gets_one_place_more() {
     let (seen, account) = beside(50, 7000, None);
-    // How many that is in the end depends on how close together the calls end.
-    let after_each = seen.iter().all(|&(many, worked)| many <= 2 + worked);
-    assert!(
-        after_each && most(&seen) >= 3,
-        "one more, and the next once that one worked: {seen:?}"
-    );
+    // The next one comes once it shows what that one takes, and not in the same minute.
+    assert_eq!(most(&seen), 2, "{seen:?}");
     assert_eq!(account["slots"], 1);
-    assert!(account["places"].as_u64() >= Some(3), "{account}");
+    assert_eq!(account["places"], 2, "{account}");
     let why = account["places_why"].as_str().unwrap();
     assert!(
-        why.contains(" at once instead of 1, because some of its plan would expire "),
+        why.contains(
+            " at once instead of 1, because a shift saw that some of its plan would expire "
+        ),
         "{why}"
     );
 }
@@ -676,6 +710,13 @@ fn the_last_tenth_of_a_plan_that_runs_out_is_for_judges_and_what_a_person_puts_f
         why.contains("the last tenth of the plan of claude is for judges and second tries"),
         "{why}"
     );
+    // While it waits, its place says the same, and not that a quicker agent is busy.
+    plan.cli(&["queue", "work", "--all-in", "--for-seconds", "2"]);
+    let idle = fs::read(plan.0.path().join(".spool/queue/places.json")).unwrap();
+    let idle: Value = serde_json::from_slice(&idle).unwrap();
+    let kept = |hour: &Value| hour["claude"]["kept"].as_u64();
+    let kept: u64 = idle.as_object().unwrap().values().filter_map(kept).sum();
+    assert!(kept > 500, "{idle}");
     // Another plan takes it at once.
     pool["resources"]["local"]["disabled"] = json!(false);
     plan.write("pool.json", &pool.to_string());
@@ -755,16 +796,20 @@ fn a_job_that_changes_its_agent_at_the_start_leaves_that_tenth_too() {
 #[test]
 fn a_plan_says_what_is_likely_left_and_how_many_usual_jobs_that_is() {
     // What an hour took of the week, or none for a week that has only just begun.
-    let ask = |per_hour: Option<u64>| {
+    let ask = |per_hour: Option<u64>, older: bool| {
         let plan = Plan::new();
         let end = now() + 2 * DAY;
         if let Some(per_hour) = per_hour {
             plan.day(per_hour, 5000, end);
             plan.read(5000, end, true);
-            // For twenty hours one job after the other, each for nearly half an hour.
+            // For twenty hours one job after the other, each for nearly half an hour. All of
+            // their checks end only now, or an older Spool wrote down no other time.
             let job = |n: u64| {
-                let job = json!({"job":format!("job-{n}"),"family":"fix","way":"opus",
-                    "at":now() - n * HOUR / 2,"ms":29 * 60_000,"passed":true});
+                let mut job = json!({"job":format!("job-{n}"),"family":"fix","way":"opus",
+                    "at":now(),"ended":now() - n * HOUR / 2,"ms":29 * 60_000,"passed":true});
+                if older {
+                    job["at"] = job.as_object_mut().unwrap().remove("ended").unwrap();
+                }
                 format!("{job}\n")
             };
             fs::create_dir_all(plan.0.path().join(".spool/queue")).unwrap();
@@ -789,20 +834,55 @@ fn a_plan_says_what_is_likely_left_and_how_many_usual_jobs_that_is() {
     let number = |row: &Value, key: &str| row[key].as_u64().unwrap_or_else(|| panic!("{row}"));
 
     // 90 an hour takes 4320 of the 5000 in the two days, and a job about 45.
-    let fast = ask(Some(90));
+    let fast = ask(Some(90), false);
     assert!((670..=690).contains(&number(&fast, "left_bps")), "{fast}");
     assert!((44..=46).contains(&number(&fast, "bps_per_job")), "{fast}");
     assert!((14..=16).contains(&number(&fast, "jobs_left")), "{fast}");
 
     // 20 an hour takes 960, and a job about 10.
-    let slow = ask(Some(20));
+    let slow = ask(Some(20), true);
     assert!((4030..=4050).contains(&number(&slow, "left_bps")), "{slow}");
     assert!((9..=11).contains(&number(&slow, "bps_per_job")), "{slow}");
     assert!((380..=440).contains(&number(&slow, "jobs_left")), "{slow}");
 
-    let unknown = ask(None);
+    let unknown = ask(None, false);
     for key in ["left_bps", "sure", "bps_per_job", "jobs_left"] {
         assert!(unknown[key].is_null(), "{key}: {unknown}");
     }
     assert!(unknown["reset_at"].is_u64(), "{unknown}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_job_that_waits_says_on_which_day_its_account_goes_on() {
+    // The first day of 1970 was a Thursday. This place is five hours ahead of UTC.
+    let week = ["Thurs", "Fri", "Satur", "Sun", "Mon", "Tues", "Wednes"];
+    for hours in [23, 47] {
+        let plan = Plan::new();
+        let path = plan.0.path().join("mission.json");
+        let mut mission: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        mission["allow_resources"] = json!(["opus"]);
+        fs::write(&path, mission.to_string()).unwrap();
+        let until = (now() + hours * HOUR) / HOUR * HOUR;
+        fs::create_dir(plan.0.path().join(".spool")).unwrap();
+        let ledger = json!({"spent":{},"pending":{},"cooldowns":{"claude":until}});
+        plan.write(".spool/capacity.json", &ledger.to_string());
+        plan.cli(&["queue", "add", "mission.json", "--id", "one"]);
+        plan.text(&["queue", "work", "--all-in"], "EAST-5", true);
+        let job = plan.cli(&["queue", "status", "one"]);
+        let there = until + 5 * HOUR;
+        let time = match there / HOUR % 24 {
+            0 => "12 AM".into(),
+            12 => "noon".into(),
+            hour @ ..12 => format!("{hour} AM"),
+            hour => format!("{} PM", hour - 12),
+        };
+        let day = week[(there / DAY % 7) as usize];
+        let said = format!("group claude paused until {day}day at {time}");
+        let why = job["why"].as_str().unwrap();
+        assert!(
+            why.lines().any(|line| line.ends_with(&said)),
+            "{said}: {why}"
+        );
+    }
 }

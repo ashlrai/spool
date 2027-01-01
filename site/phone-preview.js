@@ -86,7 +86,12 @@ function previewPhone({ loop, tabs }) {
     // wins if the visitor changes their mind before the download finishes.
     async function select(next, focus = false) {
       const request = ++pending
-      if (focus) buttons[next].focus({ preventScroll: true })
+      if (focus) {
+        const button = buttons[next]
+        button.focus({ preventScroll: true })
+        // The inbox shortcut can be in view while the tabs are below the fold.
+        if (button.matches(':focus-visible')) bar.scrollIntoView({ block: 'nearest', behavior: 'instant' })
+      }
       caption.textContent = tip
       if (next === current) return
       const path = '/images/phone' + (next ? '-' + names[next].toLowerCase() : '')

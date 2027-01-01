@@ -22,11 +22,37 @@ const WORKER: &[u8] = include_bytes!("../adapters/worker.py");
 const FENCE: &[u8] = include_bytes!("../adapters/fence.py");
 const PATH: &str = "spool-home/worker.py";
 
+/// What can be wrong with a path there, in a word that a script can compare, and what helps.
+const REPAIRS: [(&str, &str); 5] = [
+    (
+        "others_can_write",
+        "Others can write to {path}. Run there: chmod go-w {path}",
+    ),
+    (
+        "not_yours",
+        "{path} belongs to another account. Run there: sudo chown \"$(id -un)\" {path}",
+    ),
+    (
+        "no_access",
+        "This account cannot read and write {path}. Run there: chmod u+rwx {path}",
+    ),
+    (
+        "link",
+        "{path} is a link or behind one, and Spool follows none. What it leads to has to be in \
+         its place. To see that, run there: readlink -f {path}",
+    ),
+    (
+        "other",
+        "Spool cannot use {path} as it is. To look at it, run there: ls -la {path}",
+    ),
+];
+
 // Only versions published in this repository are eligible for replacement.
 // release/publish.py adds the worker and the fence of each release, so a change
 // to one of them leaves these lists alone.
 // Locally modified, unrecognized and custom-path adapters remain untouched.
 const PREVIOUS: &[&str] = &[
+    "3597c19dcaed6af5b1d7dc16405b1b9ae32c19af2975ecc12a8735226193d21b", // v0.1.60
     "9456878c7ac254eb15fa4eebddf55181d89538abbacf0b4ea5417d453ef9e479", // v0.1.55
     "afc92b82b24c2f080a410eae330557912629bb62b8d2ba4eea564db01d5de430", // v0.1.27
     "4f1bff6c8eb6df0585de24f611dfdbad314dede43ebd655dcff3f10a89e45d93", // v0.1.25
@@ -88,6 +114,7 @@ const PREVIOUS: &[&str] = &[
 
 /// The same for adapters/fence.py, which goes with the worker.
 const PREVIOUS_FENCES: &[&str] = &[
+    "327fd997450d53563f657019f5f6eeda86c0f9b69a8c5984b9139885f511abcf", // v0.1.60
     "6962f9a82d15a99192b912b4293d21555475634931b6850fcad1f1cd031cbd68", // v0.1.25
     "7532944fe5995e5e3346c951b5ed9940c89d32f433ab2d051cf1e0475f18b548", // v0.1.24
     "85070cc4133ea65c57405c601173446aa28fd7efcee94f48bcd8cec9946363d7", // v0.1.19
@@ -106,8 +133,14 @@ const PREVIOUS_FENCES: &[&str] = &[
 
 #[derive(clap::Args, Default)]
 pub struct Options {
-    /// One enabled SSH alias. By default only list local route metadata.
-    #[arg(long, default_value = "", required_unless_present = "checkpoint")]
+    /// One enabled SSH alias of the pool. Alone, it shows what the pool says about that
+    /// computer and connects to nothing.
+    #[arg(
+        long,
+        default_value = "",
+        hide_default_value = true,
+        required_unless_present = "checkpoint"
+    )]
     host: String,
     /// Inspect the standard worker on the peer without running it.
     #[arg(long, conflicts_with = "install")]
@@ -142,6 +175,24 @@ struct Receipt {
     status: String,
     installed_sha256: Option<String>,
     backup_sha256: Option<String>,
+    /// With `unsafe`, one word for what is wrong, and the path.
+    #[serde(default)]
+    why: Option<String>,
+    #[serde(default)]
+    at: Option<String>,
+}
+
+impl Receipt {
+    /// What is wrong, and what helps. Only words and paths that are known here are passed on.
+    fn repair(&self) -> (&'static str, String) {
+        let known = ["~", "~/spool-home/worker.py", "~/spool-home/fence.py"];
+        let at = known.iter().find(|at| self.at.as_deref() == Some(at));
+        let row = REPAIRS
+            .iter()
+            .find(|(why, _)| self.why.as_deref() == Some(why));
+        let (why, help) = row.unwrap_or(&REPAIRS[4]);
+        (why, help.replace("{path}", at.unwrap_or(&"~/spool-home")))
+    }
 }
 
 #[derive(Serialize)]
@@ -155,6 +206,11 @@ struct Report<'a> {
     installed_sha256: Option<String>,
     review_sha256: Option<String>,
     backup_sha256: Option<String>,
+    /// Why the status is `unsafe`, and the command that helps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    why: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    help: Option<String>,
 }
 
 /// Whether this repository once had a worker with this digest.
@@ -245,6 +301,8 @@ impl<'a> Report<'a> {
             installed_sha256: None,
             review_sha256: None,
             backup_sha256: None,
+            why: None,
+            help: None,
         })
     }
 
@@ -253,6 +311,12 @@ impl<'a> Report<'a> {
         self.review_sha256 = None;
         self.installed_sha256 = None;
         self.backup_sha256 = None;
+    }
+
+    fn refused(&mut self, row: &Receipt) {
+        self.held("unsafe");
+        let (why, help) = row.repair();
+        (self.why, self.help) = (Some(why), Some(help));
     }
 
     fn review(&self) -> Result<String> {
@@ -292,7 +356,10 @@ impl<'a> Report<'a> {
         }
         self.status = match (row.status.as_str(), row.installed_sha256.as_deref()) {
             ("missing", None) => "missing",
-            ("unsafe", None) => "unsafe",
+            ("unsafe", None) => {
+                self.refused(&row);
+                return Ok(());
+            }
             ("current", Some(s)) if s == self.worker_sha256 => "current",
             ("fence", Some(s)) if s == self.worker_sha256 => "update",
             ("different", Some(s)) if valid(s) && s != self.worker_sha256 => {
@@ -408,7 +475,7 @@ fn process(
             receipt.backup_sha256.as_deref(),
         ) {
             ("changed", None, None) => report.held("changed"),
-            ("unsafe", None, None) => report.held("unsafe"),
+            ("unsafe", None, None) => report.refused(&receipt),
             ("busy", None, None) => report.held("busy"),
             (op, Some(sha), backup)
                 if op == success && sha == report.worker_sha256 && backup == old.as_deref() =>
@@ -435,7 +502,7 @@ pub fn run(pool: &Pool, path: &Path, state: &Path, opts: Options) -> Result<Valu
             return checkpoint::read_file(file);
         }
         if let Some(file) = opts.restore.as_deref() {
-            return checkpoint::restore(state, file);
+            return checkpoint::restore(state, path, file);
         }
         return checkpoint::export(state);
     }

@@ -26,11 +26,9 @@ Leave out `--connect` to see what is left of your plans and start nothing.
 
 | You have | `--track` | `--connect` | It also needs |
 | --- | --- | --- | --- |
-| Claude plan with a weekly limit | `claude-cli` | `claude`, `opus` | Node.js 22 and the `npm` step |
-| The same with a limit for a few hours | `claude-cli-dual` | `claude`, `opus` | Node.js 22 and the `npm` step |
+| Claude plan | `claude-cli` | `claude`, `opus` | Node.js 22 and the `npm` step |
 | A Claude plan that counts Fable apart | add `fable` | add `fable` | |
-| ChatGPT plan with one Codex limit | `codex` | `codex` | |
-| ChatGPT plan with two Codex limits | `codex-dual` | `codex` | |
+| ChatGPT plan | `codex` | `codex` | |
 | Google plan with Antigravity | `agy` | `agy` | |
 | Grok plan | `grok-cli` | `grok` | |
 | Devin Max | `devin-max-cli` | `devin` | `--devin-workspace`, see [Devin](#devin) |
@@ -51,6 +49,13 @@ profiles `grok`, with [a reader for the usage page](browser.md), and `devin-max`
 read [what all-in may spend](all-in.md) first. Without both, workers for plans and
 keys stay off, and each account is limited to five calls until you edit the pool.
 
+A factory can get one more of `claude`, `opus`, `fable`, `codex`, `grok` or `agy` later, as if
+you had made it with it. What you changed in its pool stays:
+
+```sh
+spool pool --connect codex --track codex
+```
+
 To give one worker no new jobs for a while, and to let it go on later:
 
 ```sh
@@ -59,6 +64,9 @@ spool pool --on codex
 ```
 
 A call that already runs finishes. The [leader](lead.md#who-answers) may still ask it.
+
+A session on the computers of Claude, Codex, Devin or Grok is [connected with one command
+too](hosted.md#sessions-in-the-cloud).
 
 ## See who is signed in
 
@@ -97,6 +105,10 @@ spool access --sign-in codex --host studio
 
 This needs macOS, or a Linux with `xdg-terminal-exec`. Elsewhere Spool says which command
 to run yourself.
+
+A second account of Codex, Claude Code or Grok on this computer has a settings folder of its
+own, and its worker names `CODEX_HOME`, `CLAUDE_CONFIG_DIR` or `GROK_HOME` in its `env`. Spool
+asks for each folder by itself. The name of that sign-in is then `grok:GROK_HOME`.
 
 Codex and Grok can also sign in from [your phone](phone.md). There **Sign in** opens no
 window. The entry shows a code from the tool and opens the page of the provider, and you enter
@@ -151,14 +163,14 @@ mission may use in `allow_resources` if that matters.
 
 ### Codex
 
-To find out how many limits your plan has, ask in the folder of the pool. The
-answer has `recommended_track`:
+Some plans have a limit for five hours and one for the week, others only the one for the
+week. Spool counts what your plan has. To see it yourself, ask in the folder of the pool:
 
 ```sh
 python3 -I usage.py codex --inventory --limit-id codex --fetch
 ```
 
-A plan that is used up still gets one, and you see which limit has nothing left and
+A plan that is used up still gets an answer, and you see which limit has nothing left and
 when it comes back. An account that is blocked for another reason gets none.
 
 ### Antigravity
@@ -403,8 +415,9 @@ uses, and the folder with the models:
 ```
 
 When nothing answers on that port, the worker starts Ollama there, with room for 65,536
-tokens in each request. It ends about eight minutes after the last answer. Between jobs
-the model then takes space on the disk only. A server that somebody else started is used
+tokens in each request. It ends about eight minutes after the last answer, also when the
+job that started it ran out of time. Between jobs the model then takes space on the disk
+only. A server that somebody else started is used
 and never ended. On Windows the server ends with each call, so every job loads the model
 again.
 
@@ -431,12 +444,16 @@ agent changed other files too, its summary names them.
 - The agent's own sandbox keeps its writes inside the copy and `/tmp`. It can still
   **read** what your account can read, and its provider sees what it reads. Use an
   account or a computer that holds only what it may see.
+- On Linux the sandbox of Claude Code needs bubblewrap and socat. Without them it would run
+  its commands outside of one, so Spool gives it no job until they are there.
 - MCP servers of Claude Code, Codex and Grok stay off, because they act outside
   the copy. Only Spool's own are there: for the [Mac apps](hands.md) that a worker may
   use, and for [a shell that starts a browser](#let-it-test-in-a-browser). Codex skips
   your `config.toml` for the same reason, so name its model with `--model`.
 - Variables that end in `KEY`, `TOKEN`, `SECRET` or `PASSWORD` are not passed on,
   so an agent on a plan stays on the plan.
+- What the agent started and forgot, such as a server, ends with its call. On a Mac, one that
+  it set apart from itself can go on.
 - Give its jobs at least ten minutes in [`timeout_ms`](protocol.md#the-mission).
 - `--replace` and `--quota-events` do not go with it.
 
@@ -514,6 +531,9 @@ In a factory that is already there:
 spool pool --connect opencode --project /absolute/path/to/repository
 ```
 
+The project has to be a Git repository with a commit, because each job begins with a copy
+of the last one. A folder inside of it stands for all of it.
+
 The app lists them too, under **Resources**, **Connections**, **Agents**, and copies the
 command for each.
 
@@ -532,7 +552,7 @@ command for each.
 | [Kiro](https://kiro.dev/docs/cli) | `kiro` |  |
 | [Kimi Code](https://moonshotai.github.io/kimi-code/) | `kimi` |  |
 | [Qwen Code](https://qwenlm.github.io/qwen-code-docs/) | `qwen-code` | Yes, 0.31.0 |
-| [Mistral Vibe](https://docs.mistral.ai/vibe/code/overview) | `vibe` | Yes, 3.2.8 |
+| [Mistral Vibe](https://docs.mistral.ai/vibe/code/overview) | `vibe` |  |
 | [Droid](https://docs.factory.ai/cli/getting-started/quickstart) | `droid` |  |
 | [Auggie](https://docs.augmentcode.com/cli/overview) | `auggie` |  |
 | [Junie](https://junie.jetbrains.com/docs/junie-cli.html) | `junie` |  |
@@ -564,8 +584,8 @@ use. So a terminal asks you once whether Spool may give it work although that ca
 
 Spool sets no number of calls. Would you like one? Write a `limit` for its group.
 
-An agent that was not tried is started the way its maker documents, and nobody here has seen
-it finish a job. [Hand in its first run](#hand-in-a-first-run) if it works for you.
+Without a version under **Tried here**, Spool has no completed job on record.
+[Hand in a first run](#hand-in-a-first-run) if it works for you.
 
 ### Choose its model
 
@@ -580,7 +600,8 @@ also take one from the pool. Put it before `--` in the worker's `command` in `po
 
 ### Connect one by hand
 
-An agent that is not in the table works too. For one that speaks the
+Check the [interfaces of tools outside the catalog](#tools-outside-the-catalog).
+For an agent that speaks the
 [Agent Client Protocol](https://agentclientprotocol.com), add these three parts
 to `pool.json`:
 
@@ -610,22 +631,29 @@ folder. Write `command` in place of `acp`. It gets the task on standard input, o
 of its arguments says `{prompt}`. The worker's `--model` and `--effort` go where they say
 `{model}` and `{effort}`. Without them, the argument before goes too. Spool reads the answer, the model and the tokens from the
 events of Claude Code, Codex, OpenCode, Pi and Muse Code. From any other it takes the last
-lines as its answer.
+lines as its answer. A line among the events or messages that is none, such as a notice,
+changes nothing.
+
+If the trace of its first job says that it stopped before it was done, start what follows `--`
+yourself in the project. Spool does not keep what the agent wrote about its error, because
+that can hold keys.
 
 Both work in [a copy of your project](#let-an-agent-use-its-own-tools), on macOS and Linux.
 Spool puts [a fence](../adapters/fence.py) of its own around them:
 
 - The agent writes only in the copy, in a scratch folder and in what `--keep` names. Name
-  the folders with its sign-in and sessions, and no more. They have to exist. A setting that
-  it changes there also counts when you start it yourself.
+  the folders with its sign-in and sessions, and no more. They have to exist, but for one in
+  `~/.cache`, which Spool makes again when you emptied that. A setting that it changes there
+  also counts when you start it yourself.
 - It can still **read** what your account can read, ask its keychain and use the network.
   That includes servers on this computer, and every computer that lets you in over SSH
   without a question.
 - The fence needs `sandbox-exec`, which every Mac has, or
   [bubblewrap](https://github.com/containers/bubblewrap) on Linux. Without it the agent does
   not start, and [`--probe`](#check-one-worker) says `unavailable`.
-- On Linux, `/tmp`, `/run/user`, `~/.docker/desktop` and `~/.docker/run` are empty for it,
-  because other programs keep their sockets there.
+- On Linux, `/tmp`, `/run/user`, `~/.docker/desktop`, `~/.docker/run` and the folders where
+  LXD, Incus, libvirt and Podman listen are empty for it, because other programs keep their
+  sockets there.
 - macOS starts no sandbox inside another. If the agent uses one, turn it off, such as with
   `cursor-agent --sandbox disabled`.
 - Spool gives it no connectors and says no when it asks to use one. What you set up in the
@@ -640,6 +668,31 @@ computer. An update [renews them](releases.md#what-an-update-brings-to-your-pool
 
 Gemini CLI 0.74.1 started here but did no work, because Google turned down the personal account
 it was signed in to.
+
+### Tools outside the catalog
+
+Spool has no named worker or completed job on record for these tools.
+Their makers document the interfaces below. Check permissions and costs
+before you [connect one by hand](#connect-one-by-hand).
+
+- **Agent Client Protocol (ACP)**. [Ante](https://github.com/AntigmaLabs/ante),
+  [Autohand Code](https://github.com/autohandai/code-cli/blob/main/docs/guides/ACP.md),
+  [Command Code](https://commandcode.ai/docs/acp),
+  [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/acp-app/README.md),
+  [MiMo Code](https://mimo.xiaomi.com/mimocode/cli-options),
+  [MiniMax Code](https://code.minimax.io/docs/cli/quick-start),
+  [TRAE CN](https://docs.trae.cn/cli_agent-client-protocol).
+- **A command that takes one task**. [oh-my-pi](https://omp.sh/docs/headless),
+  [OpenClaude](https://github.com/Twigpine/openclaude/blob/main/README.md),
+  [Prime Agent](https://github.com/PrimeIntellect-ai/prime-agent/blob/f6c49cf4541438e2d57a5356cd6544ae7af29629/crates/pa-cli/src/args.rs#L365-L373),
+  [Rovo Dev](https://support.atlassian.com/rovo/docs/rovo-dev-cli-commands/),
+  [ZCode](https://github.com/zai-org/ZCode/blob/main/apps/zcode-cli/README.md).
+
+[Reasonix](https://github.com/esengine/DeepSeek-Reasonix) also documents ACP. Its maintainers have stopped releasing fixes.
+The [Codebuff](https://github.com/CodebuffAI/freebuff) project now points to Freebuff.
+[Freebuff](https://freebuff.com/perspectives/blog/decision-guide/how-to-pick-a-free-claude-code-alternative-when-the-pricing-keeps-changing) describes its CLI as interactive only.
+For an interactive tool, [hand off a reviewed commit](apps-many-agents.md#work-from-a-git-workspace)
+and connect a worker separately.
 
 ### Hand in a first run
 
@@ -701,7 +754,7 @@ begins, or the job fails if that was its last one. These go into the worker's `c
 | `--quota-events` | Claude Code, Z.ai | Checks every line that the tool writes before its answer counts. When the plan refuses a call, the account rests, and with `--all-in` the job passes on. Claude Code tells that without this too. `spool init --all-in` adds it |
 | `--timeout 300` | all | Gives an answer at most 300 seconds, also when the job allows more |
 | `--replace` | all | Asks for exact replacements instead of whole files. Saves output on long files |
-| `--max-tokens 8000` | API and local servers | Limits an answer. 4096 without it |
+| `--max-tokens 8000` | API and local servers | Limits an answer. 4096 without it. An answer that is cut off there is a used attempt |
 
 Every worker that leaves the computer needs `--allow-remote`. After an edit of the
 pool, start a running `spool queue work` again. It skips jobs that you added before

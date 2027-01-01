@@ -172,6 +172,10 @@ The account page (owned with sign-in) shows live usage, the projected bill,
 prepaid credit left, and the spend cap. Those numbers come from
 `GET /api/billing/usage`, not from the browser guessing.
 
+It also ends what the person gave: a connection, a linked factory, or with
+**Sign out everywhere** each browser and computer of the account at once.
+`POST /api/auth/signout` with `{ "everywhere": true }` does the last.
+
 ## Plans, usage and billing
 
 The site, Checkout and the entitlement writer read one file:
@@ -231,8 +235,9 @@ neither. Support is community on Local, email on Pay as you go, Pro and
 Team, and a named contact on Enterprise. Enterprise adds SSO, SCIM, audit
 export and a dedicated machine class when the contract says so.
 
-Included factory hours of 730 cover a 31-day month of one always-on
-computer. Hours the laptop is primary and the standby is idle-stopped do
+730 factory hours are one always-on computer in a month of 30 days and 10
+hours, the length of an average one. A month of 31 days has 744, so the last 14
+count as overage. Hours the laptop is primary and the standby is idle-stopped do
 not count. Agent runs are orchestration attempts the hosted brain
 dispatched, including those that ran on the person's own computers and
 plans. Compute minutes are only Spool-provided worker-minutes.
@@ -255,11 +260,14 @@ packs of $20, $50 and $100 sit on the customer and draw down before a card
 is charged for metered use. Checkout can sell a pack without changing the
 plan.
 
-The customer sets a hard spend cap in dollars for the billing period.
-Default for a new paid account: $50 on Pay as you go, $100 on Pro, $100
-times seats on Team. When the cap is reached, hosted dispatch stops. The
-laptop factory keeps working. Raising the cap is a Customer Portal or
-account-page action, never an automatic lift.
+The customer sets a hard spend cap in whole dollars for a month, on the
+account page. It counts what the month costs on top of the plan. Until then
+it is $50 on Pay as you go, $100 on Pro and $100 times seats on Team. When
+the cap is reached, hosted dispatch stops until the next month. The laptop
+factory keeps working. A cap of $0 leaves all that the plan includes and
+stops before the first unit that would cost more. A cap that somebody set
+stays when the plan changes, and only a person on the account page raises it.
+An Enterprise contract sets its own.
 
 Alerts fire at 50, 80 and 100 percent of included usage and of the spend
 cap. The account page shows live meters, credit left, the cap, and a
@@ -321,9 +329,11 @@ hold several changes, and it is reverted once each of them was taken back.
 ### Checkout and webhooks
 
 Checkout is Stripe Checkout for a plan, an interval, a seat count, or a
-credit pack. Managing a plan is the Stripe Customer Portal. Stripe webhooks
-write the entitlement row and credit balance. The success page does not. A
-replayed webhook with the same event id changes nothing.
+credit pack. An account has one customer at Stripe, made before its first
+checkout, and buys everything with it. Managing a plan is the Stripe Customer Portal. Stripe webhooks
+write the entitlement row and credit balance. The success page does not. It
+asks for up to two minutes whether the row is there, and offers no plan
+meanwhile. A replayed webhook with the same event id changes nothing.
 
 A factory starts only when `entitlement.status` is `active` and the plan's
 `hosted_factory` is true, or when Pay as you go has credit or an unpaid
@@ -346,10 +356,19 @@ never printed again.
    `device_code`, a `user_code`, a `verification_uri`, and an `interval`.
 2. The person signs in on the website if needed and confirms `user_code`.
 3. The CLI polls until the API returns a `device_token` or the code expires.
+   If that answer gets lost, the same `device_code` gets the same token again
+   for a minute.
 4. Linking a factory sends the token, a factory id the CLI creates, and the
    pool hash. The API records the link. It does not receive the vault. The
    factory stays with the account that linked it first, and the API answers
-   `taken` to every other one.
+   `taken` to every other one. Each folder with a `pool.json` is a factory
+   with an id of its own, so say `spool cloud link` in each that you want there.
+   It keeps the id when you rename or move the folder. A copy gets another one.
+   While a [kept command](queue.md#keep-it-running) runs in a linked one, the
+   lease gets what the [other computer](#heartbeat-lease-handoff) needs: the jobs
+   with their source files, their runs and the answers of agents. Of a factory
+   that you did not link the site hears nothing. `spool cloud unlink` deletes all
+   of it there.
 5. Status reports the user, the entitlement, whether this factory is linked,
    who holds the lease, and the last heartbeat.
 
@@ -363,7 +382,9 @@ Device routes (JSON, `Authorization: Bearer` after login):
 | `POST` | `/api/cloud/device` | anyone | start a device login |
 | `POST` | `/api/cloud/device/token` | anyone, with `device_code` | `authorization_pending`, `expired`, or a token |
 | `POST` | `/api/cloud/device/confirm` | session cookie | bind `user_code` to the signed-in user |
-| `POST` | `/api/cloud/link` | device token | link `factory_id` to the user |
+| `POST` | `/api/cloud/link` | device token | link `factory_id` to the user. A new one begins empty |
+| `POST` | `/api/cloud/unlink` | device token or session cookie | drop one factory with all that the site and the cloud lease keep of it. Its meters stay for the bill |
+| `POST` | `/api/cloud/logout` | device token | end this token |
 | `GET` | `/api/cloud/status` | device token | user, entitlement, link, lease |
 | `POST` | `/api/cloud/heartbeat` | device token | refresh this host's beat |
 | `POST` | `/api/cloud/lease` | device token | claim or renew the writer lease |
@@ -373,7 +394,7 @@ Device routes (JSON, `Authorization: Bearer` after login):
 | `POST` | `/api/billing/checkout` | session cookie | Checkout URL for a plan or pack |
 | `POST` | `/api/billing/portal` | session cookie | Customer Portal URL |
 | `POST` | `/api/billing/webhook` | Stripe signature | entitlement, credit, meter ack |
-| `POST` | `/api/billing/cap` | session cookie | set the hard spend cap |
+| `POST` | `/api/billing/cap` | session cookie | set the hard spend cap: `cap_usd` in whole dollars, or `null` for that of the plan |
 
 A device token is bound to one user and one installation id. Copying a
 laptop's remote pairing book to the standby is refused: the standby gets its
@@ -385,17 +406,20 @@ issue 563 requires.
 Two hosts may be linked: `laptop` and `standby`. Only one holds the writer
 lease. The lease has a monotonic `epoch`. A write to the queue ledger names
 the epoch it believes. A stale epoch is refused, so a laptop that wakes after
-failover cannot open a second pull request for the same job.
+failover cannot open a second pull request for the same job. Each computer
+sends an ID with its beat, so a second one in the same role is refused until
+the first is quiet, and then begins a new epoch.
 
 Timing, all in seconds, overridable only in tests:
 
 | Name | Default | Meaning |
 | --- | --- | --- |
 | Beat | 5 | How often the primary posts a heartbeat |
-| Trust | 20 | Without an answer for this long, the holder starts nothing new |
+| Trust | 20 | Without an answer for this long, the holder starts no job and no further call |
 | Offline | 25 | The holder is gone; the other one may claim |
 | Failover budget | 30 | Issue 563's number, from last laptop beat to standby dispatch |
 | Last words | 60 | What the holder that left had under way counts as over, and is asked for again |
+| Over | 80 | The holder that left ends the calls that still run there, 5 before the other one can ask again |
 | Back | 30 | A laptop that is there for this long gets its work back |
 
 A brief blip does not move the lease. After `Offline`, the standby claims
@@ -404,6 +428,14 @@ a person stopped is not replaced. Jobs that
 were running on the laptop either finished, left a confirmed checkpoint, or
 resume as a new attempt of the same job id. The ledger records the attempt.
 The same job id is not started twice for the same epoch.
+
+The holder that left ends its calls only when the lease says that the other
+one took over. Until then it waits for that answer, which comes back with its
+network. A lease that the standby keeps can be out of reach while the agents
+of the laptop still work. There the laptop ends them without an answer, if the
+standby was there with the last one. A laptop that is back within these 80
+seconds ends nothing. While the standby hears it, it asks for none of that
+again before it gives the queue back.
 
 When the laptop returns it sends heartbeats again, waits until the standby
 confirms a checkpoint, then claims `epoch + 1`. The standby starts nothing
@@ -453,7 +485,9 @@ standby URL` gives the factory a name and keeps the address and the token in
 the Spool home, because a service that starts with the system has no
 variables. With `--for NAME` a second computer joins as the standby. Each side
 then beats every 5 seconds, and [takes turns](three-macs.md#let-that-happen-by-itself)
-with the commands that work on the queue. Without that, a computer that
+with the commands that work on the queue. Two computers that reach each other over SSH
+need no Worker for this: the standby can keep the lease itself, by the same rules.
+Without any of that, a computer that
 is signed in with `spool cloud login` is the laptop of its factory. It asks the
 site, which passes each question to the lease, so it needs no token of the lease.
 `SPOOL_LEASE_URL` and `SPOOL_LEASE_TOKEN` talk to the Worker directly for one
@@ -462,8 +496,9 @@ decides then, by its own clock. While it does not answer, they start nothing.
 
 The lease keeps the checkpoint of its holder in parts, one for each job, run and
 plan, so only what changed is sent. It takes no other part, such as a vault, and
-none from a computer that does not hold the lease. Containers need the Workers
-Paid plan; the lease Worker does not.
+none from a computer that does not hold the lease. It keeps up to 200 MB of one
+factory, and `spool service status` says so when there is more. Containers need
+the Workers Paid plan; the lease Worker does not.
 
 Provider keys the person allowed are stored as ciphertext. The laptop vault
 is not uploaded. The person adds a cloud grant for each key the standby may

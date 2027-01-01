@@ -3,13 +3,14 @@
 
 use crate::storage::Folder;
 use anyhow::{Context, Result, ensure};
+use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{
-    OnceLock,
+    Mutex, OnceLock, PoisonError,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 mod unix;
@@ -65,6 +66,20 @@ pub(crate) fn interrupted() -> bool {
     }
 }
 
+/// Run something that has to take back what it began, such as a comment that others see.
+/// The first signal ends its agent and its check, and it sees that with `interrupted`.
+/// Spool ends once it is done, after a minute, or with a second signal.
+pub(crate) fn takes_back<T>(run: impl FnOnce() -> T) -> T {
+    #[cfg(unix)]
+    {
+        unix::takes_back(run)
+    }
+    #[cfg(windows)]
+    {
+        run()
+    }
+}
+
 /// Leave if a signal asked for it.
 pub(crate) fn leave_if_interrupted() {
     #[cfg(unix)]
@@ -104,13 +119,16 @@ pub(crate) fn with_runtime_bytes(script: &[u8]) -> Vec<u8> {
 }
 
 // Do not look in the caller's working directory, honor shell aliases, or
-// resolve an implicit Windows command extension such as .cmd or .bat.
+// resolve an implicit Windows command extension such as .cmd or .bat. Keep the name of
+// a link: it is all by which a version manager knows which of its programs is meant.
 pub(crate) fn program(name: &str) -> Option<std::path::PathBuf> {
     use std::env;
     let name = format!("{name}{}", env::consts::EXE_SUFFIX);
     env::split_paths(&env::var_os("PATH")?)
         .filter(|dir| dir.is_absolute())
-        .filter_map(|dir| dir.join(&name).canonicalize().ok())
+        .map(|dir| dir.join(&name))
+        // Windows puts a link there that only opens its store, and that one leads nowhere.
+        .filter(|file| cfg!(unix) || file.canonicalize().is_ok())
         .find(|file| runs(file))
 }
 
@@ -163,6 +181,24 @@ pub(crate) fn object<T: serde::de::DeserializeOwned>(raw: &[u8]) -> Option<T> {
         return None;
     }
     serde_json::from_slice(raw).ok()
+}
+
+/// What another computer printed, from its answer on. A shell there can greet at every
+/// login, as in the images of a company. A line that begins with `{` is no greeting.
+pub(crate) fn after_greeting(mut said: Vec<u8>) -> Vec<u8> {
+    if !said.trim_ascii_start().starts_with(b"{")
+        && let Some(end) = said.windows(2).position(|two| two == b"\n{")
+    {
+        said.drain(..=end);
+    }
+    said
+}
+
+/// What else can hide the answer of another computer, for a person.
+pub(crate) fn hidden(host: &str) -> String {
+    format!(
+        "Text that {host} prints at login, from its ~/.bashrc or ~/.zshenv, can hide the answer."
+    )
 }
 
 pub struct Output {
@@ -229,6 +265,9 @@ pub(crate) fn lend(variables: Vec<(&'static str, PathBuf)>) {
 
 pub(crate) const SSH_ENV: [&str; 2] = ["HOME", "SSH_AUTH_SOCK"];
 
+/// How Spool calls another computer. A line that died is noticed within about a minute, and
+/// not only when the time of the call is over. A call can use a connection that a person
+/// shares, but never becomes one that others use. They would end with it.
 pub(crate) fn ssh(alias: &str) -> Vec<String> {
     vec![
         "ssh".into(),
@@ -239,6 +278,7 @@ pub(crate) fn ssh(alias: &str) -> Vec<String> {
         "-oForwardAgent=no".into(),
         "-oServerAliveInterval=15".into(),
         "-oServerAliveCountMax=4".into(),
+        "-oControlMaster=no".into(),
         "--".into(),
         alias.into(),
     ]
@@ -305,8 +345,20 @@ pub fn worker(
     if let Some(hands) = hands {
         command.env("SPOOL_APPS", hands);
     }
+    let here = r.computer() == Some(crate::fleet::LOCAL);
+    let answer = |mut out: Output| {
+        if r.host.is_some() {
+            out.stdout = after_greeting(out.stdout);
+        }
+        out
+    };
     let Some(mut ear) = ear else {
-        return watch(command, input, timeout_ms, limit, None, None, None);
+        let end = End {
+            wish: None,
+            again: false,
+            here,
+        };
+        return watch(command, input, timeout_ms, limit, None, Some(end), None).map(answer);
     };
     let (told, tells) = {
         let _turn = turn();
@@ -315,20 +367,25 @@ pub fn worker(
     command
         .envs(ear.asks().map(|name| (name, "1")))
         .stderr(tells);
-    let here = r.computer() == Some(crate::fleet::LOCAL);
     // Here the group is the agent. Elsewhere it is only this `ssh`.
     let note = Some(ear.path.with_extension(if here { "group" } else { "link" }));
     if let Some(folder) = note.as_ref().and_then(|note| note.parent()) {
         std::fs::create_dir_all(folder)?;
     }
-    let end = ear.wish.take().map(|wish| End { wish, here });
+    let end = End {
+        wish: ear.wish.take(),
+        again: ear.again,
+        here,
+    };
     // A disconnected worker elsewhere may still be working.
     let silence = ear
         .silence_ms
         .filter(|ms| here && *ms < timeout_ms)
-        .map(|ms| Silence {
-            after: Duration::from_millis(ms),
-            first: ear.first.clone(),
+        .map(|ms| {
+            Look::Step(Silence {
+                after: Duration::from_millis(ms),
+                first: ear.first.clone(),
+            })
         });
     let all_read = crate::trace::record(told, ear, crate::trace::secrets(r));
     let out = watch(
@@ -337,13 +394,35 @@ pub fn worker(
         timeout_ms,
         limit,
         note.as_deref(),
-        end,
+        Some(end),
         silence,
     );
     // Its last steps may still be in the pipe. A program it left behind can
     // hold the pipe open, so do not wait for long.
     let _ = all_read.recv_timeout(std::time::Duration::from_secs(1));
-    out
+    out.map(answer)
+}
+
+/// Where Python finds the packages of the project in this copy of it. After
+/// `pip install --editable`, it would else import them from the folder of the person, and test
+/// what lies there.
+pub(crate) fn own_python(dir: &Path) -> Option<(&'static str, std::ffi::OsString)> {
+    let src = dir.join("src");
+    let built = ["pyproject.toml", "setup.py", "setup.cfg"];
+    if !built.iter().any(|name| dir.join(name).is_file()) {
+        return None;
+    }
+    let inside: Vec<_> = std::fs::read_dir(&src).ok()?.flatten().collect();
+    // A file there could have the name of a module of Python.
+    let module = |item: &std::fs::DirEntry| item.path().extension().is_some_and(|e| e == "py");
+    let package = |item: &std::fs::DirEntry| item.path().join("__init__.py").is_file();
+    if inside.iter().any(module) || !inside.iter().any(package) {
+        return None;
+    }
+    let more = std::env::var_os("PYTHONPATH").filter(|paths| !paths.is_empty());
+    let more: Vec<_> = more.iter().flat_map(std::env::split_paths).collect();
+    let paths = std::env::join_paths(std::iter::once(src).chain(more)).ok()?;
+    Some(("PYTHONPATH", paths))
 }
 
 pub fn invoke(
@@ -452,13 +531,123 @@ pub(crate) fn for_git(path: &Path) -> std::path::PathBuf {
     path.to_path_buf()
 }
 
+/// Whether this repository is certainly this person's own, so that Git asks nothing. A
+/// link can lead to somebody else's.
+fn own(repo: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: it only says who runs this.
+        let me = unsafe { libc::geteuid() };
+        let mine = |path: &Path| {
+            let meta = path.symlink_metadata();
+            meta.is_ok_and(|meta| !meta.is_symlink() && meta.uid() == me)
+        };
+        let from = std::path::absolute(repo).unwrap_or_default();
+        let Some(top) = from.ancestors().find(|dir| dir.join(".git").exists()) else {
+            return false;
+        };
+        let git = top.join(".git");
+        // In a linked worktree this is a file that names the folder with its data.
+        let named = std::fs::read_to_string(&git).unwrap_or_default();
+        let named = named.strip_prefix("gitdir: ");
+        mine(top) && mine(&git) && named.is_none_or(|folder| mine(&top.join(folder.trim_end())))
+    }
+    #[cfg(windows)]
+    {
+        let _ = repo;
+        false
+    }
+}
+
+/// These say where a person's own settings for Git and those of the system are.
+const CONFIGS: [&str; 5] = [
+    "HOME",
+    "XDG_CONFIG_HOME",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM",
+    "GIT_CONFIG_NOSYSTEM",
+];
+
+/// How this person reaches a server over SSH, by their own settings and not by those of the
+/// repository. A key or an agent of its own can be the only way.
+fn own_ssh(repo: &Path) -> Option<String> {
+    let ask = [
+        "git",
+        "config",
+        "-z",
+        "--show-scope",
+        "--get-all",
+        "core.sshCommand",
+    ];
+    let git = command(
+        &ask.map(String::from),
+        &for_git(repo),
+        &CONFIGS.map(String::from),
+    )
+    .ok()?;
+    let told = run(git, &[], 10_000, 1 << 16).ok()?;
+    let told = String::from_utf8(told.success.then_some(told.stdout)?).ok()?;
+    let told: Vec<_> = told.split('\0').collect();
+    let own = told.as_chunks::<2>().0.iter().rev();
+    let mut own = own.filter(|[scope, _]| ["global", "system"].contains(scope));
+    own.next().map(|[_, command]| (*command).to_owned())
+}
+
+/// Git reads no folder of somebody else unless its reader trusts it. Spool keeps the
+/// person's settings out of Git, so it passes on this one. It asks outside of every
+/// repository, because one must not be able to name itself.
+fn trusted(repo: &Path) -> Vec<String> {
+    if own(repo) {
+        return vec![];
+    }
+    static LAST: Mutex<Option<(Instant, Vec<String>)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    // Git takes longer to start than to answer. A shift hears of a new folder a minute
+    // later.
+    if let Some((at, flags)) = last.as_ref()
+        && at.elapsed() < Duration::from_secs(60)
+    {
+        return flags.clone();
+    }
+    let ask = ["git", "config", "-z", "--type=path", "--get-all"].map(String::from);
+    let ask = [&ask[..], &["safe.directory".into()]].concat();
+    let told = command(&ask, &std::env::temp_dir(), &CONFIGS.map(String::from));
+    let told = told.and_then(|mut git| {
+        git.env("GIT_DIR", git_null());
+        run(git, &[], 10_000, 1 << 16)
+    });
+    let told = told.ok().filter(|out| out.success);
+    let told = told.and_then(|out| String::from_utf8(out.stdout).ok());
+    // An empty one takes back those before it, so the order counts.
+    let folders = told.iter().flat_map(|told| told.split_terminator('\0'));
+    let flags: Vec<_> = folders
+        .flat_map(|folder| ["-c".into(), format!("safe.directory={folder}")])
+        .collect();
+    *last = Some((Instant::now(), flags.clone()));
+    flags
+}
+
 /// Flags that keep a repository from starting a program of its own. Command
 /// line `-c` wins over `.git/config`, including settings an include brings in.
+/// Whoever uses them passes on `GUARD_ENV` too.
 pub(crate) fn git_guard(repo: &Path, isolate: bool) -> Result<Vec<String>> {
     let mut args = git_defaults();
-    args.extend(filter_blanks(repo, isolate)?);
+    if !isolate && let Some(ssh) = own_ssh(repo) {
+        args.extend(["-c".into(), format!("core.sshCommand={ssh}")]);
+    }
+    args.extend(blanks(repo, isolate)?);
     Ok(args)
 }
+
+/// What stands in place of the programs that a repository names. With `-c` the first `=` ends
+/// the name of a setting, and a repository may put one into a name. `--config-env` takes any
+/// name, and its value from here. A Git before 2.31 does not know that flag and stops.
+pub(crate) const GUARD_ENV: [(&str, &str); 2] =
+    [("SPOOL_GIT_NOTHING", ""), ("SPOOL_GIT_MERGE", MERGE)];
+
+/// Git's own way to merge a file. An empty driver would fail, and there is no word for this one.
+const MERGE: &str = "git merge-file -q --marker-size=%L %A %O %B || exit 1";
 
 fn git_defaults() -> Vec<String> {
     let null = git_null();
@@ -469,6 +658,13 @@ fn git_defaults() -> Vec<String> {
         "core.fsmonitor=false".into(),
         "-c".into(),
         "commit.gpgsign=false".into(),
+        "-c".into(),
+        "tag.gpgSign=false".into(),
+        // To say who signed a commit, Git starts a program.
+        "-c".into(),
+        "log.showSignature=false".into(),
+        "-c".into(),
+        "merge.verifySignatures=false".into(),
         "-c".into(),
         "gc.auto=0".into(),
         "-c".into(),
@@ -484,13 +680,15 @@ fn git_defaults() -> Vec<String> {
     ]
 }
 
-/// Blank every filter driver the repository names. Git has no wildcard for
-/// that, and a clean or smudge filter would run as the operator.
-fn filter_blanks(repo: &Path, isolate: bool) -> Result<Vec<String>> {
+/// Blank every filter and merge driver the repository names. Git has no wildcard for
+/// that, and they would run as the operator.
+fn blanks(repo: &Path, isolate: bool) -> Result<Vec<String>> {
     let null = git_null();
     let repo = for_git(repo);
-    let argv = [
-        "git".into(),
+    // One that Git does not trust seems to have no filter.
+    let mut argv = vec!["git".into()];
+    argv.extend(trusted(&repo));
+    argv.extend([
         "-c".into(),
         format!("core.hooksPath={null}"),
         "-c".into(),
@@ -498,8 +696,10 @@ fn filter_blanks(repo: &Path, isolate: bool) -> Result<Vec<String>> {
         "config".into(),
         "--name-only".into(),
         "--get-regexp".into(),
-        r"^filter\.".into(),
-    ];
+        "-z".into(),
+        r"^(filter\..*\.(clean|smudge|process|required)|merge\..*\.driver|core\.alternaterefscommand)$"
+            .into(),
+    ]);
     let mut cmd = command(&argv, &repo, &[])?;
     cmd.env("GIT_TERMINAL_PROMPT", "0");
     if isolate {
@@ -507,31 +707,73 @@ fn filter_blanks(repo: &Path, isolate: bool) -> Result<Vec<String>> {
             .env("GIT_CONFIG_GLOBAL", null);
     }
     let out = run(cmd, &[], 10_000, 1 << 16)?;
-    let mut drivers = std::collections::BTreeSet::new();
-    if out.success {
-        for line in String::from_utf8_lossy(&out.stdout).lines() {
-            if let Some(rest) = line.strip_prefix("filter.")
-                && let Some((driver, _)) = rest.rsplit_once('.')
-                && !driver.is_empty()
-            {
-                drivers.insert(driver.to_owned());
-            }
-        }
-    }
+    let named = if out.success { &out.stdout[..] } else { &[] };
+    let named = named
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty());
     let mut args = Vec::new();
-    for driver in drivers {
-        for key in ["clean", "smudge", "process"] {
-            args.push("-c".into());
-            args.push(format!("filter.{driver}.{key}="));
+    for name in std::collections::BTreeSet::from_iter(named) {
+        let name = std::str::from_utf8(name)
+            .ok()
+            .context("a filter in this project's Git settings has a name that is not UTF-8")?;
+        let (key, value) = GUARD_ENV[usize::from(name.starts_with("merge."))];
+        if name.contains('=') {
+            args.push(format!("--config-env={name}={key}"));
+        } else {
+            args.extend(["-c".into(), format!("{name}={value}")]);
         }
-        args.push("-c".into());
-        args.push(format!("filter.{driver}.required=false"));
     }
     Ok(args)
 }
 
+/// The same for the repositories that lie in this one, such as submodules. To see whether
+/// something changed in there, Git starts itself again, and then their own settings count.
+pub(crate) fn guard_inner(repo: &Path, index: &Path) -> Result<Vec<String>> {
+    let (mut args, mut seen) = (vec![], std::collections::BTreeSet::new());
+    let mut left = vec![(repo.to_owned(), Some(index))];
+    while let Some((at, index)) = left.pop() {
+        let mut list = project_command(&at, &["ls-files", "--stage", "-z", "--full-name", ":/"])?;
+        list.envs(index.map(|index| ("GIT_INDEX_FILE", for_git(index))));
+        let list = run(list, &[], 120_000, 256 << 20)?;
+        for row in list.stdout.split(|byte| *byte == 0) {
+            let Some(row) = row.strip_prefix(b"160000 ") else {
+                continue;
+            };
+            let name = std::str::from_utf8(row)
+                .ok()
+                .and_then(|row| row.split_once('\t'));
+            let name = name.context("a repository in this one has a name that is not UTF-8")?;
+            let inner = at.join(name.1);
+            // A link leads Git nowhere, but could lead this in a circle.
+            if inner.join(".git").exists() && seen.insert(inner.canonicalize()?) {
+                args.extend(blanks(&inner, true)?);
+                left.push((inner, None));
+            }
+        }
+    }
+    Ok(args)
+}
+
+/// Git has no setting against the programs that a project names to show a difference, only
+/// these words behind the command.
+fn plain<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    let mut at = 0;
+    while let Some(flag) = args.get(at).filter(|word| word.starts_with('-')) {
+        at += if *flag == "-c" { 2 } else { 1 };
+    }
+    let words: &[&str] = match args.get(at) {
+        Some(&("diff" | "diff-tree" | "diff-index" | "diff-files" | "log" | "show")) => {
+            &["--no-ext-diff", "--no-textconv"]
+        }
+        Some(&"blame") => &["--no-textconv"],
+        _ => return args.to_vec(),
+    };
+    [&args[..=at], words, &args[at + 1..]].concat()
+}
+
 /// Work in a real repository of the operator's, as Spool. Personal and system
-/// settings, hooks, filters, signing and prompts stay out of it.
+/// settings, hooks, filters, signing and prompts stay out of it. Only what a partial clone
+/// lacks comes from its remote, and without a program that the repository names.
 pub(crate) fn project_command(repo: &Path, args: &[&str]) -> Result<Command> {
     let null = git_null();
     let repo = for_git(repo);
@@ -544,12 +786,21 @@ pub(crate) fn project_command(repo: &Path, args: &[&str]) -> Result<Command> {
             | "ls-tree",
             ..,
         ]
+        | ["ls-files", "--stage", ..]
         | ["cat-file", "-e" | "blob", _]
         | ["cat-file", "--batch" | "--batch-check"] => git_defaults(),
         _ => git_guard(&repo, true)?,
     };
-    cmd.args(guard)
-        .args(args)
+    cmd.args(trusted(&repo)).args(guard);
+    cmd.args(["-c", "credential.helper=", "-c", "core.askPass="]);
+    // Unless somebody asks for a remote, Git only gets what a partial clone lacks. From a
+    // folder it does so with a program that the repository can name.
+    if !matches!(args, ["clone" | "fetch" | "push" | "ls-remote", ..]) {
+        cmd.args(["-c", "protocol.file.allow=never"]);
+    }
+    cmd.args(plain(args))
+        .envs(GUARD_ENV)
+        .env("GIT_PROXY_COMMAND", "")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", null)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -571,10 +822,28 @@ pub(crate) fn project_git(
     if let Some(index) = index {
         cmd.env("GIT_INDEX_FILE", for_git(index));
     }
-    run(cmd, input, 120_000, crate::spec::MAX)
+    // A list of files or commits is as long as the project is large or old.
+    let most = match args.first() {
+        Some(&("ls-files" | "ls-tree" | "rev-list")) => 256 << 20,
+        _ => crate::spec::MAX,
+    };
+    run(cmd, input, 120_000, most).map_err(|error| match too_long(&error) {
+        true => error.context(format!(
+            "`git {}` says more than Spool reads",
+            args[..args.len().min(3)].join(" ")
+        )),
+        false => error,
+    })
+}
+
+/// Whether a command said more than its caller reads.
+pub(crate) fn too_long(error: &anyhow::Error) -> bool {
+    error.root_cause().to_string() == "command output exceeds limit"
 }
 
 pub(crate) fn command(argv: &[String], cwd: &Path, pass_env: &[String]) -> Result<Command> {
+    let argv = &*crate::upkeep::older::own(argv);
+    let argv = &*crate::kit::own(argv);
     let program = argv
         .first()
         .filter(|s| !s.is_empty())
@@ -662,7 +931,52 @@ pub(crate) fn run(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    supervise(command, input, timeout_ms, limit)
+    supervise(command, input, timeout_ms, limit, None)
+}
+
+/// Like `run`, with the start of what the program said beside its answer. There can be a key in it.
+pub(crate) fn heard(
+    mut command: Command,
+    input: &[u8],
+    timeout_ms: u64,
+    limit: usize,
+) -> Result<(Output, String)> {
+    let mut said = tempfile::tempfile()?;
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(said.try_clone()?);
+    let out = supervise(command, input, timeout_ms, limit, None)?;
+    let mut text = vec![];
+    said.rewind()?;
+    said.take(16 << 10).read_to_end(&mut text)?;
+    Ok((out, String::from_utf8_lossy(&text).into_owned()))
+}
+
+/// Whether it had no answer when its time was up.
+pub(crate) fn late(error: &anyhow::Error) -> bool {
+    error.to_string() == "command timed out"
+}
+
+/// An adapter that comes through its own input, before what belongs there. Windows takes 32 KB
+/// for a whole command line and Linux 128 KB for one argument, and an adapter can be longer.
+pub(crate) struct Script {
+    pub child: Command,
+    text: String,
+}
+
+impl Script {
+    pub fn new(script: &str) -> Result<Self> {
+        let text = with_runtime(script);
+        let load = format!("import sys;exec(sys.stdin.buffer.read({}))", text.len());
+        let child = isolated_python(&load).context("Python 3.9 or later is required")?;
+        Ok(Self { child, text })
+    }
+
+    pub fn run(self, input: &[u8], timeout_ms: u64, limit: usize) -> Result<Output> {
+        let input = [self.text.as_bytes(), input].concat();
+        run(self.child, &input, timeout_ms, limit)
+    }
 }
 
 /// For the operator's own checks, whose output is theirs to read.
@@ -675,16 +989,32 @@ pub(crate) fn run_logged(
         .stdin(Stdio::piped())
         .stdout(log.try_clone()?)
         .stderr(log);
-    Ok(supervise(command, &[], timeout_ms, 0)?.success)
+    Ok(supervise(command, &[], timeout_ms, 0, None)?.success)
 }
 
-fn supervise(mut command: Command, input: &[u8], timeout_ms: u64, limit: usize) -> Result<Output> {
+/// One of `spool check`. It has failed when it prints without end, or its log would fill
+/// the disk before its time is up.
+pub(crate) fn run_check(mut command: Command, timeout_ms: u64, log: std::fs::File) -> Result<bool> {
+    command
+        .stdin(Stdio::piped())
+        .stdout(log.try_clone()?)
+        .stderr(log.try_clone()?);
+    Ok(supervise(command, &[], timeout_ms, 0, Some(Look::Log(log)))?.success)
+}
+
+fn supervise(
+    mut command: Command,
+    input: &[u8],
+    timeout_ms: u64,
+    limit: usize,
+    look: Option<Look>,
+) -> Result<Output> {
     // A disk without room for this folder must not stop what could make room.
     let folder = Folder::new().ok();
     if let Some(folder) = &folder {
         folder.lend(&mut command)?;
     }
-    watch(command, input, timeout_ms, limit, None, None, None)
+    watch(command, input, timeout_ms, limit, None, None, look)
 }
 
 #[derive(Debug)]
@@ -697,6 +1027,31 @@ impl std::fmt::Display for Silent {
 }
 
 impl std::error::Error for Silent {}
+
+/// What is looked at while a call works.
+enum Look {
+    /// Whether its agent has begun.
+    Step(Silence),
+    /// How long the log of a check is.
+    Log(std::fs::File),
+}
+
+pub(crate) const ENDLESS: &str = "it printed more than 100 MB";
+
+impl Look {
+    const MOST: u64 = 100_000_000;
+
+    fn check(&self, elapsed: Duration, end: Option<&End>) -> Result<()> {
+        match self {
+            Self::Step(silence) => silence.check(elapsed, end),
+            Self::Log(log) => {
+                let long = log.metadata().is_ok_and(|log| log.len() > Self::MOST);
+                ensure!(!long, ENDLESS);
+                Ok(())
+            }
+        }
+    }
+}
 
 struct Silence {
     after: Duration,
@@ -715,7 +1070,9 @@ impl Silence {
 /// Somebody can want a call to end before its time.
 struct End {
     /// The file that says so. It can come at any moment.
-    wish: PathBuf,
+    wish: Option<PathBuf>,
+    /// Whether another computer that shares this queue can make the call again.
+    again: bool,
     /// Whether the worker itself runs on this computer. Windows ends it either way.
     #[cfg_attr(not(unix), allow(dead_code))]
     here: bool,
@@ -729,7 +1086,12 @@ impl End {
     const PATIENCE: Duration = Duration::from_secs(20);
 
     fn wanted(&self) -> bool {
-        self.wish.exists()
+        #[cfg(unix)]
+        if unix::lingers() {
+            return true;
+        }
+        self.again && crate::service::calls_over()
+            || self.wish.as_ref().is_some_and(|wish| wish.exists())
     }
 }
 
@@ -742,7 +1104,7 @@ fn watch(
     limit: usize,
     note: Option<&Path>,
     end: Option<End>,
-    silence: Option<Silence>,
+    look: Option<Look>,
 ) -> Result<Output> {
     let started = |id: u32| {
         // Without this note, whoever goes on after a crash only waits longer.
@@ -756,11 +1118,11 @@ fn watch(
     };
     #[cfg(unix)]
     {
-        unix::run(command, input, timeout_ms, limit, started, end, silence)
+        unix::run(command, input, timeout_ms, limit, started, end, look)
     }
     #[cfg(windows)]
     {
-        windows::run(command, input, timeout_ms, limit, started, end, silence)
+        windows::run(command, input, timeout_ms, limit, started, end, look)
     }
 }
 
@@ -783,6 +1145,17 @@ mod tests {
             limit,
             &[],
         )
+    }
+
+    #[test]
+    fn a_script_longer_than_an_argument_starts_and_still_gets_its_input() {
+        let long = "# Windows takes 32 KB, and Linux 128 KB.\n".repeat(5_000);
+        let text = format!("{long}import json, sys\nprint(sys.argv[1], json.load(sys.stdin))\n");
+        let mut script = Script::new(&text).unwrap();
+        script.child.arg("--all");
+        let out = script.run("[\"ä\"]".as_bytes(), PATIENT, 1024).unwrap();
+        assert!(out.success);
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), "--all ['ä']\n");
     }
 
     /// Whoever starts a program has to take note of its end. In a container nobody may do so
@@ -1084,5 +1457,100 @@ mod tests {
         assert_eq!(result.stdout, b"ok");
         std::thread::sleep(Duration::from_millis(1500));
         assert!(!dir.path().join("leaked").exists());
+    }
+
+    /// Each program that a project can name for Git writes its name down when it starts.
+    #[cfg(unix)]
+    #[test]
+    fn git_starts_no_program_of_a_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        let made = Command::new("sh")
+            .args([
+                "-ec",
+                r#"
+                program() {
+                    printf '#!/bin/sh\necho %s >> "%s/ran"\n' "$1" "$PWD" > "$1"
+                    chmod +x "$1"
+                }
+                for one in gpg external command textconv driver uploadpack proxy; do program $one; done
+                here=$PWD
+                git init -q -b main project
+                cd project
+                echo '* diff=x merge=y=z' > .gitattributes
+                printf '%s\n' 1 2 3 4 5 6 7 8 9 > file
+                git add -A
+                git commit -qm Start
+                git switch -qc side
+                printf '%s\n' 1 2 3 4 5 6 7 8 nine > file
+                git commit -qam Side
+                git switch -q main
+                printf '%s\n' one 2 3 4 5 6 7 8 9 > file
+                git commit -qam Main
+                git cat-file commit HEAD > ../commit
+                signed=$({
+                    sed '/^$/,$d' ../commit
+                    printf 'gpgsig -----BEGIN PGP SIGNATURE-----\n \n -----END PGP SIGNATURE-----\n'
+                    sed -n '/^$/,$p' ../commit
+                } | git hash-object -t commit -w --stdin)
+                git reset -q --hard "$signed"
+                git config gpg.program "$here/gpg"
+                git config log.showSignature true
+                git config tag.gpgSign true
+                git config merge.verifySignatures true
+                git config diff.external "$here/external"
+                git config diff.x.command "$here/command"
+                git config diff.x.textconv "$here/textconv"
+                git config merge.y=z.driver "$here/driver"
+                git config core.gitProxy "$here/proxy"
+                git config core.repositoryFormatVersion 1
+                git config extensions.partialClone origin
+                git config remote.origin.promisor true
+                git config remote.origin.uploadpack "$here/uploadpack"
+                git config remote.origin.url "$here"
+                "#,
+            ])
+            .current_dir(dir.path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", git_null())
+            .envs(["AUTHOR", "COMMITTER"].map(|who| (format!("GIT_{who}_NAME"), "Op")))
+            .envs(["AUTHOR", "COMMITTER"].map(|who| (format!("GIT_{who}_EMAIL"), "op@localhost")))
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let git = |args: &[&str], input: &[u8]| {
+            let done = project_git(&project, args, input, None).unwrap();
+            let ran = std::fs::read_to_string(dir.path().join("ran"));
+            assert!(ran.is_err(), "{args:?} started {}", ran.unwrap());
+            done
+        };
+        let patch = git(&["diff", "--binary", "HEAD~1", "side"], b"").stdout;
+        assert!(String::from_utf8_lossy(&patch).contains("+nine"));
+        for args in [
+            &["log", "-1", "--format=%B"][..],
+            &["log", "-p"],
+            &["show", "HEAD"],
+            &["-c", "core.quotePath=false", "diff", "HEAD~1"],
+            &["blame", "--porcelain", "file"],
+            &["tag", "-a", "-m", "One", "one"],
+            &["merge-tree", "--write-tree", "HEAD", "side"],
+            &["revert", "--no-commit", "HEAD"],
+            &["reset", "--hard", "HEAD"],
+            &["apply", "--3way", "--index", "-"],
+            &["reset", "--hard", "HEAD"],
+            &["merge", "--no-commit", "--no-ff", "side"],
+        ] {
+            let input = if args[0] == "apply" { &patch[..] } else { b"" };
+            assert!(git(args, input).success, "{args:?} failed");
+        }
+        let both = std::fs::read_to_string(project.join("file")).unwrap();
+        assert_eq!(both, "one\n2\n3\n4\n5\n6\n7\n8\nnine\n");
+
+        // An object that is not here comes from its remote.
+        let missing = "1234567890123456789012345678901234567890";
+        assert!(!git(&["cat-file", "-e", missing], b"").success);
+        let set = |name, value| git(&["config", name, value], b"").success;
+        assert!(set("remote.origin.url", "git://localhost:1/project"));
+        assert!(!git(&["cat-file", "-e", missing], b"").success);
     }
 }

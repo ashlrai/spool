@@ -347,10 +347,12 @@ if pid == 0:
 out = b""
 while b"Return: " not in out: out += os.read(fd, 4096)
 while termios.tcgetattr(fd)[3] & termios.ECHO: time.sleep(0.01)
-# A paste arrives in parts, slowly over a slow connection.
+# A paste arrives in parts, slowly over a slow connection. Spool waits a second for the next one
+# once there was more than a line, and 0.3 seconds otherwise.
 for part in json.loads(keys):
-    os.write(fd, part.encode())
-    time.sleep(0.25)
+    part = part.encode()
+    while part: part = part[os.write(fd, part[:512]):]
+    time.sleep(0.4)
 try:
     while got := os.read(fd, 4096): out += got
 except OSError: pass
@@ -361,7 +363,12 @@ print(out.decode())
     let rest = r#"stty -icanon min 0 time 5; echo "left [$(dd bs=99 count=1 2>/dev/null)]""#;
     let echo = r#"stty -a | tr " ;" "\n\n" | grep -x -e echo -e -echo"#;
     let cases = [
-        (json!(["one-line-key\n"]), "", rest),
+        // Taken back with Ctrl-U and with Backspace, also a letter of more than one byte.
+        (
+            json!(["TOPSECRET\u{15}one-line-keZé\u{7f}\u{7f}y\n"]),
+            "",
+            rest,
+        ),
         (json!(["-----BEGIN KEY-----\nTOPSECRET\n", "END"]), "", rest),
         (json!(["first-line\nTOPSECRET"]), "", rest),
         (json!(["first-line\nTOPSECRET"]), "< /dev/tty", rest),
@@ -384,6 +391,22 @@ print(out.decode())
     assert!(!shown.contains("TOPSECRET") && !shown.contains("one-line-key"));
     assert!(!shown.contains("-echo"), "{shown}");
     assert_eq!(holding(&home.join("config"), "one-line-key"), ["A_KEY"]);
+    // One that is longer than a line of a terminal is kept whole. Before it, a letter of
+    // more than one byte is taken back at once.
+    let whole = "0123456789".repeat(700);
+    for (long, kept) in [(whole.clone(), true), ("y".repeat(20_000), false)] {
+        let mut run = Command::new("python3");
+        run.args(["-c", script, env!("CARGO_BIN_EXE_spool")])
+            .args([&json!([format!("é\u{7f}{long}\n")]).to_string(), "", echo])
+            .env("XDG_CONFIG_HOME", home.join("config"));
+        let shown = text(run.output().unwrap());
+        assert!(shown.contains("16 KB") != kept, "{shown}");
+        assert!(
+            !shown.contains("-echo") && !shown.contains("0123"),
+            "{shown}"
+        );
+        assert_eq!(holding(&home.join("config"), &whole), ["A_KEY"]);
+    }
     // A long one is refused as well, because a part of a key is of no use.
     let long = feed(
         spool(home, &["vault", "set", "A_KEY", "--open"]),
@@ -430,6 +453,23 @@ fn a_change_that_fails_half_way_mixes_nothing_up() {
     let out = spool(home, &["vault", "import", ".env"]).output().unwrap();
     assert!(!out.status.success());
     assert!(holding(&state, KEY).is_empty());
+}
+
+#[test]
+fn a_name_that_differs_only_in_capitals_is_refused() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    keep(home, &["work/OPENAI_API_KEY"], "sk-of-work-1234");
+    let set = |name: &str| spool(home, &["vault", "set", name]);
+    let out = feed(set("Work/OPENAI_API_KEY"), "sk-of-another-1234");
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(!out.status.success());
+    let why = "there is a key called work/OPENAI_API_KEY already";
+    assert!(said.contains(why), "{said}");
+    let all = good(spool(home, &["vault", "list"]).output().unwrap()).to_string();
+    assert!(!all.contains("Work/"), "{all}");
+    // The same name again is a new value for it.
+    keep(home, &["work/OPENAI_API_KEY"], "sk-of-work-5678");
 }
 
 #[test]
@@ -558,6 +598,27 @@ fn an_env_file_moves_into_the_vault() {
 }
 
 #[test]
+fn a_value_with_a_dollar_sign_is_listed_and_a_reference_is_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let before = format!(
+        "OPENAI_API_KEY={KEY}\nDB_PASSWORD='S3cret$Winter!26'\nADMIN_PASSWORD='$2b$12$KIXabcdef'\nACME_API_KEY=ak$live$0123456789\nXAI_API_KEY='$abc-012345678'\n\
+         A_TOKEN=${{B_TOKEN}}\nC_TOKEN=$B_TOKEN\nD_TOKEN=\"$(cat token)\"\nE_TOKEN=op://vault/key\n"
+    );
+    fs::write(home.join(".env"), &before).unwrap();
+    let import = ["vault", "import", ".env", "--clean"];
+    let out = good(spool(home, &import).output().unwrap());
+    assert_eq!(
+        out,
+        json!({"kept": ["OPENAI_API_KEY"], "already_different": [], "needs_a_host": ["DB_PASSWORD", "ADMIN_PASSWORD", "ACME_API_KEY", "XAI_API_KEY"], "cleaned": true})
+    );
+    assert_eq!(
+        fs::read_to_string(home.join(".env")).unwrap(),
+        before.replace(KEY, "kept-in-spool-vault")
+    );
+}
+
+#[test]
 fn a_comment_after_an_empty_value_is_not_a_key() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
@@ -603,6 +664,60 @@ fn a_comment_after_a_tab_is_not_part_of_a_key() {
         before.replace(KEY, "kept-in-spool-vault")
     );
     assert!(holding(&home.join("config"), "#required").is_empty());
+}
+
+#[test]
+fn a_key_is_kept_without_what_the_file_puts_around_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let file = home.join(".env");
+    let import = || {
+        good(
+            spool(home, &["vault", "import", ".env", "--clean"])
+                .output()
+                .unwrap(),
+        )
+    };
+    // An editor on Windows puts a mark first, and Node takes a backtick as a quote.
+    let before = format!("\u{feff}OPENAI_API_KEY={KEY}\nGROQ_API_KEY=`{KEY}-2` # mine\n");
+    fs::write(&file, &before).unwrap();
+    assert_eq!(
+        import(),
+        json!({"kept": ["GROQ_API_KEY", "OPENAI_API_KEY"], "already_different": [], "needs_a_host": [], "cleaned": true})
+    );
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "\u{feff}OPENAI_API_KEY=kept-in-spool-vault\nGROQ_API_KEY=`kept-in-spool-vault` # mine\n"
+    );
+    let config = home.join("config");
+    assert!(holding(&config, "`").is_empty());
+    assert_eq!(holding(&config, &format!("{KEY}-2")), ["GROQ_API_KEY"]);
+
+    // Where a shell and dotenv read two different values, a person has to say which one it is.
+    // The line may also hold a second key.
+    let before = format!(
+        "export XAI_API_KEY={KEY}-3;\nMISTRAL_API_KEY={KEY}-4\nMISTRAL_API_KEY=`{KEY}-5\n\
+         export HF_TOKEN=`get-the-token`\nLINEAR_API_KEY=$(op read linear)\n\
+         export RESEND_API_KEY={KEY}-6; export STRIPE_SECRET_KEY={KEY}-7 ACME_TOKEN=abcdefgh1\n\
+         export DEBUG=1; export SENTRY_AUTH_TOKEN={KEY}-7\nNOTION_API_KEY={KEY}-8;\nNOTION_API_KEY={KEY}-9\n"
+    );
+    fs::write(&file, &before).unwrap();
+    assert_eq!(
+        import(),
+        json!({"kept": ["NOTION_API_KEY"], "already_different": [], "needs_a_host":
+            ["XAI_API_KEY", "MISTRAL_API_KEY", "HF_TOKEN", "RESEND_API_KEY", "STRIPE_SECRET_KEY",
+                "ACME_TOKEN", "SENTRY_AUTH_TOKEN", "NOTION_API_KEY"], "cleaned": true})
+    );
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        before.replace(&format!("{KEY}-9"), "kept-in-spool-vault")
+    );
+    for part in ["-3", "-4", "-5", "-6", "-7", "-8"] {
+        assert!(
+            holding(&config, &format!("{KEY}{part}")).is_empty(),
+            "{part}"
+        );
+    }
 }
 
 #[test]
@@ -874,13 +989,14 @@ fn doorkeeper() -> (u16, std::sync::mpsc::Receiver<String>) {
             let mut client = client.unwrap();
             let lines = BufReader::new(&client).lines().map_while(Result::ok);
             let head: Vec<_> = lines.take_while(|line| !line.is_empty()).collect();
+            // Before the answer, because whoever asked ends with that.
+            if says.send(head.join("\n")).is_err() {
+                return;
+            }
             let _ = client.write_all(
                 b"HTTP/1.1 401 No\r\nWWW-Authenticate: Basic realm=\"x\"\r\n\
                   Content-Length: 0\r\nConnection: close\r\n\r\n",
             );
-            if says.send(head.join("\n")).is_err() {
-                return;
-            }
         }
     });
     (port, heard)
@@ -1294,4 +1410,106 @@ fn a_comment_right_after_equals_is_not_a_key() {
         before.replace(KEY, "kept-in-spool-vault")
     );
     assert!(holding(&home.join("config"), "#required").is_empty());
+}
+
+#[test]
+fn a_repository_of_somebody_else_is_read_when_this_person_trusts_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = &dir.path().canonicalize().unwrap();
+    let site = home.join("site");
+    fs::create_dir(&site).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git").args(args).current_dir(&site).output();
+        assert!(out.unwrap().status.success());
+    };
+    git(&["init", "-q"]);
+    // Behind a link it can belong to somebody else, whoever owns the link.
+    fs::rename(site.join(".git"), home.join("data")).unwrap();
+    symlink("../data", site.join(".git")).unwrap();
+    git(&["remote", "add", "origin", "git@github.com:Acme/site.git"]);
+    let add = ["account", "add", "work", "--owner", "acme"];
+    good(spool(home, &add).output().unwrap());
+
+    // Git's own tests say with this that a folder belongs to somebody else.
+    let real = Command::new("sh").args(["-c", "command -v git"]).output();
+    let real = String::from_utf8(real.unwrap().stdout).unwrap();
+    let other = format!(
+        "#!/bin/sh\nGIT_TEST_ASSUME_DIFFERENT_OWNER=1 exec {} \"$@\"\n",
+        real.trim()
+    );
+    fs::create_dir(home.join("bin")).unwrap();
+    fs::write(home.join("bin/git"), other).unwrap();
+    fs::set_permissions(home.join("bin/git"), fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        home.join("bin").display(),
+        std::env::var("PATH").unwrap()
+    );
+    let asked = |trusts: &str| {
+        fs::write(home.join(".gitconfig"), trusts).unwrap();
+        let mut command = spool(home, &["as", "--", "echo", "it is read"]);
+        command
+            .current_dir(&site)
+            .env("HOME", home)
+            .env("PATH", &path)
+            // Those of the computer that runs this test say nothing here.
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("GIT_CONFIG_GLOBAL");
+        text(command.output().unwrap())
+    };
+    let refused = "Git cannot read this repository";
+    assert!(asked("").contains(refused));
+    // A repository cannot say so of itself, and another folder is not this one.
+    git(&["config", "safe.directory", "*"]);
+    assert!(asked("[safe]\n\tdirectory = ~/other\n").contains(refused));
+    for trusts in ["~/site", "*"] {
+        let said = asked(&format!("[safe]\n\tdirectory = {trusts}\n"));
+        assert_eq!(said, "it is read\n", "{trusts}");
+    }
+    // Whoever takes it back means it.
+    let back = "[safe]\n\tdirectory = *\n\tdirectory =\n";
+    assert!(asked(back).contains(refused));
+
+    // Only root can give a folder to somebody else.
+    fs::remove_file(site.join(".git")).unwrap();
+    fs::rename(home.join("data"), site.join(".git")).unwrap();
+    if std::os::unix::fs::chown(&site, Some(65534), None).is_ok() {
+        fs::remove_file(home.join("bin/git")).unwrap();
+        assert!(asked("").contains(refused));
+        assert_eq!(asked("[safe]\n\tdirectory = ~/site\n"), "it is read\n");
+    }
+}
+
+/// A version manager is one program behind many links, and the name of the link says
+/// which of its tools is meant.
+#[test]
+fn python_can_be_a_link_of_a_version_manager() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    keep(home, &["OPENAI_API_KEY"], KEY);
+    let real = Command::new("sh")
+        .args(["-c", "command -v python3"])
+        .output();
+    let real = String::from_utf8(real.unwrap().stdout).unwrap();
+    let manager = format!(
+        "#!/bin/sh\n[ \"${{0##*/}}\" = python3 ] && exec {} \"$@\"\nexit 2\n",
+        real.trim()
+    );
+    let tool = home.join("manager");
+    fs::write(&tool, manager).unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+    let shims = home.join("shims");
+    fs::create_dir(&shims).unwrap();
+    symlink("../manager", shims.join("python3")).unwrap();
+    let path = format!("{}:{}", shims.display(), std::env::var("PATH").unwrap());
+    let run = || {
+        let mut command = spool(home, &["vault", "run", "--", "echo", "it runs"]);
+        text(command.env("PATH", &path).output().unwrap())
+    };
+    assert_eq!(run(), "it runs\n");
+    // One that is no Python is named.
+    fs::write(&tool, "#!/bin/sh\nexit 2\n").unwrap();
+    let said = run();
+    let named = format!("did not start with {}", shims.join("python3").display());
+    assert!(said.contains(&named), "{said}");
 }

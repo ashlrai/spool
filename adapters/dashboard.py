@@ -267,6 +267,10 @@ class ObservationUnwritten(ValueError):
     """The completed observation could not be written to standard output."""
 
 
+# What `browser/read.js` lets through in place of a date.
+NO_END = ("-", "\u2013", "\u2014", "Never", "None", "N/A")
+
+
 def grants(source, rows, zone, now, grant, *, evidence=None):
     """Choose one independently attributable grant from a complete table."""
     require(source in ("anthropic", "openai"))
@@ -320,7 +324,7 @@ def grants(source, rows, zone, now, grant, *, evidence=None):
                 # Some providers omit the expiration of an inactive or expired award.
                 start = when(received)
                 require(start <= now)
-                if expires != "-":
+                if expires not in NO_END:
                     end = when(expires)
                     require(start < end and (state != "Expired" or end <= now))
                 matched = True
@@ -401,7 +405,11 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
             if source == "claude":
                 bps = meter_bps(value)
                 end = resets.get(reset)
-                if end is None:
+                if not reset and bps == 10000:
+                    # Its time starts with the first use, and until then the page names no
+                    # end. This one only stands in until the next reading.
+                    end = now + 900
+                elif end is None:
                     if today is None:
                         today = datetime.fromtimestamp(now, zone).date()
                     end = resets[reset] = next_reset(reset, zone, now, today=today)
@@ -416,6 +424,11 @@ def normalize(source, rows, zone, now, mappings, grant=None, account=None, *, ma
                 )
                 require(match)
                 end = date_time(match[1], ZoneInfo("UTC"))
+                if end <= now < end + 86400:
+                    # The page names only the day. The week ends at some hour of it that nobody
+                    # says here, and it still runs while the page names today. So this end only
+                    # stands in until the next reading.
+                    end = min(now + 900, end + 86400)
                 require(now < end <= now + 7 * 86400)
                 bps = claude_meter(value)
         else:

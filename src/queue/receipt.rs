@@ -13,8 +13,8 @@ struct Held {
 
 /// The stage of a held proof, and only from this program's own `prove`.
 pub(crate) fn proof_stage(command: &[String], raw: &[u8]) -> Option<&'static str> {
-    let own = std::env::current_exe().ok()?;
-    if Path::new(command.first()?) != own || command.get(1).map(String::as_str) != Some("prove") {
+    if !crate::upkeep::ours(command.first()?) || command.get(1).map(String::as_str) != Some("prove")
+    {
         return None;
     }
     let said: Held = crate::transport::object(raw).filter(|_| raw.len() <= 256)?;
@@ -25,9 +25,19 @@ pub(crate) fn proof_stage(command: &[String], raw: &[u8]) -> Option<&'static str
 
 /// The held receipt text. A recognized stage is named; anything else stays generic.
 pub(crate) fn held_why(code: Option<i32>, stage: Option<&str>) -> String {
+    let ended = match code {
+        Some(code) => format!("the check ended with code {code}, and only 0 and 1 are answers"),
+        None => "the check was ended from outside".into(),
+    };
     match stage.filter(|stage| crate::prove::known_stage(stage)) {
-        Some(stage) => format!("verifier infrastructure failure: {code:?} {stage}"),
-        None => format!("verifier infrastructure failure: {code:?}"),
+        Some(crate::prove::FILES) => {
+            "the tests of this job pass in the project, and not with the files of the job alone. Add to \
+             `files` what they need, such as pyproject.toml. Packages have to be installed by the \
+             command itself, as in sh -c \"npm ci && npm test\""
+                .into()
+        }
+        Some(stage) => format!("{ended}. What broke is its {stage}"),
+        None => format!("{ended}. Run it yourself to see what it says"),
     }
 }
 
@@ -92,7 +102,7 @@ fn a_proof_stage_is_taken_only_from_a_short_exact_receipt() {
     let spool = std::env::current_exe().unwrap();
     let own = [spool.to_string_lossy().into_owned(), "prove".into()];
     let told = |raw: &[u8]| proof_stage(&own, raw);
-    for stage in ["prerequisites", "source", "cache", "setup"] {
+    for stage in ["prerequisites", "source", "cache", "setup", "files"] {
         let raw = serde_json::to_vec(&serde_json::json!({
             "version":1,"status":"held","stage":stage
         }))
@@ -119,14 +129,14 @@ fn a_proof_stage_is_taken_only_from_a_short_exact_receipt() {
     assert!(proof_stage(&[own[0].clone(), "check".into()], good).is_none());
     assert_eq!(
         held_why(Some(2), Some("source")),
-        "verifier infrastructure failure: Some(2) source"
+        "the check ended with code 2, and only 0 and 1 are answers. What broke is its source"
     );
     assert_eq!(
         held_why(Some(2), Some("private")),
-        "verifier infrastructure failure: Some(2)"
+        "the check ended with code 2, and only 0 and 1 are answers. Run it yourself to see what it says"
     );
     assert_eq!(
         held_why(Some(2), None),
-        "verifier infrastructure failure: Some(2)"
+        "the check ended with code 2, and only 0 and 1 are answers. Run it yourself to see what it says"
     );
 }

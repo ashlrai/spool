@@ -72,6 +72,12 @@ def inventory(raw):
     }:
         invalid()
     requested = data.get("requested_accelerator")
+    # Requested labels may come from the case-insensitive Colab CLI flags.
+    # Do not change reported observations or REST runtime-spec identities.
+    if isinstance(requested, str) and requested.isascii():
+        normalized = requested.upper()
+        if normalized in ACCELERATORS["VARIANT_GPU"] + ("V5E1", "V6E1"):
+            requested = normalized
     observed = data.get("observed_accelerator")
     for label in (requested, observed):
         if label is not None and not any(label in names for names in ACCELERATORS.values()):

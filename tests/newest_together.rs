@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const SPOOL: &str = env!("CARGO_BIN_EXE_spool");
@@ -49,10 +49,11 @@ impl Factory {
         f.git(&["remote", "add", "origin", hub.to_str().unwrap()]);
         let program = json!({"version":1,"repo":"app","budget":9,"ship":{},
             "newest":{"build":["python3","-B","build.py"],"program":"out/spool"},
-            "areas":[{"id":"sum","files":["src/sum.py"],"tests":["test.py"],"test":["true"]}]});
+            // Its test fails without a change, so nobody is asked for one. The loop stays for
+            // an issue, because a paused one explains a bad hour.
+            "issues":"ready",
+            "areas":[{"id":"sum","files":["src/sum.py"],"tests":["test.py"],"test":["false"]}]});
         fs::write(f.root().join("improve.json"), program.to_string()).unwrap();
-        // It asks for no change.
-        assert!(f.spool(&["improve", "pause"]).status().unwrap().success());
         f
     }
 
@@ -73,6 +74,8 @@ impl Factory {
         let path = std::env::var("PATH").unwrap();
         spool.args(args).current_dir(self.root());
         spool.env("HOME", self.root()).env("SPOOL_SOURCE", SPOOL);
+        // Long ago, because a computer that has just started explains one too.
+        spool.env("SPOOL_TEST_STARTED", "1");
         spool.env("PATH", format!("{}/bin:{path}", self.root().display()));
         spool
             .stdin(Stdio::null())
@@ -242,12 +245,18 @@ fn a_new_version_that_ends_gives_its_place_back_and_one_that_cannot_read_gets_no
     fs::write(f.root().join("app/src/sum.py"), "total = 2\n").unwrap();
     f.git(&["commit", "-qam", "Break it"]);
     f.git(&["push", "-q", "origin", "main"]);
-    let mut record = f.record();
-    record["looked"] = json!(1);
-    f.write(&record);
-    f.until("refused", || {
-        f.record()["bad"].as_array().unwrap().len() == 2
-    });
+    // It gets a second try, because the first can have gone wrong by chance.
+    for bad in [1, 2] {
+        let mut record = f.record();
+        record["looked"] = json!(1);
+        f.write(&record);
+        f.until("refused", || {
+            let record = f.record();
+            record["bad"].as_array().unwrap().len() == bad
+                && record["failed"] != ""
+                && record["looked"] != 1
+        });
+    }
     let record = f.record();
     let why = record["why"].as_str().unwrap();
     assert!(why.contains("failed: this state is too old"), "{why}");
@@ -257,4 +266,92 @@ fn a_new_version_that_ends_gives_its_place_back_and_one_that_cannot_read_gets_no
     );
     assert!(f.spool(&["queue", "stop"]).status().unwrap().success());
     assert!(improve.wait().unwrap().success());
+}
+
+#[test]
+fn a_newer_version_takes_the_place_of_one_whose_hours_say_nothing() {
+    let f = Factory::new(BUILD);
+    let old = PathBuf::from(SPOOL).canonicalize().unwrap();
+    f.checks("Linux\tsuccess\n");
+    let mut shift = f.start(&["queue", "work"]);
+    let mut improve = f.start_loop();
+    f.shift_changes();
+    let first = f.record();
+    // Something else is the reason for each bad hour, and that can go on for days.
+    let usual = json!({"landed":9,"calls":9,"failed":0,"accounts":2});
+    assert!(f.spool(&["queue", "pause"]).status().unwrap().success());
+    f.later(usual.clone());
+    f.until("excused", || f.record()["not_before"].as_u64() > Some(0));
+    assert_eq!(f.record()["stage"], "shift");
+
+    // The repair of that lands.
+    fs::write(f.root().join("app/src/sum.py"), "total = 2\n").unwrap();
+    f.git(&["commit", "-qam", "Repair what stands still"]);
+    f.git(&["push", "-q", "origin", "main"]);
+    let mut record = f.record();
+    record["looked"] = json!(1);
+    f.write(&record);
+    f.until("built", || f.record()["commit"] != first["commit"]);
+    f.shift_changes();
+    let record = f.record();
+    assert_ne!(record["to"], first["to"]);
+    assert_eq!(f.run()[1], old);
+    // The one before was not bad, and the last usual hour still says what is usual.
+    assert_eq!((&record["bad"], &record["before"]), (&json!([]), &usual));
+    assert!(f.spool(&["queue", "stop"]).status().unwrap().success());
+    assert!(shift.wait().unwrap().success() && improve.wait().unwrap().success());
+}
+
+#[test]
+fn what_is_about_to_go_on_as_another_version_is_not_taken_for_one_that_fell() {
+    let old = PathBuf::from(SPOOL).canonicalize().unwrap();
+    let time = fs::metadata(&old).unwrap().modified().unwrap();
+    let seconds = |at: SystemTime| at.duration_since(UNIX_EPOCH).unwrap().as_secs();
+    for (shift, note, stage) in [
+        (true, "again/queue.json", "ready"),
+        (false, "again/improve-main.json", "loop_ready"),
+    ] {
+        let f = Factory::new(BUILD);
+        let new = f.root().canonicalize().unwrap().join("new");
+        fs::copy(&old, &new).unwrap();
+        let mut run = match shift {
+            true => f.start(&["queue", "work"]),
+            false => f.start_loop(),
+        };
+        let said = |args: &[&str]| -> Value {
+            let said = f.spool(args).stdout(Stdio::piped()).output().unwrap();
+            serde_json::from_slice(&said.stdout).unwrap()
+        };
+        let works = || match shift {
+            true => said(&["queue", "status"])["consumer_active"] == true,
+            false => said(&["improve", "status"])["running"] == true,
+        };
+        f.until("began", || f.file(note)["back"] == 0 && works());
+        // Another version is ready. Somebody else has the list of them for a while, so this one
+        // has let go of its place and cannot change yet.
+        let folder = f.root().join(".spool/newest");
+        fs::create_dir_all(&folder).unwrap();
+        let hold = fs::File::create(folder.join("lock")).unwrap();
+        hold.lock().unwrap();
+        let now = seconds(SystemTime::now());
+        f.write(
+            &json!({"stage":stage,"since":now,"looked":now,"commit":"c0ffee","to":new,
+            "former":[[old, seconds(time)]]}),
+        );
+        f.until("let go", || !works());
+        let fell = said(&["queue", "status"])["still"].take();
+        let ended = |row: &&Value| row["kind"] == "ended";
+        let fell: Vec<_> = fell
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(ended)
+            .collect();
+        assert!(fell.is_empty(), "{fell:?}");
+        drop(hold);
+        f.until("changed", || f.run()[usize::from(!shift)] == new && works());
+        assert_eq!(f.record()["bad"], json!([]));
+        assert!(f.spool(&["queue", "stop"]).status().unwrap().success());
+        assert!(run.wait().unwrap().success());
+    }
 }

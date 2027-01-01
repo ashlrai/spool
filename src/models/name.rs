@@ -2,6 +2,7 @@
 //! of a model into a name, so the app, the phone and the terminal say the same.
 //! Nothing is guessed: an ID nobody knows stays as it is, and an alias such as
 //! `opus` says that its version is not known.
+use super::clean_id;
 use crate::{
     spec::{Map, Pool, Resource, is_false},
     store::Ledger,
@@ -128,11 +129,7 @@ pub fn fleet(pool: &Pool, ledger: &Ledger) -> Map<Value> {
         .resources
         .iter()
         .map(|(id, r)| {
-            // Another command makes what was said before worthless.
-            let asked = asked(r);
-            let last = ledger.models.get(id).filter(|last| last.asked == asked);
-            let said = last.map_or(&[][..], |last| &last.said);
-            let mut row = describe(&asked, said, listed(r, ledger));
+            let mut row = works(id, &asked(r), listed(r, ledger), ledger);
             row["title"] = match &row["model"] {
                 Value::Null => Value::Null,
                 _ => row["words"].clone(),
@@ -169,6 +166,14 @@ pub fn fleet(pool: &Pool, ledger: &Ledger) -> Map<Value> {
     all
 }
 
+/// What a worker works with when it is asked for this, as far as anybody knows before
+/// the call.
+pub(super) fn works(id: &str, asked: &Use, list: Option<&Listed>, ledger: &Ledger) -> Value {
+    // Another command makes what was said before worthless.
+    let last = ledger.models.get(id).filter(|last| last.asked == *asked);
+    describe(asked, last.map_or(&[][..], |last| &last.said), list)
+}
+
 /// Which tool's list holds for a worker. It was read on this computer, and only a
 /// bundled worker is sure to use the account it belongs to.
 pub fn tool(r: &Resource) -> Option<&str> {
@@ -189,6 +194,16 @@ pub fn note(detail: &mut Value, r: &Resource, said: &[Said], ledger: &Ledger) {
     }
 }
 
+/// The same for a call that is still open, by what its worker said in it so far. Before its first
+/// word that is what it said last.
+pub fn open(id: &str, r: &Resource, said: &[Said], ledger: &Ledger) -> Value {
+    let last = ledger.models.get(id).filter(|last| last.asked == asked(r));
+    let last = last.filter(|_| said.is_empty()).map(|last| &last.said[..]);
+    let mut used = json!({});
+    note(&mut used, r, last.unwrap_or(said), ledger);
+    used
+}
+
 /// One name for a worker together with what it works with, such as `opus
 /// claude-opus-5-6 high fast`. By it a result counts for the same in the chat, in the
 /// queue and in what was learned. What nobody knows is left out.
@@ -205,11 +220,27 @@ pub fn way(worker: &str, used: &Value) -> String {
 
 /// What `way` wrote, for a person: the worker, and what it worked with in words.
 pub fn told(way: &str) -> (&str, Option<String>) {
-    let mut parts = way.split(' ');
-    let (worker, model) = (parts.next().unwrap_or_default(), parts.next());
-    let (fast, effort): (Vec<_>, Vec<_>) = parts.partition(|part| *part == "fast");
-    let used = json!({"model":model, "effort":effort.first(), "fast":fast.first().map(|_| true)});
-    let words = noted(&used).and_then(|row| row["words"].as_str().map(str::to_owned));
+    let mut parts: Vec<_> = way.split(' ').collect();
+    let worker = parts.remove(0);
+    // Some tools say "Grok 4.7 Fast", so it is read from its end. An effort is one small word.
+    let small = |word: &str| word.bytes().all(|b| matches!(b, b'a'..=b'z' | b'_' | b'-'));
+    // What is left alone is the model, which can be such a word too.
+    let mut end = |is: &dyn Fn(&str) -> bool| {
+        let more = parts.len() > 1;
+        parts.pop_if(|last| more && is(last))
+    };
+    let fast = end(&|last| last == "fast").map(|_| true);
+    // It stands alone where nobody knows the model.
+    let effort = end(&small).or_else(|| parts.pop_if(|last| EFFORTS.contains(last)));
+    let model = Some(parts.join(" ")).filter(|model| !model.is_empty());
+    let known = model.is_some() || effort.is_some();
+    let used = Use {
+        model,
+        effort: effort.map(str::to_owned),
+        fast,
+    };
+    let words = in_words(&used).filter(|_| known);
+    let words = words.and_then(|row| Some(row["words"].as_str()?.to_owned()));
     (worker, words)
 }
 
@@ -234,10 +265,12 @@ pub fn in_words(used: &Use) -> Option<Value> {
     Some(row)
 }
 
-/// What an agent was sent off with: what somebody picked for this call, or the model
-/// that its worker followed then.
+/// What an agent works with in a call that it was sent off to. An older record has only what
+/// somebody picked for the call, or the model that its worker followed then.
 pub fn sent(call: &Value, id: &str) -> Option<Value> {
-    noted(&call["picked"][id]).or_else(|| noted(&json!({"model":call["models"][id]})))
+    noted(&call["uses"][id])
+        .or_else(|| noted(&call["picked"][id]))
+        .or_else(|| noted(&json!({"model":call["models"][id]})))
 }
 
 /// The best of what is known about each part, in words for people and with the
@@ -315,7 +348,7 @@ fn describe(asked: &Use, said: &[Said], list: Option<&Listed>) -> Value {
 /// Antigravity: https://antigravity.google/docs/models/
 /// (Gemini Neon and Gemini Helium default to High; most others to Medium).
 /// Devin: https://docs.devin.ai/desktop/models (SWE-2.1, Medium).
-pub(super) fn documented(id: &str) -> Option<&'static str> {
+fn documented(id: &str) -> Option<&'static str> {
     let name = read(id);
     if !name.exact || name.effort.is_some() {
         return None;
@@ -394,6 +427,22 @@ pub fn bare(id: &str) -> &str {
     let last = || id.split(['/', '\\']).rfind(|part| !part.is_empty());
     let named = folder.map(|name| name.rsplit("--").next().unwrap_or(name));
     named.or_else(last).unwrap_or(id)
+}
+
+/// The ID in what a tool called its model, without the size of its context. Some say
+/// "Grok 4.7 Fast", as people do. Any other text with spaces is no model.
+pub fn id(said: &str) -> Option<String> {
+    let said = said.strip_suffix("[1m]").unwrap_or(said);
+    let apart = [' ', '(', ')', ','];
+    let id = if said.contains(apart) {
+        let name = read(said);
+        name.mark.filter(|_| name.exact)?;
+        let parts = said.split(apart).filter(|part| !part.is_empty());
+        parts.collect::<Vec<_>>().join("-").to_lowercase()
+    } else {
+        said.to_owned()
+    };
+    clean_id(&id).then_some(id)
 }
 
 /// What all ways to write the ID of one model have in common, and whether it is the
@@ -657,6 +706,52 @@ mod tests {
             (Value::Null, "opus"),
         ] {
             assert_eq!(way("opus", &used), name);
+        }
+    }
+
+    #[test]
+    fn what_a_way_says_of_a_model_with_spaces_is_read_back_whole() {
+        for (used, text) in [
+            (
+                json!({"model":"Grok 4.7 Fast","effort":"high","fast":true}),
+                "Grok 4.7 high, fast",
+            ),
+            (
+                json!({"model":"grok-4.7-fast","effort":"high","fast":true}),
+                "Grok 4.7 high, fast",
+            ),
+            (json!({"model":"Grok 4.7"}), "Grok 4.7 high"),
+            (
+                json!({"model":"opus","fast":true}),
+                "Opus, version not known yet, fast",
+            ),
+            (
+                json!({"model":"Gemini 4 Neon (Low)","effort":"low"}),
+                "Gemini 4 Neon low",
+            ),
+            (
+                json!({"model":"gpt-6.3-astra","effort":"xhigh"}),
+                "GPT-6.3-Astra extra high",
+            ),
+            // A word for the effort that nobody here knows is still no part of the name.
+            (
+                json!({"model":"claude-opus-5-6[1m]","effort":"deep","fast":true}),
+                "Opus 5.6 deep, fast",
+            ),
+        ] {
+            let way = way("one", &used);
+            assert_eq!(told(&way), ("one", Some(text.into())), "{way}");
+        }
+        assert_eq!(told("one"), ("one", None));
+        // An effort without a model is no model of that name.
+        for (used, text) in [
+            (json!({"effort":"max"}), "Model not known yet, max"),
+            (
+                json!({"effort":"xhigh","fast":true}),
+                "Model not known yet, extra high, fast",
+            ),
+        ] {
+            assert_eq!(told(&way("one", &used)), ("one", Some(text.into())));
         }
     }
 

@@ -29,13 +29,19 @@ use std::{
 
 /// How long the first answer of a computer is waited for before its work begins here.
 const CALL: Duration = Duration::from_secs(6);
+/// One that is awake has said something by then. From one that is asleep nothing is
+/// heard until ssh gives up, so others are called meanwhile.
+const AWAKE: Duration = Duration::from_secs(3);
 /// Each side says something this often, and is given up after so much silence.
 const BEAT: Duration = Duration::from_secs(2);
 const SILENCE: Duration = Duration::from_secs(12);
+/// More than the names of all files in a large project. A line that never ends would take
+/// all memory.
+const LINE: u64 = 64 << 20;
 /// A computer with nothing to do for this long is free for other runs.
 const REST: Duration = Duration::from_secs(3);
-/// Contents there are sent anew when they take more than this.
-const CONTENTS: u64 = 1 << 30;
+/// Contents there are sent anew when they take more than this, and stored anew here.
+pub(super) const CONTENTS: u64 = 1 << 30;
 /// Runs of this computer on one other at once, even if that says it has room for more.
 const MOST: usize = 16;
 /// For how many seconds it is known here what another computer did.
@@ -79,6 +85,8 @@ pub(super) struct Peer {
     state: State,
     /// This run has begun a call, or still holds the line.
     calling: bool,
+    /// It has said something in that call.
+    answers: bool,
     passed: usize,
     seconds: f64,
     why: Option<String>,
@@ -89,7 +97,9 @@ fn name_of(host: &str) -> String {
 }
 
 pub(super) fn peers(memory: &Path, hosts: &[String]) -> Vec<Peer> {
-    let each = hosts.iter().map(|host| {
+    let mut hosts: Vec<_> = hosts.iter().collect();
+    hosts.sort_by_key(|host| Place::of(host).is_ok_and(|place| place.silent()));
+    let each = hosts.into_iter().map(|host| {
         let file = memory.join("away").join(name_of(host) + ".json");
         Peer {
             host: host.clone(),
@@ -100,6 +110,7 @@ pub(super) fn peers(memory: &Path, hosts: &[String]) -> Vec<Peer> {
             room: u64::MAX,
             state: State::Calling(Instant::now()),
             calling: false,
+            answers: false,
             passed: 0,
             seconds: 0.0,
             why: None,
@@ -466,25 +477,26 @@ impl<'a, 'b> Board<'a, 'b> {
             return false;
         }
         let peer = &self.away.peers[n];
-        if peer.calling || matches!(peer.state, State::Ready | State::Working(_)) {
+        if peer.calling {
             return true;
         }
-        // A computer that has not answered yet may still say it has more cores.
-        if self
-            .away
-            .peers
-            .iter()
-            .any(|p| p.calling && matches!(p.state, State::Calling(_)))
-        {
-            return false;
+        let mut load = 0;
+        for (at, peer) in self.away.peers.iter().enumerate() {
+            match peer.state {
+                // Its turn comes first.
+                State::Calling(_) if !peer.calling => {
+                    if at < n && self.has(at) {
+                        return false;
+                    }
+                }
+                // It may still say that it has more cores.
+                State::Calling(since) if since.elapsed() < AWAKE => return false,
+                State::Calling(_) if !peer.answers => {}
+                State::Calling(_) | State::Ready => load += peer.cores.max(1),
+                // It took what it has room for, and no more before that is done.
+                State::Working(_) | State::Gone => {}
+            }
         }
-        let load: usize = self
-            .away
-            .peers
-            .iter()
-            .filter(|p| p.calling || matches!(p.state, State::Ready | State::Working(_)))
-            .map(|p| p.cores.max(1))
-            .sum();
         let waiting = self.away.waiting.iter().map(|(_, t)| t);
         let work = waiting
             .chain(&self.open)
@@ -525,10 +537,10 @@ struct Work {
 
 impl Work {
     fn contents(&self) -> BTreeSet<&str> {
-        let proof = self.proof.iter();
-        let both = proof.flat_map(|p| [Some(&p.with), p.without.as_ref()]);
-        let files = both.flatten().chain([&self.files]);
-        files.flat_map(|f| f.values().map(|f| &*f.0)).collect()
+        let proof = self.proof.iter().flat_map(Proof::trees);
+        let files = proof.chain([&self.files]);
+        let files = files.flat_map(|f| f.values());
+        files.filter(|f| f.1 != MODULE).map(|f| &*f.0).collect()
     }
 }
 
@@ -546,7 +558,7 @@ struct Hello {
 /// A computer that works for this one. It takes as many runs at once as it has room for,
 /// which it says to each. They call one after the other, so that each finds there what the
 /// one before began. When it did not answer or had no room, it gets no more than it has
-/// for a minute.
+/// for a minute. One that did not answer is asked after all others for an hour.
 struct Place {
     host: String,
     file: PathBuf,
@@ -609,6 +621,24 @@ impl Place {
         let _ = save(&file, &done);
     }
 
+    /// Remember how a call went, so that a computer that is asleep keeps the next one no
+    /// more waiting. Nobody knows when the call was over before an answer could be there.
+    fn called(&self, since: Instant, answers: bool, failed: bool) {
+        let file = self.file.with_extension("silent");
+        // Only the order depends on it.
+        if answers {
+            let _ = fs::remove_file(file);
+        } else if failed || since.elapsed() > AWAKE {
+            let _ = save(&file, &now());
+        }
+    }
+
+    /// It did not answer the last time.
+    fn silent(&self) -> bool {
+        let at = read::<u64>(&self.file.with_extension("silent"));
+        at.is_ok_and(|at| now().saturating_sub(at) < HOUR)
+    }
+
     /// Those that work there go on, and one of them can be followed by another.
     fn rest(&self, held: &Held) -> Result<()> {
         save(&self.at(held.n, "json"), &(now() + 60))
@@ -667,16 +697,19 @@ pub(crate) fn there(host: &str) -> There {
 }
 
 /// Start Spool on another computer, and hear what that has. Nothing once it is over.
+/// `answers` is told as soon as it says something.
 fn call(
     host: &str,
     source: &Source,
     tools: &[Vec<String>],
     over: &dyn Fn() -> bool,
+    answers: &mut dyn FnMut(),
 ) -> Result<Option<(Line, Hello)>> {
     let mut line = Line::open(host)?;
     let Some(mut up) = line.answer(over)? else {
         return Ok(None);
     };
+    answers();
     if up == "missing" {
         line.program()?;
         let Some(now) = line.answer(over)? else {
@@ -696,8 +729,9 @@ fn call(
     Ok(Some((line, hello)))
 }
 
-/// How a proof ended on another computer: nothing if it passed, or why it did not.
-pub(crate) type Said = Option<String>;
+/// How a proof ended on another computer: which older tests fail with the change if it
+/// passed, or why it did not.
+pub(crate) type Said = std::result::Result<Vec<String>, String>;
 
 /// What is known about a proof on its way to another computer.
 #[derive(Default)]
@@ -754,12 +788,14 @@ pub(crate) fn elsewhere(
 /// older says nothing.
 fn heard(said: &Value) -> Option<Said> {
     if said["passed"] == true {
-        return Some(None);
+        let old = said[prove::old::KEY].as_array().into_iter().flatten();
+        let old = old.filter_map(Value::as_str).map(str::to_owned);
+        return Some(Ok(old.collect()));
     }
     let why = said["why"].as_str().filter(|_| said["known"] == true)?;
     // A computer that is busy can be the reason that something takes too long.
     let counts = why != "tests-hang" && prove::hints().contains_key(why);
-    counts.then(|| Some(why.to_owned()))
+    counts.then(|| Err(why.to_owned()))
 }
 
 fn ask(
@@ -774,8 +810,10 @@ fn ask(
     let place = options.project.as_ref().zip(options.memory.as_ref());
     let (project, memory) = place.context("no project")?;
     let source = source(project, memory)?;
+    let proof = Proof::new(&source, &options, here.path())?;
+    let tools = proof.tools.clone();
     let work = Work {
-        proof: Some(Proof::new(&source, &options, here.path())?),
+        proof: Some(proof),
         ..Work::default()
     };
     let over = || news.lock().expect("news").over;
@@ -785,13 +823,16 @@ fn ask(
         .collect::<Result<_>>()?;
     while !over() && !hosts.is_empty() {
         let mut full = None;
+        hosts.sort_by_key(Place::silent);
         for (n, place) in hosts.iter().enumerate() {
             let Some(mut held) = place.hold() else {
                 continue;
             };
-            let since = Instant::now();
+            let (since, mut answers) = (Instant::now(), false);
             let mut first = || -> Result<Option<Value>> {
-                let Some((mut line, hello)) = call(&place.host, &source, &[], &over)? else {
+                let mut hears = || answers = true;
+                let called = call(&place.host, &source, &tools, &over, &mut hears)?;
+                let Some((mut line, hello)) = called else {
                     return Ok(None);
                 };
                 held.door = None;
@@ -808,7 +849,9 @@ fn ask(
                 news.lock().expect("news").until = most.map(|most| Instant::now() + most);
                 line.answer(&over)
             };
-            match first() {
+            let said = first();
+            place.called(since, answers, said.is_err());
+            match said {
                 Ok(Some(said)) => {
                     let said = heard(&said);
                     // Whoever asked can have proven it here meanwhile.
@@ -891,7 +934,7 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
         self.board().away.works_here(&id);
         let habit = Habit {
             seconds,
-            wide: false,
+            ..Habit::default()
         };
         self.habits.lock().expect("habits").insert(id, habit);
     }
@@ -946,7 +989,7 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
             let free = |board: &mut Board| {
                 held = place.hold();
                 let peer = &mut board.away.peers[n];
-                peer.calling = held.is_some();
+                (peer.calling, peer.answers) = (held.is_some(), false);
                 peer.state = match held {
                     Some(_) => State::Calling(Instant::now()),
                     None => State::Gone,
@@ -957,7 +1000,10 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
                 return Ok(());
             }
             let Some(mut held) = held else { continue };
+            let since = Instant::now();
             let ended = self.speak(n, &place.host, &mut held).err();
+            let answers = self.board().away.peers[n].answers;
+            place.called(since, answers, ended.is_some());
             if ended.is_some() {
                 place.rest(&held)?;
             }
@@ -968,7 +1014,9 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
     fn speak(&self, n: usize, host: &str, held: &mut Held) -> Result<()> {
         let over = || self.board().finished();
         let source = &self.room.source;
-        let Some((mut line, hello)) = call(host, source, &self.plan.tools, &over)? else {
+        let mut answers = || self.board().away.peers[n].answers = true;
+        let called = call(host, source, &self.plan.tools, &over, &mut answers)?;
+        let Some((mut line, hello)) = called else {
             return Ok(());
         };
         held.door = None;
@@ -1072,7 +1120,7 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
             // It counts also when the check began here meanwhile.
             let files = check.all.as_ref().filter(|_| wide).unwrap_or(&check.files);
             let key = self.room.key_of(&peer.known.tools, check, files)?;
-            fs::write(self.room.pass(&key), format!("{id}\n"))?;
+            self.room.passed(&key, id, &peer.known.tools)?;
             if wide && !check.group.built() {
                 let mut habits = self.habits.lock().expect("habits");
                 if let Some(habit) = habits.get_mut(id) {
@@ -1098,6 +1146,7 @@ impl<'x, 'a, 'b> Loan<'x, 'a, 'b> {
                 wide,
                 late: false,
                 first: None,
+                error: None,
                 log: self.room.log(id),
             });
             board.take_back(n, true);
@@ -1119,10 +1168,18 @@ fn program() -> String {
         include_str!("away.rs"),
         include_str!("../compute.rs"),
         include_str!("../cores.rs"),
+        include_str!("../crashes.rs"),
         include_str!("../prove.rs"),
+        include_str!("../prove/old.rs"),
+        include_str!("../spec.rs"),
+        include_str!("../spec/names.rs"),
+        include_str!("../storage/folder.rs"),
+        include_str!("../store.rs"),
         include_str!("../transport.rs"),
         include_str!("../transport/unix.rs"),
+        include_str!("../vault.rs"),
         include_str!("../../adapters/compute.py"),
+        include_str!("../../adapters/runtime.py"),
     ];
     digest(parts.concat().as_bytes())[..16].into()
 }
@@ -1149,6 +1206,16 @@ fi
 exec "$p" away 2> /dev/null"#,
         id = program()
     )
+}
+
+/// The next line that another computer sends, or nothing once it is gone.
+fn next(input: &mut impl BufRead) -> Result<Option<Value>> {
+    let mut line = vec![];
+    if input.take(LINE).read_until(b'\n', &mut line)? == 0 {
+        return Ok(None);
+    }
+    ensure!((line.len() as u64) < LINE, "it sends a line without an end");
+    Ok(Some(serde_json::from_slice(&line).unwrap_or_default()))
 }
 
 /// The connection to another computer. It ends with this.
@@ -1181,7 +1248,7 @@ impl Line {
         let mut command = transport::command(&argv, &std::env::temp_dir(), &env)?;
         let mut child = transport::spawn(&mut command).context("cannot start ssh")?;
         let mut input = child.stdin.take().context("missing pipe")?;
-        let output = BufReader::new(child.stdout.take().context("missing pipe")?);
+        let mut output = BufReader::new(child.stdout.take().context("missing pipe")?);
         let (say, said) = mpsc::channel::<(Vec<u8>, bool)>();
         thread::spawn(move || {
             let mut beats = false;
@@ -1204,11 +1271,16 @@ impl Line {
                 }
             }
         });
-        let (tell, hear) = mpsc::channel();
+        // It is read no faster than somebody listens, or many lines would take all memory too.
+        let (tell, hear) = mpsc::sync_channel(1);
         thread::spawn(move || {
-            for line in output.lines().map_while(Result::ok) {
-                let value = serde_json::from_str(&line).unwrap_or(Value::Null);
-                if tell.send(value).is_err() {
+            loop {
+                let said = match next(&mut output) {
+                    Ok(Some(said)) => said,
+                    Ok(None) => return,
+                    Err(why) => json!({"no":format!("{why:#}")}),
+                };
+                if tell.send(said).is_err() {
                     return;
                 }
             }
@@ -1314,10 +1386,8 @@ fn listen() -> Receiver<Heard> {
     thread::spawn(move || {
         let mut input = BufReader::new(stdin());
         let mut read = || -> Result<Heard> {
-            let mut line = String::new();
-            ensure!(input.read_line(&mut line)? > 0, "the connection ended");
+            let said = next(&mut input)?.context("the connection ended")?;
             *alive.lock().expect("time") = Instant::now();
-            let said: Value = serde_json::from_str(&line).unwrap_or_default();
             let Some(mut left) = said["pack"].as_u64() else {
                 return Ok(Heard::Line(said));
             };
@@ -1349,6 +1419,8 @@ fn listen() -> Receiver<Heard> {
             thread::sleep(BEAT);
             say(&Value::Null);
             if last.lock().expect("time").elapsed() > SILENCE {
+                // What this ends has not failed.
+                say(&json!({"no":"it heard nothing for too long"}));
                 end();
             }
         }
@@ -1504,25 +1576,36 @@ fn answer(top: &Path, heard: &Receiver<Heard>) -> Result<()> {
             objects: bare.join("objects"),
             repo: bare,
             memory: &memory,
+            filtered: Files::new(),
+            _uses: uses,
         };
         say(&json!({"missing":source.missing(&work.contents())?}));
-        match heard.recv() {
-            Ok(Heard::Pack(pack)) if pack.is_empty() => {}
-            Ok(Heard::Pack(pack)) => source.unpack(&pack)?,
-            _ => return Ok(()),
+        let pack = loop {
+            match heard.recv() {
+                // A sign of life, while it packs.
+                Ok(Heard::Line(Value::Null)) => {}
+                Ok(Heard::Pack(pack)) => break pack,
+                _ => return Ok(()),
+            }
+        };
+        if !pack.is_empty() {
+            source.unpack(&pack)?;
         }
         if let Some(mut proof) = work.proof {
             // So everything that the tests start ends with them.
             proof.seconds = proof.seconds.or(Some(3600));
             let (_turn, began) = (cores::take_proof(proof.parallel), Instant::now());
-            let why = proof.run(&source, &memory)?;
+            let found = proof.run(&source, &memory)?;
+            let (passed, why) = (found.is_ok(), found.as_ref().err());
             let habit = Habit {
                 seconds: began.elapsed().as_secs_f64(),
-                wide: false,
+                ..Habit::default()
             };
             learn(&memory, [(prove::KEPT.into(), habit)].into())?;
-            let known = Trust::note(&memory, &hash(&(&proof.command, &tools))?, why.is_none())?;
-            say(&json!({"passed":why.is_none(),"why":why,"known":known}));
+            let known = Trust::note(&memory, &hash(&(&proof.command, &tools))?, passed)?;
+            let mut said = json!({"passed":passed,"why":why,"known":known});
+            said[prove::old::KEY] = json!(found.unwrap_or_default());
+            say(&said);
             continue;
         }
         let habits: Map<Habit> = read(&memory.join("habits.json")).unwrap_or_default();
@@ -1533,6 +1616,7 @@ fn answer(top: &Path, heard: &Receiver<Heard>) -> Result<()> {
                 Habit {
                     seconds,
                     wide: true,
+                    failed: None,
                 },
             )
         });
@@ -1583,6 +1667,58 @@ fn answer(top: &Path, heard: &Receiver<Heard>) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// One that is left out keeps an older program in use there after a repair in it.
+    #[test]
+    fn the_name_of_the_program_covers_every_file_that_decides_how_a_check_runs() {
+        let own = include_str!("away.rs");
+        let names = own.split("fn program()").nth(1).unwrap();
+        let names = names.split("concat()").next().unwrap();
+        let (mut used, mut left_out) = (BTreeSet::new(), BTreeSet::new());
+        for text in [
+            own,
+            include_str!("../checks.rs"),
+            include_str!("../cores.rs"),
+            include_str!("../prove.rs"),
+        ] {
+            let text = text.split("#[cfg(test)]").next().unwrap();
+            let all = text.split("use crate::{").nth(1).unwrap();
+            let all = all.split("\n};").next().unwrap();
+            let all = all.lines().filter_map(|line| line.strip_prefix("    "));
+            // Such as `crate::store::replace` in the middle of the text.
+            for name in all.chain(text.split("crate::").skip(1)) {
+                let end = name.find(|c: char| !c.is_ascii_lowercase() && c != '_');
+                used.insert(&name[..end.unwrap_or(name.len())]);
+            }
+        }
+        for name in used.into_iter().filter(|name| !name.is_empty()) {
+            let file = match name {
+                // Only the folder in which a program works.
+                "storage" => "../storage/folder.rs".into(),
+                name => format!("../{name}.rs"),
+            };
+            if !names.contains(&format!("\"{file}\"")) {
+                left_out.insert(name);
+            }
+        }
+        // They say which computers may help and what a person reads. The mask is the one
+        // that `script` sets.
+        assert_eq!(
+            left_out,
+            BTreeSet::from(["factories", "fleet", "show", "umask"])
+        );
+    }
+
+    #[test]
+    fn a_line_has_an_end_on_both_sides() -> Result<()> {
+        let mut said = &b"{\"up\":true}\n\xff\n{\"id\":1}"[..];
+        assert_eq!(next(&mut said)?, Some(json!({"up":true})));
+        assert_eq!(next(&mut said)?, Some(Value::Null));
+        assert_eq!(next(&mut said)?, Some(json!({"id":1})));
+        assert_eq!(next(&mut said)?, None);
+        assert!(next(&mut BufReader::new(std::io::repeat(b' '))).is_err());
+        Ok(())
+    }
+
     #[test]
     fn a_failure_counts_after_a_pass_and_not_too_often_in_a_row() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -1599,13 +1735,15 @@ mod tests {
         assert!(note("a", true)? && note("a", false)?);
 
         let said = |why, known| heard(&json!({"passed":false,"why":why,"known":known}));
-        assert_eq!(said("tests-fail", true), Some(Some("tests-fail".into())));
+        assert_eq!(said("tests-fail", true), Some(Err("tests-fail".into())));
         assert_eq!(said("tests-fail", false), None);
         assert_eq!(said("tests-hang", true), None);
         assert_eq!(said("PRIVATE", true), None);
         // An older Spool there gives no reason.
         assert_eq!(heard(&json!({"passed":false})), None);
-        assert_eq!(heard(&json!({"passed":true})), Some(None));
+        assert_eq!(heard(&json!({"passed":true})), Some(Ok(vec![])));
+        let old = json!({"passed":true,"old_tests_that_fail":["test_two"]});
+        assert_eq!(heard(&old), Some(Ok(vec!["test_two".into()])));
         Ok(())
     }
 }

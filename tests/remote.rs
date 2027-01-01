@@ -5,6 +5,7 @@ mod fenced;
 
 use fenced::{fenced, skipped};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
@@ -29,13 +30,17 @@ if "answer.json" in request["files"]:
     deadline = time.monotonic() + 20
     while (root / "think").exists() and time.monotonic() < deadline:
         time.sleep(0.02)
-    edits = {"answer.json": json.dumps(dict(answer="Two jobs are ready.", action="queue"))}
+    offers = root / "offers.json"
+    more = json.loads(offers.read_text()) if offers.exists() else {}
+    edits = {"answer.json": json.dumps({"answer": "Two jobs are ready.", "action": "queue", **more})}
 else:
     (root / "started").touch()
     deadline = time.monotonic() + 20
     while (root / "hold").exists() and time.monotonic() < deadline:
         time.sleep(0.02)
-    edits = {"code": "fixed\n"}
+    wrong = root / "wrong"
+    edits = {"code": "wrong\n" if wrong.exists() else "fixed\n"}
+    wrong.unlink(missing_ok=True)
 print(json.dumps(dict(brief="done", edits=edits)))
 "#;
 
@@ -101,10 +106,17 @@ impl Factory {
         command
     }
 
+    /// As the app starts it.
     fn serve(&mut self, flags: &[&str]) {
+        self.listen(&[&["--attached"], flags].concat());
+    }
+
+    /// As in a terminal without a flag of the app.
+    fn listen(&mut self, flags: &[&str]) {
         let mut child = self
-            .command(&["remote", "serve", "--port", "0", "--attached"])
+            .command(&["remote", "serve", "--port", "0"])
             .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("SPOOL_IO_COUNTS_FILE", self.root().join("io.json"))
             .args(flags)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -188,6 +200,84 @@ impl Factory {
     }
 }
 
+/// What the leader offers with its next answers.
+fn offers(factory: &Factory, steps: &[&str]) {
+    let step = |what: &&str| json!({"do":what, "why":"The tests fail."});
+    let steps: Vec<_> = steps.iter().map(step).collect();
+    let more = json!({"action":"pause", "do":steps});
+    fs::write(factory.root().join("offers.json"), more.to_string()).unwrap();
+}
+
+#[test]
+fn a_phone_does_what_the_leader_offers_and_takes_it_back() {
+    let factory = Factory::new(&["--leader", "solo", "--live"]);
+    let token = factory.join();
+    offers(&factory, &["pause", "again"]);
+    let ask = json!({"message":"Stop everything."});
+    let (_, asked) = factory.post("/api/leader", &token, ask);
+    let steps = || factory.get("/api/leader", &token).1["turns"][0]["steps"].clone();
+    let offered = steps();
+    let first = &offered[0];
+    assert_eq!(
+        (&first["says"], &first["state"], &first["away"]),
+        (&json!("Pause the queue"), &json!("offered"), &json!(true))
+    );
+    let press = |step: u8, undo: bool| {
+        let body = json!({"turn":asked["id"], "step":step, "undo":undo});
+        factory.post("/api/step", &token, body)
+    };
+    let paused = || factory.get("/api/state", &token).1["queue"]["paused"].clone();
+    assert_eq!(paused(), false);
+    assert_eq!(press(1, false), (200, json!({"done":true})));
+    assert_eq!(paused(), true);
+    // A second tap, or one on another phone, does nothing twice.
+    assert_eq!(press(1, false).0, 409);
+    assert_eq!(
+        (&steps()[0]["state"], &steps()[0]["undo"]),
+        (&json!("done"), &json!(true))
+    );
+    assert_eq!(press(1, true).0, 200);
+    assert_eq!(paused(), false);
+    // Without --start nothing begins work from here, whoever proposes it.
+    assert_eq!(offered[1]["away"], false);
+    let (status, why) = press(2, false);
+    assert_eq!(status, 409, "{why}");
+    assert!(why["error"].as_str().unwrap().contains("turned off"));
+    assert_eq!(press(3, false).0, 409);
+}
+
+#[test]
+fn a_phone_whose_pairing_reply_got_lost_asks_once_more() {
+    let factory = Factory::new(&[]);
+    let code = factory.pair_code();
+    // As many letters as the field takes, whatever their size.
+    let name = "ü".repeat(40);
+    let pair = |attempt: &str| {
+        let body = json!({"code":code, "name":name, "attempt":attempt.repeat(32)});
+        factory.post("/api/pair", "", body)
+    };
+    let (status, first) = pair("a");
+    assert_eq!(status, 200, "{first}");
+    assert_eq!(pair("a"), (200, first.clone()));
+    assert_eq!(pair("b").0, 403);
+    let devices = factory.json(&["remote", "devices"])["devices"].clone();
+    assert_eq!(
+        (devices.as_array().unwrap().len(), &devices[0]["name"]),
+        (1, &json!(name))
+    );
+
+    // A page tells by this whether the same factory still answers at its address.
+    let token = first["token"].as_str().unwrap();
+    let state = factory.get("/api/state", token).1;
+    let (status, refused) = factory.get("/api/state", "another");
+    assert_eq!(status, 401);
+    for reply in [&state, &refused] {
+        assert_eq!(reply["factory"], first["factory"]);
+    }
+    let other = Factory::new(&[]).get("/api/state", "another").1;
+    assert_ne!(other["factory"], first["factory"]);
+}
+
 #[test]
 fn a_comment_on_a_change_never_reaches_a_phone() {
     let factory = Factory::new(&[]);
@@ -205,6 +295,119 @@ fn a_comment_on_a_change_never_reaches_a_phone() {
             "{shown}"
         );
     }
+}
+
+/// Another version of the pool, as after any edit of it.
+fn edit_pool(factory: &Factory) {
+    let path = factory.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let limit = &mut pool["groups"]["here"]["limit"];
+    *limit = json!(limit.as_u64().unwrap() + 1);
+    fs::write(&path, pool.to_string()).unwrap();
+}
+
+/// The jobs that a phone lists, with their state. A reading is kept for a second.
+fn listed(factory: &Factory, token: &str) -> Vec<(String, String)> {
+    thread::sleep(Duration::from_secs(1));
+    let (status, state) = factory.get("/api/state", token);
+    assert_eq!(status, 200, "{state}");
+    let text = |v: &Value| v.as_str().unwrap().to_owned();
+    let jobs = state["jobs"].as_array().unwrap().iter();
+    jobs.map(|j| (text(&j["id"]), text(&j["status"]))).collect()
+}
+
+#[test]
+fn a_phone_still_lists_the_jobs_after_an_edit_of_the_pool() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    factory.json(&["queue", "add", "m.json", "--id", "over"]);
+    factory.json(&["queue", "work"]);
+    factory.json(&["queue", "add", "m.json", "--id", "works"]);
+    fs::write(factory.root().join("hold"), "").unwrap();
+    fs::remove_file(factory.root().join("started")).unwrap();
+    let mut shift = factory
+        .command(&["queue", "work"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    factory.until("call", || factory.root().join("started").exists());
+    factory.json(&["queue", "add", "m.json", "--id", "waits"]);
+    // It was approved for the pool as it was, so nobody takes it along.
+    factory.json(&["queue", "add", "m.json", "--id", "pinned"]);
+    let receipt = factory.root().join(".spool/queue/jobs/pinned/receipt.json");
+    let mut pinned: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+    pinned["grant_sha256"] = json!("a".repeat(64));
+    fs::write(&receipt, pinned.to_string()).unwrap();
+    assert_eq!(listed(&factory, &token).len(), 4);
+
+    edit_pool(&factory);
+    let jobs = listed(&factory, &token);
+    let jobs: Vec<_> = jobs.iter().map(|(id, is)| (&id[..], &is[..])).collect();
+    let ended = ("over", "verified");
+    assert_eq!(jobs, [("works", "running"), ("waits", "queued"), ended]);
+    let tip = factory.get("/api/companion", &token).1["tip"].clone();
+    assert_eq!(tip, "Spool: 1 job at work");
+    // What was done stays done.
+    let queue = factory.get("/api/state", &token).1["queue"].clone();
+    let counts = json!({"queued":1,"running":1,"verified":1});
+    assert_eq!(queue["counts"], counts, "{queue}");
+    fs::remove_file(factory.root().join("hold")).unwrap();
+    assert!(shift.wait().unwrap().success());
+}
+
+#[test]
+fn a_phone_sees_each_try_at_a_job_and_whether_its_check_passed() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let mission = factory.root().join("m.json");
+    let mut twice: Value = serde_json::from_slice(&fs::read(&mission).unwrap()).unwrap();
+    twice["attempts"] = json!(2);
+    fs::write(&mission, twice.to_string()).unwrap();
+    factory.json(&["queue", "add", "m.json", "--id", "job"]);
+    let tries = || factory.get("/api/jobs/job", &token).1["tries"].clone();
+    assert_eq!(tries(), json!([]));
+
+    fs::write(factory.root().join("wrong"), "").unwrap();
+    factory.json(&["queue", "work"]);
+    let tries = tries();
+    let row = |at: usize| (&tries[at]["worker"], &tries[at]["passed"]);
+    assert_eq!(tries.as_array().unwrap().len(), 2, "{tries}");
+    assert_eq!(row(0), (&json!("solo"), &json!(false)));
+    assert_eq!(row(1), (&json!("solo"), &json!(true)));
+    assert!(tries[1]["at"].as_u64().unwrap() >= tries[0]["at"].as_u64().unwrap());
+}
+
+#[test]
+fn a_job_that_is_stuck_stays_on_the_phone_behind_any_number_of_newer_ones() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let add = |id: &str| factory.json(&["queue", "add", "m.json", "--id", id]);
+    let edit = |id: &str, status: &str, at: u64| {
+        let path = factory.root().join(".spool/queue/jobs").join(id);
+        let path = path.join("receipt.json");
+        let mut row: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        (row["status"], row["updated_at"]) = (json!(status), json!(at));
+        fs::write(path, row.to_string()).unwrap();
+    };
+    let at = Chat::now() - 1000;
+    add("stuck");
+    edit("stuck", "blocked", at - 500);
+    for n in 0..45 {
+        add(&format!("waits-{n}"));
+        edit(&format!("waits-{n}"), "queued", at - 100 + n);
+        add(&format!("over-{n}"));
+        edit(&format!("over-{n}"), "verified", at + n);
+    }
+    let jobs = listed(&factory, &token);
+    assert_eq!(jobs[0], ("stuck".into(), "blocked".into()), "{jobs:?}");
+    let count = |state: &str| jobs.iter().filter(|(_, is)| is == state).count();
+    assert_eq!((count("queued"), count("verified")), (39, 20), "{jobs:?}");
+    // The latest results, and those that begin next, in their order.
+    let has = |id: &str| jobs.iter().any(|(job, _)| job == id);
+    assert!(has("over-44") && has("over-25") && !has("over-24"));
+    let waits = jobs[1..40].iter().map(|(job, _)| job.clone());
+    let next = (0..39).map(|n| format!("waits-{n}"));
+    assert_eq!(Vec::from_iter(waits), Vec::from_iter(next));
 }
 
 #[test]
@@ -498,6 +701,172 @@ fn a_question_reaches_a_phone_without_the_names_of_files() {
     assert!(log.contains("\"action\":\"answer\"") && !log.contains("slow"));
 }
 
+/// Somebody asked for this in a project, and the check of its mission passes already.
+fn asked_for(factory: &Factory, words: &str) {
+    let requests = factory.root().join(".spool/requests");
+    fs::create_dir_all(requests.join("from")).unwrap();
+    let mission = fs::read(factory.root().join("m.json")).unwrap();
+    let mut mission: Value = serde_json::from_slice(&mission).unwrap();
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    mission["verify"] = json!([python, "-c", "pass"]);
+    mission["root"] = json!(factory.root());
+    let from = json!({"by":"@ada","place":"acme/next.js#7","request":words,
+        "link":"https://github.com/acme/next.js/issues/7"});
+    for (name, what) in [
+        ("mention-7-2.json", mission),
+        ("from/mention-7-2.json", from),
+    ] {
+        fs::write(requests.join(name), what.to_string()).unwrap();
+    }
+}
+
+#[test]
+fn what_other_people_wrote_and_where_it_lies_names_no_file_on_a_phone() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    let state = || factory.get("/api/state", &token).1;
+    let waits = |kind: &str| {
+        let entries = state()["inbox"]["entries"].take();
+        let mut entries = entries.as_array().unwrap().clone();
+        entries.retain(|entry| entry["kind"] == kind);
+        entries.pop().unwrap_or_default()
+    };
+    asked_for(&factory, "keep the last row in ledger/payroll.py");
+    factory.until("request", || !waits("request").is_null());
+    let entry = waits("request");
+    let ask = "Give “keep the last row in a file” to an agent?";
+    // The name of a project is none of a file, however much it looks like one.
+    let why = "@ada asked for it in acme/next.js#7.";
+    assert_eq!((&entry["ask"], &entry["why"]), (&json!(ask), &json!(why)));
+
+    // Its check passed before anybody began. Before, the phone read where its mission lies.
+    factory.json(&["inbox", "answer", "request-mention-7-2", "yes"]);
+    factory.json(&["queue", "work", "--allow-sleep"]);
+    factory.until("passing", || !waits("passing").is_null());
+    let entry = waits("passing");
+    let ask = "No agent did “keep the last row in a file”. Try again?";
+    let why = "Its check passed before anybody began, so Spool took it as done.";
+    assert_eq!((&entry["ask"], &entry["why"]), (&json!(ask), &json!(why)));
+    assert_eq!(entry["answers"][0]["away"], true);
+    // Whoever is at the computer reads it.
+    let here = factory.json(&["inbox"])["entries"].to_string();
+    assert!(here.contains("requests/mention-7-2.json"), "{here}");
+
+    // What a maintainer said of a request to their project.
+    let asks = json!([{"repo":"acme/next.js","issue":3,"title":"Repair src/parse.rs","account":"solo",
+        "agent":"solo","model":"","state":"open","at":1,"url":"https://github.com/acme/next.js/pull/9",
+        "waits":{"on":"you","at":1,"key":"k","why":"What @ada asks for in docs/a.md is too large."}}]);
+    let contributions = factory.root().join(".spool/contributions.json");
+    fs::write(contributions, asks.to_string()).unwrap();
+    factory.until("maintainer", || !waits("maintainer").is_null());
+    let entry = waits("maintainer");
+    let ask = "Go on with “Repair a file”, your request to acme/next.js.";
+    let why = "What @ada asks for in a file is too large.";
+    assert_eq!((&entry["ask"], &entry["why"]), (&json!(ask), &json!(why)));
+    let text = state().to_string();
+    for part in ["ledger", ".py", ".rs", "docs/a", ".json", ".spool"] {
+        assert!(!text.contains(part), "{part}: {text}");
+    }
+    let root = factory.root().to_str().unwrap();
+    assert!(!text.contains(&root.replace('\\', "\\\\")), "{text}");
+}
+
+/// Two limits of one plan. Nobody has begun the first one, so its reader names an end five
+/// minutes ahead.
+fn two_limits(factory: &Factory, ago: u64) {
+    let file = factory.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let limit = json!({"kind":"observed","limit":100,"max_age_seconds":900});
+    pool["windows"] = json!({"claude-short":limit,"claude-week":limit});
+    pool["groups"]["anthropic"] = json!({"billing":"subscription","slots":1,"limit":400,
+        "windows":["claude-short","claude-week"]});
+    pool["resources"]["claude"] = pool["resources"]["solo"].clone();
+    pool["resources"]["claude"]["group"] = json!("anthropic");
+    fs::write(&file, pool.to_string()).unwrap();
+    let at = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() - ago;
+    let read = json!({"claude-short":{"remaining_bps":10_000,"reset_at":at + 300},
+        "claude-week":{"remaining_bps":6200,"reset_at":at + 3 * 86_400}});
+    let mut observe = factory
+        .command(&["observe"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let read = json!({"version":1,"observed_at":at,"windows":read});
+    write!(observe.stdin.take().unwrap(), "{read}").unwrap();
+    assert!(observe.wait().unwrap().success());
+}
+
+/// What the page says of one limit: how much of it is left, when it starts over and why
+/// there is no newer reading.
+fn limit_on_the_page(state: &Value, id: &str) -> Value {
+    let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/remote/page/app.js");
+    let script = r#"
+const text = require('fs').readFileSync(process.argv[1], 'utf8').replace(/\r/g, '');
+const part = start => { const at = text.indexOf('\n' + start); return text.slice(at, text.indexOf('\n}\n', at) + 3) };
+const line = start => { const at = text.indexOf('\n' + start); return text.slice(at, text.indexOf('\n', at + 1)) };
+const data = JSON.parse(process.argv[2]), now = () => data.as_of, meter = name => ({ name });
+eval([part('function duration('), line('const ago ='), line('const pretty ='), line('const number ='), line('const percent ='),
+  part('function left('), part('function reading('),
+  'const r = reading(process.argv[3], data.allowances[process.argv[3]])',
+  'console.log(JSON.stringify([r.value + (r.rest || ""), r.when || "", r.why || ""]))'].join('\n'));
+"#;
+    let out = Command::new("node")
+        .args(["-e", script, page.to_str().unwrap(), &state.to_string(), id])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn a_limit_that_nobody_began_says_so_on_a_phone_and_in_a_chat() {
+    let mut factory = linked();
+    two_limits(&factory, 30);
+    factory.serve(&["--chat-adapter", "chat.py"]);
+    let begins = "Its time begins with the first request.";
+    let row = &factory.json(&["usage"])["windows"]["claude-short"];
+    let says = format!("Claude's five-hour limit has not started. {begins}");
+    assert_eq!(
+        (&row["summary"], &row["unbegun"]),
+        (&json!(says), &json!(true))
+    );
+
+    let said = Chat(&factory).ask("usage");
+    assert!(
+        said.contains(
+            "claude-short: 100% left, has not started. Its time begins with the first request"
+        ),
+        "{said}"
+    );
+    assert!(
+        said.contains("claude-week: 62% left, resets in 2d 23h"),
+        "{said}"
+    );
+
+    let token = factory.join();
+    let mut state = factory.get("/api/state", &token).1;
+    let page = |state: &Value| limit_on_the_page(state, "claude-short");
+    assert_eq!(
+        page(&state),
+        json!(["100% left", "Has not started", begins])
+    );
+    let week = limit_on_the_page(&state, "claude-week");
+    assert_eq!(week, json!(["62% left", "Resets in 2d 23h", ""]));
+    // Its made up end has gone by. Nothing started over with it.
+    let at = state["allowances"]["claude-short"]["observed_at"]
+        .as_u64()
+        .unwrap();
+    state["as_of"] = json!(at + 600);
+    assert_eq!(page(&state), json!(["100% left", "Read 10m ago", begins]));
+    // An older engine does not say it, and the page still works.
+    state["as_of"] = json!(at + 60);
+    let row = state["allowances"]["claude-short"].as_object_mut().unwrap();
+    row.remove("unbegun");
+    assert_eq!(page(&state), json!(["100% left", "Resets in 4m", ""]));
+}
+
 /// It writes down which phones it was to wake, and says of all what a file says.
 const PUSH: &str = r#"
 import json, sys
@@ -559,7 +928,13 @@ fn a_closed_page_hears_once_that_something_waits_and_only_after_the_person_said_
         let all = fs::read_to_string(factory.root().join("pushed")).unwrap_or_default();
         all.lines().count()
     };
-    let told = || factory.get("/api/tell", &token).1;
+    let told = || {
+        let mut told = factory.get("/api/tell", &token).1;
+        // The quiet hours go by this clock.
+        let clock = told.as_object_mut().unwrap().remove("clock").unwrap();
+        assert_eq!(clock.as_str().unwrap().len(), 5, "{clock}");
+        told
+    };
     let set = |body: Value| factory.post("/api/tell", &token, body);
     let file = factory.root().join(".spool/inbox.json");
     let known = || -> Value {
@@ -987,13 +1362,16 @@ fn a_phone_sees_what_the_loop_ships_and_can_pause_it() {
     let out = git(&["rev-parse", "HEAD"]);
     git(&["commit", "-q", "--allow-empty", "-m", "Name a lost file"]);
     let private = factory.root().to_str().unwrap();
-    let record = |there: &str| {
-        let delivery = json!({"stage":"checking","at":1,"commit":out,"number":7,"merged":1,"released":out,
+    let record = |there: &str, more: Value| {
+        let mut delivery = json!({"stage":"checking","at":1,"commit":out,"number":7,"merged":1,"released":out,
             "url":"https://github.com/acme/app/pull/7","why":private,"last":[out,5],"there":there});
+        for (key, value) in more.as_object().unwrap() {
+            delivery[key] = value.clone();
+        }
         let all = json!({"serial":2,"granted":4,"areas":{},"log":[],"delivery":delivery});
         fs::write(home.join("progress.json"), all.to_string()).unwrap();
     };
-    record(main);
+    record(main, json!({"stuck":true}));
     factory.until("shipping", || improve().is_object());
     let seen = improve();
     let last = json!({"titles":["Keep the last line"],"at":5,"released":true});
@@ -1011,6 +1389,17 @@ fn a_phone_sees_what_the_loop_ships_and_can_pause_it() {
     );
     // The reason can name a private path. It is only told that there is one.
     assert!(!seen.to_string().contains(private));
+    // So can the title of a change.
+    git(&["commit", "-q", "--allow-empty", "-m", "Repair src/parse.rs"]);
+    let titles = json!(["Name a lost file", "Repair a file"]);
+    factory.until("title", || improve()["waits"] == titles);
+    // To wait for GitHub is no trouble, though the record says that it does.
+    let queued = json!({"queued":true,"why":"In GitHub's merge queue"});
+    record(main, queued);
+    factory.until("queue", || improve()["queued"] == true);
+    assert_eq!(improve()["trouble"], false);
+    record(main, json!({"fails":true}));
+    factory.until("follow-up", || improve()["trouble"] == true);
 
     let hold = |token: &str, on: bool| factory.post("/api/improve", token, json!({"paused":on}));
     assert_eq!(hold("", true).0, 401);
@@ -1022,9 +1411,72 @@ fn a_phone_sees_what_the_loop_ships_and_can_pause_it() {
     let log = fs::read_to_string(factory.root().join(".spool/remote.log")).unwrap();
     assert!(log.contains("\"improve-pause\"") && log.contains("\"improve-continue\""));
 
-    // A loop that keeps its changes to itself has no news for a phone.
-    record("");
+    // A loop that keeps its changes to itself has no news for a phone while it rests.
+    // What went wrong while it still sent them is over.
+    record("", json!({"stuck":true}));
     factory.until("silence", || improve().is_null());
+    // While somebody can pause it, or let it go on, it is there.
+    let held = fs::File::create(home.join("lock")).unwrap();
+    held.lock().unwrap();
+    let own = json!({"landed":0,"paused":false,"running":true,"releasing":false,"trouble":false});
+    factory.until("own branch", || improve() == own);
+    assert_eq!(hold(&token, true).0, 200);
+    drop(held);
+    factory.until("paused", || {
+        improve()["paused"] == true && improve()["running"] == false
+    });
+}
+
+#[test]
+fn a_phone_hears_why_nobody_works_after_it_started_work() {
+    let mut factory = Factory::new(&["--start"]);
+    let token = factory.join();
+    let start = |factory: &Factory| factory.post("/api/start", &token, json!({"hours":0}));
+    let refused = |why: &str| (409, json!({"error":why}));
+    let nothing = "Nothing waits for an agent. Add a job on your computer";
+    assert_eq!(start(&factory), refused(nothing));
+    factory.json(&["queue", "pause"]);
+    let paused = "The queue is paused. Resume it, and then start work";
+    assert_eq!(start(&factory), refused(paused));
+    factory.json(&["queue", "resume"]);
+
+    // The only worker is off, so nobody can take them. A server serves the pool that was
+    // there when it began.
+    let path = factory.root().join("pool.json");
+    let on: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let mut off = on.clone();
+    off["resources"]["solo"]["disabled"] = json!(true);
+    let again = |factory: &mut Factory, pool: &Value| {
+        fs::write(&path, pool.to_string()).unwrap();
+        let mut server = factory.server.take().unwrap();
+        drop(server.stdin.take());
+        server.wait().unwrap();
+        factory.serve(&["--start"]);
+    };
+    again(&mut factory, &off);
+    factory.json(&["queue", "add", "m.json", "--id", "one"]);
+    let (status, said) = start(&factory);
+    let why = said["error"].as_str().unwrap();
+    assert_eq!(status, 409, "{said}");
+    assert!(
+        why.starts_with("Nobody can take the job that waits: "),
+        "{why}"
+    );
+    factory.json(&["queue", "add", "m.json", "--id", "two"]);
+    let why = start(&factory).1["error"].clone();
+    let why = why.as_str().unwrap();
+    assert!(
+        why.starts_with("Nobody can take any of the 2 jobs that wait: "),
+        "{why}"
+    );
+
+    again(&mut factory, &on);
+    // Work that is over in a moment was started all the same.
+    assert_eq!(start(&factory), (200, json!({"started":true})));
+    factory.until("done", || {
+        let jobs = listed(&factory, &token);
+        !jobs.is_empty() && jobs.iter().all(|(_, status)| status == "verified")
+    });
 }
 
 #[test]
@@ -1099,6 +1551,8 @@ fn a_phone_starts_nothing_from_a_pool_that_changed_since_it_was_reviewed() {
     let pause = json!({"action":"pause","id":null});
     assert_eq!(factory.post("/api/queue", &token, pause).0, 200);
     fs::write(&path, reviewed).unwrap();
+    let resume = json!({"action":"resume","id":null});
+    assert_eq!(factory.post("/api/queue", &token, resume).0, 200);
     assert_eq!(start().0, 200);
 }
 
@@ -1115,6 +1569,51 @@ fn a_problem_on_the_computer_names_no_path_to_a_phone() {
         let said = said["error"].as_str().unwrap();
         assert!(!said.contains(['/', '\\', '{']), "{said}");
     }
+}
+
+#[test]
+fn a_server_that_starts_before_the_yes_in_the_app_acts_only_after_it() {
+    // The leader was chosen in a version that had this worker.
+    let flags = [
+        "--start",
+        "--leader",
+        "gone",
+        "--allowed-pool",
+        "allowed.json",
+    ];
+    let factory = Factory::new(&flags);
+    let token = factory.join();
+    let (status, state) = factory.get("/api/state", &token);
+    assert_eq!(status, 200, "{state}");
+    for action in ["pause", "resume"] {
+        let action = json!({"action":action,"id":null});
+        assert_eq!(factory.post("/api/queue", &token, action).0, 200);
+    }
+    let start = || factory.post("/api/start", &token, json!({"hours":0}));
+    let (status, said) = start();
+    assert_eq!(
+        (status, &said["error"]),
+        (
+            409,
+            &json!("The pool changed. Allow the new version in the app")
+        )
+    );
+
+    let place = factory.root().join("pool.json").canonicalize().unwrap();
+    let version = [
+        place.as_os_str().as_encoded_bytes(),
+        &[0],
+        &fs::read(&place).unwrap(),
+    ]
+    .concat();
+    let yes = json!({"workspace":{"token":format!("{:x}", Sha256::digest(version)),"access":{"trusted":true}}});
+    fs::write(factory.root().join("allowed.json"), yes.to_string()).unwrap();
+    let (status, said) = start();
+    let nothing = "Nothing waits for an agent. Add a job on your computer";
+    assert_eq!((status, &said["error"]), (409, &json!(nothing)));
+    factory.json(&["queue", "add", "m.json", "--id", "job"]);
+    let (status, said) = start();
+    assert_eq!(status, 200, "{said}");
 }
 
 #[test]
@@ -1333,6 +1832,9 @@ struct Chat<'a>(&'a Factory);
 
 impl Chat<'_> {
     fn add(&self, service: &str) -> std::process::Output {
+        self.add_with(service, &format!("{}\n", self.0.root().display()))
+    }
+    fn add_with(&self, service: &str, secret: &str) -> std::process::Output {
         let mut child = self
             .0
             .command(&[
@@ -1349,8 +1851,9 @@ impl Chat<'_> {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let secret = self.0.root().to_str().unwrap();
-        writeln!(child.stdin.take().unwrap(), "{secret}").unwrap();
+        let mut input = child.stdin.take().unwrap();
+        input.write_all(secret.as_bytes()).unwrap();
+        drop(input);
         child.wait_with_output().unwrap()
     }
     fn now() -> u64 {
@@ -1391,6 +1894,72 @@ impl Chat<'_> {
         self.0.until(text, || self.replies().len() > before);
         self.replies()[before].1.clone()
     }
+}
+
+/// Telegram over the files of `CHAT`, for the adapter that Spool ships.
+const TELEGRAM: &str = r#"
+assert sys.stdin.errors == "replace"
+
+def call(_host, _method, path, _headers, body=None, timeout=20):
+    from pathlib import Path
+    root, what = Path("ROOT"), path.rsplit("/", 1)[1]
+    result = dict(username="my_bot")
+    if what == "getUpdates":
+        rows = [json.loads(row) for row in (root / "in").read_text().splitlines()] if (root / "in").exists() else []
+        result = [dict(update_id=n, message={"from": dict(id=int(row["sender"])), "date": row["at"], "text": row["text"],
+                  "chat": dict(id=int(row["sender"]), type="private")}) for n, row in enumerate(rows) if n >= body["offset"]]
+        time.sleep(0.02)
+    elif what == "sendMessage":
+        with (root / "out").open("a") as log: print(json.dumps(dict(chat=str(body["chat_id"]), text=body["text"])), file=log)
+    return 200, dict(ok=True, result=result)
+
+if __name__ == "__main__":"#;
+
+#[test]
+fn the_adapter_that_spool_ships_starts_links_and_answers() {
+    let mut factory = Factory::new(&[]);
+    let mut server = factory.server.take().unwrap();
+    drop(server.stdin.take());
+    server.wait().unwrap();
+    let root = factory.root().to_str().unwrap().replace('\\', "/");
+    let shipped = include_str!("../adapters/chat.py");
+    let adapter = shipped.replace(
+        "if __name__ == \"__main__\":",
+        &TELEGRAM.replace("ROOT", &root),
+    );
+    assert_ne!(adapter, shipped);
+    fs::write(factory.root().join("chat.py"), adapter).unwrap();
+    let token = format!("123456:{}\n", "a".repeat(35));
+    let added = Chat(&factory).add_with("telegram", &token);
+    assert!(
+        added.status.success(),
+        "{}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+    let added: Value = serde_json::from_slice(&added.stdout).unwrap();
+    factory.serve(&["--chat-adapter", "chat.py"]);
+    let chat = Chat(&factory);
+    assert!(
+        chat.ask(added["code"].as_str().unwrap())
+            .contains("linked to")
+    );
+    assert!(chat.ask("pause").contains("Paused"));
+
+    // One that ends without a word is not "starting" for good.
+    fs::write(factory.root().join("chat.py"), "").unwrap();
+    let failed = Chat(&factory).add_with("telegram", &token);
+    let said = String::from_utf8_lossy(&failed.stderr).into_owned();
+    assert!(said.contains("The adapter stopped"), "{said}");
+    let mut server = factory.server.take().unwrap();
+    drop(server.stdin.take());
+    server.wait().unwrap();
+    factory.serve(&["--chat-adapter", "chat.py"]);
+    factory.until("problem", || {
+        let listed = factory.json(&["remote", "chat", "list"]);
+        let row = &listed["services"][0];
+        (row["state"].as_str(), row["problem"].as_str())
+            == (Some("stopped"), Some("The adapter stopped"))
+    });
 }
 
 #[test]
@@ -1476,6 +2045,79 @@ fn a_chat_hears_when_its_message_could_not_be_recorded() {
     fs::remove_dir(&seen).unwrap();
     assert!(!chat.ask("status").contains("is paused"));
     assert!(chat.ask("pause").contains("Paused"));
+}
+
+#[test]
+fn a_chat_says_who_may_not_work_and_that_no_news_was_read() {
+    let mut factory = Factory::new(&[]);
+    let mut server = factory.server.take().unwrap();
+    drop(server.stdin.take());
+    server.wait().unwrap();
+    let path = factory.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["groups"]["here"]["billing"] = json!("subscription");
+    fs::write(&path, pool.to_string()).unwrap();
+    fs::write(factory.root().join("chat.py"), CHAT).unwrap();
+    let added = Chat(&factory).add("telegram");
+    let added: Value = serde_json::from_slice(&added.stdout).unwrap();
+    let code = added["code"].as_str().unwrap();
+    let flags = ["--start", "--leader", "solo", "--chat-adapter", "chat.py"];
+    factory.listen(&flags);
+    let chat = Chat(&factory);
+    assert!(chat.ask(code).contains("linked to"));
+
+    // Before, both answers were those of a factory in which everybody works.
+    factory.json(&["queue", "add", "m.json", "--id", "job"]);
+    for what in ["Which jobs need attention?", "run"] {
+        let said = chat.ask(what);
+        assert!(
+            said.contains("Without solo") && said.contains("--all-in --live"),
+            "{said}"
+        );
+    }
+
+    let said = chat.ask("news");
+    assert!(said.contains("no page was read"), "{said}");
+    let news = |unread: Option<&str>| {
+        let entry = json!({"source":"codex","title":"1.2","at":null,"url":"https://example.test",
+            "text":unread,"found_at":1});
+        let feed = json!({"url":"https://example.test","read_at":1,"failing":false});
+        let news = json!({"version":1,"checked_at":1,"sources":{"codex":feed},
+            "entries":{"codex-1":entry},"findings":[]});
+        fs::write(factory.root().join(".spool/news.json"), news.to_string()).unwrap();
+        chat.ask("news")
+    };
+    assert!(news(Some("Fixes.")).contains("no agent read them yet"));
+    assert_eq!(news(None), "Nothing upstream needs you.");
+}
+
+#[test]
+fn a_chat_of_the_app_hears_which_switch_of_the_app_lets_an_agent_work() {
+    let mut factory = linked();
+    let path = factory.root().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    pool["groups"]["here"]["billing"] = json!("subscription");
+    fs::write(&path, pool.to_string()).unwrap();
+    factory.serve(&[
+        "--start",
+        "--live",
+        "--leader",
+        "solo",
+        "--chat-adapter",
+        "chat.py",
+    ]);
+    factory.json(&["queue", "add", "m.json", "--id", "job"]);
+    // The command that it named before says only that this factory is served already. The app calls
+    // its switch and that page so.
+    for what in ["Which jobs need attention?", "run"] {
+        let said = Chat(&factory).ask(what);
+        let how = "Without solo. For that, turn on All-in mode in Factory settings of Spool on \
+                   your computer.";
+        assert!(
+            said.contains(how) && !said.contains("remote serve"),
+            "{said}"
+        );
+    }
 }
 
 #[test]
@@ -1585,6 +2227,180 @@ fn a_chat_hears_how_much_waits_but_never_what_and_a_number_answers_it() {
     assert_eq!(Chat(&factory).ask("1"), "Done\n\nNothing needs you");
     let kept = fs::read_to_string(factory.root().join(".spool/chat/numbers.json")).unwrap();
     assert!(!kept.contains("never?"), "{kept}");
+}
+
+/// A factory with a linked chat, and the server ended.
+fn linked() -> Factory {
+    let mut factory = Factory::new(&[]);
+    factory.end();
+    fs::write(factory.root().join("chat.py"), CHAT).unwrap();
+    let added = Chat(&factory).add("telegram");
+    let added: Value = serde_json::from_slice(&added.stdout).unwrap();
+    factory.serve(&["--chat-adapter", "chat.py"]);
+    let said = Chat(&factory).ask(added["code"].as_str().unwrap());
+    assert!(said.contains("linked to"), "{said}");
+    factory.end();
+    factory
+}
+
+impl Factory {
+    /// End the server as the app does, and say what it read and wrote.
+    fn end(&mut self) -> Value {
+        let mut server = self.server.take().unwrap();
+        drop(server.stdin.take());
+        server.wait().unwrap();
+        serde_json::from_slice(&fs::read(self.root().join("io.json")).unwrap()).unwrap()
+    }
+
+    /// Say in the receipt of a job how it stands, as a shift does that ends before anybody
+    /// looks.
+    fn stands(&self, id: &str, status: &str) {
+        let path = self.root().join(".spool/queue/jobs").join(id);
+        let path = path.join("receipt.json");
+        let mut row: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        row["status"] = json!(status);
+        fs::write(path.with_extension("new"), row.to_string()).unwrap();
+        fs::rename(path.with_extension("new"), path).unwrap();
+    }
+}
+
+// What makes a file another one is not known elsewhere, so it is read there each time.
+#[cfg(unix)]
+#[test]
+fn a_linked_chat_reads_no_job_again_while_nothing_happens() {
+    let mut factory = linked();
+    factory.json(&["queue", "add", "m.json", "--id", "over"]);
+    factory.json(&["queue", "work"]);
+    factory.json(&["queue", "pause"]);
+    for n in 0..40 {
+        factory.json(&["queue", "add", "m.json", "--id", &format!("waits-{n}")]);
+    }
+    // What was saved just now is read again until it is two seconds old. A muted chat is
+    // told nothing, so all that is left is the look whether a shift has ended.
+    thread::sleep(Duration::from_millis(2500));
+    factory.serve(&["--chat-adapter", "chat.py"]);
+    assert!(Chat(&factory).ask("mute").contains("Muted"));
+    factory.end();
+    let mut read = |seconds: u64| {
+        factory.serve(&["--chat-adapter", "chat.py"]);
+        let began = Instant::now();
+        thread::sleep(Duration::from_secs(seconds));
+        let counts = factory.end();
+        println!("{seconds} seconds: {counts}");
+        let bytes = counts["bytes_read"].as_u64().unwrap();
+        (bytes, began.elapsed())
+    };
+    let ((short, _), (long, took)) = (read(1), read(7));
+    // Every two seconds it looks. With the receipts of those that wait that was 60 kB.
+    let looks = took.as_secs() / 2 + 1;
+    let each = long.saturating_sub(short) / looks;
+    assert!(each < 15_000, "{each} bytes for each of {looks} looks");
+}
+
+#[test]
+fn what_a_phone_and_a_chat_are_told_of_takes_no_look_at_the_runs() {
+    let mut factory = Factory::new(&[]);
+    factory.json(&["queue", "add", "m.json", "--id", "over"]);
+    factory.json(&["queue", "work"]);
+    factory.json(&["ask", "Is it Monday?", "--from", "claude"]);
+    let token = factory.join();
+    let shown = factory.get("/api/notice", &token);
+    assert_eq!((shown.0, &shown.1["count"]), (200, &json!(1)), "{shown:?}");
+    // A computer that nobody looks at asks for this day and night.
+    let counts = factory.end();
+    assert_eq!(counts["run_dir_entries_read"], 0, "{counts}");
+}
+
+#[test]
+fn a_chat_hears_of_a_job_that_stopped_again_after_somebody_let_it_go_on() {
+    let mut factory = linked();
+    factory.json(&["inbox", "tell", "--quiet", "none"]);
+    // A shift that is over makes the index, and nobody works after it.
+    factory.json(&["queue", "add", "m.json", "--id", "over"]);
+    factory.json(&["queue", "work"]);
+    factory.json(&["queue", "pause"]);
+    factory.json(&["queue", "add", "m.json", "--id", "job"]);
+    factory.serve(&["--chat-adapter", "chat.py"]);
+    let chat = Chat(&factory);
+    let news = || {
+        let all = chat.replies().into_iter().map(|(_, text)| text);
+        let news: Vec<_> = all.filter(|t| t.contains("Work has stopped")).collect();
+        news
+    };
+    for times in 1..=2 {
+        // The look before it stopped is what the next one is compared with.
+        factory.until("news", || {
+            factory.stands("job", "queued");
+            thread::sleep(Duration::from_millis(3000));
+            factory.stands("job", "held");
+            thread::sleep(Duration::from_millis(3000));
+            news().len() >= times
+        });
+        let said = "Work has stopped. 0 verified jobs, 1 need a look";
+        assert_eq!(news()[times - 1], said);
+    }
+    // A shift that is over before anybody saw it at work is told as well.
+    let before = news().len();
+    factory.json(&["queue", "cancel", "job"]);
+    factory.json(&["queue", "resume"]);
+    thread::sleep(Duration::from_millis(3000));
+    factory.json(&["queue", "add", "m.json", "--id", "short"]);
+    factory.json(&["queue", "work"]);
+    factory.until("news", || news().len() > before);
+    assert_eq!(news()[before], "Work has stopped. 1 verified job");
+}
+
+#[test]
+fn a_chat_hears_what_was_done_when_the_pool_was_edited_meanwhile() {
+    let mut factory = Factory::new(&[]);
+    let mut server = factory.server.take().unwrap();
+    drop(server.stdin.take());
+    server.wait().unwrap();
+    fs::write(factory.root().join("chat.py"), CHAT).unwrap();
+    factory.json(&["inbox", "tell", "--quiet", "none"]);
+    factory.json(&["queue", "add", "m.json", "--id", "before"]);
+    factory.json(&["queue", "work"]);
+    let added = Chat(&factory).add("telegram");
+    let added: Value = serde_json::from_slice(&added.stdout).unwrap();
+    factory.serve(&["--chat-adapter", "chat.py"]);
+    let chat = Chat(&factory);
+    let linked = chat.ask(added["code"].as_str().unwrap());
+    assert!(linked.contains("linked to"), "{linked}");
+    assert_eq!(chat.ask("jobs"), "before: verified");
+
+    fs::write(factory.root().join("hold"), "").unwrap();
+    fs::remove_file(factory.root().join("started")).unwrap();
+    for id in ["one", "two"] {
+        factory.json(&["queue", "add", "m.json", "--id", id]);
+    }
+    let mut shift = factory
+        .command(&["queue", "work"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    factory.until("call", || factory.root().join("started").exists());
+    // Let the server see that work goes on.
+    factory.until("work", || chat.ask("status").contains("1 agent working"));
+    thread::sleep(Duration::from_secs(2));
+    edit_pool(&factory);
+    thread::sleep(Duration::from_secs(1));
+    let jobs = chat.ask("jobs");
+    assert!(jobs.contains("one: ") && jobs.contains("two: "), "{jobs}");
+
+    let before = chat.replies().len();
+    fs::remove_file(factory.root().join("hold")).unwrap();
+    assert!(shift.wait().unwrap().success());
+    factory.until("news", || chat.replies().len() > before);
+    let news = &chat.replies()[before].1;
+    assert_eq!(news, "Work has stopped. 2 verified jobs");
+    edit_pool(&factory);
+    thread::sleep(Duration::from_secs(1));
+    let jobs = chat.ask("jobs");
+    let mut jobs: Vec<_> = jobs.lines().collect();
+    jobs.sort_unstable();
+    assert_eq!(jobs, ["before: verified", "one: verified", "two: verified"]);
+    let status = chat.ask("status");
+    assert!(status.ends_with("\n\n3 verified jobs"), "{status}");
 }
 
 #[test]
@@ -1736,7 +2552,15 @@ fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
     assert!(!factory.root().join("goals").exists());
     assert!(chat.ask("pause").contains("Paused"));
     assert!(chat.ask("status").contains("is paused"));
-    assert_eq!(chat.ask("resume"), "Resumed");
+    assert_eq!(
+        chat.ask("run"),
+        "The queue is paused, so nothing starts. Send “resume” first"
+    );
+    assert_eq!(
+        chat.ask("resume"),
+        "Resumed. Nobody works now. Send “run” to start work"
+    );
+    assert!(chat.ask("stop").starts_with("Nothing is running."));
     assert!(chat.ask("cancel ../pool").len() < 300);
 
     // Written while this computer was off: it must not act now.
@@ -1793,7 +2617,7 @@ fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
     let news = &chat.replies()[before];
     assert_eq!(news.0, "c7");
     assert!(
-        news.1.contains("Work has stopped. 1 verified change"),
+        news.1.contains("Work has stopped. 1 verified job"),
         "{news:?}"
     );
 
@@ -1809,6 +2633,16 @@ fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
         .join(turn.as_str().unwrap());
     let asked = fs::read_to_string(turn.join("lead.json")).unwrap();
     assert!(asked.contains("the rest on GitHub now?"), "{asked}");
+    // What it offers has a number, and its words do the same.
+    offers(&factory, &["pause", "resume"]);
+    let answer = chat.ask("And now?");
+    let list = "1: Pause the queue\n2: Allow new jobs again\n\nSend a number to do that";
+    assert_eq!(answer, format!("Two jobs are ready.\n\n{list}"));
+    let left = "Done\n\n1: Allow new jobs again\n\nSend a number to do that";
+    assert_eq!(chat.ask("1"), left);
+    assert!(chat.ask("status").contains("is paused"));
+    assert_eq!(chat.ask("Allow new jobs again"), "Done");
+    assert!(!chat.ask("status").contains("is paused"));
 
     // The same id must not act twice, and the engine confirms what it stored.
     // Messages are handled in order, so the last answer comes after any other.

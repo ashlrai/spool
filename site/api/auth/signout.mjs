@@ -13,7 +13,9 @@ export function handler(options = {}) {
     if (!current) return fail('Sign in required', 401)
     const csrf = requireCsrf(request, current.session, body.value)
     if (csrf) return csrf
-    await ctx.store.deleteSession(current.session.session_hash)
+    // Somebody can have lost the computer that is still signed in.
+    if (body.value.everywhere === true) await ctx.store.signOutAll(current.user.user_id)
+    else await ctx.store.deleteSession(current.session.session_hash)
     return json({ ok: true }, 200, { 'Set-Cookie': clearCookie(sessionCookie) })
   }
 }

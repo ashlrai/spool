@@ -5,6 +5,7 @@
 .account dt{color:var(--soft)}
 .account dd{margin:0}
 .account ul{margin:0;padding-left:1.2em}
+.account li+li{margin-top:12px}
 .account form{display:grid;gap:10px;max-width:24em}
 .account label{font-weight:600;font-size:16px}
 .account input{width:100%;min-height:44px;border:1px solid var(--line);border-radius:10px;padding:10px 12px;font:inherit;color:var(--ink);background:var(--paper)}

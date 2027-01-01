@@ -113,7 +113,7 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
   owned.set(tab.id, state);
   try {
     if (!inspect(state, tab)) return null;
-    let previous, documentId, documentPage, waits = 0;
+    let previous, documentId, documentPage, waits = 0, same = 0;
     const deadline = Date.now() + 15000;
     for (let attempt = 0; attempt < 24; attempt++) {
       if (attempt) {
@@ -174,7 +174,8 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
         !/(?: {2}|[^\S ]|\p{C})/u.test(value);
       const grid = list => Array.isArray(list) && list.length <= 32 &&
         list.every(row => Array.isArray(row) && row.length === width &&
-          row.every(v => printable(v)));
+          // Claude names no end for a limit that nobody has used yet.
+          row.every((v, i) => printable(v, source === "claude" && i === 2)));
       if (!grid(rows) || (!rows.length && !offer)) return null;
       // The host gets the known fields of an offer and nothing else from the page.
       if (offer && (!grid(offer.rows) ||
@@ -185,7 +186,10 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
       documentPage = page;
       const snapshot = JSON.stringify(offer ? {rows, offer} : rows);
       if (new TextEncoder().encode(snapshot).length > 8192) return null;
-      if (previous === snapshot && Date.now() < deadline) {
+      // A card that is missing can still come, so look for some seconds more.
+      const whole = source !== "claude" || rows.length >= labels.length;
+      same = previous === snapshot ? same + 1 : 0;
+      if (same >= (whole ? 1 : 6) && Date.now() < deadline) {
         return { rows, offer, observed_at };
       }
       previous = snapshot;

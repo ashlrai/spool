@@ -2,8 +2,11 @@
 //! anyway, so it can do nothing that a person could not type, and what it may do
 //! stands in one table. A file keeps who did what and why, and takes nothing out.
 use super::*;
-use crate::queue::{self, open_receipt};
-use std::{io::Write as _, path::PathBuf};
+use crate::{
+    queue::{self, open_receipt},
+    store::lock_within,
+};
+use std::{io::Write as _, path::PathBuf, time::Duration};
 
 /// Where the name of a job, an agent or an area goes.
 const TO: &str = "TO";
@@ -15,9 +18,25 @@ const HOUR: u64 = 3600;
 /// went otherwise. And so long somebody still learns from them.
 const LEARNS: usize = 8;
 const WEEK: u64 = 7 * DAY;
+/// Whoever writes down a step takes some milliseconds for it.
+const PATIENCE: Duration = Duration::from_secs(5);
 
 const LOOP_PAUSE: &str = "loop_pause";
 const LOOP_CONTINUE: &str = "loop_continue";
+
+const IDEA: &str = "idea";
+
+/// Whether an improvement loop has worked here, which reads ideas.
+pub(super) fn looped(state: &Path) -> bool {
+    state.join("improve/main/progress.json").is_file()
+}
+
+/// The ways for work that no step can hand in. A person has to say its files, check and budget.
+const WORK: &str = " No step adds a job. When the person wants work done and nothing does it yet, say which way fits, \
+     with its command. One job: spool queue add mission.json --id NAME. Steps that build on each other: \
+     spool queue advance plan.json --id NAME --enqueue. A big task, such as a new feature or a rename in many files: up to 32 \
+     jobs that depend on each other and run side by side, with adapters/plan_graph.py from Spool's source, see \
+     spool docs advance#a-big-task-as-jobs-that-depend-on-each-other.";
 
 struct Can {
     what: &'static str,
@@ -62,7 +81,7 @@ const CAN: [Can; 17] = [
         does: "let the improvement loop begin new work again", says: ["Let the improvement loop go on", "The improvement loop goes on"] },
     Can { what: "note", of: "job", text: true, run: &["queue", "note", TO], back: None,
         does: "send text to an unfinished job, all its later calls get it", says: ["Tell TO", "Told TO"] },
-    Can { what: "idea", of: "area", text: true, run: &["improve", "idea", TO], back: None,
+    Can { what: IDEA, of: "area", text: true, run: &["improve", "idea", TO], back: None,
         does: "put text first in line as work for this area of the improvement loop", says: ["Give TO an idea", "Gave TO an idea"] },
     Can { what: "refresh", of: "", text: false, run: &["status", "--refresh", "--live"], back: None,
         does: "read all limits and check all agents again", says: ["Read all limits and check all agents", "Read all limits and checked all agents"] },
@@ -77,7 +96,7 @@ fn can(what: &str) -> Option<&'static Can> {
 }
 
 /// One thing to do, as a model writes it.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Step {
     #[serde(rename = "do")]
@@ -133,6 +152,14 @@ impl Step {
             can.text != self.text.trim().is_empty(),
             "a note, an idea and an answer need text, and nothing else has some"
         );
+        if can.what == IDEA {
+            // `improve idea` keeps one for a loop to come. Nobody would hear that none comes.
+            ensure!(
+                looped(state),
+                "there is no improvement loop here, so nobody would read it. Make a job of it \
+                 with `spool queue add`"
+            );
+        }
         if [LOOP_PAUSE, LOOP_CONTINUE].contains(&can.what) {
             ensure!(
                 state.join("improve").join("main").is_dir(),
@@ -146,6 +173,24 @@ impl Step {
         Ok((run.collect(), can.text.then(|| self.text.clone())))
     }
 
+    /// Whether that is so already. Then the step changes nothing, and a way back would take away
+    /// what somebody else wanted.
+    fn stands(&self, state: &Path) -> bool {
+        let paused = |of: &str| state.join(of).join("paused").exists();
+        let off = || Ledger::load(state).is_ok_and(|ledger| ledger.off.contains(&self.to));
+        match self.what.as_str() {
+            "off" => off(),
+            "on" => !off(),
+            "pause" => paused("queue"),
+            "resume" => !paused("queue"),
+            LOOP_PAUSE => paused("improve/main"),
+            LOOP_CONTINUE => !paused("improve/main"),
+            "first" => queue::is_first(state, &self.to),
+            "again" => crate::again::none(state),
+            _ => false,
+        }
+    }
+
     /// Why only a person decides it: it can cost money, or nobody can take it back. Or
     /// nobody is there, and then all work would wait until somebody is.
     fn asks(&self, pool: &Pool, state: &Path, alone: bool) -> Option<&'static str> {
@@ -157,6 +202,15 @@ impl Step {
             "pause" | "stop" if alone => Some("Then nothing works until you start it again."),
             "cancel" if !queue::can_return(state, &self.to) => Some("It cannot be put back."),
             _ => None,
+        }
+    }
+
+    /// Whether its way back still leads anywhere. An agent can begin the job at any time.
+    fn returns(&self, state: &Path) -> bool {
+        match self.what.as_str() {
+            "cancel" => queue::can_return(state, &self.to),
+            "first" | "not_first" => queue::in_line(state, &self.to),
+            _ => true,
         }
     }
 }
@@ -228,6 +282,9 @@ pub(crate) struct Row {
     /// Whether it can be taken back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     undo: bool,
+    /// Whether it was so before, and the step changed nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    already: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     came: Option<Came>,
 }
@@ -267,6 +324,11 @@ fn file(state: &Path) -> PathBuf {
 }
 
 fn note(state: &Path, row: &mut Row, now_is: State) -> Result<()> {
+    mark(state, row, now_is);
+    keep(state, row)
+}
+
+fn mark(state: &Path, row: &mut Row, now_is: State) {
     row.state = now_is;
     row.at = now();
     let can = can(&row.step.what);
@@ -275,16 +337,38 @@ fn note(state: &Path, row: &mut Row, now_is: State) -> Result<()> {
         .map_or("", |can| can.says[usize::from(done)])
         .replace(TO, &row.step.to);
     // What a person said yes to can be final, and then nothing offers to undo it.
-    row.undo =
-        now_is == State::Done && row.asks.is_none() && can.is_some_and(|can| can.back.is_some());
-    keep(state, row)
+    row.undo = now_is == State::Done
+        && row.asks.is_none()
+        && !row.already
+        && can.is_some_and(|can| can.back.is_some())
+        && row.step.returns(state);
+    if now_is == State::Done && row.already {
+        match row.step.what.as_str() {
+            "again" => row.says = "Started nothing, because nothing ended by itself".into(),
+            _ => row.says += ", as it was already",
+        }
+    }
+}
+
+/// Nobody else writes down a step meanwhile. Whoever has this takes no other lock and
+/// starts nothing, so nobody waits for it for long.
+fn hold(state: &Path) -> Result<fs::File> {
+    let file = file(state);
+    fs::create_dir_all(file.parent().context("state folder")?)?;
+    lock_within(&file.with_extension("lock"), PATIENCE)
 }
 
 fn keep(state: &Path, row: &Row) -> Result<()> {
-    let file = file(state);
-    fs::create_dir_all(file.parent().context("state folder")?)?;
-    let _guard = lock(&file.with_extension("lock"))?;
-    let mut out = fs::File::options().create(true).append(true).open(&file)?;
+    let _guard = hold(state)?;
+    write(state, row)
+}
+
+/// The caller has the lock.
+fn write(state: &Path, row: &Row) -> Result<()> {
+    let mut out = fs::File::options()
+        .create(true)
+        .append(true)
+        .open(file(state))?;
     // One write, so a reader never sees half a line of it.
     out.write_all(format!("{}\n", serde_json::to_string(row)?).as_bytes())?;
     Ok(out.sync_all()?)
@@ -306,8 +390,24 @@ pub(super) fn of<'a>(rows: &'a Map<Row>, turn: &str) -> Vec<&'a Row> {
     (1..=MOST).map_while(own).collect()
 }
 
+/// The same for a person who looks at them later, with a way back only where there still is one.
+pub(super) fn shown(state: &Path, rows: &Map<Row>, turn: &str) -> Vec<Row> {
+    let own = of(rows, turn).into_iter().cloned();
+    own.map(|row| Row {
+        undo: row.undo && row.step.returns(state),
+        ..row
+    })
+    .collect()
+}
+
 fn carry_out(pool: &Pool, state: &Path, path: &Path, row: &mut Row) -> Result<()> {
+    row.already = row.step.stands(state);
     note(state, row, State::Began)?;
+    finish(pool, state, path, row)
+}
+
+/// Do what was written down as begun, and write down how it ended.
+fn finish(pool: &Pool, state: &Path, path: &Path, row: &mut Row) -> Result<()> {
     let done = row
         .step
         .command(pool, state)
@@ -343,21 +443,24 @@ pub(super) struct May {
 }
 
 /// Do these steps, or offer them to a person. A turn that goes on after a crash does
-/// nothing twice, and one that read what others wrote does nothing by itself.
+/// nothing twice, and one that read what others wrote does nothing by itself. Nor does
+/// one with a step that nobody can read, because the others can depend on that.
 pub(super) fn take(
     (pool, state, path): (&Pool, &Path, &Path),
     turn: &str,
     by: Option<&str>,
-    steps: Vec<Step>,
+    steps: Vec<Option<Step>>,
     May { act, quoted, alone }: May,
 ) -> Result<()> {
     let known = rows(state);
+    let act = act && steps.iter().all(Option::is_some);
     for (n, step) in steps.into_iter().take(MOST).enumerate() {
         let id = format!("{turn}.{}", n + 1);
         if known.contains_key(&id) {
             continue;
         }
-        let step = step.plain();
+        let read = step.is_some();
+        let step = step.unwrap_or_default().plain();
         let mut row = Row {
             id,
             n: n + 1,
@@ -369,12 +472,16 @@ pub(super) fn take(
             quoted,
             failed: None,
             undo: false,
+            already: false,
             came: None,
             step,
         };
         match row.step.command(pool, state) {
             Err(why) => {
-                row.failed = Some(why.to_string());
+                row.failed = Some(match read {
+                    true => why.to_string(),
+                    false => "Spool could not read this step".into(),
+                });
                 note(state, &mut row, State::Failed)?;
             }
             // An answer to the job that asked happens at once, even after reading
@@ -392,11 +499,15 @@ pub(super) fn take(
 /// What waits for a person: what the leader may not decide, and what it proposed in a turn
 /// that nobody asked for. That one is not in the conversation, so nobody sees it there.
 pub(crate) fn waiting(state: &Path) -> Vec<Row> {
-    let apart = |id: &str| [super::REPEATS, super::ASKS].iter().any(|f| of_turn(id, f));
     let mut rows: Vec<_> = rows(state).into_values().collect();
     rows.retain(|row| row.state == State::Offered && row.at + DAY > now());
     rows.retain(|row| row.asks.is_some() || apart(&row.id));
     rows
+}
+
+/// A turn that nobody asked for. It is a mission of its own, without a `lead.json`.
+pub(crate) fn apart(id: &str) -> bool {
+    [super::REPEATS, super::ASKS].iter().any(|f| of_turn(id, f))
 }
 
 fn of_turn(id: &str, family: &str) -> bool {
@@ -411,12 +522,15 @@ pub(super) fn press(
     n: usize,
     undo: bool,
 ) -> Result<Value> {
-    let mut all = rows(state);
-    let row = all
-        .get_mut(&format!("{turn}.{n}"))
-        .context("there is no such step")?;
+    let id = format!("{turn}.{n}");
+    let find = || rows(state).remove(&id).context("there is no such step");
+    let mut row = find()?;
     if undo {
         ensure!(row.undo, "this cannot be taken back");
+        ensure!(
+            row.step.returns(state),
+            "its job has begun or ended meanwhile, so this cannot be taken back"
+        );
         let back = can(&row.step.what)
             .and_then(|can| can.back)
             .context("no way back")?;
@@ -431,13 +545,38 @@ pub(super) fn press(
             let (run, text) = step.command(pool, state)?;
             inbox::spool(path, &run, text)?;
         }
-        note(state, row, State::Undone)?;
+        note(state, &mut row, State::Undone)?;
     } else {
+        // What a step says never changes, so all that looks elsewhere comes before the lock.
+        let asks = row.step.asks(pool, state, false);
+        let already = row.step.stands(state);
+        // Somebody can press the same on another device right now. Only one of them finds
+        // it open here, and the others see that it began.
+        let held = hold(state)?;
+        row = find()?;
+        ensure!(
+            row.state != State::Began,
+            "this began already, and nobody knows yet how it ended"
+        );
         ensure!(
             matches!(row.state, State::Offered | State::Failed),
             "this was done already"
         );
-        carry_out(pool, state, path, row)?;
+        // An offer can be old. A yes is only for what stood beside it.
+        if let Some(asks) = asks.filter(|asks| row.asks.as_deref() != Some(asks)) {
+            (row.asks, row.failed) = (Some(asks.into()), None);
+            mark(state, &mut row, State::Offered);
+            write(state, &row)?;
+            anyhow::bail!(
+                "nothing is done yet, because this has changed since it was offered: {asks} \
+                 Do it once more if you still want it"
+            );
+        }
+        row.already = already;
+        mark(state, &mut row, State::Began);
+        write(state, &row)?;
+        drop(held);
+        finish(pool, state, path, &mut row)?;
         if let Some(why) = &row.failed {
             anyhow::bail!("{why}");
         }
@@ -569,8 +708,9 @@ pub(crate) fn answered(state: &Path) -> Vec<Value> {
         .collect()
 }
 
-/// What it may do, for the model. `free` is whether Spool does it at once.
-pub(super) fn told(free: bool) -> String {
+/// What it may do, for the model. `free` is whether Spool does it at once, and `looped`
+/// whether there is an improvement loop.
+pub(super) fn told(free: bool, looped: bool) -> String {
     let mut text = String::from(
         " To do something, add do: a list of up to 8 steps, each {\"do\":NAME, \"to\":ID, \"text\":WORDS, \"why\":REASON, \
          \"expect\":WHAT IT SHOULD BRING}. to and text only where the step names them.",
@@ -581,7 +721,8 @@ pub(super) fn told(free: bool) -> String {
     } else {
         " A person sees each as a button."
     };
-    for can in CAN {
+    let has = |can: &&Can| looped || ![IDEA, LOOP_PAUSE, LOOP_CONTINUE].contains(&can.what);
+    for can in CAN.iter().filter(has) {
         let of = if can.of.is_empty() {
             String::new()
         } else {
@@ -590,5 +731,5 @@ pub(super) fn told(free: bool) -> String {
         let words = if can.text { " with text" } else { "" };
         text += &format!("\n- {}{of}{words}: {}", can.what, can.does);
     }
-    text
+    text + "\n" + WORK.trim_start()
 }

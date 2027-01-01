@@ -63,6 +63,63 @@ test('the initial static panel has the chart, UTC timestamp, and exact table', (
   assert.match(html,/class="pace-data" hidden/)
 })
 
+test('a newer pace receipt keeps the exact interval table open and its summary focused', async () => {
+  // Model DOM replacement: innerHTML removes the focused node and creates
+  // a closed details element, even when the new table has the same markup.
+  const doc = { activeElement: null }, handlers = new Map()
+  let table, summary
+  const scroll = {scrollWidth:680,clientWidth:320}, hint = {}
+  const chart = {
+    set innerHTML(html) {
+      assert.match(html, /Exact counts by interval/)
+      if (doc.activeElement === summary) doc.activeElement = null
+      summary = {focus(){doc.activeElement=this}}
+      table = {open:false,querySelector:()=>summary}
+    },
+    querySelector(selector) {
+      return {'.pace-table':table,'.pace-table summary':summary,'.pace-scroll':scroll,'.pace-swipe':hint}[selector]
+    },
+    addEventListener() {},
+  }
+  const option = {value:'1800',disabled:false}
+  const period = {value:'0',addEventListener(){}}
+  const interval = {value:'1800',options:[option],selectedOptions:[option],addEventListener(){}}
+  const field = () => ({setAttribute(){}})
+  const count=field(), date=field(), source=field()
+  const panel = {
+    ownerDocument:doc, querySelectorAll:()=>[period,interval],
+    querySelector(selector) {
+      return {'.pace-data':{textContent:JSON.stringify(paceModel(report))},'.pace-chart':chart,
+        '.pace-resolution':{},'.pace-controls':{},'[data-pace-count]':count,'[data-pace-at]':date,'[data-pace-source]':source}[selector]
+    },
+    addEventListener(name,cb){handlers.set(name,cb)},
+  }
+  const saved = Object.getOwnPropertyDescriptor(globalThis,'document')
+  Object.defineProperty(globalThis,'document',{configurable:true,value:{querySelectorAll:()=>[panel]}})
+  try { await import('./pace.mjs?reading-state') } finally {
+    if (saved) Object.defineProperty(globalThis,'document',saved)
+    else delete globalThis.document
+  }
+  table.open=true
+  summary.focus()
+  const next = {...report,repository:'ashlrai/spool',branch:'main',commit:'b'.repeat(40),
+    read_at:stamp(now+900),changes:12,verified:7,pace:{bucket_seconds:900,rows:[...rows,[now+600,2,2]]}}
+  const detail = {receipt:next,accepted:false}
+  handlers.get('spool:latest-count')({detail})
+  assert.equal(detail.accepted,true)
+  assert.equal(count.textContent,'7 of 12 verified')
+  assert.equal(table.open,true)
+  assert.equal(doc.activeElement,summary)
+  table.open=false
+  const elsewhere={}
+  doc.activeElement=elsewhere
+  const later={receipt:{...next,read_at:stamp(now+1800)},accepted:false}
+  handlers.get('spool:latest-count')({detail:later})
+  assert.equal(later.accepted,true)
+  assert.equal(table.open,false)
+  assert.equal(doc.activeElement,elsewhere)
+})
+
 test('the native public count handler limits methods, upstream, output and cache', async () => {
   const {handler} = await import('./api/latest-numbers.mjs')
   const {project,readCount} = await import('./latest-numbers.mjs')
@@ -97,8 +154,8 @@ test('the native public count handler limits methods, upstream, output and cache
   assert.deepEqual(await r.json(),project(publicReceipt,{now:now()}))
   assert.equal(calls,1)
   for(const resp of [
-    ()=>new Response('x'.repeat(256*1024+1),{headers:{'content-type':'application/json'}}),
-    ()=>new Response('{}',{headers:{'content-type':'application/json','content-length':'262145'}}),
+    ()=>new Response(JSON.stringify({...publicReceipt,extra:'x'.repeat(2*1024*1024)}),{headers:{'content-type':'application/json'}}),
+    ()=>new Response(JSON.stringify(publicReceipt),{headers:{'content-type':'application/json','content-length':'2097153'}}),
     ()=>new Response('invalid',{headers:{'content-type':'application/json'}}),
     ()=>new Response(JSON.stringify({...publicReceipt,repository:'other/repo'}),{headers:{'content-type':'application/json'}}),
     ()=>Response.redirect('https://example.invalid/'),
@@ -112,6 +169,80 @@ test('the native public count handler limits methods, upstream, output and cache
   assert.equal(project({...publicReceipt,read_at:'2026-01-01T00:00:59Z'},{now:now(),floor:publicReceipt}),null)
   assert.equal(project(publicReceipt,{now:now(),floor:publicReceipt}),null)
   await assert.rejects(readCount(()=>new Promise(()=>{}),base,{signal:AbortSignal.abort()}))
+})
+
+/** The public count as adapters/public_numbers.py writes it: something lands in every quarter-hour, and a day of
+ * more than a month ago is one row. `repairs` stands for all else that grows there and is not passed on. */
+function years(days) {
+  const quarter=900,day=86400,first=start,end=first+days*day+6*3600,month=(Math.floor(end/day)-30)*day
+  const rows=[]
+  for(let at=first;at<=end;at+=quarter){
+    if(at<month&&rows.length&&Math.floor(rows.at(-1)[0]/day)===Math.floor(at/day)){rows.at(-1)[1]+=3;rows.at(-1)[2]+=2}
+    else rows.push([at,3,2])
+  }
+  const landed=at=>Math.floor((at-first)/quarter)+1, iso=at=>stamp(at).replace('.000Z','Z')
+  const [step,width]=[['hour',3600],['day',day],['week',7*day]].find(([,width])=>days*day<=200*width)??['week',7*day]
+  const ends=[]
+  for(let at=first;at<end;at+=width)ends.push(at)
+  return {version:1,repository:'ashlrai/spool',branch:'main',commit:'a'.repeat(40),started_at:iso(first),read_at:iso(end),
+    changes:landed(end)*3,verified:landed(end)*2,history:{step,rows:[...ends,end].map(at=>[iso(at),landed(at)*3,landed(at)*2,null])},
+    pace:{bucket_seconds:quarter,rows},
+    repairs:Array.from({length:days*2},(_,number)=>({number,created_at:iso(first),closed_at:iso(end)}))}
+}
+
+test('the live count goes on for ten years, and past the day when quarter-hours become one row', async () => {
+  const {handler} = await import('./api/latest-numbers.mjs')
+  const {project,readCount} = await import('./latest-numbers.mjs')
+  let floor=null
+  // The page was built in the first of these, and each later count follows the one before it.
+  for(const days of [20,20.5,50,51,365,3650]){
+    const report=years(days),now=Date.parse(report.read_at)
+    const answer=await handler(async()=>new Response(JSON.stringify(report,null,1),{headers:{'content-type':'text/plain'}}),()=>now)(new Request('https://spoolsf.com/api/latest-numbers'))
+    assert.equal(answer.status,200,`after ${days} days`)
+    const seen=project(await readCount(async()=>answer,'/'),{floor,now})
+    assert.equal(seen?.changes,report.changes,`after ${days} days`)
+    assert.ok(paceModel(seen))
+    floor=seen
+  }
+})
+
+test('a day that has become one row must have what was counted there before', async () => {
+  const {project} = await import('./latest-numbers.mjs')
+  const now=Infinity,floor=project(years(20.5),{now}),later=years(51)
+  assert.ok(project(later,{floor,now}))
+  // The 20th day was not over then, so more can have landed on it since.
+  for(const [day,change,fits] of [[5,1,false],[5,-1,false],[20,1,true],[20,-80,false]]){
+    const other=structuredClone(later)
+    other.pace.rows[day][1]+=change;other.pace.rows.at(-1)[1]-=change
+    assert.equal(project(other,{now})?.changes,later.changes)
+    assert.equal(Boolean(project(other,{floor,now})),fits,`${change} on day ${day}`)
+  }
+})
+
+test('the build client restores the whole floor before accepting a newer count', async () => {
+  const {controller, project} = await import('./latest-numbers.mjs')
+  const floor = project(years(1), {now:Infinity}), next = years(2)
+  const marker = {...floor, history:{step:floor.history.step}, pace:{bucket_seconds:900}}
+  const data = {history:floor.history.rows, pace:floor.pace.rows.map(([,a,v],i)=>[i ? 1 : start/900,a,v])}
+  const doc = {visibilityState:'visible', querySelector:()=>({textContent:JSON.stringify(marker)})}
+  let tick = Date.parse(next.read_at), response = structuredClone(next)
+  const state = rows => controller({doc, rows, location:new URL('https://spoolsf.com/'), clock:()=>tick, paint:()=>true,
+    fetcher:async()=>Response.json(response)})
+  for (const rows of [null, {...data, history:[]}, {...data, pace:data.pace.slice(1)},
+    {...data, pace:[[String(start/900),3,2], ...data.pace.slice(1)]}]) assert.equal(state(rows).eligible(), false)
+  const client = state(data)
+  assert.deepEqual(client.receipt(), floor)
+  // Same totals, but a landing moved between closed quarters.
+  response.pace.rows[1][1]++
+  response.pace.rows[2][1]--
+  assert.ok(project(response, {now:tick}))
+  assert.equal(await client.poll(), false)
+  assert.deepEqual(client.receipt(), floor)
+  response = next
+  assert.equal(await client.poll(), false)
+  tick += 60000
+  assert.equal(await client.poll(), true)
+  assert.deepEqual(client.receipt(), project(next, {now:tick}))
 })
 
 test('diagnostic pages never start public count refresh, with or without a receipt', async () => {

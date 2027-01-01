@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Put the marks that the website shows into one picture, in the order of its list.
+"""Draw the website's sheet and the README's individual tool icons.
 
-The marks and their notices are the app's own, in desktop/public/brands.
+The marks and notices are in desktop/public/brands and site/images/workspaces.
 """
 import re
 from pathlib import Path
@@ -38,5 +38,22 @@ def picture():
             f'width="{size[0]}" height="{size[1]}">{"".join(views)}{"".join(cells)}</svg>\n')
 
 
+def readme(name):
+    """GitHub may ignore an SVG fragment. Give each link a complete, self-contained image."""
+    path = SITE / "images/workspaces/orca.svg" if name == "orca" else MARKS / f"{name}.svg"
+    svg = re.search(r"<svg\b.*</svg>", path.read_text(), re.S)[0]
+    head, body = svg.split(">", 1)
+    head = re.sub(r'\s+(?:height|width)="[^"]+"', '', head)
+    # The Stakpak artwork occupies only the middle half of its original canvas.
+    if name == "stakpak":
+        head = head.replace('viewBox="0 0 24 24"', 'viewBox="5 5 14 14"')
+    background = "#101828" if name in ("orca", "junie") else "#f6f8fa"
+    return ('<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48" color="#0d1117">\n'
+            f'<rect x=".5" y=".5" width="47" height="47" rx="10" fill="{background}" stroke="#d1d9e0"/>\n'
+            f'{head} x="6" y="6" width="36" height="36">{body}\n</svg>\n')
+
+
 if __name__ == "__main__":
     (SITE / "logos.svg").write_text(picture())
+    for name in re.findall(r'src="site/images/tool-([\w-]+)\.svg"', (ROOT / "README.md").read_text()):
+        (SITE / f"images/tool-{name}.svg").write_text(readme(name))

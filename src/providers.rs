@@ -160,11 +160,18 @@ impl Grok {
             && self.billing == "unknown"
             && matches!(
                 self.cli.as_str(),
-                "ok" | "missing" | "unsupported" | "failed"
+                "ok" | "missing" | "unsupported" | "failed" | "timeout"
             )
             && matches!(
                 self.usage.as_str(),
-                "offline" | "missing" | "unsupported" | "failed" | "unrecognized"
+                "offline"
+                    | "missing"
+                    | "unsupported"
+                    | "failed"
+                    | "unrecognized"
+                    | "timeout"
+                    | "invalid_response"
+                    | "missing_home"
             )
             && self
                 .cli_version
@@ -192,7 +199,14 @@ impl Cloud {
             && self.billing == "unknown"
             && matches!(
                 self.state.as_str(),
-                "ok" | "missing" | "unauthorized" | "forbidden" | "rate_limited" | "failed"
+                "ok" | "missing"
+                    | "unauthorized"
+                    | "forbidden"
+                    | "rate_limited"
+                    | "failed"
+                    | "timeout"
+                    | "invalid_response"
+                    | "offline"
             )
             && (self.state == "ok" || self.models.is_empty())
             && self.models.len() <= 128

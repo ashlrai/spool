@@ -1,6 +1,6 @@
 import { identityMark, workerMarks } from './brands/catalog'
 import { owners, type Owner } from './layout'
-import { about, blockedBy, elapsed, formatNum, jobsOf, lastUsed, limitedUntil, meterName, modelName, modeOf, modes, otherCapabilities, ownName, percent, pretty, readingValid, targetLabel, time, workerName, workerState, type Mode } from './model'
+import { about, blockedBy, elapsed, endOf, formatNum, jobsOf, lastUsed, limitedUntil, meterName, modelName, modeOf, modes, otherCapabilities, ownName, percent, pretty, readingValid, targetLabel, time, workerName, workerState, workOf, type Mode } from './model'
 import { hostName, loginOf, nameOf } from './names'
 import type { Reading, Snapshot, TopologyNode, TopologyReport, Uses, Worker, WorkerInfo } from './types'
 
@@ -8,11 +8,12 @@ import type { Reading, Snapshot, TopologyNode, TopologyReport, Uses, Worker, Wor
 // what was only found on a computer. The fleet map draws from the same rows.
 export const kinds={subscription:'Subscription',cli:'CLI',api:'API key',local:'Local model',sdk:'SDK',agent:'Persistent agent',computer:'Computer'} as const
 export type Kind=keyof typeof kinds
-export type Left={share:number|null;text:string;at:number|null;ends?:boolean;title?:string;exact?:string;age?:string
+export type Left={share:number|null;text:string;at:number|null;ends?:boolean;unbegun?:boolean;title?:string;exact?:string;age?:string
   /** Only Spool counts it. It says nothing of what the account has left. */
   own?:boolean
   /** Why this number is only a previous reading. */
   old?:string}
+export type ModelNow=Pick<Uses,'words'|'name'|'more'|'mark'|'model'>
 export type Row={
   key:string;name:string;kind:Kind;owner:Owner;mark:string;host:string|null;tool:string;model?:string|null;detail?:string|null
   mode:Mode;state:string;until?:number|null;left?:Left
@@ -20,6 +21,8 @@ export type Row={
   why?:string
   /** Who pays for it, and what it works with now. */
   account?:string;uses?:Uses
+  /** The models of its open calls, or else the one it is set to. */
+  models?:ModelNow[]
   /** A worker of this pool. Anything else is a node of the topology report. */
   worker?:string;node?:TopologyNode;disabled?:boolean;words:string[]
 }
@@ -59,9 +62,9 @@ function leftOf(s:Snapshot,w:WorkerInfo,now:number):Left|undefined{
     const r=s.windows[id],used=r?lastUsed(r,now):null
     if(used===null||r.kind==='observed'&&(!r.observed_at||r.observed_at>s.as_of))return []
     const age=readAt(r,now),old=r.doubt?'Unconfirmed':readingValid(r,now)?undefined:age
-    return [{id,left:100-used,at:r.reset_at??r.expires_at,ends:isCredit(id,r),old,age}]
+    return [{id,left:100-used,at:endOf(r),ends:isCredit(id,r),unbegun:r.unbegun,old,age}]
   }).sort((a,b)=>Number(!!a.old)-Number(!!b.old)||a.left-b.left)
-  if(read)return {share:read.left,text:about(read.left),exact:percent(read.left),at:read.old?null:read.at,ends:read.ends,old:read.old,age:read.age,title:meterName(read.id)}
+  if(read)return {share:read.left,text:about(read.left),exact:percent(read.left),at:read.old?null:read.at,ends:read.ends,unbegun:read.unbegun,old:read.old,age:read.age,title:meterName(read.id)}
   if(w.windows.length)return {share:null,text:'Usage unknown',at:null,old:'No reading'}
   const own=ownLimit(s,w.group)
   return own&&{...own,own:true,at:s.groups[w.group].expires_at,ends:true,title:'Your limit for Spool'}
@@ -72,9 +75,13 @@ function workers(s:Snapshot,now:number):Row[]{
     const on=Object.hasOwn(s.workers,id)?s.workers[id]:null
     const kind=kindOf(w),mark=workerMarks(id,w.provider??w.tool,w.model).tool??id,tool=toolOf(id,w)
     const uses=w.uses??undefined,model=uses?.words??(w.model&&modelName(w.model)),state=on?workerState(s,id,on):'Off',owner=w.billing==='local'||kind==='local'?'local':makers[identityMark(w.provider,id)??'']??'other'
-    return {key:'worker:'+id,name:workerName(id),kind,owner,mark,tool,host:hostName(w.peer),model,uses,account:w.account??undefined,detail:model??(on?.target?targetLabel(on.target):null),
+    // Two calls of one agent can have two models, and none of them has to be the one it is set to.
+    const own=model?{words:model,name:uses?.name??model,more:uses?.more,mark:uses?.mark,model:uses?.model??model}:undefined
+    const open=jobsOf(s,id).map(j=>workOf(j,id)).filter(work=>work.end===null).map(({uses})=>uses&&typeof uses==='object'?uses:own)
+    const models=[...new Map((open.length?open:[own]).flatMap(m=>m?[[m.words,m] as const]:[])).values()]
+    return {key:'worker:'+id,name:workerName(id),kind,owner,mark,tool,host:hostName(w.peer),model,uses,models,account:w.account??undefined,detail:model??(on?.target?targetLabel(on.target):null),
       mode:modeOf(state),state,until:on&&state==='Limited'?limitedUntil(s,on):null,why:on?why(s,id,on)[0]:'In the pool file',left:leftOf(s,w,now),worker:id,disabled:!on,
-      words:[id,w.group,w.account??'',w.model??'',uses?.model??'',...on?otherCapabilities(on):[],on?.target?.accelerator??'']}
+      words:[id,w.group,w.account??'',w.model??'',uses?.model??'',...models.flatMap(m=>[m.words,m.model??'']),...on?otherCapabilities(on):[],on?.target?.accelerator??'']}
   })
 }
 
@@ -98,6 +105,8 @@ const reasons:[RegExp,string,string?][]=[
   [/model_missing/,'Its model was not found','Load it, or name another one in the pool file.'],
   [/settings_missing/,'Its settings are missing'],
   [/workspace_invalid/,'Its folder cannot be used'],
+  [/project_invalid/,'Its project cannot be used','It has to be the top folder of a Git repository with a commit.'],
+  [/sandbox_missing/,'Its sandbox cannot start','On Debian and Ubuntu: sudo apt-get install bubblewrap socat. Then choose Check now.'],
   [/placeholder/,'It is not set up yet','Fill in its command in the pool file.'],
   [/worker_unavailable/,'It did not answer'],
   [/billing_mismatch/,'Its billing does not match','Correct the billing of its group in the pool file.'],

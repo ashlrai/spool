@@ -1,5 +1,5 @@
 import {json, route} from './device.mjs'
-import {ownedFactory} from './state.mjs'
+import {leaseOf, ownedFactory} from './state.mjs'
 
 const revertWindow = 7 * 86_400
 const stallSeconds = 300
@@ -223,12 +223,15 @@ export const GET = route('GET', async ({user: {user_id, login, name}, store, que
   const factory_id = query.get('factory_id')
   const factory = await ownedFactory(store, user_id, factory_id)
   if (factory_id !== null && factory?.factory_id !== factory_id) return json({error: 'unlinked'}, 400)
-  const lease = factory && await store.lease(user_id, factory.factory_id)
-  const checkpoint = factory && await store.checkpointOf(user_id, factory.factory_id)
+  const [held, lease, checkpoint, entitlement] = await Promise.all([
+    factory && leaseOf(factory.factory_id),
+    factory && store.lease(user_id, factory.factory_id),
+    factory && store.checkpointOf(user_id, factory.factory_id),
+    store.entitlement(user_id),
+  ])
   const body = checkpoint ? JSON.parse(checkpoint.body) : null
   const jobs = Array.isArray(body?.jobs) ? body.jobs : []
   const index = indexJobs(jobs)
-  const entitlement = await store.entitlement(user_id)
   const report = {
     user: {id: user_id, login, name},
     entitlement: {
@@ -236,7 +239,7 @@ export const GET = route('GET', async ({user: {user_id, login, name}, store, que
       until: Number(entitlement?.until_at ?? 0), interval: entitlement?.interval ?? '',
     },
     link: factory ? {factory_id: factory.factory_id} : null,
-    lease: lease ? {holder: lease.holder, epoch: Number(lease.epoch)} : null,
+    lease: held ?? (lease ? {holder: lease.holder, epoch: Number(lease.epoch)} : null),
     outcomes: outcomes(body?.receipts),
     progress: progress(index, jobs.length - index.size),
   }

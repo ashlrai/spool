@@ -1,7 +1,7 @@
 # Programs beside Spool
 
 In the [source](https://github.com/ashlrai/spool), `adapters/` holds small programs beside
-Spool. They need only Python. Some turn requests from GitHub, Linear, Jira or Slack
+Spool. They need only Python. Some turn requests from GitHub, Linear, Jira, Slack or mail
 into jobs, some repair a pull request, and some answer one question about a plan.
 None of those on this page starts an agent, answers anybody or merges anything.
 
@@ -34,7 +34,8 @@ when you hand it in:
 spool queue add drafts/linear-eng-7.json --id linear-eng-7
 ```
 
-The same request gives the same draft again, never a second one.
+The same request gives the same draft again, never a second one. A draft from Linear or Jira
+changes with its task, and goes when that is closed, unless you changed the draft by hand.
 
 **Linear and Jira.** Open tasks with the label that you name. Without the last line it only
 lists the tasks:
@@ -60,7 +61,8 @@ python3 $A/github_requests.py requests.json --fetch
 ```
 
 The first run only remembers where it began. `--since 2026-12-30T00:00:00Z` takes older ones,
-too. With `"pull_request"` beside `"mention"`, a pull request gets a template of its own.
+too, in the first run or a later one. With `"pull_request"` beside `"mention"`, a pull request
+gets a template of its own.
 
 **Slack.** Messages in one channel from the people you name. Each begins with a mention of the
 Slack member that Spool uses, then the name of a template, then the request. `templates` is a
@@ -70,6 +72,24 @@ folder of missions, and the token needs only the right to read the channel:
 SPOOL_SLACK_TOKEN=... python3 $A/slack_requests.py --fetch --workspace T0123 --channel C0123 \
   --person U0123 --templates templates --drafts slack-drafts
 ```
+
+**Mail.** From people you name, if your mail server says that it really comes from them. The
+subject is the name of one of your `templates`. `server` is the first word of the header
+`Authentication-Results` in mail that you received:
+
+```sh
+mkdir -p mail-drafts
+cat > mail.json <<'JSON'
+{"version": 1, "senders": ["you@example.com"], "server": "mx.example.com",
+ "templates": {"docs": "../my-project/mission.json"},
+ "imap": {"host": "imap.example.com", "user": "you@example.com",
+          "folder": "Spool", "password_env": "SPOOL_MAIL_PASSWORD"}}
+JSON
+python3 $A/mail_requests.py mail.json --drafts mail-drafts --fetch
+```
+
+It reads what is unread in that folder and leaves it unread. Without `--fetch` it takes mail
+that you saved as `.eml` files.
 
 **The calendar.** Spool does this itself. `spool queue schedule` adds
 [missions at set times](queue.md#add-missions-at-set-times).
@@ -96,9 +116,11 @@ request the program stops and says so.
 
 | You want to | Command |
 | --- | --- |
+| Do [a big task as jobs that depend on each other](advance.md#a-big-task-as-jobs-that-depend-on-each-other), several at once | `python3 $A/plan_graph.py plan.json --limits limits.json --id big --out runs --step --submit` |
 | Get a working copy with the project's own setup | `spool queue add mission.json --id try --workspace ../try` |
 | See what a pack of missions from somebody else would run and write | `spool init factory --pack ../pack` |
 | Know whether one change over several repositories can land, and in which order | `spool queue add --group change.json` |
+| Bring the notes of an Orca project over, and see its worktrees | `python3 $A/orca_import.py --repository ../my-project --note ../my-project/MEMORY.md` |
 | See the factories of all your computers in one list | `python3 $A/remote_factories.py --config remote-factories.json` |
 
 The first two show every command and every file first, and make nothing. If you agree, give

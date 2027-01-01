@@ -429,6 +429,40 @@ fn a_shift_that_looks_for_work_ends_when_its_pool_allows_more() {
     assert!(said.contains("new ID"), "{said}");
 }
 
+/// No job of a campaign can go to such a session, so it allows no more than before.
+#[test]
+fn a_shift_that_looks_for_work_goes_on_while_a_session_in_the_cloud_is_connected() {
+    let d = Fixture::new();
+    d.profile("one", &["a", "b"], 2);
+    d.write("a", "good");
+    d.write("b", "good");
+    let shift = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(d.0.path())
+        .args(["queue", "work", "--feed", "a=one", "--for-seconds", "120"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    d.wait(|_| d.exists("checks"));
+    let connected = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(d.0.path())
+        .args(["pool", "--connect", "grok-cloud", "--limit", "3"])
+        .output()
+        .unwrap();
+    assert!(connected.status.success(), "{connected:?}");
+    // What it finds from now on is for the new pool.
+    d.write("b", "PRIVATE_INPUT");
+    let done = d.wait(|status| {
+        status["counts"]["verified"] == 1 || !status["consumer_active"].as_bool().unwrap()
+    });
+    let stop = d.queue(&["stop"]);
+    let out = shift.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said} {stop}");
+    assert_eq!(done["counts"]["verified"], 1, "{done} {said}");
+    assert_eq!(d.calls(), 1);
+}
+
 #[test]
 fn a_changed_profile_names_its_campaign_and_the_way_forward() {
     let d = Fixture::new();
@@ -753,6 +787,72 @@ fn an_unreadable_source_defers_only_its_own_feed_until_it_is_text_again() {
         assert_eq!(result["feeds"]["torn"]["jobs"], 1);
         assert_eq!(result["feeds"]["good"]["jobs"], 1);
     });
+}
+
+#[test]
+fn a_file_that_is_being_saved_ends_no_shift() {
+    let d = Fixture::new();
+    d.profile("one", &["a"], 2);
+    d.write("a", "good");
+    thread::scope(|scope| {
+        let handle = scope.spawn(|| {
+            d.queue(&[
+                "work",
+                "--for-seconds",
+                "60",
+                "--interval-seconds",
+                "1",
+                "--feed",
+                "one=one",
+            ])
+        });
+        let passes = |v: &Value| v["feeds"]["one"]["passes"].as_u64().unwrap_or(0);
+        for (file, cut) in [
+            ("pool.json", true),
+            ("one", true),
+            ("one.mission", true),
+            ("check", false),
+        ] {
+            let before = passes(&d.wait(|v| passes(v) > 0));
+            let path = d.0.path().join(file);
+            let whole = fs::read_to_string(&path).unwrap();
+            if cut {
+                fs::write(&path, &whole[..whole.len() / 2]).unwrap();
+            } else {
+                fs::remove_file(&path).unwrap();
+            }
+            // Longer than the pause between two looks.
+            thread::sleep(Duration::from_millis(1500));
+            d.write(file, &whole);
+            d.wait(|v| passes(v) > before + 1);
+        }
+        // It still finds what is wrong.
+        d.write("a", "PRIVATE_INPUT");
+        d.wait(|v| v["counts"]["verified"] == 1);
+        d.queue(&["stop"]);
+        let result = handle.join().unwrap();
+        assert_eq!(result["status"], "stopped");
+        assert_eq!(result["feeds"]["one"]["jobs"], 1);
+    });
+}
+
+#[test]
+fn a_backlog_holds_while_no_agent_can_take_the_jobs() {
+    let d = Fixture::new();
+    d.profile("one", &["a", "b", "c"], 1);
+    let mut mission: Value =
+        serde_json::from_slice(&fs::read(d.0.path().join("one.mission")).unwrap()).unwrap();
+    mission["requires"] = json!(["missing"]);
+    d.write("one.mission", &mission.to_string());
+    for _ in 0..2 {
+        let out = d.queue(&["work", "--feed", "night=one"]);
+        assert_eq!(out["counts"], json!({"blocked":1}));
+        assert_eq!(out["feeds"]["night"]["granted_units"], 1);
+    }
+    // What waits for a person elsewhere takes no room from another campaign.
+    d.profile("two", &["x"], 1);
+    let out = d.queue(&["work", "--feed", "day=two"]);
+    assert_eq!(out["counts"], json!({"blocked":1,"verified":1}));
 }
 
 #[test]

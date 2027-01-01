@@ -5,7 +5,7 @@
 use crate::{
     fleet,
     spec::{Pool, read, ssh_alias},
-    store::{home, lock, now, run_dir},
+    store::{home, lock, now, replace, run_dir},
     transport,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -25,7 +25,7 @@ use std::{
     thread::sleep,
     time::{Duration, Instant},
 };
-use view::{Line, Look, PRESS, Part, View, list, quote, reference};
+use view::{Beside, Line, Look, PRESS, Part, View, list, quote, reference};
 
 mod file;
 mod folder;
@@ -42,7 +42,12 @@ const TICK: Duration = Duration::from_millis(100);
 /// an answer tells what it did.
 const QUIET: Duration = Duration::from_secs(1);
 const SLOW: Duration = Duration::from_secs(5);
-const START: Duration = Duration::from_secs(15);
+const START: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 15 });
+/// So long after that it can still come up.
+const LATE: Duration = Duration::from_secs(60);
+/// So long an agent that ends waits for a build that did not come up yet. Whoever started it
+/// gives it no more time.
+const LEAVE: Duration = Duration::from_secs(4);
 const LONGEST_WAIT: u64 = 45;
 /// While this file exists, no agent uses an app. One person has one screen, so
 /// it is in the folder that all projects share, and so are the locks.
@@ -151,6 +156,9 @@ enum Command {
         /// What to write. It is sent once.
         #[arg(allow_hyphen_values = true)]
         message: String,
+        /// The name of its chat as it stands there. Nothing is written while another one is open.
+        #[arg(long, value_name = "NAME", allow_hyphen_values = true)]
+        chat: Option<String>,
     },
 }
 
@@ -383,12 +391,23 @@ struct Hands {
     copy: Option<PathBuf>,
     /// Installed apps this agent acted on, until it is done.
     held: HashMap<PathBuf, File>,
+    /// The last picture that this agent took. Another one of the same run has its own.
+    picture: Option<tempfile::TempPath>,
     /// Set while an agent is connected.
     client: Option<Arc<Client>>,
     /// The request of the client that is being answered.
     request: String,
     /// The request that came through a folder. Whoever waits for it has it locked.
     asker: Option<File>,
+    /// A build that took too long to start, and until when it can still come up.
+    slow: Option<(PathBuf, Instant)>,
+    /// What stood around each reference that this agent read.
+    given: HashMap<String, Beside>,
+    /// Whether the last call did something in the app, also if nobody could see what came of it.
+    done: bool,
+    /// The app and the one chat of it that may be read and used. A person can open another one
+    /// at any time.
+    chat: Option<(String, String)>,
 }
 
 /// Text, and a picture when one was asked for.
@@ -420,7 +439,7 @@ impl Hands {
         Ok(Hands {
             desk: None,
             pool: pool.into(),
-            shared: options.shared.clone().map_or_else(home, Ok)?,
+            shared: options.shared.clone().map_or_else(shared, Ok)?,
             record: folder.join("hands.jsonl"),
             worker,
             copy: options
@@ -440,9 +459,14 @@ impl Hands {
                 })
                 .transpose()?,
             held: HashMap::new(),
+            picture: None,
             client: None,
             request: String::new(),
             asker: None,
+            slow: None,
+            given: HashMap::new(),
+            done: false,
+            chat: None,
         })
     }
 
@@ -541,6 +565,38 @@ impl Hands {
         Ok(())
     }
 
+    /// Whether a build is still to come up. Once it does, it ends with the agent like all others.
+    fn late(&mut self) -> bool {
+        let Some((app, until)) = self.slow.take() else {
+            return false;
+        };
+        let here = self.desk().and_then(|desk| {
+            let here = desk.attach(&app, true)?;
+            here.then(|| desk.leash()).transpose()?;
+            Ok(here)
+        });
+        // One that was refused has quit.
+        let waits = matches!(here, Ok(false)) && Instant::now() < until;
+        self.slow = waits.then_some((app, until));
+        self.slow.is_some()
+    }
+
+    /// The agent is gone. What it built must not come up after that.
+    fn leave(&mut self) {
+        let end = Instant::now() + LEAVE;
+        while self.late() && Instant::now() < end {
+            sleep(TICK);
+        }
+    }
+
+    /// A person can be trying what an agent built. An app that does not even say whether it is in
+    /// front hangs, and quits.
+    fn quit(&mut self, app: &App) -> Result<()> {
+        let front = self.desk()?.look(Read::Short).is_ok_and(|look| look.front);
+        self.free(front, app)?;
+        self.desk()?.quit()
+    }
+
     /// Two agents in one app would undo each other's work.
     fn hold(&mut self, app: &App) -> Result<()> {
         if !app.built && !self.held.contains_key(&app.path) {
@@ -583,12 +639,18 @@ impl Hands {
 
     /// All an agent can do passes through here.
     fn call(&mut self, verb: &Verb) -> Result<Answer> {
+        self.done = false;
         let answer = self.perform(verb).and_then(|(text, picture)| {
             if let Err(error) = self.running() {
-                if let Some(file) = picture {
-                    fs::remove_file(file)?;
-                }
+                self.picture = None;
                 return Err(error);
+            }
+            if let Some(file) = &picture {
+                let last = self.last_picture();
+                let folder = last.parent().context("folder")?;
+                let new = tempfile::NamedTempFile::new_in(folder)?;
+                fs::copy(file, &new)?;
+                replace(new, &last)?;
             }
             Ok((text, picture))
         });
@@ -605,6 +667,11 @@ impl Hands {
             self.note(what, &clean(app, 80), &[("failed", clean(reason, 200))])?;
         }
         answer
+    }
+
+    /// It stays with the run, whoever of its agents took it.
+    fn last_picture(&self) -> PathBuf {
+        self.record.with_file_name("hands.png")
     }
 
     fn check_path(&mut self, app: &str, names: &[String]) -> Result<Value> {
@@ -659,10 +726,21 @@ impl Hands {
             }
             self.free(before.front, &app)?;
             let Some(line) = before.target(target)? else {
-                let here = self.look(Read::Short, 200)?.show(None);
+                let here = self.look(Read::Short, 200)?;
+                let here = self.show(&here, None);
                 let name = quote(target, 80);
                 bail!("{name} is not here, or not for agents. This is:\n{here}");
             };
+            // The same button can stand on another page, below another question.
+            let beside = self.given.get(target);
+            if beside.is_some_and(|beside| !before.still(before.at(line), beside)) {
+                let here = self.look(Read::Short, 200)?;
+                let here = self.show(&here, None);
+                bail!(
+                    "What stood around {target} when you read it is gone, so nothing was done. \
+                     This is here now:\n{here}"
+                );
+            }
             let mut used = vec![("control", line.part.label(80))];
             if let Verb::Press {
                 item: Some(item), ..
@@ -699,7 +777,7 @@ impl Hands {
                     self.settle(None, SLOW)?;
                     view = self.look(read, longest)?;
                 }
-                view.show(find.as_deref())
+                self.show(&view, find.as_deref())
             }
             Verb::Wait {
                 text,
@@ -710,25 +788,26 @@ impl Hands {
             Verb::Open { shown, .. } => {
                 self.hold(&app)?;
                 if open && app.built {
-                    self.desk()?.quit()?;
+                    self.quit(&app)?;
                 }
                 if !open || app.built {
                     self.running()?;
                     self.desk()?.start(&app.path, app.built, *shown)?;
                     let end = Instant::now() + START;
                     while !self.desk()?.attach(&app.path, app.built)? {
-                        ensure!(
-                            Instant::now() < end,
-                            "{} did not start, or quit at once.",
-                            app.name
-                        );
+                        if Instant::now() >= end {
+                            let leashed = app.built && self.client.is_some();
+                            self.slow = leashed.then(|| (app.path, Instant::now() + LATE));
+                            bail!("{} did not start, or quit at once.", app.name);
+                        }
                         sleep(TICK);
                     }
                 }
                 if app.built && self.client.is_some() {
                     self.desk()?.leash()?;
                 }
-                self.settle(None, START)?.show(None)
+                let view = self.settle(None, START)?;
+                self.show(&view, None)
             }
             Verb::Close { .. } => {
                 ensure!(
@@ -737,28 +816,50 @@ impl Hands {
                     app.name
                 );
                 if open {
-                    self.desk()?.quit()?;
+                    self.quit(&app)?;
                 }
                 "The app has quit.\n".into()
             }
             Verb::Picture { .. } => {
                 let window = self.window(&app)?;
-                let file = self.record.with_file_name("hands.png");
+                let file = tempfile::Builder::new()
+                    .prefix("hands-")
+                    .suffix(".png")
+                    .tempfile()?
+                    .into_temp_path();
                 self.desk()?.picture(window.window, &file)?;
                 // A panel can have opened while it was taken.
-                if let Err(error) = self.window(&app) {
-                    fs::remove_file(file)?;
-                    return Err(error);
-                }
-                return Ok((format!("{}\n", window.label(80)), Some(file)));
+                self.window(&app)?;
+                let path = file.to_path_buf();
+                self.picture = Some(file);
+                return Ok((format!("{}\n", window.label(80)), Some(path)));
             }
             Verb::Press { .. } | Verb::Type { .. } => unreachable!(),
         };
         Ok((answer, None))
     }
 
+    /// The view for the agent, which can point at what is in it from now on.
+    fn show(&mut self, view: &View, find: Option<&str>) -> String {
+        let answer = view.show(find);
+        view.give(&answer, None, &mut self.given);
+        answer
+    }
+
+    /// What a press or a text changed.
+    fn changes(&mut self, before: &View, after: &View) -> String {
+        let answer = before.changes(after);
+        after.give(&answer, Some(before), &mut self.given);
+        answer
+    }
+
     /// Read the app. A busy one gets some time to answer.
     fn look(&mut self, read: Read, longest: usize) -> Result<View> {
+        // The row of a chat can be the last one of a long list.
+        let read = match self.chat {
+            Some(_) if read == Read::Short => Read::Full,
+            _ => read,
+        };
         let end = Instant::now() + SLOW;
         let look = loop {
             self.running()?;
@@ -772,6 +873,10 @@ impl Hands {
         let mut view = View::new(look, longest);
         if read != Read::Short {
             view.again = Read::Full;
+        }
+        if let Some((app, chat)) = &self.chat {
+            let open = view.windows() == 0 || view.in_chat(chat);
+            ensure!(open, "Open the chat {chat} in {app}.");
         }
         Ok(view)
     }
@@ -830,6 +935,12 @@ impl Hands {
         }
     }
 
+    fn act(&mut self, at: usize, act: &Act) -> Result<()> {
+        self.desk()?.act(at, act)?;
+        self.done = true;
+        Ok(())
+    }
+
     fn press(
         &mut self,
         before: &View,
@@ -838,12 +949,11 @@ impl Hands {
         app: &App,
     ) -> Result<(String, Option<bool>)> {
         let part = &line.part;
-        let mut answer = String::new();
+        let (mut answer, mut missing) = (String::new(), false);
         if part.popup() || item.is_some() {
             match self.choose(before, line, item, app)? {
                 Menu::Chosen => (),
-                Menu::Missing if item.is_none() => (),
-                Menu::Missing => answer += "No menu opened in time, so nothing was chosen.\n",
+                Menu::Missing => missing = true,
                 Menu::Closed(choices) => match item {
                     None => return Ok((choices, None)),
                     Some(item) => bail!("{} is not in this menu.\n{choices}", quote(item, 80)),
@@ -855,11 +965,24 @@ impl Hands {
                 None if part.selectable => Act::Select,
                 None => bail!("This control can't be pressed."),
             };
-            self.desk()?.act(part.at, &act)?;
+            self.act(part.at, &act)?;
         }
-        let after = self.settle(Some(before), SLOW)?;
+        let mut after = self.settle(Some(before), SLOW)?;
+        let menus = after.lines.iter().map(|l| &l.part);
+        let menus = menus.filter(|p| p.role == "Menu" && !before.open.contains(&p.key));
+        let menus: Vec<_> = menus.filter(|p| p.can("Cancel")).map(|p| p.at).collect();
+        if missing && !menus.is_empty() {
+            // Nobody else would close it, and it lies above everything on the screen.
+            for menu in menus {
+                self.act(menu, &Act::Do("Cancel"))?;
+            }
+            after = self.settle(Some(before), SLOW)?;
+            answer += "The menu opened too late, so it was closed again. Try once more.\n";
+        } else if missing && item.is_some() {
+            answer += "No menu opened in time, so nothing was chosen.\n";
+        }
         Ok((
-            answer + &before.changes(&after),
+            answer + &self.changes(before, &after),
             Some(after.quit || !before.same(&after)),
         ))
     }
@@ -867,7 +990,7 @@ impl Hands {
     /// Select a row and look again. The menu of a list is about every row that
     /// is selected, so no other one may be.
     fn select(&mut self, before: &View, line: &Line) -> Result<View> {
-        self.desk()?.act(line.part.at, &Act::Select)?;
+        self.act(line.part.at, &Act::Select)?;
         let end = Instant::now() + QUIET;
         loop {
             let view = self.look(before.again, 200)?;
@@ -907,7 +1030,7 @@ impl Hands {
             Some(at) if !part.popup() => (at, "ShowMenu"),
             _ => (part.at, "Press"),
         };
-        self.desk()?.act(at, &Act::Do(opens))?;
+        self.act(at, &Act::Do(opens))?;
         let end = Instant::now() + QUIET;
         // A page can have menus that are always there. Those are not it.
         let new = |menu: &&Part| !view.open.contains(&menu.key);
@@ -928,12 +1051,12 @@ impl Hands {
         let named: Vec<_> = named.filter(|c| Some(c.name.as_str()) == item).collect();
         let free = self.free(look.front, app);
         if let ([choice], Ok(())) = (&named[..], &free) {
-            self.desk()?.act(choice.at, &Act::Do("Press"))?;
+            self.act(choice.at, &Act::Do("Press"))?;
             return Ok(Menu::Chosen);
         }
         let closes = menus.iter().filter(|m| m.can("Cancel"));
         for menu in closes.clone() {
-            self.desk()?.act(menu.at, &Act::Do("Cancel"))?;
+            self.act(menu.at, &Act::Do("Cancel"))?;
         }
         free?;
         ensure!(
@@ -966,9 +1089,9 @@ impl Hands {
             ensure!(part.takes_text(), "This control takes no text.");
             Act::Text(text)
         };
-        self.desk()?.act(part.at, &act)?;
+        self.act(part.at, &act)?;
         let after = self.settle(Some(before), SLOW)?;
-        let mut answer = before.changes(&after);
+        let mut answer = self.changes(before, &after);
         // Some apps say yes and then ignore or rewrite what they were given.
         if matches!(act, Act::Text(_)) && part.value.as_deref() != Some(text) {
             let mut same = after.lines.iter().filter(|l| l.reference == line.reference);
@@ -1000,6 +1123,7 @@ impl Hands {
                         if !before.same(&view) {
                             answer += &before.changes(&view);
                         }
+                        view.give(&answer, None, &mut self.given);
                         return Ok(answer);
                     }
                     ensure!(!view.quit, "The app has quit.");
@@ -1026,6 +1150,12 @@ pub fn ready(pool: &Path) {
     let _ = POOL.set(pool.into());
 }
 
+/// The pool file of this command. It can have any name.
+pub(crate) fn pool_file(state: &Path) -> PathBuf {
+    let beside = || state.parent().unwrap_or(state).join("pool.json");
+    POOL.get().cloned().unwrap_or_else(beside)
+}
+
 /// The command that gives a worker its hands in one run, as JSON. The worker
 /// adds `--in DIR serve`.
 pub fn offer(pool: &Pool, worker: &str, run: &str) -> Result<Option<String>> {
@@ -1035,7 +1165,7 @@ pub fn offer(pool: &Pool, worker: &str, run: &str) -> Result<Option<String>> {
     else {
         return Ok(None);
     };
-    let (spool, shared) = (std::env::current_exe()?, home()?);
+    let (spool, shared) = (crate::upkeep::spool()?, shared()?);
     let (spool, path, shared) = (
         spool.to_string_lossy(),
         path.to_string_lossy(),
@@ -1053,9 +1183,45 @@ pub fn refused() -> Option<String> {
     desk.err().map(|why| why.to_string())
 }
 
+/// Where the stop and the locks of the apps are, in one place for every program of this person.
+/// The service of the system and the app do not get the XDG_CONFIG_HOME of a terminal.
+pub(crate) fn shared() -> Result<PathBuf> {
+    let own = std::env::var_os("HOME").filter(|home| !home.is_empty() && !cfg!(windows));
+    own.map_or_else(home, |own| Ok(Path::new(&own).join(".config/spool")))
+}
+
+/// Where a stop can stand. An older Spool left it where XDG_CONFIG_HOME says.
+fn stops(shared: &Path) -> Vec<PathBuf> {
+    // The tests in here have no home of their own.
+    let older = (!cfg!(test)).then(|| home().ok()).flatten();
+    let all = std::iter::once(shared.to_owned()).chain(older);
+    all.map(|folder| folder.join(STOP)).collect()
+}
+
+/// What a stop says that stands there only for an older Spool. A program that does not know
+/// XDG_CONFIG_HOME cannot take it back, so it means nothing without the one in `shared`.
+const COPY: &str = "For an older Spool. The stop itself is in ~/.config/spool.\n";
+
 /// Whether the operator stopped the hands of every agent, in every project.
 pub fn stopped(shared: &Path) -> Result<bool> {
-    Ok(shared.join(STOP).try_exists()?)
+    for stop in stops(shared) {
+        if stop.try_exists()? && !fs::read(&stop).is_ok_and(|text| text == COPY.as_bytes()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The same for what Spool itself does in a window of the person, such as in their browser or
+/// in Messages.
+pub(crate) fn may_use_apps() -> Result<()> {
+    // The tests in here have no home of their own.
+    ensure!(
+        cfg!(test) || !stopped(&shared()?)?,
+        "You stopped all use of apps, so Spool did nothing there. \
+         `spool hands resume` allows it again."
+    );
+    Ok(())
 }
 
 /// What agents did with apps in one run, oldest first.
@@ -1101,6 +1267,15 @@ impl Options {
         }
     }
 
+    /// Whoever stops this computer may be anywhere on it, and needs no pool for that.
+    pub fn anywhere(&self) -> bool {
+        match &self.command {
+            Command::Stop(scope) => scope.host.as_deref().is_none_or(|h| h == fleet::LOCAL),
+            Command::Resume => true,
+            _ => false,
+        }
+    }
+
     pub fn computer_only(&self) -> Result<bool> {
         let only = self.scope().is_some_and(|s| s.computer_only);
         if only {
@@ -1122,7 +1297,7 @@ impl Options {
     }
 
     pub fn run_computer(&self) -> Result<Value> {
-        let shared = home()?;
+        let shared = shared()?;
         if matches!(self.command, Command::Stop(_)) {
             stop_on(&shared)?;
             Ok(json!(StopReceipt {
@@ -1143,15 +1318,21 @@ struct StopReceipt {
 }
 
 fn stop_on(shared: &Path) -> Result<()> {
-    fs::create_dir_all(shared)?;
-    match File::options()
-        .write(true)
-        .create_new(true)
-        .open(shared.join(STOP))
-    {
-        Ok(_) => (),
+    let mut all = stops(shared).into_iter();
+    let own = all.next().context("no folder for the stop")?;
+    mark(&own, "")?;
+    // An older Spool may still run, or somebody goes back to it, and it looks only there.
+    let older = all.filter(|stop| *stop != own);
+    older.for_each(|stop| _ = mark(&stop, COPY));
+    Ok(())
+}
+
+fn mark(stop: &Path, text: &str) -> Result<()> {
+    fs::create_dir_all(stop.parent().context("no folder for the stop")?)?;
+    match File::options().write(true).create_new(true).open(stop) {
+        Ok(mut file) => file.write_all(text.as_bytes())?,
         Err(why) if why.kind() == std::io::ErrorKind::AlreadyExists => {
-            ensure!(stopped(shared)?, "Could not set the Hands stop marker");
+            ensure!(stop.try_exists()?, "Could not set the Hands stop marker");
         }
         Err(why) => return Err(why.into()),
     }
@@ -1187,7 +1368,7 @@ fn peer_call(pool: &Pool, host: &str, action: &str, failure: &str) -> Result<Vec
         out.success,
         "{failure}. Check SSH and install the current Spool CLI there."
     );
-    Ok(out.stdout)
+    Ok(transport::after_greeting(out.stdout))
 }
 
 fn peer_status(pool: &Path, host: &str) -> Result<Value> {
@@ -1242,12 +1423,17 @@ pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
             };
         }
     }
-    let shared = options.shared.clone().map_or_else(home, Ok)?;
+    let shared = options.shared.clone().map_or_else(shared, Ok)?;
     match (&options.command, &options.through) {
         (Command::Do(verb), through) => {
             let (text, picture) = match through {
                 Some(folder) => folder::ask(folder, verb)?,
-                None => Hands::new(&options, pool, state)?.call(verb)?,
+                None => {
+                    let mut hands = Hands::new(&options, pool, state)?;
+                    let (text, picture) = hands.call(verb)?;
+                    // Its own one is gone when this command ends.
+                    (text, picture.map(|_| hands.last_picture()))
+                }
             };
             print!("{text}");
             if let Some(file) = picture {
@@ -1272,10 +1458,12 @@ pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
                 teammate,
                 app,
                 message,
+                chat,
             },
             None,
         ) => {
             let mut hands = Hands::new(&options, pool, state)?;
+            hands.chat = chat.clone().map(|chat| (app.clone(), chat));
             teammates::talk(&mut hands, pool, state, teammate, app, message)
         }
         (Command::Stop(_), None) => {
@@ -1283,8 +1471,10 @@ pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
             Ok(json!(readiness(&shared)?))
         }
         (Command::Resume, None) => {
-            if stopped(&shared)? {
-                fs::remove_file(shared.join(STOP))?;
+            for stop in stops(&shared) {
+                if stop.try_exists()? {
+                    fs::remove_file(stop)?;
+                }
             }
             Ok(json!(readiness(&shared)?))
         }
@@ -1307,36 +1497,34 @@ fn for_worker(worker: &str) -> Options {
     }
 }
 
-/// Write to a teammate through its app, as `spool hands talk` does, also what it heard before.
+/// Write to a teammate in its chat, as `spool hands talk` does, also what it heard before.
 pub fn talk_to(
     pool: &Path,
     state: &Path,
     worker: &str,
     teammate: &str,
-    app: &str,
+    (app, chat): (&str, &str),
     message: &str,
 ) -> Result<Value> {
     let mut hands = Hands::new(&for_worker(worker), pool, state)?;
+    hands.chat = Some((app.into(), chat.into()));
     teammates::forget(state, teammate, app, message)?;
     teammates::talk(&mut hands, pool, state, teammate, app, message)
 }
 
-pub(crate) use teammates::went_out;
+pub(crate) use teammates::{went_out, when};
 
-/// Open the app in the background if needed and read its window as text.
-pub fn read_app(pool: &Path, state: &Path, worker: &str, app: &str) -> Result<String> {
+/// What stands in this chat of an app that runs, but for what somebody writes there. An app
+/// or a window that the person closed stays closed, and what another chat says is not read.
+pub fn read_app(pool: &Path, state: &Path, worker: &str, app: &str, chat: &str) -> Result<String> {
     let mut hands = Hands::new(&for_worker(worker), pool, state)?;
+    hands.chat = Some((app.into(), chat.into()));
     let listed = hands.app(app)?;
-    if !hands.desk()?.attach(&listed.path, listed.built)? {
-        hands.call(&Verb::Open {
-            app: app.into(),
-            shown: false,
-        })?;
-    }
-    let mut view = hands.look(Read::Full, 200)?;
-    if view.windows() == 0 {
-        hands.desk()?.start(&listed.path, listed.built, false)?;
-        view = hands.look(Read::Full, 200)?;
-    }
-    Ok(view.show(None))
+    hands.running()?;
+    let open = hands.desk()?.attach(&listed.path, listed.built)?;
+    ensure!(open, "{} is not open", listed.name);
+    let view = hands.look(Read::Full, 200)?;
+    // Another window can show another chat.
+    teammates::one_window(&view)?;
+    Ok(teammates::texts(&view).join("\n"))
 }

@@ -3,10 +3,11 @@ import { Check, ChevronDown, Search } from 'lucide-react'
 import { arranged, helpFor, resting, roughly, said, standing, usedUp } from './accounts'
 import { Brand } from './brands'
 import { why } from './inventory'
+import { chosenIn } from './lasting'
 import type { LayoutState } from './layout'
 import { limitedUntil, soloWriters, stateForMore, usesOf, workerName } from './model'
 import type { Account, Asked, Model, Snapshot, Way, Worker } from './types'
-import { Mark, openDialog } from './ui'
+import { commanded, Mark, openDialog, usePressOutside } from './ui'
 import type { App } from './useSpool'
 
 /** A model of an account, and one way to ask for it. `gone` is the older one that it stands in for. */
@@ -59,9 +60,9 @@ export function order(s:Snapshot,leaders:string[],now:number){
 /** Whom this person asks in this factory: Spool picks, or it is the last of their own choices.
  * `gone` is what they chose, if its tool has it no more. */
 export function useAsked(app:App){
-  const key='asked:'+app.session!.token
+  const of=app.session!,key='asked:'+of.file
   const [kept,setKept]=useState<{auto:boolean;last:Kept[]}>(()=>{
-    try{return {auto:true,last:[],...JSON.parse(localStorage.getItem(key)??'{}')}}catch{return {auto:true,last:[]}}
+    try{return {auto:true,last:[],...JSON.parse(chosenIn('asked',of)??'{}')}}catch{return {auto:true,last:[]}}
   })
   // Where nothing took the place of what is gone, Spool picks again.
   const last=kept.last.flatMap(old=>find(app.snapshot,old)).filter((x,n,all)=>all.findIndex(y=>y.m===x.m)===n),now=kept.auto?undefined:find(app.snapshot,kept.last[0])[0]
@@ -80,7 +81,7 @@ type Group = {name:string; a?:Account; rows:Row[]}
 /** Every account with what is left of it, its models and how hard each can think. */
 export function Picker({app,state,asked,near,close}:{app:App;state:LayoutState;asked:ReturnType<typeof useAsked>;near:HTMLElement;close:()=>void}){
   const s=app.snapshot!,{now}=app,{used}=state.layout.pool
-  const [query,setQuery]=useState(''),[at,setAt]=useState(''),[turned,setTurned]=useState<Way>(),[wide,setWide]=useState('')
+  const [query,setQuery]=useState(''),[at,setAt]=useState<{id:string;way?:Way;turned:boolean}>(),[wide,setWide]=useState('')
   const box=useRef<HTMLDialogElement>(null)
   useLayoutEffect(()=>{
     const {left,top}=near.getBoundingClientRect(),dialog=box.current!,shut=openDialog(dialog)
@@ -92,7 +93,7 @@ export function Picker({app,state,asked,near,close}:{app:App;state:LayoutState;a
 
   const words=query.toLowerCase().split(/\s+/).filter(Boolean),{next}=order(s,app.leaders,now),leads=new Set(soloWriters(s))
   /** A row for a model, or none if it is not what was typed. "opus max" finds the model and the effort. */
-  function row(at:string,a:Account,m:Model,first?:Way):Row[]{
+  function row(a:Account,m:Model,first?:Way,last=false):Row[]{
     const free=m.ways.filter(way=>leads.has(way.worker)&&!obstacle(s,{a,m,way},now)),ways=free.length?free:m.ways
     const text=[a.name,a.maker,a.tool,m.name,...m.ways.map(way=>way.worker)].join(' ').toLowerCase()
     const hits=(way:Way)=>{
@@ -103,42 +104,59 @@ export function Picker({app,state,asked,near,close}:{app:App;state:LayoutState;a
     const usual=ways.find(way=>way===first)??ways.find(way=>way.usual)??ways[0],near=(way:Way)=>Number(way===usual)+Number(way.effort===usual.effort)
     const way=ways.filter(way=>hits(way)>=0).sort((x,y)=>hits(y)-hits(x)||near(y)-near(x))[0] as Way|undefined
     const note=free.length?undefined:obstacle(s,{a,m,way:ways[0]},now)
-    return !way||!free.length&&!note?[]:[{id:(at+'-'+m.name).replace(/\W+/g,'-'),name:m.name,a,m,ways:free,way,note,dim:!free.length,mine:asked.now?.m===m,run:free.length?undefined:()=>app.open({type:'agent',id:way.worker})}]
+    // A row that explains a limit is a different action from choosing that model.
+    const id=encodeURIComponent(JSON.stringify([last?'last':free.length?'model':'help',a.id,m.name]))
+    return !way||!free.length&&!note?[]:[{id,name:m.name,a,m,ways:free,way,note,dim:!free.length,mine:asked.now?.m===m,run:free.length?undefined:()=>app.open({type:'agent',id:way.worker})}]
   }
   const groups:Group[]=[],out:Row[]=[]
   if(words.every(w=>'auto spool'.includes(w)))groups.push({name:'',rows:[{id:'auto',name:'Auto',note:next[0]?'Next eligible: '+next[0]:'Nobody in your order can answer now',mine:!asked.now}]})
-  if(!words.length&&asked.last.length)groups.push({name:'Last used',rows:asked.last.flatMap(({a,m,way})=>row('last',a,m,way)).filter(r=>!r.dim).map(r=>({...r,mark:r.m!.mark??'local'}))})
+  if(!words.length&&asked.last.length){
+    const last=asked.last.flatMap(({a,m,way})=>row(a,m,way,true)).filter(r=>!r.dim)
+    groups.push({name:'Last used',rows:last.map(r=>({...r,mark:r.m!.mark??'local',
+      name:last.some(x=>x!==r&&x.name===r.name)?r.a!.name+' · '+r.name:r.name}))})
+  }
   for(const a of arranged(app,state).rows){
-    const rows=(a.models??[]).flatMap(m=>row(a.id,a,m,asked.last.find(old=>old.m===m)?.way)).sort((x,y)=>Number(!!x.dim)-Number(!!y.dim)),more=rows.length-4
+    const rows=(a.models??[]).flatMap(m=>row(a,m,asked.last.find(old=>old.m===m)?.way)).sort((x,y)=>Number(!!x.dim)-Number(!!y.dim)),more=rows.length-4
     if(!rows.length)continue
     // One that cannot answer at all is a single line at the end, which leads to what helps.
     if(rows[0].dim)out.push({...rows[0],id:a.id,name:a.name,mark:a.mark??'local',note:resting(a)?standing(a,now,used):rows[0].note,run:helpFor(a)?()=>helpFor(a)![2](app,a):rows[0].run})
-    else groups.push({name:a.name,a,rows:words.length||wide===a.id||more<2?rows:[...rows.slice(0,4),{id:a.id+'-more',name:more+' more models',dim:true,run:()=>{setWide(a.id);setAt(rows[4].id)}}]})
+    else groups.push({name:a.name,a,rows:words.length||wide===a.id||more<2?rows:[...rows.slice(0,4),{id:a.id+'-more',name:more+' more models',dim:true,run:()=>{setWide(a.id);go(rows[4])}}]})
   }
   if(out.length)groups.push({name:'Cannot answer now',rows:out})
 
-  const all=groups.flatMap(g=>g.rows),here=all.find(r=>r.id===at)??(words.length?all[0]:all.find(r=>r.mine)??all[0])
-  const wayOf=(r:Row)=>r===here&&r.ways?.find(way=>turned&&same(way,turned))||r.way
-  const go=(r:Row)=>{setAt(r.id);setTurned(undefined)}
+  // A check can finish just before Enter. Keep the same account and way, even for the first search hit.
+  const all=groups.flatMap(g=>g.rows),match=at?all.find(r=>r.id===at.id):words.length?all[0]:all.find(r=>r.mine)??all[0]
+  const old=at?.way,current=old?match?.ways?.find(way=>same(way,old)&&like(way,old)):match?.way
+  const here=old&&!current?undefined:match,lost=at&&!here?'The list changed. Choose again.':''
+  const wayOf=(r:Row)=>r===here?current:r.way
+  const go=(r:Row,turned?:Way)=>setAt({id:r.id,way:r.dim?undefined:turned??r.way,turned:!!turned})
   function take(r:Row,way=wayOf(r)){
     if(r.id.endsWith('-more'))return r.run!()
     close()
     if(r.run)r.run();else asked.choose(r.a&&{a:r.a,m:r.m!,way:way!})
   }
-  useLayoutEffect(()=>{box.current!.querySelector('[aria-selected=true]')?.scrollIntoView({block:'nearest'})},[here?.id])
+  useLayoutEffect(()=>{
+    if(!at&&here)go(here)
+    box.current!.querySelector('[aria-selected=true],.picks>p')?.scrollIntoView({block:'nearest'})
+  },[here?.id,query])
   function keys(e:KeyboardEvent){
-    const i=all.indexOf(here),down=e.key==='ArrowDown'?1:e.key==='ArrowUp'?-1:0,right=e.key==='ArrowRight'?1:e.key==='ArrowLeft'?-1:0
-    if(!here||e.nativeEvent.isComposing)return
-    if(e.key==='Enter'){e.preventDefault();take(here)}
-    if(down){e.preventDefault();go(all[(i+down+all.length)%all.length])}
-    if(right&&here.ways&&here.ways.length>1){e.preventDefault();setTurned(here.ways[here.ways.indexOf(wayOf(here)!)+right]??wayOf(here))}
+    if(e.nativeEvent.isComposing)return
+    const down=e.key==='ArrowDown'?1:e.key==='ArrowUp'?-1:0,right=e.key==='ArrowRight'?1:e.key==='ArrowLeft'?-1:0
+    if(e.key==='Enter'){e.preventDefault();if(here)take(here)}
+    if(down&&all.length){
+      e.preventDefault()
+      const i=here?all.indexOf(here):down>0?-1:0
+      go(all[(i+down+all.length)%all.length])
+    }
+    if(right&&here?.ways&&here.ways.length>1){e.preventDefault();go(here,here.ways[here.ways.indexOf(current!)+right]??current)}
   }
   const label=(r:Row)=>[r.name,r.way&&!r.dim&&manner(wayOf(r)!),r.note,r.mine&&'chosen'].filter(Boolean).join(', ')
-  return <dialog ref={box} className="picker" aria-label="Who answers" onKeyDown={e=>{e.stopPropagation();if((e.metaKey||e.ctrlKey)&&e.key==='j'){e.preventDefault();close()}}}
-    onClick={e=>{if(e.target===e.currentTarget)close()}} onCancel={e=>{e.preventDefault();close()}}>
+  return <dialog ref={box} className="picker" aria-label="Who answers" onKeyDown={e=>{e.stopPropagation();if(commanded(e)&&e.key==='j'){e.preventDefault();close()}}}
+    {...usePressOutside(close)} onCancel={e=>{e.preventDefault();close()}}>
     <label className="pickFind"><Search size={15}/><input type="search" data-focus placeholder="Find a model or an account" aria-label="Find a model or an account" value={query}
-      role="combobox" aria-expanded aria-controls="picks" aria-activedescendant={here&&'pick-'+here.id} onKeyDown={keys} onChange={e=>{setQuery(e.target.value);setAt('');setTurned(undefined)}}/></label>
-    <div className="picks" id="picks" role="listbox" aria-label="Who can answer">{groups.map(g=><div role="group" aria-label={g.a?g.name+', '+standing(g.a,now,used):g.name||'Spool'} key={g.a?.id??g.name}>
+      role="combobox" aria-expanded aria-controls="picks" aria-activedescendant={here&&'pick-'+here.id} onKeyDown={keys} onChange={e=>{setQuery(e.target.value);setAt(undefined)}}/></label>
+    <div className="picks" id="picks" role="listbox" aria-label="Who can answer">{lost&&<p aria-hidden="true">{lost}</p>}
+    {groups.map(g=><div role="group" aria-label={g.a?g.name+', '+standing(g.a,now,used):g.name||'Spool'} key={g.a?.id??g.name}>
       {g.name&&<header>{g.a?<><Brand id={g.a.mark??'local'} size={20}/><b>{g.name}</b><small>{standing(g.a,now,used)}</small></>:<span>{g.name}</span>}</header>}
       {g.rows.map(r=>{
         const way=wayOf(r),many=!r.dim&&(r.ways?.length??0)>1,own=!r.dim&&r.a?.limits.find(l=>l.id===r.m!.window)
@@ -147,12 +165,12 @@ export function Picker({app,state,asked,near,close}:{app:App;state:LayoutState;a
           <span>{r.name}{r.id==='auto'?<small>{r.note}</small>:own&&<small>{said(own,used)}</small>}</span>
           {r.dim?<small>{r.note}</small>:way&&(many?r!==here&&<button type="button" tabIndex={-1} onClick={e=>{e.stopPropagation();go(r)}}>{manner(way)}</button>:<small>{manner(way)}</small>)}
           <i>{r.mine?<Check size={15}/>:many&&r!==here&&<ChevronDown size={13}/>}</i>
-          {many&&r===here&&<Turn ways={r.ways!} way={way!} take={way=>take(r,way)} turn={way=>{setTurned(way);asked.choose({a:r.a!,m:r.m!,way})}}/>}
+          {many&&r===here&&<Turn ways={r.ways!} way={way!} take={way=>take(r,way)} turn={way=>{go(r,way);asked.choose({a:r.a!,m:r.m!,way})}}/>}
         </div>})}
     </div>)}
-      {!all.length&&<p>Nothing is called that. Try a model, an account or an effort, such as “opus max”.</p>}
+      {!lost&&!all.length&&<p>Nothing is called that. Try a model, an account or an effort, such as “opus max”.</p>}
     </div>
-    <span className="mdSaid" role="status">{turned&&here?.way&&manner(wayOf(here)!)}</span>
+    <span className="mdSaid" role="status">{lost||at?.turned&&current&&manner(current)}</span>
     <footer aria-hidden="true"><span><kbd>↑</kbd><kbd>↓</kbd>model</span><span><kbd>←</kbd><kbd>→</kbd>effort</span><span><kbd>↵</kbd>choose</span></footer>
   </dialog>
 }

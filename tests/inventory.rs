@@ -54,6 +54,24 @@ mod agents {
     }
 }
 
+// Nobody has a second account here.
+mod sign_ins {
+    use crate::spec::{Pool, Resource};
+    use std::collections::BTreeSet;
+
+    pub fn named(_: &Resource, tool: &str) -> String {
+        tool.into()
+    }
+
+    pub fn second_accounts(_: &Pool, _: &str) -> BTreeSet<String> {
+        BTreeSet::new()
+    }
+
+    pub fn in_report(name: &str) -> String {
+        name.into()
+    }
+}
+
 #[allow(dead_code)]
 mod store {
     use anyhow::Result;
@@ -251,6 +269,14 @@ mod transport {
     use std::path::Path;
 
     pub const PYTHON: &str = "python3";
+
+    pub fn after_greeting(said: Vec<u8>) -> Vec<u8> {
+        said
+    }
+
+    pub fn hidden(host: &str) -> String {
+        host.to_owned()
+    }
 
     pub struct Output {
         pub success: bool,
@@ -784,6 +810,28 @@ fn new_machine_readings_are_reported_when_history_cannot_be_saved() {
 
 #[cfg(unix)]
 #[test]
+fn what_a_computer_prints_at_login_hides_no_reading() {
+    let p = Pool::new();
+    p.stub("ssh", &sample(p.now));
+    let ssh = p.root().join("bin/ssh");
+    let quiet = fs::read_to_string(&ssh).unwrap();
+    let greets = |text: &str| {
+        let greeting = format!("\nprintf '{text}'\n");
+        write(&ssh, quiet.replacen('\n', &greeting, 1));
+        private(&ssh, 0o700);
+        p.ok(&["compute", "--host", PEER, "--refresh"])["machines"][PEER].clone()
+    };
+    assert_eq!(greets(r"Welcome\n\n* Ask us first.\n")["fresh"], true);
+    // In one line with its answer, nobody can tell where that begins.
+    let peer = greets("Welcome ");
+    assert_eq!(peer["scan_failed"], true);
+    let error = peer["scan_error"].as_str().unwrap();
+    let expected = format!("Text that {PEER} prints at login");
+    assert!(error.contains(&expected), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
 fn an_unreadable_machine_history_says_how_to_replace_it() {
     let p = Pool::new();
     p.stub("ssh", &sample(p.now));
@@ -863,6 +911,12 @@ fn a_connector_reading_from_the_future_never_replaces_the_saved_one() {
     let peer = &report["machines"][PEER];
     assert_eq!(peer["scan_failed"], true);
     assert_eq!(peer["connectors"], saved);
+    // It answered, so nobody has to look at the network.
+    let error = peer["scan_error"].as_str().unwrap();
+    assert!(
+        error.contains("clock") && !error.contains("online"),
+        "{error}"
+    );
     p.stub("ssh", &integrations(p.now + 10));
     let report = p.ok(&refresh);
     let peer = &report["machines"][PEER];
@@ -1582,6 +1636,128 @@ fn a_tool_that_is_held_back_keeps_no_other_from_its_update() {
 
 #[cfg(unix)]
 #[test]
+fn an_update_that_broke_off_holds_back_only_its_own_version() {
+    let p = Pool::new();
+    let says = |state: &str, current: &str, available: &str| {
+        let mut said = software(p.now);
+        let row = &mut said["tools"]["codex"];
+        (row["state"], row["current"], row["available"]) =
+            (json!(state), json!(current), json!(available));
+        said
+    };
+    p.ok(&["upkeep", "configure", "--host", PEER, "--tool", "codex"]);
+    // It looks first, and only then updates.
+    let pass = |look: Value, apply: Value| {
+        let ssh = p.root().join("bin/ssh");
+        let text = format!(
+            "#!/bin/sh\nwhile IFS= read -r line; do :; done\nprintf '%s\\n' \"$*\" >> \"$HOME/calls\"\n\
+             case \"$*\" in\n*--apply*) echo '{apply}';;\n*) echo '{look}';;\nesac\n"
+        );
+        write(&ssh, text);
+        private(&ssh, 0o700);
+        let last = p.ok(&["upkeep", "maintain"])["last"].clone();
+        let status = last["updates"][PEER]["actions"][0]["status"].as_str();
+        let calls = fs::read_to_string(p.root().join("calls")).unwrap();
+        let applied = calls.lines().rfind(|line| line.contains("--apply"));
+        let to = applied
+            .unwrap()
+            .split("--expect-available ")
+            .nth(1)
+            .unwrap();
+        let to = to.split(' ').next().unwrap().to_owned();
+        (status.unwrap().to_owned(), to)
+    };
+    let asks = || {
+        let entries = p.ok(&["inbox"])["entries"].take();
+        let mut entries = entries.as_array().unwrap().clone();
+        entries.retain(|entry| entry["kind"] == "updater");
+        entries
+    };
+    let ready = |to: &str| says("available", "1.0.0", to);
+    let done = pass(ready("1.1.0"), says("failed", "1.0.0", "1.1.0"));
+    assert_eq!(done, ("failed".into(), "1.1.0".into()));
+    let done = pass(ready("1.1.0"), says("updated", "1.1.0", "1.1.0"));
+    assert_eq!(done, ("held".into(), "1.1.0".into()), "not a second time");
+    let [entry] = &asks()[..] else {
+        panic!("nobody says so")
+    };
+    assert_eq!(
+        entry["ask"],
+        format!("Update Codex on {PEER} by hand, because an update by Spool broke off.")
+    );
+
+    let done = pass(ready("1.2.0"), says("updated", "1.2.0", "1.2.0"));
+    assert_eq!(done, ("updated".into(), "1.2.0".into()));
+    assert_eq!(asks(), [Value::Null; 0]);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_inbox_says_what_keeps_a_tool_from_its_updates() {
+    let p = Pool::new();
+    let look = |state: &str, detail: &str, current: &str| {
+        let mut said = software(p.now);
+        let row = &mut said["tools"]["codex"];
+        (row["state"], row["detail"]) = (json!(state), json!(detail));
+        (row["current"], row["available"]) = (json!(current), json!("1.1.0"));
+        p.stub("ssh", &said);
+        p.ok(&["upkeep", "check", "--host", PEER, "--tool", "codex"]);
+        let entries = p.ok(&["inbox"])["entries"].take();
+        let mut entries = entries.as_array().unwrap().clone();
+        entries.retain(|entry| entry["kind"] == "updater");
+        let text = |entry: &Value| {
+            let of = |key: &str| entry[key].as_str().unwrap().to_owned();
+            (of("ask"), of("why"))
+        };
+        entries.iter().map(text).collect::<Vec<_>>()
+    };
+    // Nobody asked Spool to update it.
+    assert_eq!(look("manual", "npm_too_old", "1.0.0"), []);
+    p.ok(&["upkeep", "configure", "--host", PEER, "--tool", "codex"]);
+    for (state, detail, current, ask, why) in [
+        (
+            "manual",
+            "npm_too_old",
+            "1.0.0",
+            format!("Update npm on {PEER}, so that Spool can update Codex."),
+            "npm install --global npm@11",
+        ),
+        (
+            "manual",
+            "npm_not_found",
+            "1.0.0",
+            format!("Update Codex on {PEER} by hand, because Spool finds no npm there."),
+            "Codex is 1.0.0, and 1.1.0 is out.",
+        ),
+        (
+            "manual",
+            "not_writable",
+            "1.0.0",
+            format!("Update Codex on {PEER} by hand, because Spool may not write there."),
+            "as with sudo",
+        ),
+        (
+            "failed",
+            "does_not_start",
+            "1.1.0",
+            format!("Install Codex on {PEER} again, because it does not start."),
+            "npm put 1.1.0 there",
+        ),
+    ] {
+        let [(said, reason)] = &look(state, detail, current)[..] else {
+            panic!("nobody says {detail}")
+        };
+        assert_eq!(*said, ask);
+        assert!(reason.contains(why), "{reason}");
+        // It holds nobody up for an update that cannot come.
+        let last = p.ok(&["upkeep", "maintain"])["last"].clone();
+        assert_eq!(last["updates"][PEER]["actions"], json!([]), "{last}");
+    }
+    assert_eq!(look("current", "matches_release", "1.1.0"), []);
+}
+
+#[cfg(unix)]
+#[test]
 fn an_update_waits_since_it_was_first_seen() {
     let p = Pool::new();
     let row = |current: &str, available: &str, more: Value| {
@@ -1826,6 +2002,34 @@ fn a_failed_account_reader_keeps_its_last_answer() {
 
 #[cfg(unix)]
 #[test]
+fn a_grok_that_is_slow_or_says_nothing_readable_is_told_as_that() {
+    let p = Pool::new();
+    let known = providers(p.now);
+    write(&p.cache("providers", "local"), known.to_string());
+    let read = |said: &Value| {
+        p.stub("python3", said);
+        let mut report = p.ok(&["providers", "--refresh", "--cloud"]);
+        report["machines"]["local"].take()
+    };
+    for (cli, usage) in [
+        ("timeout", "timeout"),
+        ("ok", "timeout"),
+        ("ok", "invalid_response"),
+        ("ok", "missing_home"),
+    ] {
+        let mut grok = known["grok"].clone();
+        (grok["cli"], grok["usage"]) = (json!(cli), json!(usage));
+        assert_eq!(read(&grok)["grok"], grok);
+    }
+    for state in ["timeout", "invalid_response", "offline"] {
+        let cloud = json!({"version":1,"observed_at":p.now,"cloud_key":true,"state":state,
+            "models":[],"billing":"unknown"});
+        assert_eq!(read(&cloud)["cloud"], cloud);
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_cloud_list_outside_the_reading_window_keeps_the_saved_models() {
     let p = Pool::new();
     let mut known = providers(p.now);
@@ -2028,6 +2232,50 @@ fn new_capability_readings_are_reported_when_they_cannot_be_saved() {
             .contains(&json!("Capability cache could not be saved"))
     );
     assert!(path.is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_tool_that_is_slow_once_stays_on_the_map_with_the_time_it_was_read() {
+    let p = Pool::new();
+    let refresh = ["topology", "--host", PEER, "--refresh"];
+    write(
+        &p.cache("cloud-inventory", PEER),
+        client_caps(p.now - 100).to_string(),
+    );
+    let mut busy = client_caps(p.now);
+    let mut unread = busy["providers"]["devin"].clone();
+    unread["state"] = json!("failed");
+    busy["providers"]["claude"] = unread.clone();
+    busy["providers"]["devin"] = unread.clone();
+    unread["state"] = json!("unrecognized");
+    busy["providers"]["codex"] = unread;
+    p.stub("ssh", &busy);
+    let has = |n: &Value, words: &str| {
+        let all = n["evidence"].as_array().unwrap();
+        all.iter().any(|e| e.as_str().unwrap().contains(words))
+    };
+    // Also when it fails once more, and from what is kept.
+    for args in [&refresh[..], &refresh[..], &refresh[..3]] {
+        let map = p.ok(args);
+        let tool = |name: &str| node(&map, &format!("tool:{PEER}:{name}"));
+        let claude = tool("claude");
+        assert_eq!(claude["state"], "detected", "{claude}");
+        assert_eq!(claude["observed_at"], p.now - 100);
+        assert!(has(claude, "CLI 2.2.0") && has(claude, "Last look at its features failed"));
+        // One that nobody knew before, and one that is another program now.
+        assert_eq!(tool("devin")["state"], "unverified");
+        assert!(has(tool("devin"), "Last look at its features failed"));
+        assert_eq!(tool("codex")["state"], "unverified");
+        assert!(has(tool("codex"), "are not known here"));
+        assert!(!has(tool("codex"), "CLI"));
+        assert!(tool("grok").is_null(), "it is not there");
+    }
+    p.stub("ssh", &client_caps(p.now));
+    let map = p.ok(&refresh);
+    let claude = node(&map, &format!("tool:{PEER}:claude"));
+    assert_eq!(claude["observed_at"], p.now);
+    assert!(!has(claude, "Last look"));
 }
 
 #[cfg(unix)]
@@ -2658,8 +2906,16 @@ fn a_busy_shift_holds_new_jobs_until_an_update_is_in_place() {
     assert_eq!(job("second")["status"], "queued");
     assert_eq!(status["counts"]["held"].as_u64().unwrap_or(0), 0);
     let report = p.ok(&["status", "--jobs"]);
-    assert_eq!(report["queue"]["hold"], status["hold"]);
     assert_eq!(report["next"], "holding");
+    let hold = &report["queue"]["hold"];
+    assert_eq!(hold["reason"], "update");
+    // The pass puts the end off for as long as it waits, so it can be another second by now.
+    let after = p.ok(&["queue", "status"])["hold"]["until"].as_u64();
+    let told = hold["until"].as_u64();
+    assert!(
+        Some(until) <= told && told <= after,
+        "{until} {hold} {after:?}"
+    );
     // The running call still holds the software lock with the shift.
     let lock = File::open(p.state().join("software.lock")).unwrap();
     assert!(lock.try_lock().is_err());
@@ -2946,6 +3202,39 @@ fn a_peer_scan_opens_no_configured_port_forwards() {
     let calls = fs::read_to_string(p.root().join("calls")).unwrap();
     assert!(calls.contains("-oClearAllForwardings=yes"), "{calls}");
     assert!(calls.contains("-oPermitLocalCommand=no"), "{calls}");
+}
+
+/// The stand-in is ssh that carries the calls of others too and stays for them, and then with
+/// a line that dies during the call. In both it waits as long as ssh would, unless it was
+/// told better.
+#[cfg(unix)]
+#[test]
+fn a_peer_scan_carries_no_other_call_and_notices_when_its_line_is_dead() {
+    let p = Pool::new();
+    let answer = sign_ins(p.now).to_string();
+    let ssh = |name: &str, body: &str| {
+        let bin = p.root().join("bin/ssh");
+        write(
+            &bin,
+            format!(
+                "#!/bin/sh\ncase \" $* \" in *' {name} '*) {body};; esac\nexec /bin/sleep 100\n"
+            ),
+        );
+        private(&bin, 0o700);
+        let said = p.ok(&["access", "--host", PEER, "--refresh"]);
+        said["machines"][PEER].clone()
+    };
+    let own = ssh(
+        "-oControlMaster=no",
+        &format!("while IFS= read -r line; do :; done; echo '{answer}'; exit"),
+    );
+    assert_eq!(own["scan_failed"], false, "{own}");
+    let dead = ssh(
+        "-oServerAliveInterval=15 -oServerAliveCountMax=4",
+        "exit 255",
+    );
+    let error = dead["scan_error"].as_str().unwrap();
+    assert!(error.contains("SSH or python3 failed"), "{error}");
 }
 
 #[cfg(unix)]

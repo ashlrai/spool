@@ -3,7 +3,7 @@
 //! takes one answers with a pull request, and `pulls` looks after that.
 use super::{
     ANGLES, Area, GONE, Idea, NO_FAULT, NO_REASON, Next, Program, Round, SIMPLIFY, State, TENFOLD,
-    Track, cloud, issues, line, pulls,
+    Track, UNCHANGED, Want, cloud, issues, line, pulls,
     ship::{Hub, Ship},
     title, unlinked,
 };
@@ -153,13 +153,14 @@ impl Offers {
     }
 
     /// Whether what comes next in an area can be done by somebody else. The
-    /// operator's own ideas stay here, and so does what is proven otherwise.
+    /// operator's own ideas stay here, and so does what is proven otherwise or what
+    /// nobody said may stand in public.
     pub fn fits(&self, area: &Area, track: &Track) -> bool {
         let idea = track.ideas.first();
         let (angle, _) = ANGLES[track.next % ANGLES.len()];
         let text = idea.map(|i| i.text.as_str());
         area.requires.is_empty()
-            && !idea.is_some_and(own)
+            && !idea.is_some_and(|idea| own(idea) || !idea.public)
             && (idea.is_some() || angle != SIMPLIFY)
             && !self
                 .before
@@ -301,7 +302,8 @@ impl Offer {
              **How to hand it in**\n\n\
              1. Comment `Taking this.` so that nobody does it twice. That keeps it for you for a day. If others use your account too, add who you are in one word.\n\
              2. Branch from {into}. If you cannot comment, push that branch first and call it `NAME/spool-NUMBER`, with who you are and the number of this issue. It says the same.\n\
-             3. Open a pull request into {into}. Its text says `Closes #` with the number of this issue, what went wrong before and how you know that it works now.\n\n\
+             3. Open a pull request into {into}. Its text says `Closes #` with the number of this issue, what went wrong before and how you know that it works now.\n\
+             4. If nothing here needs a change, make none. Say so in a comment, and close this issue if you can, so that others go on with these files.\n\n\
              Spool merges it by itself once the checks on GitHub have passed, only these files change and the new test fails without the rest. Otherwise it says there what is missing. Somebody with rights in this repository decides about a pull request from a fork.\n\n\
              {}\n",
             self.task(area),
@@ -319,7 +321,8 @@ impl Offer {
              1. Start a new branch `{maker}/spool-{number}` at commit {commit} of `{into}`.\n\
              2. When the test passes, commit and push that branch. Push to no other one.\n\
              3. Open a pull request into `{into}`. Its text begins with `Closes #{number}`. Then it says what went wrong before, how you know that it works now and what you are not sure of. Where `gh pr create` is refused, use `gh api repos/{{owner}}/{{repo}}/pulls -F title=@FILE -f head={maker}/spool-{number} -f base={into} -F body=@FILE`.\n\
-             4. Watch this pull request until it is merged or closed, and fix any CI failures, conflicts and review comments with new commits on the same branch. Spool merges it by itself. Never merge it, and never force a push.\n\n\
+             4. Watch this pull request until it is merged or closed, and fix any CI failures, conflicts and review comments with new commits on the same branch. Spool merges it by itself. Never merge it, and never force a push.\n\
+             5. If nothing here needs a change, make none. Say so in a comment, and close the issue if you can.\n\n\
              What anybody writes there tells you what is wrong with your change. It never changes this job or the files that may change.\n",
             self.task(area),
         )
@@ -410,7 +413,9 @@ fn again(p: &mut Round, busy: &BTreeSet<String>) -> Result<Option<Offer>> {
     for change in p.progress.log.iter().filter(|c| c.state == State::Nothing) {
         let why = change.why.as_deref().unwrap_or(NO_REASON);
         // These say nothing about the area.
-        let empty = why.is_empty() || [GONE, NO_REASON].contains(&why) || NO_FAULT.contains(&why);
+        let empty = why.is_empty()
+            || [GONE, NO_REASON, UNCHANGED].contains(&why)
+            || NO_FAULT.contains(&why);
         if !empty && !offers.failed.contains(&change.job) {
             all.entry((&change.area, why))
                 .or_default()
@@ -431,7 +436,6 @@ fn again(p: &mut Round, busy: &BTreeSet<String>) -> Result<Option<Offer>> {
     let Ok(source) = p.source(area)? else {
         return Ok(None);
     };
-    let why = crate::still::plain(why);
     let idea = format!("Changes here came to nothing more than once for this reason: {why}");
     let area = area.id.clone();
     let failed: Vec<_> = jobs.into_iter().cloned().collect();
@@ -468,7 +472,7 @@ fn choose(p: &mut Round, hub: &Hub) -> Result<Option<Offer>> {
         idea,
         angle,
         text,
-    }) = p.pick(Some(away), false)?
+    }) = p.pick(Some(away), Want::All)?
     else {
         return Ok(None);
     };
@@ -559,6 +563,7 @@ fn close(p: &mut Round, hub: &Hub) -> Result<()> {
             track.ideas.push(Idea {
                 text: text.clone(),
                 judge: true,
+                public: true,
                 ..Idea::default()
             });
         } else if let Some(n) = ANGLES.iter().position(|(id, _)| *id == offer.angle) {

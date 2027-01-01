@@ -33,6 +33,10 @@ struct Fake {
     cut: bool,
     /// How often it does not answer from now on.
     busy: usize,
+    /// How long it takes to start or to open a menu, and when it has.
+    slow: Duration,
+    opens: Option<Instant>,
+    starts: Option<Instant>,
 }
 
 /// The test keeps one end of the same app.
@@ -88,7 +92,9 @@ impl Desk for FakeDesk {
         Ok(self.0.lock().unwrap().id.clone())
     }
     fn attach(&mut self, _: &Path, _: bool) -> Result<bool> {
-        Ok(self.0.lock().unwrap().running)
+        let app = &mut *self.0.lock().unwrap();
+        app.running |= app.starts.take_if(|at| *at <= Instant::now()).is_some();
+        Ok(app.running)
     }
     fn look(&mut self, read: Read) -> Result<Look> {
         let app = &mut *self.0.lock().unwrap();
@@ -98,6 +104,13 @@ impl Desk for FakeDesk {
         if app.busy > 0 {
             app.busy -= 1;
             bail!("No answer.");
+        }
+        if app.opens.take_if(|at| *at <= Instant::now()).is_some() {
+            let menu = Part {
+                kids: ["Small", "Large"].map(choice).to_vec(),
+                ..part("Menu", "sizes", &["Cancel"])
+            };
+            every(&mut app.windows, "Size").unwrap().kids.push(menu);
         }
         give_keys(&mut app.windows, &mut app.keys);
         let mut look = Look {
@@ -142,6 +155,9 @@ impl Desk for FakeDesk {
             (Act::Do("Press"), "Front") => app.front = true,
             (Act::Do("Press"), "Import") => app.busy = usize::MAX,
             (Act::Do("Press"), "Quit") => app.running = false,
+            (Act::Do("Press"), "Size") if !app.slow.is_zero() => {
+                app.opens = Some(Instant::now() + app.slow);
+            }
             (Act::Do("Press" | "ShowMenu"), "Size" | "Things" | "Zone") => {
                 let mut menu = part("Menu", "sizes", &["Cancel"]);
                 menu.kids = ["Small", "Large"].map(choice).to_vec();
@@ -192,7 +208,8 @@ impl Desk for FakeDesk {
     fn start(&mut self, _: &Path, afresh: bool, shown: bool) -> Result<()> {
         let mut app = self.0.lock().unwrap();
         app.log.push(format!("start afresh={afresh} shown={shown}"));
-        (app.running, app.hidden) = (true, !shown);
+        app.hidden = !shown;
+        app.starts = Some(Instant::now() + app.slow);
         Ok(())
     }
     fn quit(&mut self) -> Result<()> {
@@ -211,7 +228,9 @@ impl Desk for FakeDesk {
         if let Some(meanwhile) = app.meanwhile.take() {
             meanwhile(app);
         }
-        Ok(fs::write(to, "image")?)
+        // The name of the window is in it, but for the usual one.
+        let name = app.windows[0].name.replace("Main", "");
+        Ok(fs::write(to, format!("image{name}"))?)
     }
 }
 
@@ -940,6 +959,102 @@ fn a_reference_outlasts_what_changes_beside_it() {
     }
 }
 
+/// The same button below another question. An agent that presses what it read a while ago means
+/// the old one.
+#[test]
+fn an_old_reference_does_nothing_on_another_page() {
+    let page = |title: &str, says: &str| {
+        let kids = vec![part("Heading", says, &[]), text(says), button("Confirm")];
+        vec![Part {
+            kids,
+            ..part("WebArea", title, &[])
+        }]
+    };
+    let mail = |from: &str| {
+        let kids = vec![text(from), field("Reply", "", ""), button("Delete")];
+        let foot = [
+            "Folders",
+            "Rules",
+            "Signatures",
+            "Fonts",
+            "Colors",
+            "Sounds",
+        ];
+        let foot = foot.map(text).into_iter();
+        let foot = foot.chain([text("It is up to date")]).collect();
+        vec![group("Group", kids), group("Group", foot)]
+    };
+    for (old, new, names) in [
+        (
+            page("Pay", "Pay 10 euros to Ada"),
+            page("Delete", "Delete the shop and all its orders"),
+            vec!["Confirm"],
+        ),
+        (
+            mail("From Ada: lunch?"),
+            mail("From the court: summons"),
+            vec!["Reply", "Delete"],
+        ),
+    ] {
+        let mut room = Room::new(old.clone());
+        let view = room.see();
+        for name in names {
+            let refers = at(&view, name);
+            room.change(|app| app.windows[0].kids = new.clone());
+            let what = json!({"app":"Notes","target":refers,"text":"See you at noon"});
+            let what = |verb| match verb {
+                "type" => what.clone(),
+                _ => json!({"app":"Notes","target":refers}),
+            };
+            let verb = if name == "Reply" { "type" } else { "press" };
+            // To look for something else tells the agent nothing about it.
+            let found = room.ask("see", json!({"app":"Notes","find":"up to date"}));
+            assert!(!found.unwrap().contains(&refers));
+            let why = room.fails(verb, what(verb));
+            assert!(why.contains("so nothing was done"), "{why}");
+            assert_eq!(room.log(), [""; 0]);
+            // It has read the new page now.
+            assert_eq!(at(&why, name), refers);
+            room.ask(verb, what(verb)).unwrap();
+            room.log();
+            room.change(|app| app.windows[0].kids = old.clone());
+            room.see();
+        }
+    }
+}
+
+#[test]
+fn an_old_reference_works_on_after_small_changes() {
+    let page = |count: &str, time: &str, state: &str, names: &[&str]| {
+        let files = Part {
+            kids: names.iter().map(|n| row(n)).collect(),
+            ..part("Table", "Files", &[])
+        };
+        let bar = vec![text(time), button("Stop")];
+        let head = vec![text(&format!("{count} files")), text(state), button("New")];
+        vec![group("Group", head), group("Group", bar), files]
+    };
+    let mut room = Room::new(page("2", "0:59", "Saving", &["Logo", "Map"]));
+    let view = room.see();
+    let new = page("13", "1:07", "Saved", &["Logo", "Map", "Plan"]);
+    room.change(|app| app.windows[0].kids = new);
+    for name in ["New", "Stop", "Logo", "Delete"] {
+        room.press(&at(&view, name)).unwrap();
+    }
+
+    // What its own press changed there is no surprise for an agent.
+    let step = |says: &str| {
+        let next = part("Button", "Next", &["Press"]);
+        vec![group("Group", vec![text(says), next, button("Quiet")])]
+    };
+    let mut room = Room::new(step("Who are you?"));
+    let view = room.see();
+    room.change(|app| app.late = vec![step("Where do you live?"), step("Who are you?")]);
+    let said = room.press(&at(&view, "Next")).unwrap();
+    assert!(said.contains("Where do you live?"), "{said}");
+    room.press(&at(&view, "Quiet")).unwrap();
+}
+
 /// Nobody wants to read that all others changed too. In a flat list a name can
 /// belong to what is before or after it, so there the neighbor does.
 #[test]
@@ -1063,6 +1178,21 @@ fn a_menu_is_opened_used_and_closed_in_one_call() {
         let item = json!({"item":format!("{item:?}")}).to_string();
         assert!(room.record().contains(item.trim_matches(['{', '}'])));
     }
+}
+
+#[test]
+fn a_menu_that_opens_too_late_does_not_stay_on_the_screen() {
+    let mut room = Room::new(vec![part("PopUpButton", "Size", &["Press"])]);
+    room.change(|app| app.slow = QUIET + Duration::from_millis(500));
+    for item in [None, Some("Large")] {
+        let ask = json!({"app":"Notes","target":"Size","item":item});
+        let said = room.ask("press", ask).unwrap();
+        assert!(said.contains("so it was closed again"), "{said}");
+        assert_eq!(room.log(), ["Press Size", "Cancel sizes"]);
+    }
+    room.change(|app| app.slow = Duration::from_secs(60));
+    let said = room.choose("Size", "Large").unwrap();
+    assert!(said.contains("No menu opened in time"), "{said}");
 }
 
 #[test]
@@ -1239,7 +1369,11 @@ fn menu_items_of_the_app_can_be_found_and_used_but_not_those_of_the_system() {
     let found = room.ask("see", json!({"app":"Notes","find":"e"})).unwrap();
     assert!(found.contains("menu item \"File > New\" @"), "{found}");
     assert!(!found.contains("Passwords") && !found.contains("Full"));
-    room.press("New").unwrap();
+    // A button with that name can have been there a moment ago.
+    let why = room.press("New").unwrap_err().to_string();
+    assert!(why.contains("\"New\" is only in a menu"), "{why}");
+    assert!(why.contains("menu item \"File > New\" @"), "{why}");
+    room.press("File > New").unwrap();
     for name in [
         "File",
         "Passwords",
@@ -1357,6 +1491,43 @@ fn an_app_built_in_the_copy_starts_afresh_and_cannot_lead_out_of_it() {
         .unwrap();
         assert!(room.fails("open", demo).contains("leads out"));
     }
+}
+
+/// It comes up after the agent was told that it did not start.
+#[test]
+fn a_build_that_starts_too_late_still_ends_with_its_agent() {
+    for goes_on in [true, false] {
+        let mut room = Room::new(vec![button("Add")]);
+        room.hands.client = Some(Arc::default());
+        room.change(|app| (app.running, app.slow) = (false, START + Duration::from_secs(1)));
+        let why = room.fails("open", json!({"app":"Demo"}));
+        assert!(why.contains("did not start"), "{why}");
+        assert_eq!(room.log(), ["start afresh=true shown=false"]);
+        if goes_on {
+            assert!(room.hands.late());
+            sleep(Duration::from_millis(1100));
+            assert!(!room.hands.late());
+        } else {
+            room.hands.leave();
+        }
+        assert_eq!(room.log(), ["leash"]);
+        assert!(!room.hands.late());
+    }
+}
+
+#[test]
+fn an_app_that_a_person_tries_out_is_not_quit() {
+    let mut room = Room::new(vec![button("Add")]);
+    room.change(|app| (app.front, app.idle) = (true, 1.0));
+    for verb in ["close", "open"] {
+        let why = room.fails(verb, json!({"app":"Demo"}));
+        assert!(why.contains("A person is using Demo"), "{verb}: {why}");
+        assert_eq!(room.log(), [""; 0]);
+    }
+    // One that hangs still quits.
+    room.change(|app| app.busy = 1);
+    room.ask("close", json!({"app":"Demo"})).unwrap();
+    assert_eq!(room.log(), ["quit"]);
 }
 
 #[cfg(target_os = "macos")]
@@ -1519,6 +1690,53 @@ fn an_agent_can_ask_through_a_folder_of_its_own() {
     let left = fs::read_dir(at).unwrap().map(|e| e.unwrap().path());
     let ends: Vec<_> = left.map(|p| p.extension().unwrap().to_owned()).collect();
     assert_eq!(ends, ["png"]);
+}
+
+/// An agent can wait for two texts at once, and they are answered one after the other.
+#[test]
+fn the_time_of_a_request_begins_with_its_turn() {
+    let ms = Duration::from_millis;
+    for (before, during, good) in [(900, 100, true), (0, 5000, false), (5000, 0, false)] {
+        let folder = tempfile::tempdir().unwrap();
+        let find = |end: &str| {
+            let files = fs::read_dir(folder.path()).unwrap();
+            let mut files = files.map(|file| file.unwrap().path());
+            files.find(|file| file.extension().is_some_and(|e| e == end))
+        };
+        std::thread::scope(|scope| {
+            let began = Instant::now();
+            let asks = scope.spawn(|| {
+                let wait = json!({"name":"see","arguments":{"app":"Notes"}});
+                folder::ask(folder.path(), &serde_json::from_value(wait).unwrap())
+            });
+            let pause = |long: u64| {
+                let end = Instant::now() + ms(long);
+                while Instant::now() < end && !asks.is_finished() {
+                    sleep(ms(5));
+                }
+                !asks.is_finished()
+            };
+            while find("ask").is_none() {
+                sleep(ms(5));
+            }
+            if pause(before) {
+                let path = find("ask").unwrap();
+                fs::remove_file(&path).unwrap();
+                if pause(during) {
+                    let told = json!({"done":true,"text":"Done.","picture":null});
+                    fs::write(path.with_extension("new"), told.to_string()).unwrap();
+                    fs::rename(path.with_extension("new"), path.with_extension("answer")).unwrap();
+                }
+            }
+            let said = asks.join().unwrap().map(|(text, _)| text);
+            match good {
+                true => assert_eq!(said.unwrap(), "Done."),
+                false => assert!(said.unwrap_err().to_string().contains("No answer")),
+            }
+            assert!(began.elapsed() < ms(4000));
+            assert!(find("ask").is_none());
+        });
+    }
 }
 
 #[test]
@@ -1695,6 +1913,7 @@ fn no_picture_shows_what_another_process_put_into_the_window() {
     room.ask("picture", picture.clone()).unwrap();
     let image = room.folder.path().join(".spool/hands.png");
     assert!(image.exists());
+    fs::remove_file(&image).unwrap();
     // It opens while the picture is taken.
     room.change(|app| {
         app.meanwhile = Some(Box::new(move |app| app.windows[0].kids[1] = sheet(true)));
@@ -1705,6 +1924,27 @@ fn no_picture_shows_what_another_process_put_into_the_window() {
     assert_eq!(room.log(), ["picture 7"; 2]);
     let again = room.fails("picture", picture);
     assert_eq!((again, room.log()), (answer, vec![]));
+}
+
+/// Two readers of one job write in the same folder, each at its own time.
+#[test]
+fn a_reader_gets_its_own_picture_and_not_the_one_of_another_reader() {
+    let mut room = Room::new(vec![text("Ready")]);
+    let root = room.folder.path().canonicalize().unwrap();
+    let mut other = Room::hands(&root, &room.app, ".spool");
+    let verb = json!({"name":"picture","arguments":{"app":"Notes"}});
+    let verb: Verb = serde_json::from_value(verb).unwrap();
+    let take = |hands: &mut Hands| hands.call(&verb).unwrap().1.unwrap();
+    let first = take(&mut room.hands);
+    room.change(|app| app.windows[0].name = "Second".into());
+    let second = take(&mut other);
+    assert_eq!(fs::read_to_string(&first).unwrap(), "image");
+    assert_eq!(fs::read_to_string(&second).unwrap(), "imageSecond");
+    // The last one stays with the run, and nothing else does.
+    let last = root.join(".spool/hands.png");
+    drop((room.hands, other));
+    assert_eq!(fs::read_to_string(last).unwrap(), "imageSecond");
+    assert!(!first.exists() && !second.exists());
 }
 
 #[test]

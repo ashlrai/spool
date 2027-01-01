@@ -132,6 +132,30 @@ fn a_job_of_a_plan_takes_a_share_of_its_week() {
 }
 
 #[test]
+fn a_check_that_takes_longer_than_the_agent_takes_nothing_of_the_plan() {
+    let desk = Desk::new();
+    // One after the other. The agent takes a percent in ten minutes, then its check runs for
+    // twenty.
+    let levels = (0..=15).map(|n| {
+        let calls = u64::div_ceil(n, 3);
+        (150 - 10 * n, 9000 - 100 * calls)
+    });
+    desk.read(&levels.collect::<Vec<_>>());
+    let job = |n: u64, ended: Option<u64>| {
+        json!({"job":format!("job-{n}"),"family":"fix","way":"plan m high","passed":true,
+            "at":NOW - (120 - 30 * n) * MINUTE,"ms":10 * MINUTE * 1000,"ended":ended})
+    };
+    let ended = |n| Some(NOW - (140 - 30 * n) * MINUTE);
+    desk.write("queue/results.jsonl", (0..5).map(|n| job(n, ended(n))));
+    let says = "A job takes at most about 1.0% of Claude's week, from 5 jobs.";
+    assert_eq!(desk.plan()["says"], says);
+    // An older Spool did not write down when the agent was done.
+    desk.write("queue/results.jsonl", (0..5).map(|n| job(n, None)));
+    let says = "5 jobs took too little of Claude's week to see it in its readings.";
+    assert_eq!(desk.plan()["says"], says);
+}
+
+#[test]
 fn a_job_with_a_key_costs_money() {
     let desk = Desk::new();
     let row = || json!({"kind":"API key","workers":["key"],"limits":[]});
@@ -177,11 +201,7 @@ fn a_model_that_was_seen_on_the_disk_says_what_it_takes_there() {
         .map(String::from)
         .into();
     let seen = |memory: Option<u64>| {
-        let name = format!(
-            "inventory/models-{}-{}.json",
-            hash(&desk.pool).unwrap(),
-            digest(b"local")
-        );
+        let name = format!("inventory/models-{}.json", digest(b"local"));
         let model = json!({"name":"m:latest","keeper":"Ollama","bytes":37_000_000_000u64,"memory_bytes":memory,
             "ids":[["Ollama","m:latest"]],"used_at":null,"folder":null,"prompts":false});
         let shelf = json!({"version":1,"observed_at":NOW,"models":[model]});
@@ -201,6 +221,59 @@ fn a_model_that_was_seen_on_the_disk_says_what_it_takes_there() {
         known,
         (&json!(22_000_000_000u64), &json!(37_000_000_000u64))
     );
+}
+
+#[test]
+fn each_model_of_a_computer_says_its_own_size() {
+    let mut desk = Desk::new();
+    let ask = |model: &str| -> Vec<String> {
+        let argv = ["python3", "worker.py", "ollama", "--model", model];
+        argv.map(String::from).into()
+    };
+    let own = desk.pool.resources.get_mut("own").unwrap();
+    own.command = ask("small");
+    for (name, model) in [("large", "large"), ("lost", "nobody-has-it")] {
+        let mut other = desk.pool.resources["own"].clone();
+        other.command = ask(model);
+        desk.pool.resources.insert(name.into(), other);
+    }
+    let row = |workers: &[&str]| {
+        let mut rows = json!([{"kind":"Local model","workers":workers,"limits":[]}]);
+        add(&desk.pool, desk.state.path(), NOW, &mut rows);
+        rows[0]["sizes"].take()
+    };
+    // Nobody looked yet.
+    assert_eq!(row(&["large", "lost", "own"]), Value::Null);
+    let model = |name: &str, bytes: u64, memory: Option<u64>| {
+        let name = format!("{name}:latest");
+        json!({"name":name,"keeper":"Ollama","bytes":bytes,"memory_bytes":memory,
+            "ids":[["Ollama",name]],"used_at":null,"folder":null,"prompts":false})
+    };
+    let models = [
+        model("large", 37_000_000_000, Some(41_000_000_000)),
+        model("small", 5_000_000_000, None),
+        model("unused", 9_000_000_000, None),
+    ];
+    let name = format!("inventory/models-{}.json", digest(b"local"));
+    let shelf = json!({"version":1,"observed_at":NOW,"models":models});
+    desk.write(&name, [shelf].into_iter());
+    // What the server held in all says nothing about one of several.
+    desk.sampled(&[&[("Ollama", 41)]]);
+    assert_eq!(
+        row(&["large", "lost", "own"]),
+        json!({"large":{"disk_bytes":37_000_000_000u64,"memory_bytes":41_000_000_000u64},
+            "own":{"disk_bytes":5_000_000_000u64}})
+    );
+    assert_eq!(
+        row(&["own"]),
+        json!({"own":{"disk_bytes":5_000_000_000u64,"memory_bytes":41_000_000_000u64}})
+    );
+    // A plan has its models elsewhere, and a program has none.
+    for kind in ["Subscription", "Computer"] {
+        let mut rows = json!([{"kind":kind,"workers":["own"],"limits":[]}]);
+        add(&desk.pool, desk.state.path(), NOW, &mut rows);
+        assert!(rows[0]["sizes"].is_null(), "{rows}");
+    }
 }
 
 #[test]

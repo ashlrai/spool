@@ -93,6 +93,7 @@ impl Roster {
 }
 
 pub(super) fn observe() -> Result<Roster> {
+    crate::hands::may_use_apps()?;
     ensure!(
         cfg!(target_os = "macos"),
         "the sidebar reader requires macOS"

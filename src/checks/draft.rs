@@ -18,6 +18,44 @@ const NET: &str = "HTTPS_PROXY https_proxy NO_PROXY no_proxy SSL_CERT_FILE NODE_
 const TOOLS: &str = "cargo test|cargo nextest run|cargo clippy|cargo check|cargo fmt|go test|\
     go vet|staticcheck|golangci-lint run|pytest|unittest|ruff check|ruff format|black|isort|\
     flake8|pylint|mypy|pyright|node --test|bun test|eslint|tsc|prettier|vitest run|jest|mocha";
+/// Other programs that check, by their own name. Spool cannot tell what they change or load,
+/// so it only says that they were left out.
+const LEFT: &str = "tox nox pre-commit prek rspec minitest rubocop rake phpunit pest phpstan psalm \
+    ctest behave ava biome oxlint shellcheck actionlint ktlint detekt swiftlint credo cypress \
+    mvn mvnw gradle gradlew";
+/// The files that begin a project, and what usually tests it. Where Spool cannot tell what that
+/// changes or loads, it only says that nothing here does it.
+const STARTS: &[(&str, &str)] = &[
+    ("Cargo.toml", "cargo test"),
+    ("go.mod", "go test ./..."),
+    ("pom.xml", "mvn verify"),
+    ("build.gradle", "gradle check"),
+    ("build.gradle.kts", "gradle check"),
+    ("Rakefile", "bundle exec rake"),
+    ("manage.py", "python3 manage.py test"),
+    ("composer.json", "composer test"),
+    ("mix.exs", "mix test"),
+    ("Package.swift", "swift test"),
+    ("build.sbt", "sbt test"),
+];
+/// The endings of one language in one text, and the names of the files that begin a project in it.
+/// A check that read one of them can find another by looking.
+const LANGUAGES: &[&str] = &[
+    "js mjs cjs jsx ts mts cts tsx vue svelte package.json",
+    "py pyi pyproject.toml",
+    "rs Cargo.toml",
+    "go go.mod",
+    "java kt kts scala sbt groovy gradle pom.xml",
+    "c h cc cpp cxx hpp hh m mm",
+    "cs fs vb csproj fsproj sln",
+    "rb gemspec Gemfile Rakefile",
+    "php composer.json",
+    "ex exs",
+    "swift",
+    "dart",
+    "lua",
+    "zig",
+];
 /// What can stand before it.
 const THROUGH: &str = "python3 -m |npx --no-install |pnpm exec |bunx |yarn |uv run |poetry run ";
 /// Tools that change files, unless one of `LOOK` tells them not to.
@@ -49,6 +87,8 @@ const APART: &str = "It runs in a folder of its own, and a check starts at the t
 const SHELL: &str = "It needs a shell or values of the workflow. A script of yours can hold it";
 const UNSEEN: &str = "None of the commands here finds this test";
 const PLAIN: &str = "Only pytest finds this test";
+const UNREAD: &str = "No check here reads its code. Add a command that tests it";
+const EMPTY: &str = "It ran no test here, so it only shows that the code compiles";
 const WIDE: &str = "It gets every file, because it fails without one that it does not open";
 const BLIND: &str = "It gets every file, because this disk does not note what is read";
 
@@ -59,6 +99,8 @@ struct Draft {
     from: String,
     seconds: f64,
     note: &'static str,
+    /// What it opened when it got every file.
+    seen: BTreeSet<String>,
 }
 
 type Rejection = (String, String);
@@ -121,6 +163,11 @@ struct Installed {
 
 fn argv(line: &str) -> Vec<String> {
     line.split_whitespace().map(str::to_owned).collect()
+}
+
+/// Keep a folder name in one argument even when it contains spaces.
+fn arguments<const N: usize>(words: [&str; N]) -> Vec<String> {
+    words.map(str::to_owned).into()
 }
 
 fn one_of(word: &str, list: &str) -> bool {
@@ -257,9 +304,18 @@ fn sounds(line: &str) -> bool {
     let first = line.split(' ').next().unwrap_or_default();
     let parsed = words(line).unwrap_or_else(|| argv(line));
     let mut words = line.split(|c: char| !c.is_alphanumeric());
+    // As in `vendor/bin/phpunit`, `bundle exec rspec` or `python -m tox`.
+    let starter = "bundle exec python python3 -m uvx uv pipx poetry pipenv hatch run php";
+    let program = parsed.iter().position(|w| !one_of(w, starter));
+    let other = |at: usize| {
+        let name = parsed[at].rsplit('/').next().unwrap_or_default();
+        one_of(name, LEFT) && more(&parsed[at + 1..].join(" ")).is_none()
+    };
     !one_of(first, "test echo printf if elif for while [")
         && !parsed.iter().any(|w| w == "install")
-        && (words.any(|w| one_of(w, VERB)) || TOOLS.split('|').any(|tool| line.contains(tool)))
+        && (words.any(|w| one_of(w, VERB))
+            || TOOLS.split('|').any(|tool| line.contains(tool))
+            || program.is_some_and(other))
 }
 
 /// A script or target whose name says that it checks, and does nothing else.
@@ -352,10 +408,49 @@ fn code(path: &str) -> bool {
     path.ends_with(".py") && own && !words.any(|w| one_of(w, other))
 }
 
+/// The language that a file is in, if it holds code or begins a project.
+fn language(path: &str) -> Option<&'static str> {
+    let name = path.rsplit('/').next()?;
+    let end = name.rsplit_once('.').map_or(name, |(_, end)| end);
+    let all = LANGUAGES.iter().copied();
+    all.into_iter()
+        .find(|words| one_of(name, words) || one_of(end, words))
+}
+
+/// A file that only begins a project.
+fn begins(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    one_of(
+        name,
+        "package.json pyproject.toml pom.xml Gemfile Rakefile composer.json go.mod",
+    ) || STARTS.iter().any(|(start, _)| name == *start)
+}
+
+/// Is it there to be installed or tried by a test, and no part of the project itself?
+fn aside(folder: &str) -> bool {
+    let other = "node_modules vendor fixtures fixture testdata examples example";
+    folder.split('/').any(|part| one_of(part, other))
+}
+
+/// The folder below the top that a command works in, if it names one.
+fn inside(run: &[String]) -> Option<&str> {
+    let at = run.windows(2).find_map(|w| match w[0].as_str() {
+        "--prefix" | "--dir" | "--cwd" | "-C" => Some(w[1].as_str()),
+        "--manifest-path" | "-c" => w[1].rsplit_once('/').map(|(folder, _)| folder),
+        _ => None,
+    });
+    at.filter(|at| !at.starts_with(['/', '.', '-']))
+}
+
 /// How pytest wants a file with tests to be called.
 fn named_a_test(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     name.starts_with("test_") && name.ends_with(".py") || name.ends_with("_test.py")
+}
+
+/// Where an app of Django has its tests. Only `manage.py test` looks there.
+fn django_file(path: &str) -> bool {
+    path == "tests.py" || path.ends_with("/tests.py")
 }
 
 /// A file that pytest or `unittest` may look into.
@@ -420,7 +515,10 @@ impl Script {
 
 impl<'a> Project<'a> {
     fn new(files: &'a Files, text: BTreeMap<&'a str, String>) -> Self {
-        let json = |text: &String| serde_json::from_str::<Value>(text).unwrap_or_default();
+        // npm passes over the mark that programs of Windows put in front.
+        let json = |text: &String| {
+            serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')).unwrap_or_default()
+        };
         let mut scripts = vec![];
         for (path, body) in &text {
             let all = if path.ends_with("package.json") {
@@ -429,6 +527,8 @@ impl<'a> Project<'a> {
                     .into_iter()
                     .flatten()
                     .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+                    // As `npm init` writes it.
+                    .filter(|(_, runs)| !runs.contains("no test specified"))
                     .collect()
             } else if makes(path) {
                 targets(body)
@@ -465,11 +565,16 @@ impl<'a> Project<'a> {
         self.text.get(path).is_some_and(|t| t.contains(what))
     }
     fn manager(&self) -> &'static str {
+        self.locks("").unwrap_or("npm")
+    }
+    /// The package manager whose lock file lies in this folder, which ends with a slash.
+    fn locks(&self, folder: &str) -> Option<&'static str> {
+        let has = |name: &str| self.has(&format!("{folder}{name}"));
         match () {
-            () if self.has("pnpm-lock.yaml") => "pnpm",
-            () if self.has("yarn.lock") => "yarn",
-            () if self.has("bun.lock") || self.has("bun.lockb") => "bun",
-            () => "npm",
+            () if has("pnpm-lock.yaml") => Some("pnpm"),
+            () if has("yarn.lock") => Some("yarn"),
+            () if has("bun.lock") || has("bun.lockb") => Some("bun"),
+            () => None,
         }
     }
 
@@ -501,6 +606,7 @@ impl<'a> Project<'a> {
             from: from.to_owned(),
             seconds: 0.0,
             note: "",
+            seen: BTreeSet::new(),
         });
     }
 
@@ -523,18 +629,22 @@ impl<'a> Project<'a> {
             own.any(|s| s.name == name)
         };
         match run.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-            ["make", name] => self.named("make", name),
-            ["npm" | "pnpm" | "yarn" | "bun", "run", name] => self.named(self.manager(), name),
-            ["npm" | "pnpm" | "yarn", name] if script(name) => self.named(self.manager(), name),
+            ["make", name] => self.named("make", name, ""),
+            ["npm" | "pnpm" | "yarn" | "bun", "run", name] => self.named(self.manager(), name, ""),
+            ["npm" | "pnpm" | "yarn", name] if script(name) => self.named(self.manager(), name, ""),
             _ => tool(run),
         }
     }
 
-    /// A script or target, judged by its name and by all that it starts.
-    fn named(&self, program: &str, name: &str) -> Result<Group, String> {
+    /// A script or target, judged by its name and by all that it starts. The folder is that of a
+    /// package below the top.
+    fn named(&self, program: &str, name: &str, folder: &str) -> Result<Group, String> {
         let make = program == "make";
-        let top = |s: &&Script| !s.from.contains('/') && make != (s.from == "package.json");
-        let own = || self.scripts.iter().filter(top);
+        let here = |s: &&Script| match folder {
+            "" => !s.from.contains('/') && make != (s.from == "package.json"),
+            _ => s.from.strip_prefix(folder) == Some("/package.json"),
+        };
+        let own = || self.scripts.iter().filter(here);
         if !own().any(|s| s.name == name) {
             return Err("There is none of this name at the top of the project".into());
         } else if !is_named_a_check(name) {
@@ -569,12 +679,18 @@ impl<'a> Project<'a> {
         {
             return Err("It only starts other checks".into());
         }
-        let run = if make {
-            vec![program, name]
-        } else {
-            vec![program, "run", name]
+        let at = match program {
+            "npm" => "--prefix",
+            "pnpm" => "--dir",
+            _ => "--cwd",
         };
-        let title = format!("{program} {name}");
+        let run = match folder {
+            _ if make => vec![program, name],
+            "" => vec![program, "run", name],
+            _ => vec![program, at, folder, "run", name],
+        };
+        let last = folder.rsplit('/').next().unwrap_or_default();
+        let title = format!("{program} {last} {name}");
         Ok(group(
             &title,
             run.into_iter().map(str::to_owned).collect(),
@@ -629,49 +745,271 @@ impl<'a> Project<'a> {
             let node = from == "package.json";
             let program = if node { self.manager() } else { "make" };
             let line = format!("{program} {}{name}", if node { "run " } else { "" });
-            self.take(self.named(program, &name), &line, &from);
+            self.take(self.named(program, &name, ""), &line, &from);
         }
-        // What is usual, where nothing of its own runs the tests.
-        let all = if self.says("Cargo.toml", "[workspace") {
-            " --workspace"
-        } else {
-            ""
-        };
-        let settings = ["pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg"];
-        let pytest = settings.into_iter().find(|p| self.says(p, "pytest"));
-        let (unittest, set) = (self.unittest(), pytest.is_some());
-        let pytest = pytest.or_else(|| self.pytest(!unittest.is_empty()));
+        self.packages();
         let before = self.found.len();
-        let one = |line: &str, from| Vec::from_iter(Some(line.to_owned()).zip(from));
-        let usual = [
-            one(&format!("cargo test{all}"), Some("Cargo.toml")),
-            one("go test ./...", Some("go.mod")),
-            one("python3 -m pytest", pytest),
-            unittest,
-        ];
-        for mut lines in usual {
-            lines.retain(|(line, from)| {
+        // What is usual, where nothing of its own runs the tests.
+        for mut lines in self.usual() {
+            lines.retain(|(line, _)| {
                 let kind = manifest(line.split(' ').next().unwrap_or_default());
                 let tests = |d: &Draft| {
                     let of = manifest(&d.group.run[0]);
                     d.group.id.contains("test") && (of == kind || of == "Makefile")
                 };
-                self.has(from) && !self.found.iter().any(tests)
+                !self.found.iter().any(tests)
             });
             for (line, from) in lines {
                 self.take(tool(argv(&line)), &line, from);
             }
         }
+        self.below();
         // Commands of its own can find tests in another way, and so can settings.
         let python = |d: &Draft| {
             let kind = manifest(&d.group.run[0]);
             d.group.id.contains("test") && one_of(kind, "pyproject.toml Makefile")
         };
         let (own, new) = self.found.split_at(before);
-        if !set && !own.iter().any(python) {
+        if self.pytest_settings().is_none() && !own.iter().any(python) {
             let new = new.iter().filter(|d| python(d));
             let lines: Vec<_> = new.map(|d| d.group.run.join(" ")).collect();
             self.unseen(&lines);
+        }
+    }
+
+    fn pytest_settings(&self) -> Option<&'static str> {
+        let settings = ["pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg"];
+        settings.into_iter().find(|p| self.says(p, "pytest"))
+    }
+
+    /// What usually runs the tests at the top, and the file there that says so. Of two for one
+    /// language, the second is for where the first is not.
+    fn usual(&self) -> [Vec<(String, &'a str)>; 4] {
+        let all = if self.says("Cargo.toml", "[workspace") {
+            " --workspace"
+        } else {
+            ""
+        };
+        let unittest = self.unittest();
+        let pytest = self.pytest_settings();
+        let pytest = pytest.or_else(|| self.pytest(!unittest.is_empty()));
+        // Those of a project of its own do not find its code from here.
+        let pytest = pytest.filter(|from| self.python_below(from).is_none());
+        let mut usual = [
+            vec![(format!("cargo test{all}"), "Cargo.toml")],
+            vec![("go test ./...".into(), "go.mod")],
+            Vec::from_iter(pytest.map(|from| ("python3 -m pytest".into(), from))),
+            unittest,
+        ];
+        usual
+            .iter_mut()
+            .for_each(|lines| lines.retain(|(_, from)| self.has(from)));
+        usual
+    }
+
+    /// The folder of the Python project below the top that this file belongs to, and the file
+    /// there that holds its settings. Nothing if the top is a Python project, too.
+    fn python_below(&self, path: &str) -> Option<(&str, &str)> {
+        let settings = ["pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg"];
+        if settings.iter().any(|name| self.has(name)) {
+            return None;
+        }
+        let ends = path.rmatch_indices('/').map(|(end, _)| &path[..end]);
+        ends.into_iter().find_map(|folder| {
+            let own = |name: &&str| self.has(&format!("{folder}/{name}"));
+            let name = settings.iter().find(|name| own(name))?;
+            let (at, _) = self.files.get_key_value(&format!("{folder}/{name}"))?;
+            Some((&at[..folder.len()], at.as_str()))
+        })
+    }
+
+    /// A workspace with a package at its root otherwise tests only that package.
+    /// Keep the project's own choice of members when it made one.
+    fn all_members(&self, folder: &str, from: &str) -> bool {
+        let Some(text) = self.text.get(from) else {
+            return false;
+        };
+        let mut workspace = false;
+        for line in text.lines() {
+            let line = line.split('#').next().unwrap_or_default().trim();
+            let table = line.strip_prefix('[').and_then(|s| s.strip_suffix(']'));
+            workspace |= table.is_some_and(|name| name.trim() == "workspace");
+            // Quoted keys may spell default-members with escapes.
+            if let Some((key, _)) = line.split_once('=')
+                && (key.contains("default-members") || key.contains('\\'))
+            {
+                return false;
+            }
+        }
+        if !workspace {
+            return false;
+        }
+        // A workflow may name one of the member manifests. For a script or
+        // a step with its own working directory we cannot tell which one.
+        let chosen = self.found.iter().any(|d| {
+            let run = &d.group.run;
+            d.group.id.starts_with("cargo-")
+                && d.group.id.contains("test")
+                && inside(run).is_none_or(|at| Path::new(at).starts_with(folder))
+        });
+        let scripts = self
+            .scripts
+            .iter()
+            .flat_map(|s| s.runs.iter().map(String::as_str));
+        let left = self.left.iter().filter_map(|row| row["runs"].as_str());
+        !chosen
+            && !scripts.chain(left).any(|line| {
+                let mut words = line.split(|c: char| !c.is_ascii_alphanumeric());
+                words.any(|w| w.eq_ignore_ascii_case("cargo"))
+                    && words.any(|w| one_of(w, "test nextest"))
+            })
+    }
+
+    /// The same for projects of their own below the top, if none of their kind is above them.
+    fn below(&mut self) {
+        let mut runs = vec![];
+        for kind in ["go.mod", "Cargo.toml"] {
+            for folder in self.starts(kind).filter(|folder| !folder.is_empty()) {
+                let from = format!("{folder}/{kind}");
+                let all = kind == "Cargo.toml" && self.all_members(folder, &from);
+                let mut run = if kind == "go.mod" {
+                    arguments(["go", "-C", folder, "test", "./..."])
+                } else {
+                    arguments(["cargo", "test", "--manifest-path", &from])
+                };
+                run.extend(all.then(|| "--workspace".to_owned()));
+                runs.push((format!("{} test {folder}", run[0]), run, from));
+            }
+        }
+        let mut done = BTreeSet::new();
+        for (path, text) in self.text.iter().filter(|(path, _)| python_file(path)) {
+            let Some((folder, settings)) = self.python_below(path) else {
+                continue;
+            };
+            if for_pytest(text) && !aside(folder) && done.insert(folder) {
+                let mut run = argv("python3 -m pytest -c");
+                run.extend([settings.to_owned(), folder.to_owned()]);
+                if !self.says(settings, "pythonpath") {
+                    // As if it began in that folder. Settings count from there.
+                    run.extend(["-o".into(), "pythonpath=. src".into()]);
+                }
+                runs.push((format!("pytest {folder}"), run, settings.to_owned()));
+            }
+        }
+        for (name, run, from) in runs {
+            let folder = inside(&run).map(str::to_owned);
+            if !self.found.iter().any(|d| {
+                manifest(&d.group.run[0]) == manifest(&run[0])
+                    && inside(&d.group.run) == folder.as_deref()
+            }) {
+                let line = run.join(" ");
+                self.take(Ok(group(&name, run, vec![])), &line, &from);
+            }
+        }
+    }
+
+    /// The folders where a file of this name begins a project, without those inside of another.
+    fn starts(&self, name: &str) -> impl Iterator<Item = &'a str> + use<'a> {
+        let mut out: Vec<&str> = vec![];
+        let here = |path: &'a str| match path.strip_suffix(name)? {
+            "" => Some(""),
+            folder => folder.strip_suffix('/'),
+        };
+        let mut all: Vec<_> = self.files.keys().filter_map(|path| here(path)).collect();
+        all.sort_unstable_by_key(|folder| folder.len());
+        for folder in all {
+            let above = |out: &&str| {
+                out.is_empty()
+                    || folder
+                        .strip_prefix(*out)
+                        .is_some_and(|rest| rest.starts_with('/'))
+            };
+            if !aside(folder) && !out.iter().any(above) {
+                out.push(folder);
+            }
+        }
+        out.into_iter()
+    }
+
+    /// After the first tries: what is usual at the top for a language that none of these checks
+    /// read, as when `make test` turned out to run something else.
+    fn fill(&mut self, drafts: &[Draft], tried: &[Vec<String>]) {
+        for (line, from) in self.usual().into_iter().flatten() {
+            let run = argv(&line);
+            let of = language(manifest(&run[0]));
+            let read = |d: &Draft| d.seen.iter().any(|p| language(p) == of && !begins(p));
+            let own = |p: &&String| {
+                language(p) == of && !begins(p) && (of != language("a.py") || code(p))
+            };
+            if self.files.keys().any(|p| own(&p))
+                && !drafts.iter().any(read)
+                && !tried.iter().any(|was| was.starts_with(&run))
+            {
+                self.take(tool(run), &line, from);
+            }
+        }
+    }
+
+    /// Names what begins a project here and is read by no check, or nobody would miss it. Before
+    /// anything ran, the commands alone say what they are about.
+    fn unread(&mut self, drafts: &[Draft], ran: bool) {
+        for (name, line) in STARTS {
+            let of = language(name).or_else(|| language("a.py"));
+            for folder in self.starts(name).collect::<Vec<_>>() {
+                let at = |p: &str| match folder {
+                    "" => true,
+                    _ => p.strip_prefix(folder).is_some_and(|p| p.starts_with('/')),
+                };
+                let read = drafts.iter().any(|d| match ran {
+                    true => d
+                        .seen
+                        .iter()
+                        .any(|p| at(p) && language(p) == of && !begins(p)),
+                    false => {
+                        let kind = manifest(&d.group.run[0]);
+                        kind == "Makefile" || language(kind) == of
+                    }
+                });
+                let from = match folder {
+                    "" => (*name).to_owned(),
+                    _ => format!("{folder}/{name}"),
+                };
+                let mut words = line.split(' ');
+                let program = words.find(|w| !one_of(w, "bundle exec python3"));
+                let program = program.unwrap_or(line);
+                // The project's own command for it, as in `./gradlew build`.
+                let said = |row: &Value| {
+                    let runs = row["runs"].as_str().unwrap_or_default();
+                    row["from"] == from.as_str() || folder.is_empty() && runs.contains(program)
+                };
+                let code = self
+                    .files
+                    .keys()
+                    .any(|p| at(p) && language(p) == of && !begins(p));
+                if code && !read && !self.left.iter().any(said) {
+                    self.leave(line, &from, UNREAD, "");
+                }
+            }
+        }
+    }
+
+    /// The tests of the packages below the top, where nothing at the top runs any of them.
+    fn packages(&mut self) {
+        let node =
+            |d: &Draft| manifest(&d.group.run[0]) == "package.json" && d.group.id.contains("test");
+        if self.found.iter().any(node) {
+            return;
+        }
+        let below = self.scripts.iter().filter_map(|script| {
+            let folder = script.from.strip_suffix("/package.json")?;
+            (one_of("test", &script.name.replace(':', " ")) && !aside(folder))
+                .then(|| (folder.to_owned(), script.name.clone(), script.from.clone()))
+        });
+        for (folder, name, from) in below.collect::<Vec<_>>() {
+            let program = self.locks(&format!("{folder}/"));
+            let program = program.unwrap_or_else(|| self.manager());
+            let line = format!("{program} run {name} in {folder}");
+            self.take(self.named(program, &name, &folder), &line, &from);
         }
     }
 
@@ -711,7 +1049,8 @@ impl<'a> Project<'a> {
             })
         };
         let mut missed: BTreeMap<_, Vec<_>> = BTreeMap::new();
-        for (path, text) in self.text.iter().filter(|(path, _)| python_file(path)) {
+        let named = |path: &str| python_file(path) || django_file(path);
+        for (path, text) in self.text.iter().filter(|(path, _)| named(path)) {
             let own = text.contains("TestCase") && text.contains("def test");
             let why = match pytest {
                 true if own && !named_a_test(path) => UNSEEN,
@@ -761,24 +1100,56 @@ impl<'a> Project<'a> {
     fn prepare(&self, group: &mut Group) {
         // Nobody can tell what a target of a Makefile calls.
         let (line, kind) = (group.run.join(" "), manifest(&group.run[0]));
-        let uses = |of| (kind == of || kind == "Makefile") && self.has(of);
+        let folder = inside(&group.run).map(|folder| format!("{folder}/"));
+        let folder = folder.unwrap_or_default();
+        let uses =
+            |of: &str| (kind == of || kind == "Makefile") && self.has(&format!("{folder}{of}"));
         if uses("Cargo.toml") && !starts(&line, "cargo fmt") {
-            group.keep = argv("target");
+            group.keep = vec![format!("{folder}target")];
             // One that is not in Git is made once and stays.
-            if !self.has("Cargo.lock") {
-                group.keep.push("Cargo.lock".into());
+            let lock = format!("{folder}Cargo.lock");
+            if !self.has(&lock) {
+                group.keep.push(lock);
             }
             group.cores = 4;
         }
         if uses("go.mod") {
-            group.first = argv("go mod download");
+            group.first = match folder.strip_suffix('/') {
+                Some(folder) => arguments(["go", "-C", folder, "mod", "download"]),
+                None => argv("go mod download"),
+            };
             // Go remembers what it built there.
             group.env = argv("HOME");
             group.cores = 4;
         }
         let packages = ["dependencies", "devDependencies", "workspaces"];
         let members = self.manager() == "pnpm" && self.has("pnpm-workspace.yaml");
-        if uses("package.json") && (members || packages.iter().any(|k| !self.package[k].is_null()))
+        let shared = members || !self.package["workspaces"].is_null();
+        let own = self.text.get(format!("{folder}package.json").as_str());
+        let own = own.and_then(|text| serde_json::from_str::<Value>(text).ok());
+        let own = own.unwrap_or_default();
+        if !folder.is_empty() && uses("package.json") && !shared {
+            // It has its packages in its own folder.
+            if packages.iter().any(|k| !own[k].is_null()) {
+                let program = self.locks(&folder);
+                let program = program.unwrap_or_else(|| self.manager());
+                let at = folder.trim_end_matches('/');
+                group.keep.push(format!("{folder}node_modules"));
+                group.first = match program {
+                    "npm" if self.has(&format!("{folder}package-lock.json")) => {
+                        arguments(["npm", "ci", "--prefix", at])
+                    }
+                    "npm" => arguments(["npm", "install", "--prefix", at, "--no-package-lock"]),
+                    "pnpm" => arguments(["pnpm", "--dir", at, "install", "--frozen-lockfile"]),
+                    "yarn" if self.has(&format!("{folder}.yarnrc.yml")) => {
+                        arguments(["yarn", "--cwd", at, "install", "--immutable"])
+                    }
+                    other => arguments([other, "--cwd", at, "install", "--frozen-lockfile"]),
+                };
+            }
+        } else if self.has("package.json")
+            && (kind == "package.json" || kind == "Makefile")
+            && (members || packages.iter().any(|k| !self.package[k].is_null()))
         {
             group.keep.push("node_modules".into());
             group.first = match self.manager() {
@@ -795,6 +1166,7 @@ impl<'a> Project<'a> {
         group.env.extend(set);
         let package = |p: &String| p.starts_with("src/") && p.ends_with("/__init__.py");
         if starts(&line, "python3 -m pytest")
+            && folder.is_empty()
             && self.files.keys().any(package)
             && !self.text.values().any(|t| t.contains("pythonpath"))
         {
@@ -846,7 +1218,7 @@ impl<'a> Project<'a> {
         }
         let mut kept = Kept::take(room.memory, &group.id, &[])?;
         // From nothing, or what an earlier try built would not be opened again.
-        Kept::clear(&kept.dir, Path::new(""), &Files::new(), &[])?;
+        Kept::clear(&kept.dir, Path::new(""), &[], &mut |_| false)?;
         kept.was = Files::new();
         kept.lay(&room.source, files)?;
         let [reads, lists] = notes(&kept.dir)?;
@@ -880,7 +1252,8 @@ impl<'a> Project<'a> {
         probe.first_seen = known
             .as_ref()
             .map_or_else(|| probe.seen(), |known| known.seen.clone());
-        if reads && known.is_none() && group.keep.iter().any(|k| k == PACKAGES) {
+        let packages = |keep: &String| Path::new(keep).ends_with(PACKAGES);
+        if reads && known.is_none() && group.keep.iter().any(packages) {
             self.once(group, &probe.first_seen, dir)?;
             if let Some(made) = room.made(group, files)? {
                 let shelf = Shelf::open(room.memory, group, &made)?;
@@ -905,7 +1278,7 @@ impl<'a> Project<'a> {
         for _ in 0..tries {
             if !passed && draft.seconds < 600.0 {
                 let began = Instant::now();
-                passed = room.command(
+                (passed, _) = room.command(
                     &name,
                     &group.run,
                     &group.env,
@@ -929,7 +1302,9 @@ impl<'a> Project<'a> {
         let (files, group) = (self.files, &mut draft.group);
         let seen = probe.seen();
         if probe.reads {
-            group.needs = needs(files, &(&probe.first_seen | &seen));
+            let opened = &probe.first_seen | &seen;
+            group.needs = needs(files, &opened, inside(&group.run));
+            draft.seen = seen.clone();
         } else {
             draft.note = BLIND;
         }
@@ -937,8 +1312,13 @@ impl<'a> Project<'a> {
         let line = group.run.join(" ");
         let python = starts(&line, "python3 -m pytest") || starts(&line, "python3 -m unittest");
         let start = |p: &String| makes(p) || p == manifest(&group.run[0]);
+        // The tests of a Python project, started by something else, open its code or that of
+        // another language that they are about.
+        let tests = seen.iter().any(|p| python_file(p)) && files.keys().any(|p| code(p));
+        let other = |p: &String| language(p) != language("a.py") && !begins(p);
         let own = |p: &String| match python {
             true => code(p),
+            false if tests => code(p) || language(p).is_some() && other(p),
             false => !p.starts_with('.') && !start(p),
         };
         let drop = if !passed {
@@ -954,6 +1334,12 @@ impl<'a> Project<'a> {
         } else {
             None
         };
+        if passed && draft.note.is_empty() {
+            let name = format!("{}: with every file", group.id);
+            if ran_none(&read_log(&room.log(&name))?) {
+                draft.note = EMPTY;
+            }
+        }
         // With room for a slower computer.
         group.seconds = ((draft.seconds * 5.0) as u64).clamp(seconds(), 7200);
         if let Some(drop) = drop {
@@ -965,9 +1351,21 @@ impl<'a> Project<'a> {
     }
 }
 
+/// Whether Go or Cargo says that there was no test to run.
+fn ran_none(said: &str) -> bool {
+    let go = |line: &&str| line.starts_with("ok ") || line.contains("[no test files]");
+    let go: Vec<_> = said.lines().map(str::trim).filter(go).collect();
+    let cargo = |line: &&str| {
+        let count = line.strip_prefix("running ");
+        count.is_some_and(|rest| rest.ends_with(" test") || rest.ends_with(" tests"))
+    };
+    let cargo: Vec<_> = said.lines().map(str::trim).filter(cargo).collect();
+    let none = |line: &&str| line.contains("[no test files]") || *line == "running 0 tests";
+    !(go.is_empty() && cargo.is_empty()) && go.iter().chain(&cargo).all(none)
+}
+
 fn rejection(room: &Room, id: &str, otherwise: impl FnOnce() -> String) -> Result<Rejection> {
-    let log = fs::read(room.log(id))?;
-    let said = String::from_utf8_lossy(&log);
+    let said = read_log(&room.log(id))?;
     let why = if said.to_lowercase().contains("not a git repository") {
         "It asks for Git, and a check runs in a plain folder".into()
     } else {
@@ -1005,12 +1403,31 @@ fn folders(files: &Files) -> BTreeSet<&str> {
     out
 }
 
-/// Everything but what a check never looked at, so that what is new counts.
-fn needs(files: &Files, seen: &BTreeSet<String>) -> Vec<String> {
+/// Everything but what a check never looked at, so that what is new counts. A folder stays if the
+/// tool can find something there by looking once a setting or a new test names it: code in a
+/// language that it read, or data. `own` is the only folder that the command looks around in.
+fn needs(files: &Files, seen: &BTreeSet<String>, own: Option<&str>) -> Vec<String> {
+    let read: BTreeSet<_> = seen.iter().filter_map(|p| language(p)).collect();
+    let own = own.map(|own| format!("{own}/"));
+    let prose = |p: &String| ASIDE.split(' ').any(|end| p.ends_with(&format!(".{end}")));
+    let apart = |folder: &str| {
+        let all = files.range(folder.to_owned()..).map(|(path, _)| path);
+        let all: Vec<_> = all.take_while(|p| p.starts_with(folder)).collect();
+        let languages: BTreeSet<_> = all.iter().filter_map(|p| language(p)).collect();
+        folder.starts_with('.')
+            || own
+                .as_ref()
+                .is_some_and(|own| !folder.starts_with(own) && !own.starts_with(folder))
+            || all.iter().all(|p| prose(p))
+            || !languages.is_empty() && languages.is_disjoint(&read)
+    };
     let (folders, mut out, mut last) = (folders(files), argv("**"), "/");
     for folder in &folders {
         let mut inside = seen.range((*folder).to_owned()..);
-        if !folder.starts_with(last) && !inside.next().is_some_and(|p| p.starts_with(folder)) {
+        if !folder.starts_with(last)
+            && !inside.next().is_some_and(|p| p.starts_with(folder))
+            && apart(folder)
+        {
             out.push(format!("!{folder}**"));
             last = folder;
         }
@@ -1117,74 +1534,20 @@ fn batch(found: &mut std::iter::Peekable<impl Iterator<Item = Draft>>, jobs: usi
     batch
 }
 
-pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Result<Value> {
-    let began = Instant::now();
-    let at = repo.join(FILE);
-    let free = fs::symlink_metadata(&at).is_err();
-    ensure!(list || free, "{FILE} is already here, and stays as it is");
-    for dir in ["passed", "logs", "objects"] {
-        fs::create_dir_all(memory.join(dir))?;
-    }
-    let memory = &memory.canonicalize()?;
-    let mut room = Room {
-        source: source(repo, memory)?,
-        memory,
-        tools: vec![],
-    };
-    let files = room.source.files(&room.source.tree(None)?)?;
-    let known = |p: &str, mode: &str| {
-        let any = |ends: &str| ends.split(' ').any(|end| p.ends_with(end));
-        let program = mode == "100755" && !p.rsplit('/').next().is_some_and(|n| n.contains('.'));
-        program
-            || makes(p)
-            || python_file(p)
-            || p.rsplit('/').next() == Some("conftest.py")
-            || p.contains("requirements") && any(".txt")
-            || any("package.json sh")
-            || one_of(p, "Cargo.toml pyproject.toml pytest.ini tox.ini setup.cfg")
-            || p.starts_with(".github/workflows/") && any(".yml .yaml")
-    };
-    let said: Vec<_> = files.iter().filter(|(p, id)| known(p, &id.1)).collect();
-    let bodies = said.iter().map(|(_, id)| id.0.as_str()).collect();
-    let bodies = room.source.contents(bodies)?;
-    let text = |id: &String| String::from_utf8_lossy(&bodies[id]).into_owned();
-    let text = said.iter().map(|(p, id)| (p.as_str(), text(&id.0)));
-    let mut project = Project::new(&files, text.collect());
-    project.look();
-
-    let mut found = std::mem::take(&mut project.found);
-    if list {
-        let rows = found.iter_mut().map(|d| {
-            // What it installs can run something too.
-            project.prepare(&mut d.group);
-            let mut row = json!({"id":d.group.id,"runs":d.group.run.join(" "),"from":d.from});
-            if !d.group.first.is_empty() {
-                row["first"] = json!(d.group.first.join(" "));
-            }
-            row
-        });
-        let rows: Vec<_> = rows.collect();
-        let left = &project.left;
-        let out = json!({"version":1,"file":FILE,"status":"listed","checks":rows,"left_out":left});
-        return Ok(if rows.is_empty() { nothing(out) } else { out });
-    }
-
-    let mut works = vec![];
-    for tool in tools(&files, &found) {
-        if let Some(said) = version(&tool, repo) {
-            room.tools.push((tool[0].clone(), said));
-            works.push(tool);
-        }
-    }
-    let mut drafts = vec![];
-    for draft in &mut found {
-        project.prepare(&mut draft.group);
-    }
+/// Runs each of them with every file, and keeps those that pass.
+fn try_all(
+    project: &mut Project,
+    room: &Room,
+    found: Vec<Draft>,
+    jobs: usize,
+    drafts: &mut Vec<Draft>,
+) -> Result<()> {
     let mut found = found.into_iter().peekable();
     loop {
         let mut staged = vec![];
         for mut draft in batch(&mut found, jobs) {
-            let probe = project.stage(&room, &mut draft)?;
+            let probe = project.stage(room, &mut draft);
+            let probe = probe.unwrap_or_else(|why| Err((format!("{why:#}"), String::new())));
             staged.push((draft, probe));
         }
         if staged.is_empty() {
@@ -1192,7 +1555,6 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
         }
         let parallel = staged.iter().filter(|(_, probe)| probe.is_ok()).count() > 1;
         let outcomes = std::thread::scope(|scope| {
-            let room = &room;
             let tasks: Vec<_> = staged
                 .into_iter()
                 .map(|(mut draft, probe)| {
@@ -1218,9 +1580,9 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
             let outcome = match outcome {
                 Ok((probe, mut passed)) => {
                     if parallel && !passed {
-                        passed = Project::try_probe(&room, &mut draft, &probe, 1)?;
+                        passed = Project::try_probe(room, &mut draft, &probe, 1)?;
                     }
-                    project.finish_probe(&room, &mut draft, probe, passed)?
+                    project.finish_probe(room, &mut draft, probe, passed)?
                 }
                 Err(rejected) => Err(rejected),
             };
@@ -1240,6 +1602,92 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
             }
         }
     }
+    Ok(())
+}
+
+pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Result<Value> {
+    let began = Instant::now();
+    let at = repo.join(FILE);
+    let free = fs::symlink_metadata(&at).is_err();
+    ensure!(list || free, "{FILE} is already here, and stays as it is");
+    for dir in ["passed", "logs", "objects"] {
+        fs::create_dir_all(memory.join(dir))?;
+    }
+    let memory = &memory.canonicalize()?;
+    let mut room = Room {
+        source: source(repo, memory)?,
+        memory,
+        tools: vec![],
+    };
+    let files = room.source.files(&room.source.tree(None)?)?;
+    let mut files = room.source.as_they_lie(files)?;
+    let ways_out = ways_out(&room.source, &files)?;
+    let modules = files.iter().filter(|(_, id)| id.1 == MODULE);
+    let modules: Vec<_> = modules.map(|(path, _)| path.as_str()).collect();
+    if !modules.is_empty() {
+        eprintln!("{MODULES}: {}", modules.join(", "));
+    }
+    files.retain(|path, _| !ways_out.contains(path));
+    let known = |p: &str, mode: &str| {
+        let any = |ends: &str| ends.split(' ').any(|end| p.ends_with(end));
+        let program = mode == "100755" && !p.rsplit('/').next().is_some_and(|n| n.contains('.'));
+        program
+            || makes(p)
+            || python_file(p)
+            || django_file(p)
+            || p.rsplit('/').next() == Some("conftest.py")
+            || p.contains("requirements") && any(".txt")
+            || any("package.json sh")
+            || p.ends_with("/Cargo.toml") && !aside(p) && !files.contains_key("Cargo.toml")
+            || one_of(p, "Cargo.toml pyproject.toml pytest.ini tox.ini setup.cfg")
+            || p.starts_with(".github/workflows/") && any(".yml .yaml")
+    };
+    let said: Vec<_> = files.iter().filter(|(p, id)| known(p, &id.1)).collect();
+    let bodies = said.iter().map(|(_, id)| id.0.as_str()).collect();
+    let bodies = room.source.contents(bodies)?;
+    let text = |id: &String| String::from_utf8_lossy(&bodies[id]).into_owned();
+    let text = said.iter().map(|(p, id)| (p.as_str(), text(&id.0)));
+    let mut project = Project::new(&files, text.collect());
+    project.look();
+
+    let mut found = std::mem::take(&mut project.found);
+    if list {
+        let rows = found.iter_mut().map(|d| {
+            // What it installs can run something too.
+            project.prepare(&mut d.group);
+            let mut row = json!({"id":d.group.id,"runs":d.group.run.join(" "),"from":d.from});
+            if !d.group.first.is_empty() {
+                row["first"] = json!(d.group.first.join(" "));
+            }
+            row
+        });
+        let rows: Vec<_> = rows.collect();
+        project.unread(&found, false);
+        let left = &project.left;
+        let out = json!({"version":1,"file":FILE,"status":"listed","checks":rows,"left_out":left});
+        return Ok(if rows.is_empty() { nothing(out) } else { out });
+    }
+
+    let (mut works, mut drafts, mut tried) = (vec![], vec![], vec![]);
+    while !found.is_empty() {
+        let mut all = tools(&files, &found);
+        all.retain(|tool| !works.contains(tool));
+        let asked = outside(&room.source, &all, &[&argv(ALL)], &files)?;
+        for (tool, said) in all.into_iter().zip(asked) {
+            if let Some(said) = said {
+                room.tools.push((tool[0].clone(), said));
+                works.push(tool);
+            }
+        }
+        tried.extend(found.iter().map(|draft| draft.group.run.clone()));
+        for draft in &mut found {
+            project.prepare(&mut draft.group);
+        }
+        try_all(&mut project, &room, found, jobs, &mut drafts)?;
+        project.fill(&drafts, &tried);
+        found = std::mem::take(&mut project.found);
+    }
+    project.unread(&drafts, true);
 
     // Now without the rest. A pass counts from here on.
     let mut out = json!({"version":1,"file":FILE});
@@ -1251,6 +1699,11 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
     plan.tools.retain(|tool| works.contains(tool));
     while !drafts.is_empty() {
         plan.groups = drafts.iter().map(|d| d.group.clone()).collect();
+        for group in &mut plan.groups {
+            // Such a link stops every check that gets it.
+            let links = ways_out.iter().map(|path| format!("!{path}"));
+            group.needs.extend(links);
+        }
         let raw = serde_json::to_vec(&plan)?;
         let said = run_all(repo, None, Some(&raw), memory, jobs, Choice::default())?;
         out["unsteady"] = said["unsteady"].clone();
@@ -1265,7 +1718,7 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
             let Some(end) = failed.get(&draft.group.id) else {
                 return true;
             };
-            let again = draft.note.is_empty();
+            let again = !matches!(draft.note, WIDE | BLIND);
             if again {
                 draft.note = WIDE;
                 draft.group.needs = argv(ALL);
@@ -1317,6 +1770,7 @@ mod tests {
     #[test]
     fn discovery_batches_fit_the_core_budget_in_order() {
         let found = [4, 1, 4, 8, 1, 1].into_iter().map(|cores| Draft {
+            seen: BTreeSet::new(),
             group: Group {
                 cores,
                 ..group("test", argv("true"), vec![])
@@ -1393,6 +1847,32 @@ mod tests {
     }
 
     #[test]
+    fn the_tests_of_packages_below_the_top_are_found_where_the_top_has_none() {
+        let web = r#"{"scripts":{"test":"node --test","test:fix":"a","build":"b"}}"#;
+        let ship = r#"{"scripts":{"test":"npm publish"}}"#;
+        let below = [
+            ("packages/web/package.json", web),
+            ("packages/api/package.json", web),
+            ("packages/api/pnpm-lock.yaml", ""),
+            ("packages/ship/package.json", ship),
+            ("packages/web/fixtures/a/package.json", web),
+        ];
+        let (found, left) = look(&below);
+        assert_eq!(
+            found,
+            [
+                "pnpm-api-test: pnpm --dir packages/api run test, ",
+                "npm-web-test: npm --prefix packages/web run test, "
+            ]
+        );
+        assert!(left.contains("npm run test in packages/ship"), "{left}");
+        // Its own may start all of them, so nothing runs twice.
+        let top = [("package.json", r#"{"scripts":{"test":"node --test"}}"#)];
+        let (found, _) = look(&[&top[..], &below].concat());
+        assert_eq!(found, ["npm-test: npm run test, "]);
+    }
+
+    #[test]
     fn a_workflow_gives_its_checks_and_nothing_else() {
         let lines = [
             "cargo fmt --all -- --check",
@@ -1407,6 +1887,12 @@ mod tests {
             "python tests/run.py",
             "pip install pytest",
             "make test",
+            "tox -e py",
+            "uvx pre-commit run --all-files",
+            "bundle exec rspec",
+            "vendor/bin/phpunit",
+            "gem install rubocop",
+            "git add tox",
             "cd web && cargo test --doc",
         ];
         let flow = format!("steps:\n  - run: |\n      {}\n", lines.join("\n      "));
@@ -1428,6 +1914,10 @@ mod tests {
             ("ruff check --fix", CHANGES),
             ("cargo fmt", CHANGES),
             ("python tests/run.py", UNKNOWN),
+            ("tox -e py", UNKNOWN),
+            ("uvx pre-commit run --all-files", UNKNOWN),
+            ("bundle exec rspec", UNKNOWN),
+            ("vendor/bin/phpunit", UNKNOWN),
             ("make test", none),
             ("cargo test --doc", APART),
         ] {
@@ -1436,7 +1926,9 @@ mod tests {
         }
         assert_eq!(left.matches("cargo test $X").count(), 1);
         assert!(
-            !left.contains("publish") && !left.contains("install"),
+            !["publish", "install", "git add"]
+                .iter()
+                .any(|run| left.contains(run)),
             "{left}"
         );
     }
@@ -1628,6 +2120,218 @@ mod tests {
     }
 
     #[test]
+    fn a_nested_cargo_workspace_keeps_the_projects_choice_of_members() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let repo = tmp.path().join("repo");
+        let project = repo.join("native");
+        fs::create_dir_all(project.join("member/src"))?;
+        fs::create_dir_all(project.join("src"))?;
+        fs::write(project.join("src/lib.rs"), "")?;
+        fs::write(project.join("member/src/lib.rs"), "")?;
+        let git = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(["init", "-q"])
+            .status()?;
+        assert!(git.success());
+        let package = "[package]\nname = 'app'\nversion = '0.1.0'\n";
+        let workspace = format!("{package}[ workspace ] # members below\nmembers = ['member']\n");
+        let manifest = project.join("Cargo.toml");
+        fs::write(
+            project.join("member/Cargo.toml"),
+            "[package]\nname = 'member'\n",
+        )?;
+        // Use the real file reader. Giving Project the manifest directly hid the missing flag.
+        let list = || write(&repo, &tmp.path().join("memory"), 1, true);
+        let usual = "cargo test --manifest-path native/Cargo.toml";
+        fs::write(&manifest, &workspace)?;
+        assert_eq!(list()?["checks"][0]["runs"], format!("{usual} --workspace"));
+        fs::write(&manifest, format!("{workspace}default-members = ['.']\n"))?;
+        assert_eq!(list()?["checks"][0]["runs"], usual);
+        fs::write(&manifest, format!("{package}# [workspace]\n"))?;
+        assert_eq!(list()?["checks"][0]["runs"], usual);
+
+        fs::write(&manifest, &workspace)?;
+        let flows = repo.join(".github/workflows");
+        fs::create_dir_all(&flows)?;
+        let selected = format!("{usual} -p app");
+        fs::write(
+            flows.join("ci.yml"),
+            format!("steps:\n  - run: {selected}\n"),
+        )?;
+        let plan = list()?;
+        assert_eq!(plan["checks"].as_array().unwrap().len(), 1);
+        assert_eq!(plan["checks"][0]["runs"], selected);
+        assert!(!repo.join("checks.json").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_check_for_one_workspace_member_does_not_opt_in_the_others() {
+        let workspace = (
+            "native/Cargo.toml",
+            "[package]\nname = 'app'\n[workspace]\nmembers = ['member', 'other']\n",
+        );
+        let member = ("native/member/Cargo.toml", "[package]\nname = 'member'\n");
+        let other = ("native/other/Cargo.toml", "[package]\nname = 'other'\n");
+        let ci = ".github/workflows/ci.yml";
+        for check in [
+            (
+                ci,
+                "steps:\n  - run: cargo test --manifest-path native/member/Cargo.toml\n",
+            ),
+            (
+                ci,
+                "steps:\n  - run: cargo test -p member\n    working-directory: native\n",
+            ),
+            (
+                "Makefile",
+                "CARGO ?= cargo\ntest:\n\t$(CARGO) test --manifest-path native/Cargo.toml -p member\n",
+            ),
+        ] {
+            let (found, _) = look(&[workspace, member, other, check]);
+            assert!(
+                !found.iter().any(|run| run.contains("--workspace")),
+                "{found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_folder_with_spaces_stays_one_argument_for_setup_and_tests() {
+        let web = r#"{"scripts":{"test":"node --test"},"dependencies":{}}"#;
+        let names = [
+            "Math Tools/Cargo.toml",
+            "Math Core/Cargo.toml",
+            "Go API/go.mod",
+            "Web App/package.json",
+        ];
+        let files: Files = names.map(|p| (p.to_owned(), Default::default())).into();
+        let text = BTreeMap::from([("Web App/package.json", web.to_owned())]);
+        let mut project = Project::new(&files, text);
+        project.look();
+        let mut checks = BTreeMap::new();
+        for mut draft in std::mem::take(&mut project.found) {
+            project.prepare(&mut draft.group);
+            checks.insert(draft.from, draft.group);
+        }
+        for path in ["Math Tools/Cargo.toml", "Math Core/Cargo.toml"] {
+            assert_eq!(checks[path].run, ["cargo", "test", "--manifest-path", path]);
+        }
+        let go = &checks["Go API/go.mod"];
+        assert_eq!(go.run, ["go", "-C", "Go API", "test", "./..."]);
+        assert_eq!(go.first, ["go", "-C", "Go API", "mod", "download"]);
+        assert_eq!(
+            checks["Web App/package.json"].first,
+            ["npm", "install", "--prefix", "Web App", "--no-package-lock"]
+        );
+    }
+
+    #[test]
+    fn each_language_and_each_folder_of_its_own_is_tried_or_named() {
+        let unit = "import unittest\nclass T(unittest.TestCase):\n    def test_a(self): pass\n";
+        let plain = "def test_b():\n    pass\n";
+        let test = r#"{"scripts":{"test":"jest"},"devDependencies":{"jest":"1"}}"#;
+        let runs = |text: &[(&str, &str)]| {
+            let (found, left) = look(text);
+            let run = |row: String| row.split_once(": ").unwrap().1.replace(", ", "");
+            (found.into_iter().map(run).collect::<Vec<_>>(), left)
+        };
+        let side = [
+            ("server/go.mod", ""),
+            ("server/deep/go.mod", ""),
+            ("tool/Cargo.toml", "[workspace]\n"),
+            ("testdata/x/go.mod", ""),
+            ("back/pyproject.toml", ""),
+            ("back/tests/test_a.py", plain),
+            ("front/package.json", test),
+        ];
+        let pytest = "python3 -m pytest -c back/pyproject.toml back -o pythonpath=. src";
+        assert_eq!(
+            runs(&side).0,
+            [
+                "npm --prefix front run test",
+                "go -C server test ./...",
+                "cargo test --manifest-path tool/Cargo.toml --workspace",
+                pytest,
+            ]
+        );
+        // A project at the top finds those below by itself, and settings of its own stay.
+        let top = [
+            ("pyproject.toml", ""),
+            side[4],
+            side[5],
+            ("go.mod", ""),
+            side[0],
+        ];
+        assert_eq!(runs(&top).0, ["go test ./...", "python3 -m pytest"]);
+        let set = [("back/tox.ini", "[pytest]\npythonpath = lib\n"), side[5]];
+        assert_eq!(runs(&set).0, ["python3 -m pytest -c back/tox.ini back"]);
+        // `npm init` writes a test that only fails.
+        let none = r#"{"scripts":{"test":"echo \"Error: no test specified\" && exit 1"}}"#;
+        assert_eq!(
+            runs(&[("package.json", none), side[6]]).0,
+            runs(&side[6..]).0
+        );
+        // Only Django looks into this file.
+        let left = runs(&[("tests/test_a.py", unit), ("polls/tests.py", unit)]).1;
+        assert!(left.contains("polls/tests.py"), "{left}");
+
+        let named = |text: &[(&str, &str)]| {
+            let files: Files = text
+                .iter()
+                .map(|(p, _)| ((*p).into(), Default::default()))
+                .collect();
+            let text = text.iter().map(|(p, t)| (*p, (*t).into())).collect();
+            let mut project = Project::new(&files, text);
+            project.look();
+            let found = std::mem::take(&mut project.found);
+            project.unread(&found, false);
+            let left = project.left.iter();
+            left.map(|row| row["runs"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let maven = [("pom.xml", ""), ("src/A.java", ""), side[6]];
+        assert_eq!(named(&maven), ["mvn verify"]);
+        let flow = (
+            ".github/workflows/a.yml",
+            "steps:\n  - run: mvn -B package --file pom.xml\n",
+        );
+        assert_eq!(
+            named(&[maven[0], maven[1], flow]),
+            ["mvn -B package --file pom.xml"]
+        );
+        assert_eq!(
+            named(&[("manage.py", ""), ("a/b.py", "")]),
+            ["python3 manage.py test"]
+        );
+        assert_eq!(
+            named(&[("site/Rakefile", ""), ("site/a.rb", "")]),
+            ["bundle exec rake"]
+        );
+        // Nothing to test, or there to be tried by a test.
+        assert_eq!(
+            named(&[
+                ("pom.xml", ""),
+                ("fixtures/a/go.mod", ""),
+                ("fixtures/a/b.go", "")
+            ]),
+            [""; 0]
+        );
+    }
+
+    #[test]
+    fn a_run_without_a_test_is_told_from_one_that_has_some() {
+        let go = "?   \ta/b\t[no test files]\n";
+        assert!(ran_none(go));
+        assert!(!ran_none(&format!("{go}ok  \ta/c\t0.1s\n")));
+        assert!(ran_none(
+            "\nrunning 0 tests\n\ntest result: ok.\n\nrunning 0 tests\n"
+        ));
+        assert!(!ran_none("running 0 tests\nrunning 1 test\n"));
+        assert!(!ran_none("3 passed\n"));
+    }
+
+    #[test]
     fn a_check_needs_all_but_what_it_never_looked_at() {
         let all = [
             "Cargo.toml",
@@ -1643,10 +2347,14 @@ mod tests {
             "web/b/c.ts",
         ];
         let files: Files = all.map(|p| (p.to_owned(), Default::default())).into();
-        let needs = |seen: &str| needs(&files, &argv(seen).into_iter().collect()).join(" ");
+        let some = |own, seen: &str| {
+            let seen = argv(seen).into_iter().collect();
+            needs(&files, &seen, own).join(" ")
+        };
+        let needs = |seen: &str| some(None, seen);
         assert_eq!(
             needs("Cargo.toml src/ src/lib.rs"),
-            "** !docs/** !tests/** !web/** !**/*.md !**/*.png !checks.json"
+            "** !docs/** !web/** !**/*.md !**/*.png !checks.json"
         );
         // One that lists a folder may look for names only.
         assert_eq!(
@@ -1659,5 +2367,15 @@ mod tests {
             "** !**/*.md !**/*.png !checks.json"
         );
         assert_eq!(needs(&all.join(" ")), ALL);
+        // What it can find by looking stays: code in its language, and data.
+        assert_eq!(
+            needs("src/lib.rs web/b/ web/b/c.ts"),
+            "** !docs/** !**/*.md !**/*.png !checks.json"
+        );
+        // One that works in a folder of its own looks around only there.
+        assert_eq!(
+            some(Some("web"), "web/b/ web/b/c.ts"),
+            "** !docs/** !src/** !tests/** !**/*.md !**/*.png !checks.json"
+        );
     }
 }

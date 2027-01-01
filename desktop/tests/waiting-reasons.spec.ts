@@ -199,6 +199,39 @@ for(const {states,summary,unreadable,stale} of [
   await expect(page.locator('.intro').getByRole('button',{name:'Pause new work'})).toBeVisible()
 })
 
+test('a listening queue points to the held job until it leaves Review',async({page})=>{
+  const failed=job('failed-check',null,{status:'failed',reason:null})
+  const snapshot=reading([job('broken-check',null,{status:'held',reason:'execution_error'}),failed])
+  await demo(page,{snapshot})
+  await visit(page,'Work queue')
+  const lead=page.locator('.intro p.lead')
+  await expect(page.getByRole('table',{name:'Needs your review'})).toContainText('Repair it, then try again.')
+  await expect(lead).toHaveText('1 job needs your review')
+  await expect(page.locator('.intro')).toContainText('Open a job in Review to see what it needs.')
+  await page.getByRole('button',{name:/^Failed\s*1$/}).click()
+  await expect(page.getByRole('button',{name:'failed-check'})).toBeVisible()
+  await expect(lead).toHaveText('1 job needs your review')
+  Object.assign(snapshot,reading([failed]))
+  await page.getByRole('button',{name:'Refresh usage and probes'}).click()
+  await expect(lead).toHaveText('Nothing to do')
+})
+
+test('Work counts earlier approvals in the last recorded review even when filtered',async({page})=>{
+  await page.setViewportSize({width:585,height:800})
+  const snapshot=reading([job('broken-check',null,{status:'held',reason:'execution_error'}),
+    job('moved',null,{status:'queued',reason:null,pool_sha256:'earlier',grant_sha256:'c'.repeat(64)})],now-60)
+  Object.assign(snapshot.queue,{counts:{held:1},other_pool_pending:1})
+  await demo(page,{snapshot})
+  await visit(page,'Work queue')
+  await page.getByRole('button',{name:/^Review\s*2$/}).click()
+  const lead=page.locator('.intro p.lead')
+  await expect(lead).toHaveText('Last recorded: 2 jobs need your review')
+  await expect(lead).toBeInViewport({ratio:1})
+  await page.getByRole('searchbox',{name:'Filter jobs'}).fill('moved')
+  await expect(page.getByRole('table',{name:'Needs your review'}).getByRole('row')).toHaveCount(1)
+  await expect(lead).toHaveText('Last recorded: 2 jobs need your review')
+})
+
 test('a stopped queue with invalid state counts does not report an empty queue',async({page})=>{
   const snapshot=reading([])
   Object.assign(snapshot.queue,{counts:{queued:-1},consumer_active:false,kept:undefined,paused:false})

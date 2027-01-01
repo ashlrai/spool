@@ -42,7 +42,12 @@ if kind != "change":
     print(json.dumps(dict(brief=answer["brief"], edits=edits)))
     sys.exit(0)
 files = request["files"]
-if "test_cancel.py" in files:
+if "end.py" in files:
+    end = "cancel" if "test_cancel.py" in files else "finish"
+    test = f"test_{end}.py"
+    edits = {"end.py": f'END = "{end}"\n', test: files[test] + f'assert END == "{end}"\n'}
+    brief = f"End with {end}. The end was left open."
+elif "test_cancel.py" in files:
     edits = {"left.py": "VALUE = 2\n",
              "test_cancel.py": files["test_cancel.py"]
                  + "assert VALUE == 2\nfrom right import VALUE as OTHER\nassert OTHER != 2, \"both_values_are_two\"\n"}
@@ -108,6 +113,35 @@ struct Factory(tempfile::TempDir);
 
 impl Factory {
     fn new() -> Self {
+        let files = [
+            ("left.py", LEFT),
+            ("right.py", RIGHT),
+            ("other.py", OTHER),
+            ("test_cancel.py", TEST_CANCEL),
+            ("test_finish.py", TEST_FINISH),
+            ("test_other.py", TEST_OTHER),
+            ("whole.py", WHOLE),
+        ];
+        let check = |id: &str, file: &str| {
+            let run = format!("echo {id} >> \"$RAN\"; {PYTHON} -B {file}");
+            json!({"id":id,"run":["sh","-c",run],"needs":["*.py"],"env":["RAN"]})
+        };
+        let checks = json!([
+            check("cancel", "test_cancel.py"),
+            check("finish", "test_finish.py"),
+            check("other", "test_other.py"),
+            check("whole", "whole.py")
+        ]);
+        let areas = [
+            ("cancel", "left.py"),
+            ("finish", "right.py"),
+            ("other", "other.py"),
+        ];
+        Self::with(&files, checks, &areas)
+    }
+
+    /// A project of these files, with its checks. Each area has its file and a test with its name.
+    fn with(files: &[(&str, &str)], checks: Value, areas: &[(&str, &str)]) -> Self {
         let f = Self(tempfile::tempdir().unwrap());
         let root = f.root();
         fs::write(root.join("worker.py"), WRITER).unwrap();
@@ -120,38 +154,21 @@ impl Factory {
             "groups":{"ann":{"billing":"local","slots":3,"limit":90},"bob":{"billing":"local","slots":3,"limit":90}},
             "actions":{"ann":{"writer":"ann"},"bob":{"writer":"bob"}}});
         fs::write(root.join("pool.json"), pool.to_string()).unwrap();
-        fs::create_dir(root.join("app")).unwrap();
         let app = root.join("app");
-        fs::write(app.join("left.py"), LEFT).unwrap();
-        fs::write(app.join("right.py"), RIGHT).unwrap();
-        fs::write(app.join("other.py"), OTHER).unwrap();
-        fs::write(app.join("test_cancel.py"), TEST_CANCEL).unwrap();
-        fs::write(app.join("test_finish.py"), TEST_FINISH).unwrap();
-        fs::write(app.join("test_other.py"), TEST_OTHER).unwrap();
-        fs::write(app.join("whole.py"), WHOLE).unwrap();
-        // Each run of a check leaves its name.
-        let ran = root.join("ran");
-        let check = |id: &str, file: &str| {
-            let run = format!("echo {id} >> '{}'; {PYTHON} -B {file}", ran.display());
-            json!({"id":id,"run":["sh","-c",run],"needs":["*.py"]})
-        };
-        let checks = json!({"version":1,"groups":[
-            check("cancel", "test_cancel.py"), check("finish", "test_finish.py"),
-            check("other", "test_other.py"), check("whole", "whole.py")
-        ]});
+        fs::create_dir(&app).unwrap();
+        for (name, text) in files {
+            fs::write(app.join(name), text).unwrap();
+        }
+        let checks = json!({"version":1,"groups":checks});
         fs::write(app.join("checks.json"), checks.to_string()).unwrap();
         f.git(&["init", "-q", "-b", "main"]);
         f.commit("Three parts");
-        let areas = json!([
-            {"id":"cancel","files":["left.py"],"tests":["test_cancel.py"],
-                "test":[PYTHON,"-B","test_cancel.py"]},
-            {"id":"finish","files":["right.py"],"tests":["test_finish.py"],
-                "test":[PYTHON,"-B","test_finish.py"]},
-            {"id":"other","files":["other.py"],"tests":["test_other.py"],
-                "test":[PYTHON,"-B","test_other.py"]}
-        ]);
-        let program = json!({"version":1,"repo":"app","aim":"End one way.",
-            "areas":areas,"budget":90,"timeout_ms":30000,"judge":"before","backlog":3});
+        let areas = areas.iter().map(|(id, file)| {
+            let test = format!("test_{id}.py");
+            json!({"id":id,"files":[file],"tests":[test],"test":[PYTHON,"-B",test]})
+        });
+        let program = json!({"version":1,"repo":"app","aim":"End one way.","budget":90,
+            "areas":Vec::from_iter(areas),"timeout_ms":30000,"judge":"before","backlog":3});
         fs::write(root.join("improve.json"), program.to_string()).unwrap();
         let said = json!({"verdict":"land","reason":REASON,"quote":"VALUE = 2","next":""});
         let answer = json!({"brief":"Judged.","edits":{"verdict.json":said.to_string()}});
@@ -202,6 +219,7 @@ impl Factory {
             .env("TMPDIR", self.root())
             .env("XDG_CONFIG_HOME", self.root().join("config"))
             .env("XDG_CACHE_HOME", self.root().join("cache"))
+            .env("RAN", self.root().join("ran"))
             .args(args);
         command
     }
@@ -227,6 +245,14 @@ impl Factory {
         done
     }
 
+    /// What the checks wrote since the last time. Each run of one leaves its name.
+    fn ran(&self) -> String {
+        let at = self.root().join("ran");
+        let ran = fs::read_to_string(&at).unwrap_or_default();
+        let _ = fs::remove_file(at);
+        ran
+    }
+
     fn turns(&self, n: usize) {
         for _ in 0..n {
             self.pass();
@@ -234,12 +260,13 @@ impl Factory {
         }
     }
 
-    fn open_in(&self, state: &str) -> usize {
+    /// How many changes are with a judge, or have been and wait for the loop.
+    fn judged(&self) -> usize {
         self.json(&["improve", "status", "--all"])["open"]
             .as_array()
             .unwrap()
             .iter()
-            .filter(|c| c["state"] == state)
+            .filter(|c| c["judge"].is_string())
             .count()
     }
 
@@ -253,17 +280,9 @@ impl Factory {
         self.git(&["clone", "-q", "--bare", ".", hub.to_str().unwrap()]);
         self.git(&["remote", "add", "origin", hub.to_str().unwrap()]);
         self.json(&["improve", "pause"]);
-        let areas = json!([
-            {"id":"cancel","files":["left.py"],"tests":["test_cancel.py"],
-                "test":[PYTHON,"-B","test_cancel.py"]},
-            {"id":"finish","files":["right.py"],"tests":["test_finish.py"],
-                "test":[PYTHON,"-B","test_finish.py"]},
-            {"id":"other","files":["other.py"],"tests":["test_other.py"],
-                "test":[PYTHON,"-B","test_other.py"]}
-        ]);
-        let program = json!({"version":1,"repo":"app","aim":"End one way.",
-            "areas":areas,"budget":90,"timeout_ms":30000,"judge":"before","backlog":3,
-            "ship":{"every_minutes":0}});
+        let program = fs::read(root.join("improve.json")).unwrap();
+        let mut program: Value = serde_json::from_slice(&program).unwrap();
+        program["ship"] = json!({"every_minutes":0});
         fs::write(root.join("improve.json"), program.to_string()).unwrap();
         fs::write(
             root.join("ci"),
@@ -284,20 +303,15 @@ fn report(done: &Value) -> String {
 fn two_changes_that_contradict_each_other_stay_out_and_the_rest_lands() {
     let f = Factory::new();
     for _ in 0..8 {
-        if f.open_in("judging") == 3 {
+        if f.judged() == 3 {
             break;
         }
         f.turns(1);
     }
-    assert_eq!(
-        f.open_in("judging"),
-        3,
-        "{}",
-        f.json(&["improve", "status", "--all"])
-    );
+    assert_eq!(f.judged(), 3, "{}", f.json(&["improve", "status", "--all"]));
     f.ships();
     f.json(&["improve", "continue"]);
-    let _ = fs::remove_file(f.root().join("ran"));
+    f.ran();
     let mut done = f.pass();
     for _ in 0..10 {
         let other = f.git(&["show", "spool/improve:other.py"]);
@@ -323,7 +337,7 @@ fn two_changes_that_contradict_each_other_stay_out_and_the_rest_lands() {
     assert_eq!(done["landed"], 1, "{done}");
     // Only the check that failed says who contradicts whom. All others run for the
     // landing itself: a look at each stack of changes, and one at their base.
-    let ran = fs::read_to_string(f.root().join("ran")).unwrap();
+    let ran = f.ran();
     let runs = ran.lines().filter(|id| *id == "other").count();
     assert!(
         runs < 4,
@@ -345,4 +359,84 @@ fn two_changes_that_contradict_each_other_stay_out_and_the_rest_lands() {
         assert!(why.contains("contradict"), "{change}");
         assert_ne!(change["state"], "landed", "{change}");
     }
+}
+
+/// Two parts have the same file, each with a test of its own. All tests wait for a build, so
+/// the look before a landing leaves them out.
+fn one_end(build: &str) -> Factory {
+    let files = [
+        ("end.py", "END = \"open\"\n"),
+        ("other.py", OTHER),
+        ("test_cancel.py", "from end import END\n"),
+        ("test_finish.py", "from end import END\n"),
+        ("test_other.py", TEST_OTHER),
+    ];
+    let first = format!("echo build >> \"$RAN\"; mkdir -p made; echo > made/it; {build}");
+    let run = format!("echo {{name}} >> \"$RAN\"; {PYTHON} -B test_{{name}}.py");
+    let checks = json!([{"id":"tests","each":"test_{name}.py","first":["sh","-c",first],
+        "keep":["made"],"run":["sh","-c",run],"needs":["*.py"],"env":["RAN"]}]);
+    let areas = [
+        ("cancel", "end.py"),
+        ("finish", "end.py"),
+        ("other", "other.py"),
+    ];
+    let f = Factory::with(&files, checks, &areas);
+    f.ships();
+    f.json(&["improve", "continue"]);
+    f
+}
+
+/// Go on until so many changes have landed and so many broke something.
+fn until(f: &Factory, landed: u64, broke: u64) -> Value {
+    let mut done = json!(null);
+    for _ in 0..12 {
+        done = f.pass();
+        if done["landed"] == landed && done["broke"] == broke {
+            return done;
+        }
+        assert!(done["landed"].as_u64() <= Some(landed), "{done}");
+        f.json(&["queue", "work", "--live"]);
+    }
+    panic!("{done}");
+}
+
+/// Replay of #408: two changes of one file, one after the other, whose tests want opposite
+/// things. The second one passes its own test and breaks the one of the other part.
+#[test]
+fn a_change_that_breaks_the_test_of_another_part_with_its_file_does_not_land() {
+    let f = one_end("true");
+    until(&f, 2, 0);
+    assert_eq!(f.git(&["show", "spool/improve:end.py"]), "END = \"cancel\"");
+    let ran = f.ran();
+
+    let done = until(&f, 2, 1);
+    let recent = done["recent"].as_array().unwrap();
+    let out = recent.iter().find(|c| c["state"] == "broke").unwrap();
+    assert_eq!(out["area"], "finish");
+    let why = out["why"].as_str().unwrap();
+    assert!(
+        why.starts_with("tests/cancel passes without this change and fails with it"),
+        "{why}"
+    );
+    assert!(why.contains("AssertionError"), "{why}");
+    assert_eq!(f.git(&["show", "spool/improve:end.py"]), "END = \"cancel\"");
+    // No request had it either.
+    let request = fs::read_to_string(f.root().join("request")).unwrap();
+    assert!(!request.contains("End with finish"), "{request}");
+    // For the first two, the tests of both parts ran once and with one build. The file of the
+    // other change is in one part alone, so that one waited for nothing.
+    let mut ran: Vec<_> = ran.lines().collect();
+    ran.sort_unstable();
+    assert_eq!(ran, ["build", "cancel", "finish"]);
+}
+
+/// Not every computer can build the project. GitHub can, so nothing waits for it here and
+/// nobody is blamed.
+#[test]
+fn tests_that_cannot_be_built_here_are_left_to_github() {
+    let f = one_end("exit 1");
+    until(&f, 2, 0);
+    assert_eq!(f.git(&["show", "spool/improve:end.py"]), "END = \"cancel\"");
+    let ran = f.ran();
+    assert!(ran.contains("build") && !ran.contains("cancel"), "{ran}");
 }

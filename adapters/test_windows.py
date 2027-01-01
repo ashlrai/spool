@@ -38,12 +38,13 @@ class WindowsAdapters(unittest.TestCase):
     def test_cli_requires_native_program_and_only_allowed_environment(self):
         args = SimpleNamespace(
             provider="codex", model=None, effort=None, fast=False, timeout=4, quota_events=False, replace=False,
-            shell=False, devin_workspace=None, console=None, release=None, steps=worker.Steps(), reading=worker.Reading(),
+            shell=False, devin_workspace=None, console=None, release=None, project=None, steps=worker.Steps(),
+            reading=worker.Reading(),
         )
         with (
             patch.dict(os.environ, self.env, clear=True),
             patch("shutil.which", return_value=self.binary) as which,
-            patch("subprocess.run") as execute,
+            patch("subprocess.run", return_value=SimpleNamespace(returncode=0)) as execute,
         ):
             self.assertEqual(worker.prerequisites(args), ("available", "cli_present"))
             worker.cli_request(args, "task", "writer", self.root)

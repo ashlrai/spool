@@ -5,6 +5,7 @@ use super::DAY;
 use crate::{
     health,
     queue::{Queue, Status},
+    report::countdown,
     spec::{Map, Pool, read},
     store::{Ledger, now, run_dir, save},
 };
@@ -18,6 +19,10 @@ use std::{
 
 const FILE: &str = "queue/places.json";
 const LOOK: Duration = Duration::from_secs(2);
+/// A job that starts can have its call at once, and the time until the next look counts as
+/// what the last one saw. So the first look after a start comes this soon, and each later
+/// one after twice the time.
+const START: Duration = Duration::from_millis(100);
 const SAVE: Duration = Duration::from_secs(60);
 const HOUR_MS: u64 = 3_600_000;
 /// Hours kept, a week and today.
@@ -27,11 +32,15 @@ pub(crate) const WORKS: &str = "works";
 const NO_JOB: &str = "no_job";
 /// Idle time that could have been used.
 const OPEN_ISSUE: &str = "open_issue";
+const RAN: &str = "ran";
 /// Why a shift gives out no more jobs.
 pub(crate) const NEW_VERSION: &str = "new_version";
 pub(crate) const SHIFT_ENDS: &str = "shift_ends";
+/// Why a job that could start leaves a free place empty.
+pub(crate) const WAITS_FOR_QUICKER: &str = "waits_for_quicker";
+pub(crate) const STANDS_BACK: &str = "stands_back";
 /// What a place does, by the word in the file.
-const DOES: [(&str, &str); 17] = [
+const DOES: [(&str, &str); 20] = [
     (WORKS, "at work"),
     ("starts", "held for a job that runs its first check"),
     ("lost", "held by a call that nobody heard from again"),
@@ -53,7 +62,16 @@ const DOES: [(&str, &str); 17] = [
         "too_many_jobs",
         "as many jobs ran as the queue may run at once",
     ),
-    ("waits_for_quicker", "the job waited for a quicker agent"),
+    (WAITS_FOR_QUICKER, "the job waited for a quicker agent"),
+    (
+        STANDS_BACK,
+        "a model of your own left the job to a plan that was only busy",
+    ),
+    ("gave_share", "the credit gave its share for the day"),
+    (
+        "kept",
+        "the last tenth of the plan is kept for judges and urgent jobs",
+    ),
     (
         NEW_VERSION,
         "the shift let its calls end for a new version of Spool",
@@ -98,14 +116,15 @@ const BEYOND: [(&str, &str, &str); 7] = [
     ("paused", "the queue was paused", "Let it go on"),
 ];
 
-/// Milliseconds by hour, account and what its places did.
+/// Milliseconds by hour, account and what its places did. The account without a name says
+/// how long a shift looked.
 type Hours = BTreeMap<u64, Map<Map<u64>>>;
 
-/// A job that waits: which accounts may do it, if that is known, and whether it
-/// could start and waits on purpose.
+/// A job that waits: which accounts may do it, if that is known, and why it does not start
+/// although it could.
 pub(crate) struct Waiting {
     pub(crate) groups: Option<Vec<String>>,
-    pub(crate) on_purpose: bool,
+    pub(crate) on_purpose: Option<&'static str>,
 }
 
 pub(crate) struct Places {
@@ -114,6 +133,8 @@ pub(crate) struct Places {
     /// Since the last look: account, what, and how many places.
     now: Vec<(String, &'static str, u64)>,
     looked: Instant,
+    /// The time until the next look.
+    next: Duration,
     saved: Instant,
 }
 
@@ -126,16 +147,23 @@ impl Places {
             path,
             now: vec![],
             looked: Instant::now(),
+            next: LOOK,
             saved: Instant::now(),
         }
     }
 
     pub(crate) fn due(&self) -> bool {
-        self.now.is_empty() || self.looked.elapsed() >= LOOK
+        self.now.is_empty() || self.looked.elapsed() >= self.next
     }
 
-    /// Count the time since the last look, and go on with what they do now.
-    pub(crate) fn turn(&mut self, now_do: Vec<(String, &'static str, u64)>) {
+    /// Count the time since the last look, and go on with what they do now. One of them may
+    /// just have `begun`.
+    pub(crate) fn turn(&mut self, now_do: Vec<(String, &'static str, u64)>, begun: bool) {
+        self.next = match now_do.iter().any(|(_, what, _)| *what == "starts") {
+            true if begun => START,
+            true => (2 * self.next).min(LOOK),
+            false => LOOK,
+        };
         let now_ms = UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64;
         let looked = Instant::now();
         let elapsed_ms = looked.duration_since(self.looked).as_millis() as u64;
@@ -154,7 +182,9 @@ impl Places {
         while start < now_ms {
             let hour = start / HOUR_MS;
             let ms = (now_ms - start).min(HOUR_MS - start % HOUR_MS);
-            for (group, what, places) in &self.now {
+            let ran = (String::new(), RAN, 1);
+            let ran = (!self.now.is_empty()).then_some(&ran);
+            for (group, what, places) in self.now.iter().chain(ran) {
                 let row = self
                     .hours
                     .entry(hour)
@@ -178,8 +208,47 @@ impl Places {
 
 impl Drop for Places {
     fn drop(&mut self) {
-        self.turn(vec![]);
+        self.turn(vec![], false);
         self.keep();
+    }
+}
+
+/// How long the places of each account were at work.
+pub(crate) struct Worked {
+    hours: Hours,
+    at: u64,
+    /// The part of the time in which a shift ran, for a queue that works only at night. One
+    /// that paused for days goes on longer than that.
+    pub(crate) ran: f64,
+}
+
+impl Worked {
+    pub(crate) fn load(state: &Path, at: u64) -> Self {
+        Self::new(read(&state.join(FILE)).unwrap_or_default(), at)
+    }
+
+    pub(crate) fn new(hours: Hours, at: u64) -> Self {
+        // An older version did not note how long it looked.
+        let looked = |(hour, all): (&u64, &Map<Map<u64>>)| Some((*hour, *all.get("")?.get(RAN)?));
+        let looked: Vec<_> = hours.iter().filter_map(looked).collect();
+        let first = looked.first().map_or(at, |(hour, _)| hour * 3600);
+        let ran = looked.iter().map(|(_, ms)| ms).sum::<u64>() as f64 / 1000.0;
+        let ran = (ran / at.saturating_sub(first).max(1) as f64).clamp(0.25, 1.0);
+        Self { hours, at, ran }
+    }
+
+    /// The hours of all calls of this account together, between two times.
+    pub(crate) fn hours(&self, group: &str, from: u64, to: u64) -> f64 {
+        let hours = self.hours.range(from / 3600..=to / 3600);
+        let part = |(hour, all): (&u64, &Map<Map<u64>>)| {
+            let works = *all.get(group)?.get(WORKS)? as f64 / HOUR_MS as f64;
+            // Of the hour that is not over yet, only what has gone by is written down.
+            let (start, end) = (hour * 3600, (hour + 1) * 3600);
+            let long = self.at.clamp(start + 1, end) - start;
+            let both = to.min(start + long).saturating_sub(from.max(start));
+            Some(works * both as f64 / long as f64)
+        };
+        hours.filter_map(part).sum()
     }
 }
 
@@ -218,6 +287,12 @@ fn held(pool: &Pool, ledger: &Ledger, group: &str, at: u64) -> Option<&'static s
         }
     }
     why
+}
+
+/// The accounts that get no job because nobody could read what is left of them.
+pub(crate) fn unread<'a>(pool: &'a Pool, ledger: &Ledger, at: u64) -> Vec<&'a String> {
+    let unread = |id: &&String| held(pool, ledger, id, at) == Some("unreadable");
+    pool.groups.keys().filter(unread).collect()
 }
 
 /// What a shift sees when it looks.
@@ -282,10 +357,10 @@ pub(crate) fn now_do(look: Look) -> Vec<(String, &'static str, u64)> {
         for taken in 0..places {
             let fits = |w: &Waiting| w.groups.as_ref().is_none_or(|g| g.contains(id));
             let job = waiting.iter().position(fits).map(|n| waiting.remove(n));
-            let why = match (job, held) {
+            let why = match (job, held, look.over) {
                 _ if look.paused => "paused",
                 // The rest of its places would have had nothing to do anyway.
-                (None, _) if empty || taken > 0 => {
+                (None, _, _) if empty || taken > 0 => {
                     // Like a job, an issue is missing at one place only.
                     if could && issues > 0 {
                         issues -= 1;
@@ -294,13 +369,19 @@ pub(crate) fn now_do(look: Look) -> Vec<(String, &'static str, u64)> {
                         NO_JOB
                     }
                 }
-                (None, _) => "no_fitting_job",
-                (_, Some(held)) => held,
+                (None, _, _) => "no_fitting_job",
+                (_, Some(held), _) => held,
                 _ if look.silent.contains(id) => "unreachable",
                 _ if look.full => "too_many_jobs",
-                _ if let Some(why) = look.over => why,
-                (Some(job), _) if job.on_purpose => "waits_for_quicker",
-                _ => "other",
+                (_, _, Some(why)) => why,
+                // The job may go on waiting for another reason, but this place keeps itself.
+                _ if ledger.given.contains(id) => "gave_share",
+                _ if ledger.last.contains(id) => "kept",
+                (Some(job), _, _) => match job.on_purpose {
+                    // It is the model that stands back, and no other place.
+                    Some(STANDS_BACK) if !pool.stands_in(id) => "other",
+                    why => why.unwrap_or("other"),
+                },
             };
             *all.entry((id.clone(), why)).or_default() += 1;
         }
@@ -319,6 +400,12 @@ pub(crate) fn told(
     permissions: &crate::Permissions,
 ) -> Result<Map<String>> {
     let queue = Queue::new(state);
+    let mut ledger = ledger.clone();
+    if permissions.all_in {
+        let standing = crate::leftover::standing(pool, state, &ledger, now());
+        (ledger.given, ledger.last) = (standing.given, standing.last);
+    }
+    let ledger = &ledger;
     let entries = queue.active_entries().unwrap_or_default();
     let waiting = entries.iter().filter(|e| {
         matches!(e.status, Status::Queued | Status::Blocked | Status::Paused)
@@ -330,7 +417,7 @@ pub(crate) fn told(
             team.and_then(|id| Some(&pool.resources.get(&pool.actions.get(id)?.writer)?.group));
         Waiting {
             groups: own.map(|group| vec![group.clone()]),
-            on_purpose: false,
+            on_purpose: None,
         }
     });
     let used: Vec<_> = pool
@@ -434,7 +521,11 @@ pub(crate) fn report(state: &Path) -> Result<Value> {
     let hours = hours.split_off(&((now() - DAY) / 3600 + 1));
     let mut sum = Map::<u64>::new();
     let mut accounts = Map::<Map<u64>>::new();
-    for (group, row) in hours.into_values().flatten() {
+    // An older version did not note how long it looked.
+    let looked = |hour: &Map<Map<u64>>| hour.get("")?.get(RAN).copied();
+    let ran = hours.values().map(looked).sum::<Option<u64>>();
+    let rows = hours.into_values().flatten();
+    for (group, row) in rows.filter(|(group, _)| !group.is_empty()) {
         for (what, ms) in row {
             *sum.entry(what.clone()).or_default() += ms;
             *accounts
@@ -460,7 +551,9 @@ pub(crate) fn report(state: &Path) -> Result<Value> {
     }
     let all = rows(&sum);
     let work = sum.get(WORKS).copied().unwrap_or(0) * 100 / whole;
-    let mut says = format!("The places of the agents were at work for {work}% of the last day.");
+    let long = ran.map_or("time".into(), |ms| countdown((ms / 1000).max(1)));
+    let of = format!("the {long} that the queue ran in the last day");
+    let mut says = format!("The places of the agents were at work for {work}% of {of}.");
     if let Some(most) = all.iter().find(|row| row["does"] != WORKS) {
         let share = most["share_bps"].as_u64().unwrap_or(0) / 100;
         let what = most["what"].as_str().unwrap_or_default();
@@ -469,7 +562,9 @@ pub(crate) fn report(state: &Path) -> Result<Value> {
     let accounts = accounts
         .iter()
         .map(|(id, did)| json!({"account":id, "ms":did.values().sum::<u64>(), "places":rows(did)}));
-    Ok(json!({"says":says, "ms":whole, "places":all, "accounts":accounts.collect::<Vec<_>>()}))
+    Ok(
+        json!({"says":says, "of":of, "ran_ms":ran, "ms":whole, "places":all, "accounts":accounts.collect::<Vec<_>>()}),
+    )
 }
 
 #[cfg(test)]
@@ -502,8 +597,29 @@ mod tests {
         let groups = groups.iter().map(|g| (*g).to_owned()).collect();
         Waiting {
             groups: Some(groups),
-            on_purpose,
+            on_purpose: on_purpose.then_some(WAITS_FOR_QUICKER),
         }
+    }
+
+    #[test]
+    fn what_was_at_work_between_two_times_counts_in_part() {
+        let hours =
+            |ms: u64| json!({"":{"ran":ms / 2}, "a":{"works":ms, "limit":7}, "b":{"limit":ms}});
+        // What an older version wrote does not say how long a shift ran.
+        let old = json!({"a":{"works":HOUR_MS}});
+        let kept =
+            json!({"4":old, "10":hours(2 * HOUR_MS), "11":hours(HOUR_MS), "12":hours(HOUR_MS)});
+        let at = 12 * 3600 + 1800;
+        let worked = Worked::new(serde_json::from_value(kept).unwrap(), at);
+        assert_eq!(worked.hours("a", 10 * 3600, 11 * 3600), 2.0);
+        assert_eq!(worked.hours("a", 10 * 3600 + 1800, 11 * 3600 + 900), 1.25);
+        // Half of the last hour has gone by, with two at once.
+        assert_eq!(worked.hours("a", 12 * 3600, at), 1.0);
+        assert_eq!(worked.hours("a", at - 900, at), 0.5);
+        assert_eq!(worked.hours("b", 0, at), 0.0);
+        // A shift ran for two of the two and a half hours.
+        assert_eq!(worked.ran, 0.8);
+        assert_eq!(Worked::new(Hours::new(), at).ran, 0.25);
     }
 
     #[test]
@@ -566,6 +682,43 @@ mod tests {
             see(&ledger, one(), true)[3..],
             ["b 1 no_job", "b 1 too_many_jobs", "c 1 no_job"]
         );
+    }
+
+    #[test]
+    fn a_place_that_is_kept_or_stands_back_does_not_wait_for_a_quicker_agent() {
+        let mut pool = pool();
+        for id in ["a", "b"] {
+            pool.groups.get_mut(id).unwrap().billing = "subscription".into();
+        }
+        let see = |ledger: &Ledger, why| {
+            let job = |id: &str| Waiting {
+                groups: Some(vec![id.into()]),
+                on_purpose: Some(why),
+            };
+            let all = now_do(Look {
+                pool: &pool,
+                ledger,
+                accounts: pool.groups.keys().collect(),
+                silent: BTreeSet::new(),
+                running: BTreeSet::new(),
+                waiting: ["a", "b", "c"].map(job).into(),
+                issues: 0,
+                paused: false,
+                over: None,
+                full: false,
+            });
+            let all = all.into_iter().filter(|(_, what, _)| *what != NO_JOB);
+            all.map(|(_, what, _)| what).collect::<Vec<_>>()
+        };
+        let mut ledger = Ledger::default();
+        assert_eq!(see(&ledger, WAITS_FOR_QUICKER), [WAITS_FOR_QUICKER; 3]);
+        // The jobs wait for a plan. Only the model of one's own leaves them to it.
+        assert_eq!(see(&ledger, STANDS_BACK), ["other", "other", STANDS_BACK]);
+        ledger.given.insert("a".into());
+        ledger.last.insert("b".into());
+        for why in [WAITS_FOR_QUICKER, STANDS_BACK] {
+            assert_eq!(see(&ledger, why), ["gave_share", "kept", why]);
+        }
     }
 
     #[test]
@@ -731,21 +884,50 @@ mod tests {
         std::fs::create_dir(dir.path().join("queue")).unwrap();
         assert_eq!(report(dir.path()).unwrap(), Value::Null);
         let mut places = Places::new(dir.path());
-        places.turn(vec![("a".into(), WORKS, 1), ("a".into(), "no_job", 3)]);
+        places.turn(
+            vec![("a".into(), WORKS, 1), ("a".into(), "no_job", 3)],
+            false,
+        );
         places.looked -= Duration::from_secs(10);
         drop(places);
         // The next shift goes on with the same file.
         let mut places = Places::new(dir.path());
-        places.turn(vec![("b".into(), WORKS, 4)]);
+        places.turn(vec![("b".into(), WORKS, 4)], false);
         places.looked -= Duration::from_secs(10);
         drop(places);
         let said = report(dir.path()).unwrap();
         assert_eq!(said["ms"].as_u64().unwrap() / 1000, 80);
         assert_eq!(
             said["says"],
-            "The places of the agents were at work for 62% of the last day. Most of the rest, 37%: no job was waiting."
+            "The places of the agents were at work for 62% of the 20s that the queue ran in the last day. Most of the rest, 37%: no job was waiting."
         );
         assert_eq!(said["accounts"][0]["places"][1]["does"], "no_job");
+        assert_eq!(said["accounts"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_job_that_starts_is_looked_at_again_before_two_seconds_have_passed() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("queue")).unwrap();
+        let mut places = Places::new(dir.path());
+        let does = |what| vec![("a".to_owned(), what, 1)];
+        places.turn(does("starts"), true);
+        // How long each look counts for what it saw, while the first check goes on.
+        let mut waits = vec![];
+        for _ in 0..7 {
+            waits.push(places.next.as_millis());
+            assert!(!places.due());
+            places.looked -= places.next;
+            assert!(places.due());
+            places.turn(does("starts"), false);
+        }
+        assert_eq!(waits, [100, 200, 400, 800, 1600, 2000, 2000]);
+        // Once it has its call, there is time again.
+        places.turn(does(WORKS), false);
+        assert_eq!(places.next, LOOK);
+        // Another start does not wait for the end of that.
+        places.turn(does("starts"), true);
+        assert_eq!(places.next, START);
     }
 
     #[test]
@@ -753,7 +935,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("queue")).unwrap();
         let mut places = Places::new(dir.path());
-        places.turn(vec![("a".into(), WORKS, 2)]);
+        places.turn(vec![("a".into(), WORKS, 2)], false);
         let hour = now() / 3600;
         places.turn_at(hour * HOUR_MS + 30_000, 90_000);
         assert_eq!(places.hours[&hour]["a"][WORKS], 60_000);
@@ -771,5 +953,6 @@ mod tests {
         let full_hours = 23 - (now() / 3600 - hour);
         let said = report(dir.path()).unwrap();
         assert_eq!(said["ms"], 2 * (full_hours * HOUR_MS + 90_000));
+        assert_eq!(said["ran_ms"], full_hours * HOUR_MS + 90_000);
     }
 }

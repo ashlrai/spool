@@ -38,6 +38,16 @@ fn lost_workers(rec: &Record, step: u8) -> usize {
     workers.len()
 }
 
+/// The calls that broke off in this attempt since the job last went on after a while, the
+/// latest first. An answer of somebody else that was no use changes nothing about them.
+fn lost_since(rec: &Record, step: u8) -> Vec<&Value> {
+    let since = rec.events.iter().rev();
+    let since = since.take_while(|e| e["event"] != "worker_recovered");
+    since
+        .filter(|e| e["detail"]["step"] == step && lost_call(e))
+        .collect()
+}
+
 /// How many calls of a worker in this attempt ended without a usable answer, and
 /// how many may still have been working after the call broke off.
 fn misses(rec: &Record, key: &str, step: u8, role: &str) -> (usize, usize) {
@@ -51,6 +61,8 @@ fn misses(rec: &Record, key: &str, step: u8, role: &str) -> (usize, usize) {
             || d["worker"] != key
             || reads != (role == "reader")
             || (recovered && lost_call(event))
+            // Nobody worked on it. It can have its turn once somebody has signed in.
+            || d["stage"] == "signed_out"
         {
             continue;
         }
@@ -148,11 +160,16 @@ fn repeated_snapshot(rec: &Record, step: u8) -> Result<Option<RepeatedSnapshot<'
 impl Engine<'_> {
     fn hold_for_worker(&self, attempt: Attempt, rec: &mut Record) -> Result<()> {
         let answers = Ledger::load(self.state)?.calls.answers;
+        let step = attempt.step;
+        let lost = lost_since(rec, step);
+        let lost = lost.first().and_then(|e| e["at"].as_u64());
+        // It may have waited for somebody else since.
+        let waited = lost.map_or(0, |at| now().saturating_sub(at));
         rec.status = "held".into();
         rec.event(
             attempt.dir,
             "held",
-            json!({"step":attempt.step,"reason":"lost_calls","answers":answers}),
+            json!({"step":step,"reason":"lost_calls","answers":answers,"waited":waited}),
         )
     }
 
@@ -431,10 +448,19 @@ impl Engine<'_> {
             None
         };
         let missed = |key: &str| misses(rec, key, step, "writer").1 > 0;
-        // After a failed check it goes to whoever does best at this kind of job. While
-        // nobody is known to be good at it, to somebody who had no try yet.
+        // After a failed check it goes to whoever does best at this kind of job, or to the
+        // next best if that was who failed. While nobody is known to be good at it, to
+        // somebody who had no try yet.
         let plan = rec.events.first().filter(|_| initial.readers.is_empty());
-        let best = plan.and_then(|plan| plan["detail"]["best"].as_str());
+        let failed = (1..step).map(|n| Ok(saved_writer(rec, n)?.map(|(writer, _)| writer)));
+        let failed: BTreeSet<_> = failed.collect::<Result<_>>()?;
+        let good = |key: &str| plan.and_then(|plan| plan["detail"][key].as_str());
+        let goods = [good("best"), good("second")];
+        let fresh = |id: &&str| {
+            let action = pool.actions.get(*id);
+            action.is_some_and(|a| !failed.contains(&Some(a.writer.as_str())))
+        };
+        let best = goods.into_iter().flatten().find(fresh).or(goods[0]);
         let unproven = plan.is_some_and(|plan| plan["detail"]["unproven"] == true);
         let tried = |key: &str| {
             rec.events.iter().any(|e| {
@@ -590,6 +616,7 @@ impl Engine<'_> {
             let mut first = !flexible;
             loop {
                 if std::mem::take(&mut first) || self.books()?.stage_at(pool, keys, now()).is_ok() {
+                    attempt.take_turn(&rec.id)?;
                     let handoff = handoff.clone();
                     let how = Dispatch::Writer {
                         action: name,
@@ -668,6 +695,8 @@ impl Engine<'_> {
         let at = now();
         let (mut later, mut busy) = (false, false);
         let mut waiting_for = Vec::new();
+        // When each of them comes back, as far as its limits tell.
+        let mut back = Vec::new();
         for keys in &pending {
             let recovers = ledger.can_recover(pool, keys, at)?;
             later |= recovers;
@@ -676,6 +705,9 @@ impl Engine<'_> {
                 && idle.clone().stage_at(pool, &keys, at).is_ok();
             busy |= occupied;
             if recovers || occupied {
+                let ends = keys.iter().filter_map(|key| ledger.back_at(pool, key, at));
+                // No clock tells when a call ends.
+                back.push(ends.max().filter(|_| !occupied));
                 waiting_for.push(keys);
             }
         }
@@ -692,6 +724,38 @@ impl Engine<'_> {
         });
         let more = answered && step < initial.attempts(self.mission) && !busy && !self.leads();
         if later && !more {
+            // Whoever only broke off can be asked again in a while. That others may do it
+            // too, and are used up for days, does not keep the job from that.
+            let lost = lost_since(rec, step);
+            let who = lost.iter().filter_map(|e| e["detail"]["worker"].as_str());
+            let who: BTreeSet<_> = who.filter(|id| pool.resources.contains_key(*id)).collect();
+            let before = rec.holds().count();
+            // The last call that the budget pays for is not for one that broke off twice.
+            let again = lost.first().and_then(|e| e["at"].as_u64()).filter(|_| {
+                let units = who.iter().map(|id| cost(id)).min();
+                let both = units.map(|units| counted + units + pending_min.unwrap_or(0));
+                both.is_some_and(|both| before == 0 || both <= budget)
+            });
+            let again = again.map(|at| at + crate::rests::pause(before));
+            if let Some(again) = again {
+                let due = again <= at;
+                if due || back.iter().all(|back| back.is_some_and(|at| at > again)) {
+                    self.hold_for_worker(attempt, rec)?;
+                    if due && attempt.queue.is_none() {
+                        // Nobody would look after it a moment later.
+                        rec.status = "running".into();
+                        rec.event(dir, "worker_recovered", json!({}))?;
+                        return self.ask(attempt, review, rec);
+                    }
+                    return Ok(None);
+                }
+                for id in who {
+                    let one = vec![id.to_owned()];
+                    if !waiting_for.contains(&one) {
+                        waiting_for.push(one);
+                    }
+                }
+            }
             rec.status = "paused".into();
             if !rec
                 .events
@@ -700,6 +764,14 @@ impl Engine<'_> {
             {
                 detail["completed_readers"] = json!(briefs.len());
                 detail["waiting_for"] = json!(waiting_for);
+                if let Some(until) = back.into_iter().flatten().chain(again).min() {
+                    detail["until"] = json!(until);
+                }
+                let out = |key: &&String| sign_ins::ended(&ledger, pool, key).is_some();
+                if waiting_for.iter().flatten().any(|key| out(&key)) {
+                    detail["signed_out"] = json!(true);
+                    detail["why"] = json!("an agent is signed out");
+                }
                 rec.event(dir, "paused", detail)?;
             }
             return Ok(None);

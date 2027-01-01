@@ -97,7 +97,7 @@ struct Step {
     /// In the first one: this worker ends its agent once the connection is gone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     ends: bool,
-    /// Tells two commands apart that read the same in short.
+    /// Tells two steps apart that read the same in short.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     digest: Option<String>,
 }
@@ -105,6 +105,11 @@ struct Step {
 impl Step {
     fn ms(&self) -> u64 {
         self.end.unwrap_or(self.at).saturating_sub(self.at)
+    }
+
+    /// What a program such as "cat" read is not known, only that its words differ.
+    fn names_a_file(&self, target: &str) -> bool {
+        self.digest.is_none() || target.contains(['.', '/'])
     }
 
     /// The worker may be anyone's program, so nothing it sends is taken as is.
@@ -179,6 +184,8 @@ pub(crate) struct Ear {
     pub(crate) words: bool,
     /// The file that ends this call before its time, once it is there.
     pub(crate) wish: Option<PathBuf>,
+    /// Whether it also ends once another computer can make this call again.
+    pub(crate) again: bool,
     pub(crate) first: FirstStep,
     pub(crate) silence_ms: Option<u64>,
 }
@@ -230,12 +237,42 @@ pub(crate) fn note_used(detail: &mut Value, dir: &Path, event: usize, worker: &s
     detail["used"] = json!(used);
 }
 
-/// The values of variables named like credentials that this worker was given.
-/// They must not come back in a file name or a command.
+/// Variables that every program gets and that say nothing secret. Their values, such as
+/// `en` or the name of a person, can also stand in a command by chance.
+const PLAIN: &[&str] = &[
+    "COLORTERM",
+    "EDITOR",
+    "HOSTNAME",
+    "LANG",
+    "LANGUAGE",
+    "LOGNAME",
+    "PAGER",
+    "SHELL",
+    "TERM",
+    "TZ",
+    "USER",
+    "USERNAME",
+];
+
+/// Whether this can be a key, whatever its variable is called: not everybody names one
+/// `X_KEY`. A folder, an address without a password and a number are none.
+fn may_be_key(name: &str, value: &str) -> bool {
+    let address = value.starts_with("http://") || value.starts_with("https://");
+    let folder = value.starts_with(['/', '~', '.']) || value.get(1..3) == Some(":\\");
+    let setting = ["_HOST", "_MODE", "_MODEL", "_REGION"];
+    vault::secretive(name)
+        || !PLAIN.contains(&name)
+            && !name.starts_with("LC_")
+            && !setting.iter().any(|end| name.ends_with(end))
+            && !folder
+            && !(address && !value.contains('@'))
+            && !value.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The keys that this worker was given. They must not come back in a file name or a command.
 pub(crate) fn secrets(r: &Resource) -> Vec<(String, String)> {
     r.env
         .iter()
-        .filter(|name| vault::secretive(name))
         .filter_map(|name| {
             Some((
                 name.clone(),
@@ -245,7 +282,7 @@ pub(crate) fn secrets(r: &Resource) -> Vec<(String, String)> {
                     .or_else(|| vault::variable(name))?,
             ))
         })
-        .filter(|(_, value)| value.len() >= 6)
+        .filter(|(name, value)| value.len() >= 6 && may_be_key(name, value))
         .collect()
 }
 
@@ -264,6 +301,7 @@ pub(crate) fn record(
         mut hear,
         words,
         wish: _,
+        again: _,
         first,
         silence_ms: _,
     } = ear;
@@ -429,6 +467,18 @@ struct Run {
 }
 
 impl Run {
+    /// Which answers failed the check. One before it in the same attempt asked something.
+    fn checked(&self) -> BTreeSet<usize> {
+        let failed = self.marks.iter().filter(|m| m.kind == "failed");
+        let answer = |mark: &Mark| {
+            self.calls.iter().rposition(|told| {
+                let call = &told.call;
+                call.outcome == "replied" && call.role == "writer" && call.step == mark.step
+            })
+        };
+        failed.filter_map(answer).collect()
+    }
+
     fn load(dir: &Path, record: &Record, alive: bool) -> Self {
         let (calls, marks) = calls(record, dir, alive);
         let calls = calls.into_iter().map(|call| Told::load(dir, call));
@@ -524,7 +574,8 @@ impl Sum {
     fn add(&mut self, run: Run) -> Vec<Step> {
         let mut all = Vec::new();
         self.runs += 1;
-        for told in run.calls {
+        let last = run.checked();
+        for (n, told) in run.calls.into_iter().enumerate() {
             let (worker, ms) = (told.call.worker.clone(), told.ms());
             let mut waste = |kind, target: Option<&String>, count, ms| {
                 let cost = self
@@ -535,11 +586,10 @@ impl Sum {
                 cost.ms += ms;
                 cost.runs.insert(run.id.clone());
             };
-            let failed = |m: &Mark| m.kind == "failed" && m.step == told.call.step;
             match told.call.outcome {
                 "stopped" | "lost" => waste(Waste::NoAnswer, None, 1, ms),
                 "rejected" => waste(Waste::BadAnswer, None, 1, ms),
-                "replied" if told.call.role == "writer" && run.marks.iter().any(failed) => {
+                "replied" if last.contains(&n) => {
                     waste(Waste::FailedCheck, None, 1, ms);
                 }
                 _ => {}
@@ -598,7 +648,7 @@ fn repeated(steps: &[Step], waste: &mut impl FnMut(Waste, Option<&String>, u64, 
             continue;
         };
         match s.kind {
-            Kind::Reading => {
+            Kind::Reading if s.names_a_file(target) => {
                 let seen = reads.entry(target);
                 seen.and_modify(|(count, ms)| (*count, *ms) = (*count + 1, *ms + s.ms()))
                     .or_default();
@@ -641,8 +691,13 @@ pub fn summary(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
     let (runs, unreadable, truncated) = scan(state, from, MAX_RUNS, |dir, record, alive| {
         Run::load(dir, &record, alive)
     })?;
-    for run in runs {
-        sum.add(run);
+    for mut run in runs {
+        // It can have waited for days before its last call.
+        run.calls
+            .retain(|told| told.call.start >= from || told.call.end.is_none());
+        if !run.calls.is_empty() {
+            sum.add(run);
+        }
     }
     let waste: Vec<_> = sum
         .waste()
@@ -978,6 +1033,30 @@ mod tests {
     }
 
     #[test]
+    fn a_key_is_one_whatever_its_variable_is_called() {
+        for (name, value) in [
+            ("ACME_API_KEY", "/looks/like/a/folder"),
+            ("OPENAI_APIKEY", "sk-1234567"),
+            ("DB_PASS", "correct horse"),
+            ("DATABASE", "https://me:hunter2@db.example"),
+        ] {
+            assert!(may_be_key(name, value), "{name}");
+        }
+        for (name, value) in [
+            ("HOME", "/home/somebody"),
+            ("PATH", "/usr/bin:/bin"),
+            ("USER", "somebody"),
+            ("LC_ALL", "en_US.UTF-8"),
+            ("OLLAMA_HOST", "127.0.0.1:11434"),
+            ("ACME_BASE_URL", "https://api.example"),
+            ("ACME_MODEL", "large-1"),
+            ("ACME_TIMEOUT", "600000"),
+        ] {
+            assert!(!may_be_key(name, value), "{name}");
+        }
+    }
+
+    #[test]
     fn a_worker_names_its_model_between_its_steps() {
         let dir = tempfile::tempdir().unwrap();
         let (from, mut to) = std::io::pipe().unwrap();
@@ -991,6 +1070,7 @@ mod tests {
             hear,
             words: false,
             wish: None,
+            again: false,
             first: FirstStep::default(),
             silence_ms: None,
         };
@@ -1049,6 +1129,7 @@ mod tests {
                     hear: Box::new(|_| ()),
                     words: false,
                     wish: None,
+                    again: false,
                     first: FirstStep::default(),
                     silence_ms: None,
                 };
@@ -1077,5 +1158,31 @@ mod tests {
             }
             crate::transport::object::<Step>(line).is_some()
         });
+    }
+
+    #[test]
+    fn only_the_answer_that_was_checked_failed_the_check() {
+        let on = |event: &str, at: u64, more: Value| {
+            let mut detail = json!({"step":1,"role":"writer","worker":"ann","workers":["ann"]});
+            let more = more.as_object().unwrap().clone();
+            detail.as_object_mut().unwrap().extend(more);
+            json!({"event":event,"at":at,"detail":detail})
+        };
+        let record: Record = serde_json::from_value(json!({
+            "id":"q-job","input_sha256":"","pool_sha256":"","policy_sha256":"","action":"",
+            "status":"failed","units":2,"candidate_sha256":null,"replies":{},
+            // It asked the person something first, and that took an hour.
+            "events":[on("dispatch", 1, json!({})), on("asked", 2, json!({"elapsed_ms":3_600_000})),
+                on("dispatch", 9000, json!({})), on("reply", 9001, json!({"elapsed_ms":1000})),
+                on("check", 9002, json!({"passed":false}))]
+        }))
+        .unwrap();
+        let mut sum = Sum::default();
+        sum.add(Run::load(Path::new("none"), &record, false));
+        let waste = sum.waste();
+        let [((Waste::FailedCheck, ..), cost)] = waste[..] else {
+            panic!("{:?}", waste.len());
+        };
+        assert_eq!((cost.count, cost.ms), (1, 1000));
     }
 }

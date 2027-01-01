@@ -259,7 +259,8 @@ impl Evidence {
         }
     }
 }
-fn account(pool: &Pool) -> bool {
+/// Whether the pool has the account whose offers are kept.
+pub(crate) fn account(pool: &Pool) -> bool {
     pool.groups
         .get("claude")
         .is_some_and(|g| g.billing == "subscription" && g.windows.iter().any(|id| id == WEEK))
@@ -691,6 +692,9 @@ fn offer_lock_path(state: &Path) -> Result<std::path::PathBuf> {
 }
 
 pub fn run(pool: &Pool, state: &Path, options: Options) -> Result<Value> {
+    if options.refresh {
+        crate::hands::may_use_apps()?;
+    }
     run_with(pool, state, options, std::io::stdin())
 }
 
@@ -789,6 +793,11 @@ fn run_with(pool: &Pool, state: &Path, options: Options, input: impl Read) -> Re
                     saved = Some(observed);
                 }
             }
+        }
+        if redeem {
+            // The person can have stopped it while the page was read. An offer counts as used
+            // from here on.
+            crate::hands::may_use_apps()?;
         }
         if saved.is_none() {
             change_ledger(state, |ledger| {

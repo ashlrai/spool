@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs::File,
     io::{Read, Seek, SeekFrom, Write},
     path::Path,
@@ -170,6 +170,7 @@ pub(crate) fn arrived(state: &Path, way: &Way) -> Result<()> {
 #[cfg(test)]
 thread_local! {
     static ARRIVAL_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static UNDO_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn load(state: &Path, since: u64) -> Vec<Arrival> {
@@ -195,6 +196,32 @@ fn load(state: &Path, since: u64) -> Vec<Arrival> {
 fn unique<'a>(all: impl IntoIterator<Item = &'a Arrival>) -> Vec<&'a Arrival> {
     let mut seen = BTreeSet::new();
     all.into_iter().filter(|a| seen.insert(&a.job)).collect()
+}
+
+fn undo_times<'a>(all: impl IntoIterator<Item = &'a Arrival>) -> HashMap<&'a str, Vec<u64>> {
+    let mut times = HashMap::<_, Vec<_>>::new();
+    for a in all {
+        #[cfg(test)]
+        UNDO_CHECKS.set(UNDO_CHECKS.get() + 1 + a.undoes.len());
+        for job in &a.undoes {
+            times.entry(job.as_str()).or_default().push(a.at);
+        }
+    }
+    times
+}
+
+// Each retained job is unique, so each undo time is checked at most once.
+fn undone_within(a: &Arrival, times: &HashMap<&str, Vec<u64>>, window: u64) -> bool {
+    #[cfg(test)]
+    UNDO_CHECKS.set(UNDO_CHECKS.get() + 1);
+    let Some(times) = times.get(a.job.as_str()) else {
+        return false;
+    };
+    times.iter().any(|&at| {
+        #[cfg(test)]
+        UNDO_CHECKS.set(UNDO_CHECKS.get() + 1);
+        at >= a.at && at - a.at <= window
+    })
 }
 
 /// Nearest rank among sorted durations in seconds.
@@ -299,18 +326,15 @@ impl From<&Path> for Fortnight {
 pub(crate) fn week(history: impl Into<Fortnight>) -> Value {
     let Fortnight { at, all } = history.into();
     let all = unique(&all);
+    let times = undo_times(all.iter().copied());
     let since = at.saturating_sub(WEEK);
     let landed: Vec<_> = all
-        .iter()
+        .into_iter()
         .filter(|a| a.at > since && !take_back(&a.job))
         .collect();
     let undone = landed
         .iter()
-        .filter(|a| {
-            all.iter().any(|b| {
-                b.undoes.iter().any(|job| job == &a.job) && b.at >= a.at && b.at - a.at <= WEEK
-            })
-        })
+        .filter(|a| undone_within(a, &times, WEEK))
         .count() as u64;
     let n = landed.len() as u64;
     json!({
@@ -326,13 +350,9 @@ pub(crate) fn week(history: impl Into<Fortnight>) -> Value {
 pub(crate) fn verified(state: &Path, window: u64) -> usize {
     let arrivals = load(state, 0);
     let all = unique(&arrivals);
-    let stayed = |a: &Arrival| {
-        !all.iter().any(|b| {
-            take_back(&b.job) && b.undoes.contains(&a.job) && b.at >= a.at && b.at - a.at <= window
-        })
-    };
+    let times = undo_times(all.iter().copied().filter(|a| take_back(&a.job)));
     let made = all.iter().filter(|a| a.passed && !take_back(&a.job));
-    let requests = made.filter(|a| a.request.is_some() && stayed(a));
+    let requests = made.filter(|a| a.request.is_some() && !undone_within(a, &times, window));
     let requests: BTreeSet<_> = requests.map(|a| &a.request).collect();
     requests.len()
 }
@@ -590,5 +610,48 @@ mod tests {
         assert_eq!(said["undone"], 2, "{said}");
         assert_eq!(said["landed"], 5, "{said}");
         assert_eq!(said["share_bps"], 4_000, "{said}");
+    }
+
+    #[test]
+    fn many_reversals_are_counted_with_one_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path();
+        std::fs::create_dir(state.join("queue")).unwrap();
+        let at = now() - 60;
+        let mut lines = vec![];
+        for i in 0..2_000 {
+            lines.push(
+                json!({"job":format!("job-{i}"), "area":"code", "to":"main", "at":at,
+                    "took":{}, "request":format!("request-{i}"), "passed":true})
+                .to_string(),
+            );
+        }
+        let undo = |i: usize, at: u64, jobs: Value| {
+            json!({"job":format!("undo-{i}"), "area":"code", "to":"main", "at":at,
+                "took":{}, "undoes":jobs})
+            .to_string()
+        };
+        // Both ends of the verification window count, and a repeated line counts once.
+        lines.push(undo(0, at, json!(["job-0"])));
+        for i in 1..1_000 {
+            lines.push(undo(i, at + 60, json!([format!("job-{i}")])));
+        }
+        lines.push(undo(0, at, json!(["job-0"])));
+        lines.push(undo(1_000, at - 1, json!(["job-0", "job-1000"])));
+        std::fs::write(state.join(FILE), lines.join("\n")).unwrap();
+
+        UNDO_CHECKS.set(0);
+        let said = report(state);
+        assert_eq!(said["week"]["landed"], 2_000);
+        assert_eq!(said["week"]["undone"], 1_000);
+        let weekly_checks = UNDO_CHECKS.get();
+        assert_eq!(verified(state, 60), 1_000);
+        let checks = UNDO_CHECKS.get();
+        assert!(weekly_checks > 0 && checks > weekly_checks);
+        let undo_entries = 1_003;
+        assert!(
+            checks <= 20 * (lines.len() + undo_entries),
+            "{checks} undo checks"
+        );
     }
 }

@@ -17,6 +17,13 @@ enum State {
     Invalid,
 }
 
+/// Why a step that nobody had begun was taken back.
+const CLOSED: &str = "plan_closed";
+
+/// How long a plan waits after a check or a file that could not be read, in seconds. The
+/// last one holds for all that come after it.
+const PAUSES: [u64; 3] = [60, 600, 3600];
+
 #[derive(Serialize, Deserialize, Default)]
 struct Progress {
     status: State,
@@ -25,6 +32,15 @@ struct Progress {
     units: u64,
     promoted_units: Option<u64>,
     job: Option<String>,
+    /// It ended because of what a job made, and not because a file changed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    broken: bool,
+    /// The job that somebody made in place of that one after it failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    instead: Option<String>,
+    /// How often in a row it could not go on, and when it is tried again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failed: Option<(usize, u64)>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -79,10 +95,18 @@ impl Ticket {
         matches!(self.progress.status, State::Cancelled | State::Invalid)
     }
 
+    /// The job that decides whether it goes on.
+    fn waits_for(&self) -> Option<&String> {
+        self.progress
+            .instead
+            .as_ref()
+            .or(self.progress.job.as_ref())
+    }
+
     /// Whether nothing can happen to it any more. A plan that stopped goes on when its job
     /// does, and a held job can be tried again or get its answer at any time.
     fn over(&self, q: &Queue) -> bool {
-        let job = || q.get(self.progress.job.as_ref()?).ok();
+        let job = || q.get(self.waits_for()?).ok();
         let goes_on =
             |e: Entry| matches!(e.status, Status::Held | Status::Verified) || e.resumable();
         let stopped = self.progress.status == State::Stopped;
@@ -91,20 +115,55 @@ impl Ticket {
 
     fn report(&self) -> Value {
         let p = &self.progress;
-        json!({
+        let mut report = json!({
             "version":1,"id":self.id,"plan_sha256":self.plan_sha256,
             "checks":self.checks,"budget":self.budget,"status":p.status,
             "passed":p.passed,"promotions":p.promotions,"units":p.units,"job":p.job,
-        })
+        });
+        if let Some(instead) = &p.instead {
+            report["instead"] = json!(instead);
+        }
+        if let Some((failed, again_at)) = p.failed.filter(|_| !self.closed()) {
+            report["failed"] = json!(failed);
+            report["again_at"] = json!(again_at);
+        }
+        report
     }
+
+    /// The same, with why it waits if a file changed.
+    fn told(&self, q: &Queue) -> Value {
+        let mut row = self.report();
+        if let Some(why) = waits_for_files(q, &self.id) {
+            row["why"] = json!(why);
+            row["changed"] = read(&changed_path(q, &self.id)).unwrap_or(json!([]));
+        }
+        row
+    }
+
+    /// It could not go on now. That says nothing about the plan, so it is tried again.
+    fn postpone(&mut self) {
+        let failed = self.progress.failed.map_or(0, |(failed, _)| failed);
+        let pause = PAUSES[failed.min(PAUSES.len() - 1)];
+        self.progress.failed = Some((failed + 1, now() + pause));
+    }
+
+    /// Whether it could not go on a moment ago, and is not tried again yet.
+    fn rests(&self) -> bool {
+        let again_at = self.progress.failed.map(|(_, again_at)| again_at);
+        again_at.is_some_and(|at| at > now())
+    }
+
     fn ready(&self, q: &Queue) -> bool {
         let p = &self.progress;
+        if self.rests() {
+            return false;
+        }
         match p.status {
             State::Queued => true,
             State::Waiting | State::Stopped => {
                 // Infrastructure holds can be explicitly retried. Never spin on a
                 // blocked or uncertain child, or repeat a failed generation.
-                let Some(job) = p.job.as_ref() else {
+                let Some(job) = self.waits_for() else {
                     return true;
                 };
                 match q.get(job) {
@@ -118,6 +177,122 @@ impl Ticket {
             _ => false,
         }
     }
+}
+
+/// Folders of their own, since what stands beside the history of a plan goes to a standby. That
+/// can go on without these.
+const INPUTS: &str = "plan-inputs";
+const CHANGED: &str = "plan-changed";
+
+/// What a plan was approved with.
+fn inputs_path(q: &Queue, id: &str) -> PathBuf {
+    q.dir.join(INPUTS).join(id)
+}
+
+/// The names of what is different now, for a plan that waits until it is as it was. A plan that
+/// is over for another reason has none.
+fn changed_path(q: &Queue, id: &str) -> PathBuf {
+    q.dir.join(CHANGED).join(id)
+}
+
+fn keep_changed(q: &Queue, t: &Ticket, suite: Result<Suite>) -> Result<()> {
+    let file = changed_path(q, &t.id);
+    let known: Option<Vec<String>> = read(&file).ok();
+    // Without all of its files, or from an older Spool, nobody knows which one it is.
+    let old: Map<String> = read(&inputs_path(q, &t.id)).unwrap_or_default();
+    let now = suite.and_then(|suite| suite.inputs()).unwrap_or_default();
+    let names: Vec<_> = if now.is_empty() || old.is_empty() {
+        known.clone().unwrap_or_default()
+    } else {
+        let names = old.keys().chain(now.keys()).collect::<BTreeSet<_>>();
+        let other = names
+            .into_iter()
+            .filter(|name| old.get(*name) != now.get(*name));
+        other.cloned().collect()
+    };
+    if known.as_ref() != Some(&names) {
+        fs::create_dir_all(file.parent().expect("a file in a folder"))?;
+        save(&file, &names)?;
+    }
+    Ok(())
+}
+
+/// Why a plan waits, if a file of it changed.
+pub(super) fn waits_for_files(q: &Queue, id: &str) -> Option<String> {
+    let names: Vec<String> = read(&changed_path(q, id)).ok()?;
+    let invalid = |t: Ticket| t.progress.status == State::Invalid;
+    ticket(q, id).is_ok_and(invalid).then_some(())?;
+    let what = match &names[..] {
+        [] => "One of its files".to_owned(),
+        [one] => one.clone(),
+        [some @ .., last] => format!("{} and {last}", some.join(", ")),
+    };
+    Some(format!(
+        "{what} changed since the plan began. It goes on once that is as it was, and no agent \
+         works for it before. To keep the change, land the steps that passed and give the rest \
+         to a new plan"
+    ))
+}
+
+/// Goes on with a plan whose files are as they were again. The caller holds no lock.
+fn go_on(q: &Queue, pool: &Pool, id: &str) -> Result<bool> {
+    let file = changed_path(q, id);
+    let waits = |t: &Ticket| t.progress.status == State::Invalid && file.exists();
+    let Some(t) = ticket(q, id).ok().filter(waits) else {
+        let _ = fs::remove_file(file);
+        return Ok(false);
+    };
+    let suite = Suite::load(&t.plan, pool);
+    if !matches!(&suite, Ok(suite) if suite.fingerprint == t.plan_sha256) {
+        // By now it can be another file.
+        keep_changed(q, &t, suite)?;
+        return Ok(false);
+    }
+    let _edit = q.edit()?;
+    let Some(mut t) = ticket(q, id).ok().filter(waits) else {
+        return Ok(false);
+    };
+    for n in 0..t.checks.min(32) {
+        let job = key(id, n);
+        let back = |e: Entry| {
+            e.plan.as_deref() == Some(id)
+                && e.status == Status::Cancelled
+                && e.reason.as_deref() == Some(CLOSED)
+                && can_return(q.state, &e.id)
+        };
+        if q.get(&job).is_ok_and(back) {
+            q.control_one(&job, true)?;
+        }
+    }
+    // The last step has to stand again before the plan does.
+    t.progress.status = match t.progress.job {
+        Some(_) => State::Waiting,
+        None => State::Queued,
+    };
+    save(&path(q, id)?, &t)?;
+    expect(q, [id].into_iter())?;
+    fs::remove_file(file)?;
+    Ok(true)
+}
+
+/// A job that somebody made of one that failed takes the place of that one in its plan.
+pub(in crate::queue) fn instead(q: &Queue, made: &Entry) -> Result<()> {
+    let step = super::land::replaced(q, made).find(|old| old.plan.is_some());
+    let Some(step) = step else { return Ok(()) };
+    let id = step.plan.as_deref().expect("a step of a plan");
+    let _edit = q.edit()?;
+    let Ok(mut t) = ticket(q, id) else {
+        return Ok(());
+    };
+    // It can have failed just now, so that the plan has not heard of it yet.
+    if matches!(t.progress.status, State::Waiting | State::Stopped)
+        && t.progress.job.as_ref() == Some(&step.id)
+    {
+        t.progress.instead = Some(made.id.clone());
+        save(&path(q, id)?, &t)?;
+        expect(q, [id].into_iter())?;
+    }
+    Ok(())
 }
 
 pub(super) fn authorized(p: &Producer) -> Result<bool> {
@@ -138,6 +313,11 @@ pub(super) fn authorized(p: &Producer) -> Result<bool> {
         }))
 }
 
+/// Whether the queue brought this plan to its end, with whatever files it had then.
+pub(super) fn passed(p: &Producer) -> bool {
+    ticket(p.queue, &p.opts.id).is_ok_and(|t| t.progress.status == State::Verified)
+}
+
 pub(super) fn register(p: &Producer) -> Result<Value> {
     let q = p.queue;
     let id = &p.opts.id;
@@ -152,6 +332,7 @@ pub(super) fn register(p: &Producer) -> Result<Value> {
         Ok(result)
     };
     if dest.symlink_metadata().is_ok() {
+        go_on(q, p.pool, id)?;
         return reply(&ticket(q, id)?, true);
     }
     // Serialize the transition from manual production to automatic work.
@@ -179,6 +360,7 @@ pub(super) fn register(p: &Producer) -> Result<Value> {
         progress: Progress::default(),
     };
     p.unchanged()?;
+    let inputs = p.suite.inputs()?;
     let _edit = q.edit()?;
     if dest.symlink_metadata().is_ok() {
         return reply(&ticket(q, id)?, true);
@@ -201,6 +383,8 @@ pub(super) fn register(p: &Producer) -> Result<Value> {
         ensure!(meta.is_file(), "plan registration changed");
     }
     fs::write(&marker, b"")?;
+    fs::create_dir_all(q.dir.join(INPUTS))?;
+    save(&inputs_path(q, id), &inputs)?;
     save(&dest, &item)?;
     reply(&item, false)
 }
@@ -226,9 +410,12 @@ pub(in crate::queue) fn cancel(q: &Queue, id: &str) -> Result<Value> {
         !t.over(q),
         "{id} has ended already. `spool queue status` says how"
     );
-    if !t.closed() {
+    // One that waits for a file does not go on either once that is as it was.
+    let waits = changed_path(q, id);
+    if !t.closed() || t.progress.status == State::Invalid && waits.exists() {
         t.progress.status = State::Cancelled;
         save(&path(q, id)?, &t)?;
+        let _ = fs::remove_file(waits);
     }
     // A crash after that save can leave children, so always finish them.
     if cancel_children(q, id, t.checks)? {
@@ -385,7 +572,7 @@ pub(in crate::queue) fn summarize(
             plans.insert(id, json!({"status":"invalid"}));
             continue;
         };
-        let mut row = t.report();
+        let mut row = t.told(q);
         if let Some(name) = t.progress.job.as_ref() {
             let extra;
             let job = match jobs.get(name) {
@@ -412,14 +599,75 @@ pub(in crate::queue) fn summarize(
     Ok(())
 }
 
+/// The plans that came to a stand in the last week and do not go on by themselves.
+pub(in crate::queue) fn stopped(q: &Queue) -> Result<Map<Value>> {
+    let lately = now().saturating_sub(crate::inbox::WEEK);
+    let mut all = Map::new();
+    for id in ids(q)? {
+        let changed = path(q, &id)?.metadata().and_then(|meta| meta.modified());
+        let changed = changed
+            .ok()
+            .and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+        let stands = |t: &Ticket| {
+            use State::{BudgetExhausted, Invalid, NoMatchingAction, Stopped};
+            let p = &t.progress;
+            matches!(
+                p.status,
+                BudgetExhausted | Invalid | NoMatchingAction | Stopped
+            )
+        };
+        if changed.is_some_and(|at| at.as_secs() >= lately)
+            && let Ok(t) = ticket(q, &id)
+            && stands(&t)
+        {
+            all.insert(id, t.told(q));
+        }
+    }
+    Ok(all)
+}
+
 #[derive(Default)]
 pub(in crate::queue) struct Inbox {
     // Plans that are closed, damaged or made for another pool. A long shift looks at
     // each of them only once.
     done: BTreeSet<String>,
+    // Those that could go on when this shift looked last.
+    active: BTreeSet<String>,
+    // When it looks next whether the files of a plan are as they were.
+    look: Option<Instant>,
 }
 
 impl Inbox {
+    /// Goes on with the plans whose files are as they were. That reads all of these files, so a
+    /// long shift does it every few seconds only.
+    pub(in crate::queue) fn restore(&mut self, q: &Queue, pool: &Pool) {
+        // The claim of a step can have found that a file changed.
+        for id in &self.active {
+            let closed = ticket(q, id).ok();
+            let changed = |t: &Ticket| t.progress.status == State::Invalid && !t.progress.broken;
+            let closed = closed.filter(changed);
+            if let Some(t) = closed.filter(|_| !changed_path(q, id).exists()) {
+                let _ = keep_changed(q, &t, Suite::load(&t.plan, pool));
+            }
+        }
+        self.active.clear();
+        if self.look.is_some_and(|at| Instant::now() < at) {
+            return;
+        }
+        self.look = Some(Instant::now() + Duration::from_secs(5));
+        let Ok(waits) = fs::read_dir(q.dir.join(CHANGED)) else {
+            return;
+        };
+        for item in waits.flatten() {
+            // One that cannot go on is no reason to end a shift. It is looked at again.
+            if let Some(id) = item.file_name().to_str()
+                && go_on(q, pool, id).unwrap_or(false)
+            {
+                self.done.remove(id);
+            }
+        }
+    }
+
     /// For a shift. Plans from before the index get one here, so that no later scan
     /// reads what is over. Somebody who only looks changes nothing.
     pub(in crate::queue) fn for_shift(q: &Queue) -> Result<Self> {
@@ -468,8 +716,11 @@ impl Inbox {
             } else if t.pool_sha256 != pool_hash {
                 skipped.insert(format!("plan:{id}"), "pool_changed".into());
                 self.done.insert(id);
-            } else if t.ready(q) {
-                ready.push(id);
+            } else {
+                if t.ready(q) {
+                    ready.push(id.clone());
+                }
+                self.active.insert(id);
             }
         }
         Ok(ready)
@@ -514,8 +765,9 @@ pub(in crate::queue) fn step(
     };
     let generation = q.stop_generation()?;
     let advance = || -> Result<Option<Progress>> {
-        let suite = Suite::load(&t.plan, pool)?;
-        ensure!(suite.fingerprint == t.plan_sha256, "plan changed");
+        let suite = Suite::load(&t.plan, pool);
+        let suite = suite.context(Later("the plan or a file of it cannot be read".into()))?;
+        ensure!(suite.fingerprint == t.plan_sha256, Changed("plan changed"));
         let p = Producer {
             queue: q,
             pool,
@@ -540,7 +792,14 @@ pub(in crate::queue) fn step(
     match advance() {
         Ok(Some(progress)) => t.progress = progress,
         Ok(None) => return Ok(()),
-        Err(_) => t.progress.status = State::Invalid,
+        Err(e) if e.is::<Later>() => t.postpone(),
+        Err(e) => {
+            t.progress.status = State::Invalid;
+            t.progress.broken = !e.is::<Changed>();
+            if !t.progress.broken {
+                let _ = keep_changed(q, &t, Suite::load(&t.plan, pool));
+            }
+        }
     }
     let _edit = q.edit()?;
     let prior = ticket(q, id)?;
@@ -548,6 +807,10 @@ pub(in crate::queue) fn step(
         prior.plan_sha256 == t.plan_sha256,
         "plan registration changed"
     );
+    if t.progress.job == prior.progress.job {
+        // Somebody can have sent its job back meanwhile.
+        t.progress.instead = prior.progress.instead;
+    }
     if prior.progress.status != State::Cancelled {
         // Retract first, so a crash here leaves the plan open for another step.
         let all_closed = if t.progress.status == State::Invalid {
@@ -588,13 +851,36 @@ pub(in crate::queue) fn claimable(q: &Queue, e: &Entry, pool: &Pool) -> Result<b
     {
         return Ok(false);
     }
-    if !Suite::load(&t.plan, pool).is_ok_and(|s| s.fingerprint == t.plan_sha256) {
+    let suite = match Suite::load(&t.plan, pool) {
+        Ok(suite) => suite,
+        Err(error) => {
+            // Half of a file can be there, or none of it. Nobody gets the job before all of it
+            // is, and the job says which file that is. Each round looks, so it goes on as soon
+            // as the file is back, but a round that comes a moment later is no other try.
+            if !t.rests() {
+                t.postpone();
+                save(&path(q, id)?, &t)?;
+            }
+            let mut next = e.clone();
+            next.set(Status::Blocked, Some("plan_unreadable"));
+            let why = format!("It goes on once its plan can be read again. {error:#}");
+            next.why = Some(improve::line(&why, 600));
+            if (e.status, &e.reason, &e.why) != (next.status, &next.reason, &next.why) {
+                q.save_receipt(e, &next)?;
+            }
+            return Ok(false);
+        }
+    };
+    if suite.fingerprint != t.plan_sha256 {
         t.progress.status = State::Invalid;
         save(&path(q, id)?, &t)?;
         if cancel_child(q, e)? {
             close_open(q, id)?;
         }
         return Ok(false);
+    }
+    if t.progress.failed.take().is_some() {
+        save(&path(q, id)?, &t)?;
     }
     Ok(true)
 }
@@ -605,7 +891,7 @@ fn cancel_child(q: &Queue, e: &Entry) -> Result<bool> {
         return Ok(true);
     }
     if q.idle(e)? {
-        q.give_up(e, Some("plan_closed"))?;
+        q.give_up(e, Some(CLOSED))?;
         return Ok(true);
     }
     Ok(false)

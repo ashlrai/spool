@@ -30,7 +30,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: Linux 1, os: ubuntu-latest, build: engine, part: 1/4, groups: &linux --except app --except ui --except screens --except page --except types --except bridge --long engine/improve --long lint --long engine/service --long unit --long adapters-with-engine --long engine/outside}
+          - {name: Linux 1, os: ubuntu-latest, build: engine, part: 1/4, groups: &linux --except app --except ui --except screens --except page --except types --except bridge --long engine/improve --long engine/improve_repairs --long engine/improve_ship --long lint --long engine/improve_land --long engine/service --long engine/contribute --long engine/teammates --long unit --long engine/improve_issues --long engine/again --long adapters-with-engine --long engine/queue}
     steps: &steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -113,8 +113,9 @@ jobs:
             ~/.npm
             ${{ runner.temp }}/checks/built
           key: built-${{ runner.os }}-${{ matrix.build }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'desktop/src-tauri/Cargo.*', 'desktop/package-lock.json') }}-${{ github.sha }}
-      # After a failure too, so the next try runs only what failed.
-      - if: always() && github.event_name != 'merge_group' && github.event_name != 'schedule'
+      # After a failure too, so the next try runs only what failed. A fork starts from what
+      # this repository saved, each time.
+      - if: always() && github.event_name != 'merge_group' && github.event_name != 'schedule' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

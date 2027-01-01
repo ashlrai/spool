@@ -1,17 +1,17 @@
 //! Export a verified result for review. All Git operations use disposable files.
 use crate::{
-    spec::{MAX, Map, Mission, hash, materialize, read, source_path},
-    store::{Record, past_run, share, tree_hash},
+    spec::{MAX, Map, Mission, digest, hash, materialize, read, source_path},
+    store::{Record, holds, past_run, share, tree_hash},
     transport::{Output, invoke_git},
 };
 use anyhow::{Context, Result, ensure};
 use std::{
     fs,
     io::{IsTerminal, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
-fn git(cwd: &Path, args: &[&str], input: &[u8]) -> Result<Output> {
+fn git(cwd: &Path, home: &str, args: &[&str], input: &[u8]) -> Result<Output> {
     // The snapshot contains exact bytes. Keep line endings independent
     // of Git's platform defaults even when the caller runs on Windows.
     let mut argv = vec![
@@ -19,7 +19,7 @@ fn git(cwd: &Path, args: &[&str], input: &[u8]) -> Result<Output> {
         "--no-pager".into(),
         // A repository around the temporary directory must not add its
         // config, attributes or filter commands.
-        "--git-dir=/dev/null".into(),
+        format!("--git-dir={home}"),
         "-c".into(),
         "core.autocrlf=false".into(),
         // The user's own attributes file must not change the patch either.
@@ -30,7 +30,7 @@ fn git(cwd: &Path, args: &[&str], input: &[u8]) -> Result<Output> {
     invoke_git(&argv, cwd, input, 15_000, 8 * MAX)
 }
 
-fn room(files: &Map<String>) -> bool {
+pub(crate) fn room(files: &Map<String>) -> bool {
     files.values().map(String::len).sum::<usize>() <= MAX
 }
 
@@ -39,6 +39,23 @@ fn room(files: &Map<String>) -> bool {
 /// A later snapshot may add a file. It may not drop one, leave the folder, or
 /// grow past the same 2 MiB that a mission may hold.
 pub(crate) fn diff(before: &Map<String>, after: &Map<String>) -> Result<Vec<u8>> {
+    diff_for(before, after, false)
+}
+
+/// The same for whoever reads it and applies it nowhere. Git shows no line of a text that has a
+/// NUL in it, so that gets a sign of its own.
+pub(crate) fn readable(before: &Map<String>, after: &Map<String>) -> Result<String> {
+    let plain = |files: &Map<String>| -> Map<String> {
+        let plain = |(name, text): (&String, &String)| (name.clone(), text.replace('\0', "␀"));
+        files.iter().map(plain).collect()
+    };
+    let shown = diff(&plain(before), &plain(after)).or_else(|_| diff(before, after))?;
+    Ok(String::from_utf8(shown)?)
+}
+
+/// The same for a repository that names what it keeps with `sha256`. Git finds there what a
+/// change began from only by such a name.
+pub(crate) fn diff_for(before: &Map<String>, after: &Map<String>, sha256: bool) -> Result<Vec<u8>> {
     ensure!(before != after, "no change to export");
     ensure!(
         before
@@ -67,10 +84,20 @@ pub(crate) fn diff(before: &Map<String>, after: &Map<String>) -> Result<Vec<u8>>
     fs::create_dir_all(&next)?;
     materialize(&base, before)?;
     materialize(&next, after)?;
+    // An empty repository of its own tells Git how to name them.
+    let (home, from_base) = if sha256 {
+        let new = "init --quiet --bare --template= --object-format=sha256 names";
+        let made = git(&root, "names", &new.split(' ').collect::<Vec<_>>(), &[])?;
+        ensure!(made.success, "Git cannot name files with SHA-256");
+        ("names", "../names")
+    } else {
+        ("/dev/null", "/dev/null")
+    };
     // The directory names supply exactly one a/ or b/ prefix. Let Git quote
     // filenames itself so even tabs and newlines survive git apply.
     let patch = git(
         &root,
+        home,
         &[
             "diff",
             "--no-index",
@@ -93,7 +120,12 @@ pub(crate) fn diff(before: &Map<String>, after: &Map<String>) -> Result<Vec<u8>>
     );
     // Round-trip the entire diff before writing even the first hunk. A valid
     // but incomplete patch would pass a syntax or applicability check alone.
-    let applied = git(&base, &["apply", "--whitespace=nowarn", "-"], &patch.stdout)?;
+    let applied = git(
+        &base,
+        from_base,
+        &["apply", "--whitespace=nowarn", "-"],
+        &patch.stdout,
+    )?;
     ensure!(
         applied.success && tree_hash(&base)? == expected,
         "patch did not reproduce the verified result"
@@ -123,11 +155,25 @@ fn inputs(mission_path: &Path, expected: &str) -> Result<(Mission, Map<String>)>
             .is_dir(),
         changed
     );
-    for file in &mission.verify_files {
+    let before = mission.snapshot(base).context(changed)?;
+    // A job that was found pins its own files in the project too, so that nobody works on
+    // old ones. The frozen copy says what they were. Without this, taking one result
+    // would lock away the next one that reads the same file.
+    let live: Option<PathBuf> = read(&base.join("root.json")).ok();
+    let own = |file: &Path| before.get(file.strip_prefix(live.as_ref()?).ok()?.to_str()?);
+    let mut others = mission.clone();
+    let mut verifier = Map::new();
+    others.verify_files.retain(|file| {
+        let Some((path, text)) = file.to_str().zip(own(file)) else {
+            return true;
+        };
+        verifier.insert(path.to_owned(), digest(text.as_bytes()));
+        false
+    });
+    for file in &others.verify_files {
         regular(&base.join(file)).context(changed)?;
     }
-    let before = mission.snapshot(base).context(changed)?;
-    let verifier = mission.verifier(base).context(changed)?;
+    verifier.extend(others.verifier(base).context(changed)?);
     ensure!(hash(&(&mission, &before, &verifier))? == expected, changed);
     Ok((mission, before))
 }
@@ -200,10 +246,7 @@ fn with_verified<T>(
     let result = build(&before, &after)?;
     let changed =
         "verified candidate changed; restore the run's candidate/ or run again with a new --id";
-    ensure!(
-        tree_hash(&dir.join("candidate")).context(changed)? == hash(&after)?,
-        changed
-    );
+    holds(&dir.join("candidate"), &after).context(changed)?;
     inputs(mission_path, &rec.input_sha256)?;
     Ok(result)
 }
@@ -240,18 +283,13 @@ fn candidate(rec: &Record, mission: &Mission, before: &Map<String>) -> Result<Ma
 
     // Use the saved writer reply to reconstruct the checked bytes. Never pass
     // the checkout or a mutable candidate directory to Git.
-    let step = check["detail"]["step"]
-        .as_u64()
-        .context("missing attempt")?;
-    let prefix = format!("{step}-writer-");
-    let mut writers = rec.replies.iter().filter(|(k, _)| k.starts_with(&prefix));
-    let (_, writer) = writers.next().context("missing writer reply")?;
+    let edits = rec.checked()?;
     ensure!(
-        writers.next().is_none() && writer.edits.keys().all(|p| mission.writable.contains(p)),
-        "ambiguous or out-of-scope writer reply"
+        edits.keys().all(|p| mission.writable.contains(p)),
+        "out-of-scope writer reply"
     );
     let mut after = before.clone();
-    after.extend(writer.edits.clone());
+    after.extend(edits.clone());
     ensure!(
         after != *before && hash(&after)? == expected,
         "writer output changed"

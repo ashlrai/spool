@@ -1,12 +1,13 @@
 <main id="content" class="account">
 <section id="device-page">
 <h1>Allow the command line</h1>
-<p class="lede">Enter the code from <code>spool cloud login</code>, then approve it.</p>
+<p class="lede">Enter the code that the program shows, then approve it. The one from <code>spool cloud login</code> belongs on <a href="/cloud/device">Allow this computer</a>.</p>
 <p id="account-status" role="status" aria-live="polite"></p>
 <p id="device-signin" hidden><a class="button" href="/api/auth/github?next=/account/device">Sign in with GitHub</a></p>
 <form id="device-form" hidden>
 <label for="device-code">Code</label>
 <input id="device-code" name="user_code" maxlength="16" autocomplete="one-time-code" required>
+<p>With this, the computer that shows this code may use your account for 14 days, also your plan and what you pay, so approve it only if you have just started the sign-in there yourself.</p>
 <button class="button" type="submit">Approve</button>
 </form>
 </section>

@@ -46,18 +46,21 @@ def receive(stream):
 
 def reading(data, profile, zone):
     source, rows, at = data["source"], data["rows"], data["observed_at"]
+    windows = profile["windows"]
     width = {"anthropic": 5, "openai": 4, "claude": 3, "grok": 3}[source]
     require(isinstance(rows, list) and 1 <= len(rows) <= 32)
     for row in rows:
         require(isinstance(row, list) and len(row) == width)
-        require(
-            all(
-                isinstance(v, str) and 0 < len(v) <= 256 and v.isprintable()
-                for v in row
-            )
-        )
+        # Claude names no end for a limit that nobody has used yet.
+        filled = row[:2] if source == "claude" else row
+        require(all(isinstance(v, str) and len(v) <= 256 and v.isprintable() for v in row))
+        require(all(filled))
     if source in ("claude", "grok"):
-        require(sorted(row[0] for row in rows) == sorted(profile["windows"]))
+        seen = [row[0] for row in rows]
+        require(len(set(seen)) == len(seen) and set(seen) <= set(windows))
+        # A card that is gone from Claude's page takes only its own limit with it.
+        require(len(seen) == len(windows) or "This week" in seen)
+        windows = {label: windows[label] for label in seen}
         # Claude's page names no zone. It shows the time of this computer.
         there = datetime.fromtimestamp(at, ZoneInfo(zone)).replace(tzinfo=None)
         require(source == "grok" or there == datetime.fromtimestamp(at))
@@ -71,7 +74,7 @@ def reading(data, profile, zone):
             and account.isprintable()
             and account == " ".join(account.split())
         )
-        require(set(profile["windows"]) == {"credit"})
+        require(set(windows) == {"credit"})
         require((profile["grant"] is not None) == (source == "anthropic"))
         require(len(json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode()) <= 8192)
     normalize = runpy.run_path(str(ROOT / "dashboard.py"))["normalize"]
@@ -80,12 +83,26 @@ def reading(data, profile, zone):
         rows,
         ZoneInfo(zone),
         at,
-        [f"{k}={v}" for k, v in profile["windows"].items()],
+        [f"{k}={v}" for k, v in windows.items()],
         profile["grant"],
         profile.get("account"),
     )
-    require(set(result["windows"]) == set(profile["windows"].values()))
+    require(set(result["windows"]) == set(windows.values()))
     return result
+
+
+def observe(config, sample, how):
+    out = subprocess.run(
+        [config["binary"], "observe", "--pool", config["pool"],
+         "--pool-sha256", config["pool_sha256"], how],
+        input=json.dumps(sample).encode("utf-8"),
+        env={},
+        cwd=ROOT,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=5,
+    )
+    return out.returncode == 0
 
 
 def serve():
@@ -99,43 +116,23 @@ def serve():
     config = json.loads((ROOT / "binding.json").read_text(encoding="utf-8"), object_pairs_hook=unique)
     data = receive(sys.stdin.buffer)
     profile = config["profile"]["sources"][data["source"]]
-    argv = [
-        config["binary"],
-        "observe",
-        "--pool",
-        config["pool"],
-        "--pool-sha256",
-        config["pool_sha256"],
-    ]
     use_offers = data["source"] == "claude" and profile.get("offers") is True
     require(use_offers or "offer" not in data)
     if not profile["windows"]:
         require(use_offers and data["rows"] == [])
         return capture(config, data)
+    accepted, given = False, {}
     try:
         sample = reading(data, profile, config["profile"]["timezone"])
-        argv.append("--withdraw-on-conflict")
-        valid = True
+        given = sample["windows"]
+        accepted = observe(config, sample, "--withdraw-on-conflict")
     except (KeyError, ValueError, TypeError, OverflowError):
-        # A recognized source with no reliable current reading withdraws
-        # authority for only its own windows, including on a zero-grant page.
-        sample = {
-            "version": 1,
-            "observed_at": data["observed_at"],
-            "windows": list(profile["windows"].values()),
-        }
-        argv.append("--unavailable")
-        valid = False
-    out = subprocess.run(
-        argv,
-        input=json.dumps(sample).encode("utf-8"),
-        env={},
-        cwd=ROOT,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        timeout=8,
-    )
-    accepted = valid and out.returncode == 0
+        pass
+    # A recognized source with no reliable current reading withdraws
+    # authority for only its own windows, including on a zero-grant page.
+    gone = [window for window in profile["windows"].values() if window not in given]
+    if gone:
+        observe(config, {"version": 1, "observed_at": data["observed_at"], "windows": gone}, "--unavailable")
     if use_offers and accepted:
         return capture(config, data)
     return accepted

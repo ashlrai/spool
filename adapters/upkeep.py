@@ -5,7 +5,9 @@
     python3 -I -S upkeep.py --check --tool codex --tool claude
     python3 -I -S upkeep.py --apply --tool codex --expect-current 0.172.0 --expect-available 0.179.0
 
-No model calls, login, app launches, or restarts. See
+No model calls or login. Use --check without --apply to preview updates.
+If --check reports restart_to_update, the Mac app has downloaded an update.
+When the app is idle, --apply can quit and reopen it without --now. See
 docs/integrations.md for the supported managers and update boundaries.
 """
 
@@ -15,8 +17,10 @@ import argparse
 from concurrent.futures import TimeoutError as FutureTimeout, wait
 from contextlib import closing, suppress
 from dataclasses import dataclass
+from functools import cache
 import hashlib
 import http.client
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -43,12 +47,14 @@ if not globals().get("READY"):
 
 PLATFORM = "windows" if os.name == "nt" else "macos" if sys.platform == "darwin" else "linux"
 HOME = Path.home()
+PROC = Path("/proc")
 BREW_ROOTS = (Path("/opt/homebrew"), Path("/usr/local"), Path("/home/linuxbrew/.linuxbrew"))
 MAC_APPS = Path("/Applications")
 # How long the updater of an app may take once the app has ended.
 PATIENCE = 180
-# How long npm may load a new version, and how long an installer may take to end when asked to.
-LOADING, GRACE = 200, 20
+# How long a new version may take to load, and how long an installer may take to end when asked
+# to. 230 MB take 5 minutes with 6 Mbit/s.
+LOADING, GRACE = 600, 20
 LIMIT = 1024 * 1024
 MAX_ARCHIVE = 768 * LIMIT
 MAX_INSTALL = 2 * 1024 * LIMIT
@@ -131,8 +137,9 @@ def decode(raw, *, allow_empty_error=False):
 
 
 def bounded(path):
-    require(path.is_file() and not path.is_symlink())
+    require(not path.is_symlink() and path.is_file())
     with path.open("rb") as file:
+        require(os.fstat(file.fileno()).st_size <= LIMIT)
         data = file.read(LIMIT + 1)
     require(len(data) <= LIMIT)
     return data
@@ -156,11 +163,7 @@ def get(conn, path):
 
 def public(host, path):
     with closing(http.client.HTTPSConnection(host, timeout=8, context=trust())) as conn:
-        response = get(conn, path)
-        raw = online(read_upto, response, LIMIT)
-        require(len(raw) <= LIMIT, "release_unavailable")
-        require(not isinstance(response.length, int) or response.length <= 0, "release_unavailable")
-        return raw
+        return read_metadata(get(conn, path))
 
 
 def read_feed(host, path):
@@ -172,10 +175,16 @@ def read_feed(host, path):
             online(read_upto, response, LIMIT)
             return None
         require(response.status == 200, "release_unavailable")
-        raw = online(read_upto, response, LIMIT)
-        require(len(raw) <= LIMIT, "release_unavailable")
-        require(not isinstance(response.length, int) or response.length <= 0, "release_unavailable")
-        return raw
+        return read_metadata(response)
+
+
+def read_metadata(response):
+    # HTTPResponse counts down the declared length as the body is read.
+    require(not isinstance(response.length, int) or response.length <= LIMIT, "release_unavailable")
+    raw = online(read_upto, response, LIMIT)
+    require(len(raw) <= LIMIT, "release_unavailable")
+    require(not isinstance(response.length, int) or response.length <= 0, "release_unavailable")
+    return raw
 
 
 def command(argv, cwd, *, env=None, timeout=8, mutate=False, include_errors=False, package_files=False):
@@ -247,7 +256,11 @@ def signed(path, bundle, team, cwd):
 
 def probed(tool, exe, cwd):
     flags = ["--no-auto-update"] if tool == "grok" else []
-    raw = command([exe, *flags, "--version"], cwd)
+    raw = command([exe, *flags, "--version"], cwd, include_errors=tool == "ollama")
+    return probe_version(tool, raw)
+
+
+def probe_version(tool, raw):
     try:
         line = raw.decode("ascii").strip()
     except UnicodeDecodeError as exc:
@@ -257,7 +270,7 @@ def probed(tool, exe, cwd):
     patterns = {
         "claude": rf"({VERSION}) \(Claude Code\)",
         "codex": rf"codex-cli ({VERSION})",
-        "grok": rf"grok ({VERSION})(?: \([0-9a-f]+\))?",
+        "grok": rf"grok ({VERSION})(?: \([0-9a-f]+\))?(?: \[[a-z]+\])?",
         "devin": rf"devin ({VERSION})(?: \([0-9a-f]+\))?",
         # Without a matching server, the binary's own version is on a second line.
         "ollama": rf"(?:(?:.*\n)?Warning: client|ollama) version is ({VERSION})",
@@ -297,7 +310,9 @@ def brew_version(tool, raw):
 
 def bundle_info(path, tool):
     try:
-        info = plistlib.loads(bounded(path / "Contents/Info.plist"))
+        contents = path / "Contents"
+        require(not contents.is_symlink())
+        info = plistlib.loads(bounded(contents / "Info.plist"))
     except Exception as exc:
         raise Refusal("invalid_metadata") from exc
     require(isinstance(info, dict), "invalid_metadata")
@@ -309,6 +324,7 @@ def cask_receipt(tool, markers, current):
     # LM Studio's cask updates itself, so Homebrew can keep an older receipt
     # or a leftover version folder after the app has already moved on.
     if tool != "lm-studio":
+        markers = list(islice(markers, 2))
         require(len(markers) == 1 and not markers[0].is_symlink(), "manager_version_mismatch")
         return markers[0].name
     matching = []
@@ -322,29 +338,32 @@ def cask_receipt(tool, markers, current):
         labels.append(label)
         if label == current:
             matching.append(marker.name)
-    require(len(matching) <= 1, "manager_version_mismatch")
+    require(labels and len(matching) <= 1, "manager_version_mismatch")
     if matching:
         return matching[0]
-    require(labels and all(number(current) > number(label) for label in labels), "manager_version_mismatch")
+    installed = number(current)
+    require(all(installed > number(label) for label in labels), "manager_version_mismatch")
     return None
 
 
 def mac_app(tool):
     title, _, _, token = APPS[tool]
     path = MAC_APPS / (title + ".app")
-    if not path.exists():
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
         return None
-    require(path.is_dir() and not path.is_symlink())
+    require(stat.S_ISDIR(mode))
     _, current = bundle_info(path, tool)
     if token:
         for prefix in BREW_ROOTS:
             folder = prefix / "Caskroom" / token
             if folder.is_dir():
-                markers = [p for p in folder.iterdir() if p.is_dir() and not p.name.startswith(".")]
+                require(folder.resolve(strict=True) == folder, "manager_version_mismatch")
+                markers = (p for p in folder.iterdir() if not p.name.startswith(".") and p.is_dir())
                 receipt = cask_receipt(tool, markers, current)
                 if receipt:
                     return Install(tool, current, "homebrew-cask", path, prefix, receipt)
-                return Install(tool, current, "app", path)
     return Install(tool, current, "app", path)
 
 
@@ -356,53 +375,74 @@ def downloaded(install):
     order = caches / (bundle + ".ShipIt") / "ShipItState.plist"
     sparkle = caches / bundle / "org.sparkle-project.Sparkle/Installation"
     # Sparkle unpacks the app. Squirrel also writes down which one it replaces.
-    apps = [(app, app.parent, sparkle) for app in sparkle.glob("*/*/*.app")]
+    apps = []
     with suppress(Exception):
+        require(sparkle.resolve(strict=True) == sparkle)
+        apps.extend((app, app.parent, sparkle) for app in sparkle.glob("*/*/*.app"))
+    with suppress(Exception):
+        require(order.parent.resolve(strict=True) == order.parent)
         raw = bounded(order)
         said = decode(raw) if raw.lstrip().startswith(b"{") else plistlib.loads(raw)
         require(isinstance(said, dict))
         require(
             all(isinstance(said.get(key), str) for key in ("updateBundleURL", "targetBundleURL"))
         )
-        app, goal = (Path(unquote(urlsplit(said[key]).path)) for key in ("updateBundleURL", "targetBundleURL"))
+        urls = [urlsplit(said[key]) for key in ("updateBundleURL", "targetBundleURL")]
+        require(all(url.scheme == "file" and url.netloc.lower() in ("", "localhost") for url in urls))
+        app, goal = (Path(unquote(url.path)) for url in urls)
         if (
             macos_key(str(goal)) == macos_key(str(install.path))
-            and app.resolve(strict=True).is_relative_to(order.parent.resolve(strict=True))
+            and app.is_relative_to(order.parent)
+            and ".." not in app.parts
+            and app.resolve(strict=True).is_relative_to(order.parent)
         ):
             apps.append((app, order, order.parent))
-    ready = []
-    roots = {}
+    if not apps:
+        return None
+    ready = {}
+    convert = cache(number)
     installed = None
     with suppress(Exception):
-        installed = number(install.current)
-    for root in dict.fromkeys(root for _, _, root in apps):
-        with suppress(Exception):
-            roots[root] = root.resolve(strict=True)
+        installed = convert(install.current)
     for app, mark, root in apps:
         # What an earlier update left behind is not newer, and one that comes in can be half there.
         with suppress(Exception):
-            require((app / "Contents/Info.plist").resolve(strict=True).is_relative_to(roots[root]))
+            require((app / "Contents/Info.plist").resolve(strict=True).is_relative_to(root))
             _, new = bundle_info(app, install.tool)
-            newer = number(new)
+            newer = convert(new)
             if installed is not None and newer > installed:
-                ready.append((newer, new, int(mark.stat().st_mtime)))
-    return max(ready)[1:] if ready else None
+                ready.setdefault((newer, new), []).append(mark)
+    # An update can disappear. Among copies of the same version, keep the latest.
+    for key in sorted(ready, reverse=True):
+        stamps = []
+        for mark in ready[key]:
+            with suppress(Exception):
+                stamps.append(int(mark.stat().st_mtime))
+        if stamps:
+            return key[1], max(stamps)
+    return None
 
 
-def https_feed(url):
-    if not isinstance(url, str) or len(url) > 512:
+def https_feed(url, suffix=""):
+    if not isinstance(url, str) or len(url) > 512 or re.search(r"[\x00-\x20\x7f]", url):
         return None
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return None
     if (
         parts.scheme != "https"
         or not parts.hostname
         or parts.username
         or parts.password
-        or parts.port not in (None, 443)
+        or port not in (None, 443)
         or parts.fragment
     ):
         return None
     path = parts.path or "/"
+    if suffix and not path.endswith((".yml", ".yaml", ".json", ".xml")):
+        path = path.rstrip("/") + suffix
     if parts.query:
         path += "?" + parts.query
     return parts.hostname, path
@@ -429,25 +469,20 @@ def named_feed(install):
     found = https_feed(info.get("SUFeedURL"))
     if found:
         return found
+    if (root / "Resources").is_symlink():
+        return None
     yml = root / "Resources/app-update.yml"
-    if yml.is_file() and not yml.is_symlink():
+    if not yml.is_symlink() and yml.is_file():
         fields = yml_fields(bounded(yml))
-        base = https_feed(fields.get("url"))
+        suffix = "/latest-mac.yml" if fields.get("provider", "generic") == "generic" else ""
+        base = https_feed(fields.get("url"), suffix)
         if base:
-            host, path = base
-            if fields.get("provider", "generic") == "generic" and not path.endswith((".yml", ".yaml", ".json", ".xml")):
-                path = path.rstrip("/") + "/latest-mac.yml"
-            return host, path
+            return base
     for product in (root / "Resources/app/product.json", root / "Resources/product.json"):
-        if not product.is_file() or product.is_symlink():
+        if product.parent.is_symlink() or product.is_symlink() or not product.is_file():
             continue
         meta = decode(bounded(product))
-        base = https_feed(meta.get("updateUrl"))
-        if not base:
-            continue
-        host, path = base
-        if path.endswith((".yml", ".yaml", ".json", ".xml")):
-            return host, path
+        suffix = ""
         quality, commit = meta.get("quality"), meta.get("commit")
         if (
             isinstance(quality, str)
@@ -457,13 +492,16 @@ def named_feed(install):
         ):
             arch = {"arm64": "darwin-arm64", "x86_64": "darwin"}.get(platform.machine())
             if arch:
-                return host, f"{path.rstrip('/')}/api/update/{arch}/{quality}/{commit}"
-        return host, path
+                suffix = f"/api/update/{arch}/{quality}/{commit}"
+        base = https_feed(meta.get("updateUrl"), suffix)
+        if base:
+            return base
     return None
 
 
 def feed_version(tool, raw):
     require(raw, "invalid_metadata")
+    raw = raw.removeprefix(b"\xef\xbb\xbf")
     start = raw.lstrip()[:32].lower()
     require(not start.startswith((b"<!doctype html", b"<html")), "invalid_metadata")
     found = []
@@ -473,9 +511,13 @@ def feed_version(tool, raw):
     elif start.startswith(b"<"):
         try:
             tree = ElementTree.fromstring(raw)
-        except ElementTree.ParseError as exc:
+        except (ElementTree.ParseError, LookupError, ValueError) as exc:
             raise Refusal("invalid_metadata") from exc
         sparkle = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
+        root = tree.tag.rsplit("}", 1)[-1]
+        require(root.lower() != "html", "invalid_metadata")
+        if root == "rss":
+            tree.attrib.pop("version", None)  # The RSS version describes the feed format.
         for node in tree.iter():
             found.append(node.attrib.get(sparkle + "shortVersionString") or node.attrib.get("shortVersionString"))
             found.append(node.attrib.get(sparkle + "version") or node.attrib.get("version"))
@@ -484,16 +526,14 @@ def feed_version(tool, raw):
     else:
         fields = yml_fields(raw)
         found.extend(fields.get(key) for key in ("productVersion", "version"))
-    newest = None
-    for value in found:
-        if not isinstance(value, str):
-            continue
-        try:
-            parsed = version(tool, value.strip())
-        except Refusal:
-            continue
-        if newest is None or number(parsed) > number(newest):
-            newest = parsed
+
+    def versions():
+        labels = (value.strip() for value in found if isinstance(value, str))
+        for value in dict.fromkeys(labels):
+            with suppress(Refusal):
+                yield version(tool, value)
+
+    newest = max(versions(), key=number, default=None)
     require(newest, "invalid_metadata")
     return newest
 
@@ -510,6 +550,7 @@ def feed_release(install):
 
 # Seconds without a key or a pointer before a quiet restart. The same wait as Quit uses.
 REST = 300
+PROCESS_AGE_MINUTES = 15
 # What Quit in the menu of an app does. macOS asks nobody for a permission, and an app
 # with something that is not saved can stay open. A person may have come back meanwhile.
 QUIT = """ObjC.import('AppKit'); ObjC.import('CoreGraphics')
@@ -544,6 +585,8 @@ def alive(pid):
         return True
     except ProcessLookupError:
         return False
+    except PermissionError:
+        return True
 
 
 def macos_key(value):
@@ -561,11 +604,7 @@ def path_key(value, platform_name=None):
 
 def over_ssh():
     """Whether this process reached the computer through SSH."""
-    return bool(
-        os.environ.get("SSH_CONNECTION")
-        or os.environ.get("SSH_CLIENT")
-        or os.environ.get("SSH_TTY")
-    )
+    return any(os.environ.get(key) for key in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"))
 
 
 def hid_idle(cwd):
@@ -601,22 +640,32 @@ def quiet(install, cwd, now):
     prefix = root.rstrip(os.sep) + os.sep
     rows = {}
     children = {}
-    seen = {}
+
+    @cache
+    def in_app(image):
+        norm = path_key(image)
+        return norm == root or norm.startswith(prefix)
+
+    @cache
+    def is_young(age):
+        # ps reports [[days-]hours:]minutes:seconds.
+        elapsed = re.fullmatch(r"(?:(?:([0-9]{1,9})-)?([0-9]{1,2}):)?([0-9]{1,2}):([0-9]{2})", age)
+        require(elapsed, "process_state_unavailable")
+        days, hours, minutes, seconds = map(int, elapsed.groups("0"))
+        require(hours < 24 and minutes < 60 and seconds < 60, "process_state_unavailable")
+        return not days and not hours and minutes < PROCESS_AGE_MINUTES
+
     for line in command(["/bin/ps", "-ww", "-axo", "pid=,ppid=,etime=,comm="], cwd).splitlines():
         pid, parent, age, image = line.decode("utf-8", "replace").split(None, 3)
-        # Days are before a dash.
-        hours, minutes, _ = [0, 0, *map(int, age.rpartition("-")[2].split(":"))][-3:]
-        young = "-" not in age and not hours and minutes < 15
-        own = seen.get(image)
-        if own is None:
-            norm = path_key(image)
-            own = norm == root or norm.startswith(prefix)
-            seen[image] = own
+        young, own = is_young(age), in_app(image)
         pid_num, parent_num = int(pid), int(parent)
         require(pid_num not in rows, "process_state_unavailable")
         rows[pid_num] = young, own
         children.setdefault(parent_num, []).append(pid_num)
     inside = {pid for pid in children.get(1, ()) if rows[pid][1]}
+    # --now skips used_elsewhere, so trace app processes started by a shell too.
+    if now and inside:
+        inside.update(pid for pid, (_, own) in rows.items() if own)
     queue = list(inside)
     for pid in queue:
         for child in children.get(pid, ()):
@@ -627,6 +676,8 @@ def quiet(install, cwd, now):
     if not now:
         require(not any(own and pid not in inside for pid, (_, own) in rows.items()), "used_elsewhere")
         require(not any(rows[pid][0] for pid in inside), "busy_inside")
+    # Even --now needs the app's process tree to rule out a request from inside.
+    require(inside, "process_state_unavailable")
 
 
 def restart(install, target, now):
@@ -653,6 +704,11 @@ def restart(install, target, now):
                 seen = desktop_ready(install, cwd, now)
                 require(seen not in retry_reasons, seen)
                 require(seen == "ready", "desktop_unseen")
+            # The app or its download can change while we check for activity.
+            observed = mac_app(install.tool)
+            ready = downloaded(observed) if observed == install else None
+            if not ready or ready[0] != target:
+                return report("blocked", "plan_changed", observed, ready[0] if ready else None)
             plist = install.path / "Contents/Info.plist"
             stamp = None
             with suppress(OSError):
@@ -700,14 +756,52 @@ def restart(install, target, now):
         return report("failed" if asked else "available", reason, observed, target)
 
 
+def own_npm_install(tool, exe):
+    """What npm put in a folder of this person, as with nvm, fnm or a prefix they chose. Only the
+    package itself can say that npm did."""
+    bin = exe.parent.resolve(strict=True)
+    require(bin.name == "bin" and bin.is_relative_to(HOME.resolve()), "unrecognized_path")
+    try:
+        install = npm_install(tool, bin.parent, bin / exe.name)
+    except (OSError, Refusal):
+        raise Refusal("unrecognized_path") from None
+    # mise and asdf keep each version in a folder of its name, and look there for that version.
+    require(bin.parent.name != install.current, "managed_installation")
+    return install
+
+
+def npm_modules(prefix):
+    return prefix / ("node_modules" if PLATFORM == "windows" else "lib/node_modules")
+
+
+def npm_answers(tool, node, prefix, cwd, timeout=8):
+    """The version that the program itself reports, or nothing if it does not start."""
+    package, script = NPM[tool]
+    try:
+        argv = [node, npm_modules(prefix) / package / script, "--version"]
+        return probe_version(tool, command(argv, cwd, timeout=timeout))
+    except Refusal:
+        return None
+
+
+def npm_broken(install, cwd):
+    """What npm put here does not start. A slow start, or no Node.js to try it with, proves nothing."""
+    try:
+        node, _ = npm_programs(install.prefix)
+        observed = npm_answers(install.tool, node, install.prefix, cwd)
+    except (OSError, Refusal, FutureTimeout, subprocess.TimeoutExpired):
+        return False
+    require(observed in (None, install.current))
+    return observed is None
+
+
 def npm_install(tool, root, launcher):
     package, suffix = NPM[tool]
-    base = root / ("node_modules" if PLATFORM == "windows" else "lib/node_modules") / package
-    require(
-        base.resolve() == base and (base / suffix).is_file() and (base / suffix).resolve() == base / suffix
-    )
+    base = npm_modules(root) / package
+    script = base / suffix
+    require(base.resolve() == base and script.is_file() and script.resolve() == script)
     if PLATFORM != "windows":
-        require(launcher.resolve() == base / suffix)
+        require(launcher.resolve() == script)
     else:
         shim = bounded(launcher).decode("utf-8").replace("\\", "/")
         require(f"node_modules/{package}/{suffix}" in shim)
@@ -747,7 +841,7 @@ def discover(tool, cwd):
     name = "cursor-agent" if tool == "cursor-cli" else tool
     windows = PLATFORM == "windows"
     local = HOME / ".local/bin"
-    prefixes = (*BREW_ROOTS, Path("/usr"), HOME / ".local")
+    prefixes = (*BREW_ROOTS, Path("/usr"))
     bins = [local, *(root / "bin" for root in prefixes), HOME / ".lmstudio/bin", HOME / ".grok/bin"]
     if windows:
         bins = [local, HOME / "AppData/Roaming/npm"]
@@ -760,7 +854,10 @@ def discover(tool, cwd):
         exe = next((p / (name + suffix) for p in bins if (p / (name + suffix)).is_file()), None)
     if exe is None:
         return None
-    require(exe.is_absolute() and exe.parent in bins and exe.is_file(), "unrecognized_path")
+    require(exe.is_absolute() and exe.is_file(), "unrecognized_path")
+    if exe.parent not in bins:
+        require(not windows and tool in NPM, "unrecognized_path")
+        return own_npm_install(tool, exe)
     real = exe.resolve(strict=True)
     if windows and tool in NPM and exe.parent == bins[1]:
         require(exe.name.lower() == name + ".cmd" and not exe.is_symlink())
@@ -790,8 +887,7 @@ def discover(tool, cwd):
         require(real.name == "cursor-agent")
         return Install(tool, version(tool, real.parent.name), "native", exe)
     elif PLATFORM == "macos" and tool in {"agy", "devin", "lms"} and real == exe:
-        signed(exe, *SIGNED[tool], cwd)
-        return Install(tool, probed(tool, exe, cwd), "native", exe)
+        current = None  # The path contains no version to check against the probe.
     else:
         raise Refusal("unrecognized_path")
     if PLATFORM == "macos":
@@ -869,6 +965,17 @@ def catalog(install):
     return meta
 
 
+def claude_channel():
+    """The channel that this person chose in Claude Code itself."""
+    folder = os.environ.get("CLAUDE_CONFIG_DIR") or HOME / ".claude"
+    try:
+        # Many keep this file elsewhere, with a link here.
+        chosen = decode(bounded((Path(folder) / "settings.json").resolve(strict=True)))
+    except (OSError, ValueError, Refusal):
+        return "latest"
+    return "stable" if chosen.get("autoUpdatesChannel") == "stable" else "latest"
+
+
 def release(install, channel, cwd):
     tool = install.tool
     if install.manager == "system":
@@ -876,6 +983,7 @@ def release(install, channel, cwd):
         # number, publisher schedule or update mechanism.
         return None
     if tool == "claude" and install.manager == "native":
+        channel = channel or claude_channel()
         value = public("downloads.claude.ai", "/claude-code-releases/" + channel)
         return version(tool, value.decode("ascii", "replace").strip())
     if tool == "grok" and install.manager == "native":
@@ -936,16 +1044,35 @@ def windows_images():
                 kernel.CloseHandle(handle)
 
 
-def node_script(words):
+def node_script(words, resolve=os.path.realpath):
     """The program that Node.js runs, from the words after `node`. Only that one is kept."""
     words = iter(words)
     for word in words:
-        if word in {"-r", "--require", "--import", "--loader"}:
+        if word in {"-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions"}:
             next(words, None)
+        elif word == "-" or word.partition("=")[0] in {"-e", "--eval", "-p", "--print", "-pe"}:
+            # Inline code and scripts read from stdin have no script path.
+            return []
         elif not word.startswith("-"):
-            # What follows `-e` is no path.
-            return [os.path.realpath(word)] if os.path.isabs(word) else []
+            return [resolve(word)] if os.path.isabs(word) else []
     return []
+
+
+def proc_words(file):
+    # Linux separates arguments with NUL. A word can span several reads.
+    parts = []
+    # A short script path can precede a long prompt. Split only the first block.
+    size, first = 4096, 256
+    sizes = iter((first, size - first))
+    while block := file.read(next(sizes, size)):
+        start = 0
+        while (end := block.find(b"\0", start)) >= 0:
+            parts.append(block[start:end])
+            yield b"".join(parts)
+            parts.clear()
+            start = end + 1
+        parts.append(block[start:])
+    yield b"".join(parts)
 
 
 def process_images(cwd):
@@ -953,28 +1080,49 @@ def process_images(cwd):
     # the same image. Both can contain private input.
     if PLATFORM == "windows":
         return list(windows_images())
-    if PLATFORM == "linux" and Path("/proc/self/exe").exists():
+
+    @cache
+    def is_node(image):
+        return os.path.basename(image) == "node"
+
+    # A launcher may point elsewhere on the next scan.
+    resolve = cache(os.path.realpath)
+    if PLATFORM == "linux" and (PROC / "self/exe").exists():
         images = []
-        for path in Path("/proc").glob("[0-9]*/exe"):
+        for path in PROC.glob("[0-9]*/exe"):
             try:
                 images.append(os.readlink(path).removesuffix(" (deleted)"))
-                if os.path.basename(images[-1]) == "node":
-                    words = path.with_name("cmdline").read_bytes().split(b"\0")
-                    images.extend(node_script(map(os.fsdecode, words[1:])))
             except (FileNotFoundError, PermissionError, ProcessLookupError):
                 continue
+            if is_node(images[-1]):
+                try:
+                    with path.with_name("cmdline").open("rb", buffering=0) as file:
+                        words = proc_words(file)
+                        next(words, None)  # Skip Node itself.
+                        images.extend(node_script(map(os.fsdecode, words), resolve))
+                except (FileNotFoundError, ProcessLookupError):
+                    continue
+                except OSError as exc:
+                    raise Refusal("process_state_unavailable") from exc
         return images
     raw = command(["/bin/ps", "-ww", "-axo", "pid=,comm="], cwd)
     rows = [line.split(None, 1) for line in raw.decode("utf-8", "replace").splitlines()]
-    rows = [row for row in rows if len(row) == 2]
+    require(all(len(row) == 2 for row in rows), "process_state_unavailable")
     images = [image for _, image in rows]
-    nodes = [pid for pid, image in rows if os.path.basename(image.strip()) == "node"]
+    nodes = [pid for pid, image in rows if is_node(image.strip())]
     if nodes:
-        # ps fails when all of them have ended meanwhile.
-        with suppress(Refusal):
-            raw = command(["/bin/ps", "-ww", "-o", "args=", "-p", ",".join(nodes)], cwd)
-            for line in raw.decode("utf-8", "replace").splitlines():
-                images.extend(node_script(line.split()[1:]))
+        try:
+            raw = command(["/bin/ps", "-ww", "-o", "pid=,args=", "-p", ",".join(nodes)], cwd)
+        except Refusal:
+            raw = b""
+        # ps can omit processes that ended between scans, or fail if all ended.
+        missing = set(nodes)
+        for line in raw.decode("utf-8", "replace").splitlines():
+            words = line.split()
+            if len(words) >= 2 and words[0] in missing:
+                missing.remove(words[0])
+                images.extend(node_script(words[2:], resolve))
+        require(not any(alive(int(pid)) for pid in missing), "process_state_unavailable")
     return images
 
 
@@ -1000,11 +1148,10 @@ def shared_scan():
 
 def ensure_stopped(install, cwd, scan=None):
     paths = [install.path, install.path.resolve()]
-    aliases = {install.path.name.removesuffix(".cmd")}
     if install.tool == "cursor-cli":
         # An update replaces both launchers, so a session under either name counts.
         paths.append(install.path.with_name("agent"))
-        aliases.add("agent")
+    aliases = {path.name.removesuffix(".cmd") for path in paths}
     roots = []
     if install.app:
         roots.append(install.path)
@@ -1026,8 +1173,7 @@ def ensure_stopped(install, cwd, scan=None):
             }.get(install.tool, [])
         )
     elif install.manager == "npm":
-        modules = "node_modules" if PLATFORM == "windows" else "lib/node_modules"
-        roots.append(install.prefix / modules / NPM[install.tool][0])
+        roots.append(npm_modules(install.prefix) / NPM[install.tool][0])
     elif install.manager.startswith("homebrew-"):
         kind = "Caskroom" if install.manager == "homebrew-cask" else "Cellar"
         roots.append(install.prefix / kind / install.package)
@@ -1050,27 +1196,43 @@ def ensure_stopped(install, cwd, scan=None):
         require(not busy, "process_running")
 
 
-def npm_command(install, target, cwd):
-    package, _ = NPM[install.tool]
-    prefix = install.prefix
+def npm_programs(prefix):
+    """Node.js and the npm that comes with it. A prefix somebody chose has neither, so there the
+    npm that they use serves."""
     if PLATFORM == "windows":
         root = Path(os.environ["ProgramFiles"]) / "nodejs"
-        node = root / "node.exe"
-        npm = root / "node_modules/npm/bin/npm-cli.js"
-        modules = prefix / "node_modules"
-    else:
-        node = prefix / "bin/node"
-        npm = (prefix / "bin/npm").resolve(strict=True)
-        modules = prefix / "lib/node_modules"
-        require(
-            npm.is_relative_to(prefix) and npm.parts[-4:] == ("node_modules", "npm", "bin", "npm-cli.js")
-        )
+        return root / "node.exe", root / "node_modules/npm/bin/npm-cli.js"
+    active = None if (prefix / "bin/npm").exists() else shutil.which("npm")
+    root = Path(active).parent.resolve(strict=True).parent if active else prefix
+    require((root / "bin/npm").exists(), "npm_not_found")
+    npm = (root / "bin/npm").resolve(strict=True)
+    require(npm.is_relative_to(root) and npm.parts[-4:] == ("node_modules", "npm", "bin", "npm-cli.js"))
+    return root / "bin/node", npm
+
+
+def npm_ready(install):
+    """Node.js and an npm that can update this. What stands in the way does not go by itself, so
+    a look says it already, and nothing waits or loads for an update that cannot come."""
+    package, _ = NPM[install.tool]
+    node, npm = npm_programs(install.prefix)
     require(node.is_file() and node.resolve().is_relative_to(node.parent.parent))
     meta = decode(bounded(npm.parent.parent / "package.json"))
     require(meta.get("name") == "npm" and meta.get("bin", {}).get("npm") == "bin/npm-cli.js")
-    # The npm 11 plan includes absolute paths for every change. A summary
+    # Since npm 11 the plan includes absolute paths for every change. A summary
     # containing just counters cannot establish that global siblings survive.
-    require(number(version("npm", meta["version"]))[0] == 11, "unsupported_manager")
+    require(number(version("npm", meta["version"]))[0] >= 11, "npm_too_old")
+    # npm moves the old version aside, and writes the new one and its launcher in its place.
+    base = npm_modules(install.prefix) / package
+    folders = (base, base.parent, install.path.parent)
+    require(all(os.access(folder, os.W_OK | os.X_OK) for folder in folders), "not_writable")
+    return node, npm
+
+
+def npm_command(install, target, cwd):
+    package, _ = NPM[install.tool]
+    prefix = install.prefix
+    node, npm = npm_ready(install)
+    modules = npm_modules(prefix)
     argv = [
         node,
         npm,
@@ -1109,35 +1271,38 @@ def npm_command(install, target, cwd):
     return argv, {}
 
 
-def npm_load(argv, cwd):
-    """Load all that this command needs, beside what is installed. npm moves the old version
-    aside before it downloads the new one, so a slow line would leave none."""
+def npm_load(tool, argv, target, cwd):
+    """Load all that this command needs, beside what is installed, and start it there. npm moves
+    the old version aside before it downloads the new one, so a slow line would leave none. It
+    also calls it done when the part for this system did not come."""
     stage, cache = cwd / "stage", ["--cache", cwd / "npm"]
     stage.mkdir()
     at = argv.index("--prefix") + 1
     command([*argv[:at], stage, *argv[at + 1 :], *cache], cwd, timeout=LOADING, mutate=True)
+    # The first start of a large program can take a while.
+    said = npm_answers(tool, argv[0], stage, cwd, timeout=30)
+    require(said == target, "new_version_does_not_start")
     shutil.rmtree(stage, ignore_errors=True)
     return [*argv, *cache, "--prefer-offline"]
 
 
 def validate_npm_plan(plan, root, package, current, target):
-    require(
-        set(plan) <= {"add", "added", "change", "changed", "remove", "removed", "audited", "funding"},
-        "unsupported_plan",
-    )
+    counts = {"add": "added", "remove": "removed", "change": "changed"}
+    require(set(plan) <= {*counts, *counts.values(), "audited", "funding"}, "unsupported_plan")
+
+    modules = root / "node_modules"
 
     def location(row):
         path = Path(row["path"])
+        require(path == root or modules in path.parents, "unexpected_package")
         require(
             path.is_absolute() and ".." not in path.parts and path.resolve() == path, "unexpected_package"
         )
-        require(path == root or path.is_relative_to(root / "node_modules"), "unexpected_package")
         return path
 
     matched = 0
-    for label in ("add", "remove", "change"):
-        rows = plan.get(label)
-        count = plan.get({"add": "added", "remove": "removed", "change": "changed"}[label])
+    for label, count_key in counts.items():
+        rows, count = plan.get(label), plan.get(count_key)
         require(isinstance(rows, list) and type(count) is int and len(rows) == count, "unsupported_plan")
         for item in rows:
             if label == "change":
@@ -1265,6 +1430,12 @@ def native_package(install):
     )
 
 
+def check_macos_minimum(minimum):
+    require(isinstance(minimum, str), "unsupported_platform")
+    require(re.fullmatch(r"[0-9]{1,2}(?:\.[0-9]{1,3}){0,2}", minimum), "unsupported_platform")
+    require(number(platform.mac_ver()[0]) >= number(minimum), "unsupported_platform")
+
+
 def package_source(install, target, meta):
     require(
         native_package(install) and brew_version(install.tool, meta["version"]) == target, "plan_changed"
@@ -1272,13 +1443,17 @@ def package_source(install, target, meta):
     arch = {"arm64": "arm64", "x86_64": "x64"}.get(platform.machine())
     require(arch, "unsupported_platform")
     requirements = meta.get("depends_on", {})
-    require(set(requirements) <= {"arch", "macos"}, "unsupported_package")
-    if requirements.get("macos"):
+    require(isinstance(requirements, dict) and set(requirements) <= {"arch", "macos"}, "unsupported_package")
+    if "macos" in requirements:
         minimum = requirements["macos"]
-        require(set(minimum) == {">="} and len(minimum[">="]) == 1, "unsupported_platform")
-        minimum = minimum[">="][0]
-        require(re.fullmatch(r"[0-9]{1,2}(?:\.[0-9]{1,3}){0,2}", minimum), "unsupported_platform")
-        require(number(platform.mac_ver()[0]) >= number(minimum), "unsupported_platform")
+        require(
+            isinstance(minimum, dict)
+            and set(minimum) == {">="}
+            and isinstance(minimum[">="], list)
+            and len(minimum[">="]) == 1,
+            "unsupported_platform",
+        )
+        check_macos_minimum(minimum[">="][0])
     host = "downloads.cursor.com"
     suffix = meta["version"].partition(",")[2]
     if install.tool == "cursor-cli":
@@ -1311,10 +1486,7 @@ def package_source(install, target, meta):
 def fetch_package(source, output, deadline):
     host, path, expected = source
     if path.endswith(".tar.gz"):
-        try:
-            publisher = public(host, path + ".sha256").decode("ascii").strip()
-        except UnicodeDecodeError as exc:
-            raise Refusal("checksum_mismatch") from exc
+        publisher = public(host, path + ".sha256").decode("ascii", "replace").strip()
         require(publisher == f"{expected}  agent-cli-package.tar.gz", "checksum_mismatch")
     with closing(http.client.HTTPSConnection(host, timeout=15, context=trust())) as conn:
         response = get(conn, path)
@@ -1361,9 +1533,12 @@ def cursor_links(install):
     links = [local / "bin" / name for name in ("cursor-agent", "agent")]
     require(install.path == links[0] and versions.stat().st_dev == links[0].parent.stat().st_dev)
     for link in links:
-        info = link.lstat()
-        require(stat.S_ISLNK(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.getuid())
-        require(link.resolve(strict=True) == active / "cursor-agent", "launcher_mismatch")
+        try:
+            info = link.lstat()
+            require(stat.S_ISLNK(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.getuid())
+            require(link.resolve(strict=True) == active / "cursor-agent", "launcher_mismatch")
+        except FileNotFoundError as exc:
+            raise Refusal("launcher_mismatch") from exc
     return links
 
 
@@ -1379,7 +1554,9 @@ def extract_cursor(archive, staged):
                 path.mkdir(parents=True, exist_ok=True)
                 folders.update((path, *path.parents))
 
-        for count, item in enumerate(bundle):
+        # tarfile keeps headers even in stream mode. We read by item and reject links.
+        for count, item in enumerate(iter(bundle.next, None)):
+            bundle.members.clear()
             parts = item.name.split("/")
             require(
                 count < 20_000
@@ -1420,7 +1597,7 @@ def mac_policy(install, cwd, *, allow_disabled=False):
             parent.st_uid in {0, os.getuid()}
             and not parent.st_mode & 0o002
             and os.access(app.parent, os.W_OK)
-            and not (app / "Contents/_MASReceipt").exists(),
+            and not os.path.lexists(app / "Contents/_MASReceipt"),
             "managed_installation",
         )
         require(
@@ -1547,13 +1724,8 @@ def check_bundle(path, tool, target, cwd):
         raise Refusal("preflight_timeout") from exc
     archs = command(["/usr/bin/lipo", "-archs", executable], cwd).decode("ascii").split()
     require(platform.machine() in archs, "unsupported_platform")
-    minimum = info.get("LSMinimumSystemVersion")
-    if minimum:
-        require(
-            isinstance(minimum, str) and re.fullmatch(r"[0-9]{1,2}(?:\.[0-9]{1,3}){0,2}", minimum),
-            "unsupported_platform",
-        )
-        require(number(platform.mac_ver()[0]) >= number(minimum), "unsupported_platform")
+    if "LSMinimumSystemVersion" in info:
+        check_macos_minimum(info["LSMinimumSystemVersion"])
 
 
 def rename_macos(src, dst, *, swap):
@@ -1749,12 +1921,12 @@ def verify(install, cwd):
             raise Refusal("signature_mismatch") from None
     elif native_package(install):
         cursor_links(install)
-    elif install.manager == "npm" and PLATFORM == "windows":
-        node = Path(os.environ["ProgramFiles"]) / "nodejs/node.exe"
+    elif install.manager == "npm" and (PLATFORM == "windows" or not (install.prefix / "bin/node").exists()):
+        node, _ = npm_programs(install.prefix)
         package, bin_path = NPM[install.tool]
-        script = install.prefix / "node_modules" / package / bin_path
-        raw = command([node, script, "--version"], cwd).decode("ascii")
-        require(raw.removeprefix("codex-cli ") == install.current)
+        script = npm_modules(install.prefix) / package / bin_path
+        raw = command([node, script, "--version"], cwd)
+        require(probe_version(install.tool, raw) == install.current)
     elif install.manager != "native":
         if (
             PLATFORM == "macos"
@@ -1776,6 +1948,13 @@ def report(state, detail, install=None, target=None, since=None):
     return {**row, "since": since} if since else row
 
 
+# What only a person can change.
+BY_HAND = {
+    "unsupported_package", "managed_installation", "unsupported_platform",
+    "npm_not_found", "npm_too_old", "not_writable",
+}
+
+
 def inspect(tool, args, scan):
     install = None
     target = None
@@ -1789,6 +1968,9 @@ def inspect(tool, args, scan):
                 detail = "update_lms_with_lm_studio" if tool == "lms" else "version_not_reported"
                 return install, report("manual", detail, install)
             ready = downloaded(install) if install.app and install.manager == "app" else None
+            if (ready or args.check or args.apply) and native_package(install):
+                stage = install.path.parent / (".spool-recovery-" + install.tool)
+                require(not os.path.lexists(stage), "recovery_required")
             if ready:
                 try:
                     ensure_stopped(install, cwd, scan)
@@ -1799,9 +1981,6 @@ def inspect(tool, args, scan):
                     return install, report("available", "restart_to_update", install, *ready)
             if not args.check and not args.apply:
                 return install, report("installed", "inventory", install)
-            if native_package(install):
-                stage = install.path.parent / (".spool-recovery-" + install.tool)
-                require(not os.path.lexists(stage), "recovery_required")
             target = release(install, args.claude_channel, cwd)
             if not target:
                 return install, report("manual", "use_app_updater", install)
@@ -1811,19 +1990,25 @@ def inspect(tool, args, scan):
             if target == install.current:
                 if args.apply:
                     verify(install, cwd)
+                elif install.manager == "npm" and npm_broken(install, cwd):
+                    return install, report("failed", "does_not_start", install, target)
                 return install, report("current", "matches_release", install, target)
             if args.expect_current and install.current != args.expect_current:
                 raise Refusal("plan_changed")
             if not supported(install):
                 return install, report("manual", "use_vendor_updater", install, target)
-            ensure_stopped(install, cwd, scan)
+            if install.manager == "npm":
+                npm_ready(install)
+            # A stopped app with a download already passed this check on the same list.
+            if not ready:
+                ensure_stopped(install, cwd, scan)
             if native_package(install):
                 mac_policy(install, cwd, allow_disabled=not args.apply)
                 if install.app:
                     verify(install, cwd)
             return install, report("available", "newer_release", install, target)
     except Refusal as exc:
-        if str(exc) in {"unsupported_package", "managed_installation", "unsupported_platform"}:
+        if str(exc) in BY_HAND:
             return install, report("manual", str(exc), install, target)
         state = "running" if str(exc) == "process_running" else "blocked"
         return install, report(state, str(exc), install, target)
@@ -1841,13 +2026,15 @@ def apply(install, target):
             ensure_stopped(install, cwd)
             if install.manager != "native":
                 require(discover(install.tool, cwd) == install, "plan_changed")
-            verify(install, cwd)
+            # The new version repairs one that does not start.
+            if install.manager != "npm" or not npm_broken(install, cwd):
+                verify(install, cwd)
             if native_package(install):
                 return apply_package(install, target, cwd)
             argv, env = prepare(install, target, cwd)
             if install.manager == "npm":
                 began = time.monotonic()
-                argv = npm_load(argv, cwd)
+                argv = npm_load(install.tool, argv, target, cwd)
                 deadline += time.monotonic() - began
             require(discover(install.tool, cwd) == install, "plan_changed")
             ensure_stopped(install, cwd)
@@ -1860,7 +2047,9 @@ def apply(install, target):
             error = None
             try:
                 shared = install.manager == "npm" and install.prefix in (*BREW_ROOTS, Path("/usr"))
-                command(argv, cwd, env=env, timeout=min(115, remaining), mutate=True, package_files=shared)
+                # Homebrew and the updaters of the makers load the new version in this step.
+                limit = min(115, remaining) + (0 if install.manager == "npm" else LOADING)
+                command(argv, cwd, env=env, timeout=limit, mutate=True, package_files=shared)
             except Exception as exc:
                 error = exc
             observed = discover(install.tool, cwd)
@@ -1871,6 +2060,9 @@ def apply(install, target):
                 and observed.path == install.path
                 and observed.prefix == install.prefix
             )
+            if observed.app:
+                # Homebrew can replace the app before updating its receipt.
+                validate_pair(observed, target)
             verify(observed, cwd)
             if observed.tool == "grok":
                 require(release(observed, "stable", cwd) == target)
@@ -1887,10 +2079,15 @@ def apply(install, target):
             reason = "preflight_timeout"
         else:
             reason = "preflight_failed"
-        return report("running" if reason == "process_running" else "blocked", reason, install, target)
+        # A version that does not start is not loaded a second time.
+        states = {"process_running": "running", "new_version_does_not_start": "failed"}
+        return report(states.get(reason, "blocked"), reason, install, target)
 
 
 class Parser(argparse.ArgumentParser):
+    def refuse(self, problem):
+        self.exit(2, f"Nothing was updated. {problem}\n")
+
     def error(self, message):
         if message.startswith("argument --tool: invalid choice:"):
             problem = "The --tool value is not one of the supported tool names."
@@ -1898,18 +2095,17 @@ class Parser(argparse.ArgumentParser):
             problem = "The --claude-channel value is neither latest nor stable."
         elif message.startswith("unrecognized arguments:"):
             problem = "An option or positional value is not part of this command."
-        elif message.startswith("argument --") and message.endswith(": expected one argument"):
-            option = message.split(":", 1)[0].removeprefix("argument ")
-            problem = f"The {option} option is missing its value. Add a value or remove the option."
         elif message.startswith("argument --"):
-            problem = "An option is missing its value or has an unexpected value."
+            option, _, reason = message.removeprefix("argument ").partition(": ")
+            if reason == "expected one argument":
+                problem = f"The {option} option is missing its value. Add a value or remove the option."
+            elif reason.startswith("ignored explicit argument "):
+                problem = f"The {option} option takes no value. Include it for true or omit it for false."
+            else:
+                problem = "An option is missing its value or has an unexpected value."
         else:
             problem = "The command line is incomplete or inconsistent."
-        self.exit(
-            2,
-            f"Nothing was updated. {problem} "
-            "Run with --help for valid options and tool names.\n",
-        )
+        self.refuse(f"{problem} Run with --help for valid options and tool names.")
 
 
 def parse(argv):
@@ -1920,7 +2116,23 @@ def parse(argv):
     )
     parser.add_argument("--apply", action="store_true", help="Update one named installation")
     parser.add_argument(
-        "--now", action="store_true", help="Restart an app for its update though it is in use"
+        "--now",
+        action="store_true",
+        help=(
+            "Let --apply restart a Mac app while it is in use. "
+            f"For person_at_work, retry after {REST // 60} minutes "
+            "without keyboard or pointer input. "
+            "For app_in_front, switch to another app and leave the Mac idle "
+            f"for {REST // 60} minutes before retrying. "
+            "For used_elsewhere, a program from the app bundle is running separately. "
+            "Wait for that program to finish before retrying. "
+            "For busy_inside, the app or one of its subprocesses started recently. "
+            f"Retry when all have run for at least {PROCESS_AGE_MINUTES} minutes. "
+            "If upkeep cannot read idle time (idle_unknown) or see the app (desktop_unseen) "
+            "over SSH, retry from a terminal on the Mac's desktop. "
+            "Even with --now, upkeep will not quit the app that launched it. "
+            "For asked_from_inside, retry from a terminal outside the app."
+        ),
     )
     parser.add_argument(
         "--expect-current", help="Require this installed version from --check before --apply"
@@ -1931,24 +2143,18 @@ def parse(argv):
     parser.add_argument(
         "--claude-channel",
         choices=("latest", "stable"),
-        default="latest",
-        help="Native Claude Code release channel (default: latest)",
+        help="Native Claude Code release channel (default: the one in its settings, or else latest)",
     )
     args = parser.parse_args(argv)
     if args.apply and len(args.tool or []) != 1:
-        parser.exit(
-            2, "Nothing was updated. Use --apply with exactly one --tool, such as --apply --tool codex.\n"
-        )
+        parser.refuse("Use --apply with exactly one --tool, such as --apply --tool codex.")
     if args.now and not args.apply:
-        parser.exit(
-            2, "Nothing was updated. Use --now together with --apply and one --tool.\n"
-        )
+        parser.refuse("Use --now together with --apply and one --tool.")
     if args.expect_current is not None or args.expect_available is not None:
-        if not (args.apply and args.expect_current and args.expect_available):
-            parser.exit(
-                2,
-                "Nothing was updated. Use --expect-current and --expect-available together with --apply. "
-                "Copy both versions from --check.\n",
+        if not args.apply or args.expect_current is None or args.expect_available is None:
+            parser.refuse(
+                "Use --expect-current and --expect-available together with --apply. "
+                "Copy both versions from --check."
             )
         for flag, value in (
             ("--expect-current", args.expect_current),
@@ -1957,10 +2163,9 @@ def parse(argv):
             try:
                 version(args.tool[0], value)
             except Refusal:
-                parser.exit(
-                    2,
-                    f"Nothing was updated. The {flag} value is not a valid version for this tool. "
-                    "Copy the version from --check.\n",
+                parser.refuse(
+                    f"The {flag} value is not a valid version for this tool. "
+                    "Copy the version from --check."
                 )
     return args
 

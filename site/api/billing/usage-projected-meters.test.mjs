@@ -1,73 +1,52 @@
+/** What a month costs at the pace so far. What a plan includes is taken off once, from the whole month. */
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { origin, randomToken, sessionCookie, sha256 } from '../../lib/cloud.mjs'
 import { memoryStore } from '../../lib/store.mjs'
 import { handler } from './usage.mjs'
 
-const url = origin + '/api/billing/usage?spend_cap=1'
-const run = { user_id: 'u1', meter: 'agent_run', period: '2027-04', sequence: 0, units: 200 }
-
-async function setup(plan = 'pro', time = '2027-04-16T00:00:00Z') {
-  const store = memoryStore()
-  const env = { SESSION_SECRET: randomToken() }
-  const now = () => Date.parse(time)
-  const token = randomToken()
+/** The report for a Pro customer who used this much since April began. */
+async function report(time, used, { query = '', pricing } = {}) {
+  const store = memoryStore(), token = randomToken(), now = () => Date.parse(time)
+  const env = { SESSION_SECRET: randomToken(), ...(pricing ? { SPOOL_PRICING: JSON.stringify(pricing) } : {}) }
   await store.upsertUser({ user_id: 'u1', github_id: 1, login: 'u1' })
   await store.createSession({ user_id: 'u1', session_hash: sha256(token), expires_at: now() / 1000 + 3600 })
-  await store.saveEntitlement({ user_id: 'u1', plan, status: 'active', interval: 'month' })
+  await store.saveEntitlement({ user_id: 'u1', plan: 'pro', status: 'active', interval: 'month' })
+  await store.recordUsage(Object.entries(used).map(([meter, units]) => ({ user_id: 'u1', period: '2027-04', sequence: 0, meter, units })))
   const serve = handler({ store, env, now, fetcher: () => assert.fail('Usage never calls Stripe') })
-  const headers = { cookie: sessionCookie + '=' + token }
-  return { store, env, get: (query = '') => serve(new Request(url + query, { headers })) }
+  return serve(new Request(`${origin}/api/billing/usage?${query}`, { headers: { cookie: `${sessionCookie}=${token}` } }))
 }
 
-test('using all 200 Pro runs halfway through April projects 200 extra runs', async () => {
-  const { store, get } = await setup()
-  await store.recordUsage([run])
-  const response = await get()
-  assert.equal(response.status, 200)
-  const report = await response.json()
-  assert.equal(report.overage_cents, 0)
-  assert.equal(report.invoice_preview.total_cents, 2900)
-  assert.equal(report.projection.overage_cents, 2400)
-  assert.equal(report.projection.total_cents, 5300)
+test('half a month that used all of the plan costs as much as the plan again, at its rates', async () => {
+  const half = '2027-04-16T00:00:00Z'
+  const runs = await (await report(half, { agent_run: 200 })).json()
+  assert.equal(runs.overage_cents, 0)
+  assert.deepEqual(runs.projection, { is_projection: true, overage_cents: 200 * 12, total_cents: 2900 + 200 * 12 })
+  // 7,000 minutes become 14,000, and the plan has 4,000 of them.
+  const minutes = await (await report(half, { compute_minute: 7000 }, { query: 'spend_cap=1' })).json()
+  assert.equal(minutes.projection.overage_cents, 10000)
+  assert.equal(minutes.spend_cap.projected_to_reach, true)
+  // Two of them at once are rounded once.
+  const both = await (await report(half, { agent_run: 200, compute_minute: 7000 })).json()
+  assert.equal(both.projection.overage_cents, 200 * 12 + 10000)
+  const past = await (await report('2027-05-02T00:00:00Z', { agent_run: 900 }, { query: 'period=2027-04' })).json()
+  assert.ok(past.meters.agent_run.used === 900 && !past.projection, JSON.stringify(past))
 })
 
-test('projected compute minutes reach the Pro cap exactly, with no projection for March', async () => {
-  const { store, get } = await setup()
-  const minutes = { ...run, meter: 'compute_minute', units: 7000 }
-  await store.recordUsage([minutes, { ...minutes, period: '2027-03' }])
-  const report = await (await get()).json()
-  assert.equal(report.overage_cents, 3000)
-  assert.equal(report.projection.overage_cents, 10000)
-  assert.equal(report.spend_cap.projected_to_reach, true)
-  const past = await (await get('&period=2027-03')).json()
-  assert.equal(past.projection, null)
-  assert.equal(past.spend_cap.projected_to_reach, false)
+test('the same use each day gives the same month on every day', async () => {
+  // 25 runs a day are 750 in April, and the plan includes 200.
+  for (const day of [1, 4, 8, 9, 20, 29]) {
+    const at = new Date(Date.UTC(2027, 3, 1 + day)).toISOString()
+    const { projection } = await (await report(at, { agent_run: 25 * day })).json()
+    assert.equal(projection.overage_cents, 550 * 12, `after ${day} days`)
+  }
+  // Three runs in the first minute are no 130,000 in a month.
+  const { projection } = await (await report('2027-04-01T00:01:00Z', { agent_run: 3 })).json()
+  assert.equal(projection.overage_cents, 0)
 })
 
-test('pay as you go rounds only the sum of projected charges', async () => {
-  const { store, get } = await setup('payg', '2027-04-23T12:00:00Z')
-  await store.recordUsage([
-    { ...run, meter: 'hosted_factory_hour', units: 1 },
-    { ...run, meter: 'compute_minute', units: 2 },
-  ])
-  const report = await (await get()).json()
-  // Three quarters through April, 4/3 hours and 8/3 minutes cost 13.33… and 3.2 cents.
-  assert.equal(report.projection.overage_cents, 17)
-})
-
-test('a projected overage needs a valid rate even before charges start', async () => {
-  const { store, env, get } = await setup()
-  const included = { hosted_factory_hours: 730, agent_runs: 200, compute_minutes: null }
-  const plan = { id: 'pro', name: 'Pro', monthly_usd: 29, included }
-  env.SPOOL_PRICING = JSON.stringify({ plans: [plan] })
-  await store.recordUsage([{ ...run, units: 100 }, { ...run, meter: 'compute_minute' }])
-  assert.equal((await get()).status, 200)
-  await store.recordUsage([{ ...run, sequence: 1, units: 1 }])
-  assert.equal((await get()).status, 503)
-  assert.equal((await get('&format=csv')).status, 200)
-  env.SPOOL_PRICING = JSON.stringify({ plans: [plan], overage_usd: { agent_run: -1 } })
-  assert.equal((await get()).status, 503)
-  env.SPOOL_PRICING = JSON.stringify({ plans: [{ ...plan, billing: { usage: false } }] })
-  assert.equal((await (await get()).json()).projection.overage_cents, 0)
+test('without a price for what is still to come there is no report', async () => {
+  const plans = [{ id: 'pro', name: 'Pro', monthly_usd: 29, included: { hosted_factory_hours: 730, agent_runs: 200, compute_minutes: 4000 } }]
+  const said = await report('2027-04-16T00:00:00Z', { agent_run: 150 }, { pricing: { plans, overage_usd: { compute_minute: 0.01 } } })
+  assert.equal(said.status, 503)
 })

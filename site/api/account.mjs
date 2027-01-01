@@ -2,8 +2,9 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fail, json } from '../lib/cloud.mjs'
-import { checkQuota, currentSession, pricingOf, readEntitlement, subscribed } from '../lib/account.mjs'
+import { checkQuota, currentSession, pricingOf, readEntitlement, subscribed, withinGrace } from '../lib/account.mjs'
 import { guard, runtime } from '../lib/runtime.mjs'
+import { leaseOf } from './cloud/state.mjs'
 
 // The raw pricing config sits where site/lib/pricing.mjs looks for it.
 const files = [
@@ -89,9 +90,12 @@ function jobStarted(body) {
   } catch { return false }
 }
 
-async function onboardingState(store, userId, entitlement, factories, hosted) {
+async function onboardingState(store, userId, entitlement, factories, hosted, row, env) {
   const completed = ['sign_in']
-  if (entitlement.status !== 'active' && entitlement.status !== 'trialing' || !hosted) {
+  // A failed payment inside its grace period keeps the lease, so it keeps the setup steps too.
+  const eligible = entitlement.status === 'active' || entitlement.status === 'trialing'
+    || (entitlement.status === 'past_due' && withinGrace(row?.until_at, env))
+  if (!eligible || !hosted) {
     const waiting = entitlement.status === 'incomplete'
     return {
       completed,
@@ -108,12 +112,14 @@ async function onboardingState(store, userId, entitlement, factories, hosted) {
   }
   completed.push('create_factory')
   const rows = await Promise.all(factories.map(({ factory_id }) => store.checkpointOf(userId, factory_id)))
-  if (!rows.some(row => row && jobStarted(row.body))) return {
+  const atWork = rows.some(row => row && jobStarted(row.body))
+    || (await Promise.all(factories.map(({ factory_id }) => leaseOf(factory_id)))).some(Boolean)
+  if (!atWork) return {
     completed, next: 'start_job',
-    explanation: 'Start your first job. It runs in the cloud, so you need no computer of your own.',
+    explanation: 'Start your first job on the computer that you linked. Add it to the queue there, then run spool service start queue work. It runs on that computer.',
   }
   completed.push('start_job')
-  return { completed, next: 'complete', explanation: 'Your first job is on its way.' }
+  return { completed, next: 'complete', explanation: 'Your factory is at work.' }
 }
 
 export function handler(options = {}) {
@@ -170,7 +176,7 @@ export function handler(options = {}) {
       factories: factories.map(({ factory_id }) => ({ id: factory_id, name: factory_id })),
       quotas,
       billing_notices: billingNotices(row, Math.floor(ctx.now() / 1000)),
-      onboarding: await onboardingState(ctx.store, userId, entitlement, factories, hosted),
+      onboarding: await onboardingState(ctx.store, userId, entitlement, factories, hosted, row, ctx.env),
     })
   }
 }

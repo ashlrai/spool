@@ -3,12 +3,13 @@
 //! way to remove it. The adapter only moves text. Everything a message can do
 //! is decided here.
 use super::{
-    Device, Pairing, Server, digest, edit, invite, load, now, picture, secret, short, spaced, tidy,
+    Device, LISTED, Pairing, Server, begins, digest, edit, invite, load, now, picture, secret,
+    short, spaced, stills, tidy,
 };
 use crate::{
     inbox::{Said, tell},
-    spec,
-    store::save,
+    queue, spec,
+    store::{Ledger, save},
     transport,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -183,8 +184,10 @@ fn launch(adapter: Option<&Path>, setup: &Value) -> Result<Child> {
         Some(path) => fs::read_to_string(path)?,
         None => ADAPTER.to_owned(),
     });
-    let boot =
-        "import sys; exec(compile(sys.stdin.read(int(sys.stdin.readline())), 'chat', 'exec'))";
+    // A line cut inside a character must not stop the reader before the end.
+    // Python only takes this before it reads anything.
+    let boot = "import sys; sys.stdin.reconfigure(errors='replace'); \
+        exec(compile(sys.stdin.read(int(sys.stdin.readline())), 'chat', 'exec'))";
     let mut command =
         transport::isolated_python(boot).context("Python 3 is needed for chat apps")?;
     command
@@ -253,8 +256,10 @@ fn add(add: Add, state: &Path) -> Result<Value> {
     let end = Instant::now() + Duration::from_secs(60);
     let mut open = None;
     let result = loop {
-        let Ok(line) = lines.recv_timeout(end.saturating_duration_since(Instant::now())) else {
-            break Err("offline".to_owned());
+        let line = match lines.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            Ok(line) => line,
+            Err(mpsc::RecvTimeoutError::Timeout) => break Err("offline".to_owned()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => break Err("stopped".to_owned()),
         };
         match serde_json::from_str(&line) {
             Ok(Event::Ready { name, link, .. }) => break Ok((name, link)),
@@ -543,10 +548,12 @@ fn connect(server: &Arc<Server>, settings: &Settings) -> Result<Arc<Line>> {
     let (server, mine) = (Arc::downgrade(server), line.clone());
     thread::spawn(move || {
         let mut strangers = HashSet::new();
+        let mut silent = true;
         for row in BufReader::new(output).lines().map_while(Result::ok) {
             let (Some(server), Ok(event)) = (server.upgrade(), serde_json::from_str(&row)) else {
                 continue;
             };
+            silent = false;
             match event {
                 Event::Ready { name, link, chat } => {
                     server.chat_state(service, "ready");
@@ -575,6 +582,12 @@ fn connect(server: &Arc<Server>, settings: &Settings) -> Result<Arc<Line>> {
                 }
             }
         }
+        // Without a word from it, nobody would hear that it cannot start.
+        // An empty input is a line that this server ended itself.
+        let ours = mine.input.lock().expect("chat line").is_none();
+        if let Some(server) = server.upgrade().filter(|_| silent && !ours) {
+            server.chat_state(service, "stopped");
+        }
         mine.finish();
     });
     Ok(line)
@@ -590,6 +603,8 @@ enum Order {
     Inbox,
     /// Give this answer to these entries.
     Answer(String, String),
+    /// Do this step of this turn of the leader.
+    Step(String, usize),
     Run(u8),
     Control(&'static str),
     Job(&'static str, String),
@@ -683,6 +698,11 @@ fn count(state: &Value, name: &str) -> usize {
     state["queue"]["counts"][name].as_u64().unwrap_or(0) as usize
 }
 
+/// The same with every earlier version of the pool. To edit the pool undoes no work.
+fn count_ever(state: &Value, name: &str) -> usize {
+    state["queue"]["all_counts"][name].as_u64().unwrap_or(0) as usize
+}
+
 /// The jobs that go on by themselves while the queue runs.
 fn waiting(state: &Value) -> usize {
     let states = ["queued", "blocked", "paused", "uncertain", "interrupted"];
@@ -691,7 +711,8 @@ fn waiting(state: &Value) -> usize {
 
 /// Results in the order a person wants them.
 fn totals(verified: usize, trouble: usize, waiting: usize) -> String {
-    let mut parts = vec![plural(verified, "verified change")];
+    // Verdicts and changes that the loop refused passed their checks as well.
+    let mut parts = vec![plural(verified, "verified job")];
     if trouble > 0 {
         parts.push(format!("{trouble} need a look"));
     }
@@ -777,9 +798,20 @@ fn status_text(state: &Value) -> String {
     )
 }
 
-fn news_text(rows: &[Value]) -> String {
+fn news_text(rows: &[Value], (read, unread): (bool, usize)) -> String {
     if rows.is_empty() {
-        return "Nothing upstream needs you.".into();
+        return match unread {
+            _ if !read => {
+                "Nothing is known about your tools yet, because no page was read. \
+                 `spool news check` on your computer does that."
+            }
+            0 => "Nothing upstream needs you.",
+            _ => {
+                "There are new entries about your tools, and no agent read them yet. \
+                 `spool news status` on your computer lists them."
+            }
+        }
+        .into();
     }
     rows.iter()
         .take(5)
@@ -813,10 +845,19 @@ fn usage_text(state: &Value) -> String {
                         .then(|| (100.0 - used * 100.0 / limit).max(0.0))
                 })
                 .filter(|_| !stale);
+            // A credit that ends does not come back.
+            let ends = time("reset_at").map_or("ends", |_| "resets");
             let end = time("reset_at").or(time("expires_at"));
-            let when = end.filter(|_| !stale).map_or(String::new(), |t| {
-                format!(", resets in {}", span(t.saturating_sub(at)))
-            });
+            // The end of one that nobody began only stands in.
+            let unbegun = w["unbegun"] == true;
+            let end = end.filter(|_| !unbegun);
+            let when = match end.filter(|_| !stale) {
+                Some(t) => format!(", {ends} in {}", span(t.saturating_sub(at))),
+                None if unbegun => {
+                    ", has not started. Its time begins with the first request".into()
+                }
+                None => String::new(),
+            };
             let text = match left {
                 Some(left) => format!("{id}: {left:.0}% left{when}"),
                 None => format!("{id}: no current reading"),
@@ -832,6 +873,7 @@ fn usage_text(state: &Value) -> String {
 }
 
 fn jobs_text(state: &Value) -> String {
+    let all = state["jobs"].as_array().map_or(0, Vec::len);
     let rows: Vec<_> = state["jobs"]
         .as_array()
         .into_iter()
@@ -845,10 +887,19 @@ fn jobs_text(state: &Value) -> String {
             )
         })
         .collect();
-    if rows.is_empty() {
-        "No jobs yet. Add one from your computer".into()
+    let before = state["queue"]["all_counts"].as_object();
+    if !rows.is_empty() {
+        let more = match all.saturating_sub(rows.len()) {
+            0 => String::new(),
+            // Only so many are read, so there can be more than that.
+            more if all == LISTED => format!("\nAnd at least {more} more"),
+            more => format!("\nAnd {more} more"),
+        };
+        rows.join("\n") + &more
+    } else if before.is_some_and(|all| !all.is_empty()) {
+        "No jobs since your pool changed".into()
     } else {
-        rows.join("\n")
+        "No jobs yet. Add one from your computer".into()
     }
 }
 
@@ -1070,7 +1121,10 @@ impl Server {
                     format!("{left}\n\nLast 24 hours\n{cost}")
                 }
             }
-            Order::News => news_text(&crate::news::brief(&self.state)?),
+            Order::News => news_text(
+                &crate::news::brief(&self.state)?,
+                crate::news::known_here(&self.state)?,
+            ),
             Order::Jobs => jobs_text(&self.state_now()?),
             Order::Inbox => self.asks(device, &tell::all(&self.inbox()?)),
             Order::Answer(ids, answer) => {
@@ -1078,20 +1132,37 @@ impl Server {
                 *self.cache.lock().expect("remote cache") = None;
                 format!("Done\n\n{}", self.asks(device, &tell::all(&self.inbox()?)))
             }
+            Order::Step(turn, n) => {
+                let on = self.step(&turn, n, false, device)?["goes_on"] == true;
+                let left = self.offers(device, &self.turn(&turn)?);
+                format!("{}{left}", if on { "It has begun" } else { "Done" })
+            }
+            Order::Run(_) if self.paused() => {
+                "The queue is paused, so nothing starts. Send “resume” first".into()
+            }
             Order::Run(hours) => {
                 self.start(hours, device)?;
-                if hours == 0 {
-                    "Working until the queue is empty".into()
-                } else {
-                    format!("Working for {}", plural(hours.into(), "hour"))
-                }
+                let what = match hours {
+                    0 => "Working until the queue is empty".into(),
+                    _ => format!("Working for {}", plural(hours.into(), "hour")),
+                };
+                what + &self.left_out(&[])
             }
             Order::Control(action) => {
+                let works = self.working()?;
                 self.control(action, None, device)?;
                 match action {
-                    "pause" => "Paused. Agents finish what they are doing, and nothing new starts",
-                    "resume" => "Resumed",
-                    _ => "Stopping after the current step",
+                    "pause" if works => {
+                        "Paused. Agents finish what they are doing, and nothing new starts"
+                    }
+                    "pause" => "Paused. Nothing new starts",
+                    "resume" if works => "Resumed",
+                    "resume" if self.options.start => {
+                        "Resumed. Nobody works now. Send “run” to start work"
+                    }
+                    "resume" => "Resumed. Nobody works now. Start work on your computer",
+                    _ if works => "Stopping after the current step",
+                    _ => "Nothing is running. What was going to start by itself no longer does",
                 }
                 .into()
             }
@@ -1133,6 +1204,43 @@ impl Server {
         })
     }
 
+    fn paused(&self) -> bool {
+        self.state.join("queue/paused").exists()
+    }
+
+    fn turn(&self, id: &str) -> Result<Value> {
+        let turns = self.turns()?;
+        let mut turns = turns.as_array().into_iter().flatten();
+        let turn = turns.find(|t| t["id"] == id).cloned();
+        turn.context("The leader’s answer is on your computer")
+    }
+
+    /// The steps that the leader offers in this turn, each with a number that does it.
+    fn offers(&self, device: &Device, turn: &Value) -> String {
+        let steps = turn["steps"].as_array().into_iter().flatten();
+        let may =
+            |step: &&Value| step["state"] == "offered" && (self.options.start || !begins(step));
+        let steps: Vec<_> = steps.filter(may).collect();
+        let answer =
+            |step: &&Value| json!({"turn":turn["id"], "step":step["n"], "label":step["says"]});
+        self.number(device, steps.iter().map(answer).collect());
+        let row = |(n, step): (usize, &&Value)| {
+            let mut row = format!("{}: {}", n + 1, said(step, "says"));
+            if !said(step, "text").is_empty() {
+                row += &format!(". “{}”", said(step, "text"));
+            }
+            if !said(step, "asks").is_empty() {
+                row += &format!(". {}", said(step, "asks"));
+            }
+            row
+        };
+        let rows: Vec<_> = steps.iter().enumerate().map(row).collect();
+        match rows.is_empty() {
+            true => String::new(),
+            false => format!("\n\n{}\n\nSend a number to do that", rows.join("\n")),
+        }
+    }
+
     fn consult(&self, text: String, device: &Device) -> Result<String> {
         if self.options.leader.is_empty() {
             return Ok(format!(
@@ -1140,23 +1248,22 @@ impl Server {
                 self.help()
             ));
         }
-        let id = self.ask(text, device)?;
-        let turns = self.turns()?;
-        let turn = turns
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|t| t["id"] == id.as_str())
-            .context("The leader’s answer is on your computer")?;
+        let left_out = self.left_out(&self.options.leader);
+        let asked = self.ask(text, device);
+        let id = asked.map_err(|err| anyhow::anyhow!("{}{left_out}", short(&err)))?;
+        let turn = self.turn(&id)?;
         let answer = turn["answer"]
             .as_str()
             .context("The leader could not answer")?;
-        // A number that follows is meant for the leader.
-        self.number(device, vec![]);
+        // From now on a number means one of its steps. Without any it is meant for the leader.
+        let offers = self.offers(device, &turn);
         if turn["status"] == "map" {
             return Ok(format!(
-                "Spool, from the map (no model called):\n\n{answer}"
+                "Spool, from the map (no model called):\n\n{answer}{left_out}"
             ));
+        }
+        if !offers.is_empty() {
+            return Ok(format!("{answer}{offers}"));
         }
         // The leader only suggests. The person's own word starts anything.
         let next = match turn["action"].as_str() {
@@ -1170,6 +1277,33 @@ impl Server {
     }
 }
 
+/// How the queue stood at the last look that read it, and what the files said of it then.
+type Stood = (Option<queue::Marks>, Value);
+
+impl Server {
+    /// How the queue stands. In a shift that goes on nobody asks for its numbers, and
+    /// without one it is read again only once a file of it changed.
+    fn queue_now<'a>(&self, read: &'a mut Option<Stood>) -> Option<&'a Value> {
+        let working = self.working().ok()?;
+        let marks = (!working).then(|| queue::marks(&self.state)).flatten();
+        let same = read.as_ref().is_some_and(|(old, state)| {
+            let same = working || marks.is_some() && *old == marks;
+            same && state["queue"]["consumer_active"] == working
+        });
+        if !same {
+            let state = || -> Result<Value> {
+                let pool: spec::Pool = spec::read(&self.pool)?;
+                let ledger = Ledger::load(&self.state)?;
+                let pool = spec::hash(&pool)?;
+                let (queue, _) = queue::activity(&self.state, &ledger, &pool, None, false)?;
+                Ok(json!({"queue":queue}))
+            };
+            *read = Some((marks, state().ok()?));
+        }
+        read.as_ref().map(|(_, state)| state)
+    }
+}
+
 /// Tell linked chats when a shift ends or everything stands still. Nothing is sent
 /// about work that was already over when the server started. What waits for the
 /// person is told with the phones.
@@ -1180,6 +1314,7 @@ fn herald(server: &Weak<Server>) {
     let mut idle = (0, 0);
     let mut still: BTreeSet<String> = BTreeSet::new();
     let mut looked = Instant::now();
+    let mut read = None;
     while let Some(server) = server.upgrade() {
         // Look at once when a shift has started or ended, and until there is
         // a first reading to compare with.
@@ -1196,11 +1331,11 @@ fn herald(server: &Weak<Server>) {
             continue;
         }
         if server.lines.lock().expect("chat lines").is_empty() {
-            last = None;
-        } else if let Ok(state) = server.state_now() {
+            (last, read) = (None, None);
+        } else if let Some(state) = server.queue_now(&mut read) {
             let working = state["queue"]["consumer_active"] == true;
-            let failed = count(&state, "held") + count(&state, "failed");
-            let verified = count(&state, "verified");
+            let failed = count_ever(state, "held") + count_ever(state, "failed");
+            let verified = count_ever(state, "verified");
             // A long standstill is told once. An agent that rests and a crash hold up nobody.
             let long = |row: &&Value| {
                 let since = row["since"].as_u64().unwrap_or(u64::MAX);
@@ -1212,7 +1347,8 @@ fn herald(server: &Weak<Server>) {
                 };
                 since.saturating_add(long) <= now()
             };
-            let rows: Vec<_> = stands(&state).filter(long).collect();
+            let stills = stills(&crate::still::told(&server.state).unwrap_or_default());
+            let rows: Vec<_> = stills.iter().filter(long).collect();
             let new = rows.iter().filter(|row| !still.contains(said(row, "id")));
             let mut news: Vec<_> = new.map(|row| said(row, "says").to_owned()).collect();
             still = rows.iter().map(|row| said(row, "id").to_owned()).collect();
@@ -1223,7 +1359,7 @@ fn herald(server: &Weak<Server>) {
                 let done = totals(
                     verified.saturating_sub(idle.0),
                     failed.saturating_sub(idle.1),
-                    waiting(&state),
+                    waiting(state),
                 );
                 news.push(format!("Work has stopped. {done}"));
             }
@@ -1314,6 +1450,9 @@ impl Server {
             None => answers.iter().find(words)?,
         };
         let part = |key: &str| answer[key].as_str().map(str::to_owned);
+        if let Some(turn) = part("turn") {
+            return Some(Order::Step(turn, answer["step"].as_u64()? as usize));
+        }
         Some(Order::Answer(part("ids")?, part("id")?))
     }
 
@@ -1408,10 +1547,29 @@ mod tests {
             "claude":{"kind":"observed", "observed_remaining_bps":2800, "reset_at":soon + 30},
             "local":{"kind":"units", "used":25, "limit":100},
             "old":{"kind":"observed", "observed_remaining_bps":9000, "reset_at":1},
+            "trial":{"kind":"units", "used":25, "limit":100, "expires_at":soon + 86_430},
         }});
         assert_eq!(
             usage_text(&state),
-            "claude: 28% left, resets in 2h 0m\nlocal: 75% left\nold: no current reading"
+            "claude: 28% left, resets in 2h 0m\ntrial: 75% left, ends in 1d 2h\n\
+             local: 75% left\nold: no current reading"
+        );
+    }
+
+    #[test]
+    fn a_limit_that_nobody_began_has_no_end_yet() {
+        let soon = now() + 7200;
+        let state = json!({"allowances":{
+            "a":{"kind":"observed", "observed_remaining_bps":10_000, "reset_at":soon - 7000, "unbegun":true},
+            "b":{"kind":"observed", "observed_remaining_bps":2800, "reset_at":soon + 30},
+            // Its last reading is old, and says nothing of now.
+            "c":{"kind":"observed", "observed_remaining_bps":10_000, "reset_at":1, "unbegun":true},
+        }});
+        assert_eq!(
+            usage_text(&state),
+            "b: 28% left, resets in 2h 0m\n\
+             a: 100% left, has not started. Its time begins with the first request\n\
+             c: no current reading"
         );
     }
 
@@ -1420,7 +1578,7 @@ mod tests {
         let counts = json!({"verified":1,"queued":1,"blocked":1,"paused":1,"uncertain":1,
             "interrupted":1,"held":1,"failed":1,"cancelled":1});
         let text = status_text(&json!({"queue":{"counts":counts}}));
-        let expected = "1 verified change, 2 need a look, 5 waiting";
+        let expected = "1 verified job, 2 need a look, 5 waiting";
         assert_eq!(text.lines().last(), Some(expected));
     }
 

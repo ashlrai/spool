@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { ArrowDown, ArrowUp, Eye, EyeOff, GripVertical, Plus, Trash2, X } from 'lucide-react'
 import { arranged } from './accounts'
-import { accents, groupings, owners, pagesOf, panelNames, places, promptLimit, sorted, textSizes, type Accent, type LayoutState, type Owner, type Panel, type Place, type Theme } from './layout'
+import { accents, groupings, orbSizes, owners, pagesOf, panelNames, places, promptLimit, sorted, textSizes, type Accent, type LayoutState, type Owner, type Panel, type Place, type Theme } from './layout'
 import { Sides } from './LeaderPlace'
 import { LeaderProfile } from './LeaderProfile'
 import { ReportedFacts } from './ReportedFacts'
@@ -90,6 +90,9 @@ export function Customize({app,state,close}:{app:App;state:LayoutState;close:()=
           <button aria-pressed={!mini} onClick={()=>change({rail:'open'})}>Names</button>
           <button aria-pressed={mini} onClick={()=>change({rail:'mini'})}>Icons</button></div></div>
         <div className="choice"><span>Leader</span></div><Sides state={state}/>
+        <div className="choice"><span>Avatar size</span><div className="segmented" role="group" aria-label="Avatar size">
+          {orbSizes.map(orbSize=><button key={orbSize} aria-pressed={layout.orbSize===orbSize} onClick={()=>change({orbSize})}>{orbSize} px</button>)}
+        </div></div>
       </section>
       <LeaderProfile/>
       <section><h3>Quick prompts</h3>

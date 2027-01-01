@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowUp, Check, Clock3, MessageSquareText, X } from 'lucide-react'
+import { useDraft } from './lasting'
 import { absolute, elapsed, formatNum, jobTitle, revisionId } from './model'
 import { Empty, IconButton, Spin, WorkerLabel } from './ui'
 import { placeName, type Place } from './Diff'
@@ -38,7 +39,7 @@ export function useNotes(app:App,j:Job){
 
 function Delivery({note:n,status}:{note:Note;status:string}){
   if(n.recipients.length)return <ul className="noteTo">{n.recipients.map((r,i)=><li key={i} title={absolute(r.at)}>
-    <WorkerLabel id={r.worker}/><span>{r.role==='reader'?'as reviewer':'as writer'}, attempt {r.step}</span>
+    <WorkerLabel id={r.worker} work={{}}/><span>{r.role==='reader'?'as reviewer':'as writer'}, attempt {r.step}</span>
     {r.replied?<span className="good"><Check size={13}/>Replied</span>:<span>{status==='running'?'Working on it':'No reply recorded'}</span>}
   </li>)}</ul>
   const waiting=status==='running'?'Waiting for the next agent call':status==='held'?'Waiting for you to reconsider this job':
@@ -57,17 +58,18 @@ export function NoteList({app,job:j,notes,failure}:{app:App;job:Job;notes?:Notes
 }
 
 /** `send` says what to tell once the engine took the text, or nothing if it stays
-    here. `more` is what goes along, so the text can be empty. `about` takes the focus. */
-function Composer({app,label,placeholder,action,caption,full=false,more=false,about,send}:{app:App;label:string;placeholder:string;action:string;caption:string;full?:boolean;more?:boolean;about?:string;send:(text:string)=>Promise<string>}){
-  const [text,setText]=useState('')
+    here. `more` is what goes along, so the text can be empty. `about` takes the focus.
+    A `draft` is kept by whoever gives it. */
+export function Composer({app,label,placeholder,action,caption,most=MAX,draft,full=false,more=false,about,send}:{app:App;label:string;placeholder:string;action:string;caption:string;most?:number;draft?:ReturnType<typeof useDraft>;full?:boolean;more?:boolean;about?:string;send:(text:string)=>Promise<string>}){
+  const own=useState(''),text=draft?draft[0]:own[0],setText=draft?draft[1]:own[1]
   const box=useRef<HTMLTextAreaElement>(null)
   const bytes=new TextEncoder().encode(text.trim()).length
   useEffect(()=>{if(about)box.current?.focus()},[about])
-  const ready=(!!text.trim()||more)&&bytes<=MAX&&!full&&!app.pendingOp
+  const ready=(!!text.trim()||more)&&bytes<=most&&!full&&!app.pendingOp
   const submit=()=>{if(ready)void app.perform(async()=>{
     const told=await send(text)
-    // Keep the draft when the engine refuses it.
-    setText('')
+    // Keep the draft when the engine refuses it, and what was typed meanwhile.
+    setText(now=>now===text?'':now)
     if(!told)return
     app.tell(told)
     await app.pull();box.current?.focus()
@@ -76,19 +78,19 @@ function Composer({app,label,placeholder,action,caption,full=false,more=false,ab
     <div className="composer">
       {/* Older system web views lack field-sizing, so rows follow typed lines there. */}
       <textarea ref={box} rows={Math.min(6,text.split('\n').length)} aria-label={label} placeholder={placeholder} value={text}
-        disabled={full} onChange={e=>setText(e.target.value)} onKeyDown={e=>{
+        disabled={full} onChange={e=>{const {value}=e.target;setText(()=>value)}} onKeyDown={e=>{
           if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();submit()}
         }}/>
       <button className="send" aria-label={action} onClick={submit} disabled={!ready}><ArrowUp size={17}/></button>
     </div>
-    <p className={'caption'+(bytes>MAX?' bad':'')}>{bytes>MAX?formatNum(bytes)+' of '+formatNum(MAX)+' bytes. Shorten it.':caption}</p>
+    <p className={'caption'+(bytes>most?' bad':'')}>{bytes>most?formatNum(bytes)+' of '+formatNum(most)+' bytes. Shorten it.':caption}</p>
   </div>
 }
 
 /** Stays below every tab, so you can write while you watch the trace. */
-export function NoteBar({app,job:j,notes,sent}:{app:App;job:Job;notes?:Notes;sent:(n:Notes)=>void}){
+export function NoteBar({app,job:j,notes,draft,sent}:{app:App;job:Job;notes?:Notes;draft:ReturnType<typeof useDraft>;sent:(n:Notes)=>void}){
   const full=notes?.remaining===0
-  return <Composer app={app} label="Note to this job’s agents" action="Send note" full={full}
+  return <Composer app={app} label="Note to this job’s agents" action="Send note" full={full} draft={draft}
     placeholder={full?'This job has all the notes it can hold':'Tell this job’s agents something…'}
     caption={j.status==='running'?'The agent working now won’t see it. Every later call will, unless this one passes the checks and ends the job.':
       'Every agent call from here on gets this note. The goal, files and checks stay the same.'}
@@ -99,21 +101,41 @@ export function NoteBar({app,job:j,notes,sent}:{app:App;job:Job;notes?:Notes;sen
     }}/>
 }
 
+/** What somebody was typing to its agents when the job ended. No agent of it can get that any more. */
+export function LeftNote({app,draft:[text,change]}:{app:App;draft:ReturnType<typeof useDraft>}){
+  return !!text.trim()&&<div className="noteBar">
+    <p className="caption">The job ended before this note went out.</p>
+    <p className="noteText">{text}</p>
+    <div className="noteTo"><button className="link" onClick={()=>void app.copy(text)}>Copy note</button>
+      <button className="link" onClick={()=>change(()=>'')}>Discard note</button></div>
+  </div>
+}
+
+/** What somebody wrote on lines of this patch and did not send back yet. */
+export function useLineNotes(file:string|undefined,job:string){
+  const [kept,change]=useDraft(file,'lines.'+job)
+  return [useMemo<LineNote[]>(()=>kept?JSON.parse(kept):[],[kept]),(next:LineNote[])=>change(()=>next.length?JSON.stringify(next):'')] as const
+}
+
 /** Below a verified patch, for all of it and for the line that was pressed. */
 export function ReviseBar({app,job:j,notes,setNotes,place,add}:{app:App;job:Job;notes:LineNote[];setNotes:(n:LineNote[])=>void;place?:Place;add:(n:LineNote)=>void}){
+  const file=app.session?.file,line=useDraft(file,'line.'+j.id),patch=useDraft(file,'patch.'+j.id)
+  // Who presses "Send back" means this one, too, although it is not in the list yet.
+  const all=place&&line[0].trim()?[...notes,{...place,text:line[0].trim()}]:notes
   return <>
     {notes.length>0&&<ul className="lineNotes" aria-label="Notes on lines">{notes.map((n,i)=><li key={i} title={placeName(n)+'\n'+n.text}>
       <b>{placeName(n)}</b><span>{n.text}</span>
       <IconButton icon={X} text={'Take out the note on '+placeName(n)} run={()=>setNotes(notes.filter((_,k)=>k!==i))}/>
     </li>)}</ul>}
     {place&&<Composer app={app} label={'Note on '+placeName(place)} about={placeName(place)} action="Add note" placeholder="What should change here?"
-      caption={'On '+placeName(place)+'. Press the line again to leave it.'} send={async text=>{add({...place,text:text.trim()});return ''}}/>}
-    <Composer app={app} label="Comment on this patch" action="Send back" placeholder="What should change in this patch?" more={notes.length>0}
+      caption={'On '+placeName(place)+'. Press the line again to leave it.'} draft={line} send={async text=>{add({...place,text:text.trim()});return ''}}/>}
+    <Composer app={app} label="Comment on this patch" action="Send back" placeholder="What should change in this patch?" more={all.length>0} draft={patch}
       caption="Press a line to write about it. A new job makes the whole change again with your comments, and this one stays as it is."
       send={async text=>{
         const newId=revisionId(j.id,app.snapshot!.queue.jobs)
-        await app.call({op:'revise',id:j.id,newId,text,...(notes.length&&{notes})})
-        app.close()
+        await app.call({op:'revise',id:j.id,newId,text,...(all.length&&{notes:all})})
+        if(place)line[1](()=>'')
+        setNotes([]);app.close()
         return 'Sent back as '+jobTitle(newId)+'. It waits in the queue.'
       }}/>
   </>

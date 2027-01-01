@@ -73,6 +73,22 @@ class PacketTests(unittest.TestCase):
                 with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
                     bus.packet(self.args, "preview")
 
+    def test_a_heart_a_keycap_and_a_family_go_out(self):
+        for text in ["Thanks \u2764\ufe0f", "1\ufe0f\u20e3 first the test", "\U0001f469\u200d\U0001f4bb is on it",
+                     "\U0001f468\U0001f3fd\u200d\U0001f4bb \U0001f3f3\ufe0f\u200d\U0001f308 \u2139\ufe0f \u203c\ufe0f"]:
+            output = SimpleNamespace(returncode=0, stdout=json.dumps(dict(self.row, text=text)).encode())
+            with self.subTest(text), patch.object(bus.subprocess, "run", return_value=output):
+                self.assertEqual(bus.packet(self.args, "preview")["text"], text)
+        # Behind a letter, or one after the other, they could hide a text.
+        for text, sign in [("a\ufe0fb", "U+FE0F"), ("1\ufe0f now", "U+FE0F"), ("a\u200db", "U+200D"),
+                           ("\u2764\ufe0f\ufe0f", "U+FE0F"), ("\u2764\ufe0f\u200d now", "U+200D"),
+                           ("\u2764\u200d\u200d\u2764", "U+200D"), ("now\u200b", "U+200B ZERO WIDTH SPACE")]:
+            output = SimpleNamespace(returncode=0, stdout=json.dumps(dict(self.row, text=text)).encode())
+            with self.subTest(text), patch.object(bus.subprocess, "run", return_value=output):
+                with self.assertRaisesRegex(bus.Hold, "invalid_packet") as held:
+                    bus.packet(self.args, "preview")
+                self.assertTrue(held.exception.sign.startswith(sign), held.exception.sign)
+
     def test_combining_grapheme_joiner_is_rejected_before_the_shortcut(self):
         data = json.dumps(dict(self.row, text="approve\u034f now")).encode()
         output = SimpleNamespace(returncode=0, stdout=data)
@@ -266,6 +282,7 @@ class PacketTests(unittest.TestCase):
                 self.assertIn("wrote no claim and sent nothing", result["next"])
                 self.assertIn("--spool", result["next"])
                 self.assertIn("4096 UTF-8 bytes", result["next"])
+                self.assertTrue(result["next"].endswith("in the way is U+200B ZERO WIDTH SPACE."))
                 self.assertEqual(runner.call_count, 1)
                 self.assertIn("preview", runner.call_args[0][0])
 

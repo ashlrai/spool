@@ -153,6 +153,22 @@ class Dashboard(unittest.TestCase):
                 read("24-hour limit", label)
             self.assertEqual(read("This week", label)["remaining_bps"], 10000)
 
+    def test_a_day_of_duet_that_nobody_used_yet_does_not_hide_the_others(self):
+        """Its 24 hours start with the first use, so the page names no end before."""
+        week = ["This week", "38% used", "Resets Friday 12:00 PM"]
+        maps = ["This week=week", "24-hour limit=day"]
+
+        def read(used):
+            return D["normalize"]("claude", [week, ["24-hour limit", used, ""]], ZONE, NOW, maps)["windows"]
+
+        for used in ("$0 / $12 USD used", "$0.00 / $12 USD used", "0% used"):
+            windows = read(used)
+            self.assertEqual(windows["week"]["remaining_bps"], 6200)
+            self.assertEqual(windows["day"], {"remaining_bps": 10000, "reset_at": NOW + 900})
+        for used in ("$0.01 / $12 USD used", "$0.01 / $1,000 USD used", "0.001% used", "100% used"):
+            with self.subTest(used=used), self.assertRaises(ValueError):
+                read(used)
+
     def test_claude_daily_reset_crossing_fall_back_is_not_rejected(self):
         start = int(datetime.datetime(2030, 11, 2, 9, 9, tzinfo=ZONE).timestamp())
         end = int(datetime.datetime(2030, 11, 3, 9, 8, tzinfo=ZONE).timestamp())
@@ -184,9 +200,26 @@ class Dashboard(unittest.TestCase):
         for other in ("1% remaining", "$0.00 / $10 USD used", "101% used"):
             with self.assertRaises(ValueError):
                 read(other)
-        for invalid in ("Jan 1, 2030 (UTC)", "Jan 9, 2030 (UTC)", "Jan 7, 2030 (EST)"):
+        for invalid in ("Dec 31, 2029 (UTC)", "Jan 9, 2030 (UTC)", "Jan 7, 2030 (EST)"):
             with self.assertRaises(ValueError):
                 read("1% used", "Resets " + invalid)
+
+    def test_the_last_day_of_a_grok_week_is_read_until_another_day_stands_there(self):
+        """The page names only the day, and the week ends at some hour of it."""
+        midnight = int(datetime.datetime(2030, 1, 7, tzinfo=ZoneInfo("UTC")).timestamp())
+
+        def end(now):
+            rows = [["weekly", "60% used", "Resets Jan 7, 2030 (UTC)"]]
+            week = D["normalize"]("grok", rows, ZONE, now, ["weekly=plan"])["windows"]["plan"]
+            self.assertEqual(week["remaining_bps"], 4000)
+            return week["reset_at"]
+
+        self.assertEqual(end(midnight - 1), midnight)
+        for now in (midnight, midnight + 12 * 3600):
+            self.assertEqual(end(now), now + 900)
+        self.assertEqual(end(midnight + 86400 - 60), midnight + 86400)
+        with self.assertRaises(ValueError):
+            end(midnight + 86400)
 
     def test_grok_reads_the_mapped_meter_beside_unmapped_meters(self):
         rows = [
@@ -498,6 +531,7 @@ class Dashboard(unittest.TestCase):
             [inactive],
             [active, active],
             [active[:3] + ["-"]],
+            [active[:3] + ["Never"]],
             [active[:3] + ["Dec 1, 2029"]],
         ]:
             with self.assertRaises(ValueError):
@@ -827,7 +861,7 @@ class Dashboard(unittest.TestCase):
 
     def test_expired_grants_must_expire_by_observation_time(self):
         active = ["Dec 1, 2029", "Active", "$54.00 / $120.00", "Jan 4, 2030"]
-        for expires in ("-", "Dec 31, 2029", "Jan 1, 2030, 12:00 PM EST"):
+        for expires in ("-", "\u2013", "\u2014", "Never", "None", "N/A", "Dec 31, 2029", "Jan 1, 2030, 12:00 PM EST"):
             expired = ["Nov 1, 2029", "Expired", "$0.00 / $120.00", expires]
             self.assertEqual(
                 D["grants"]("openai", [expired, active], ZONE, NOW, None)[0], 4500

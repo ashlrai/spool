@@ -32,8 +32,9 @@ the one already in the vault. Comments and references such as `${OTHER_KEY}` are
 left alone.
 
 Other names that end like a key, such as `ACME_API_KEY` or `DB_PASSWORD`, stay in the
-file and are listed. A password inside an address such as `DATABASE_URL` is not
-noticed. For a key that is listed, say where it may go:
+file and are listed. So does a key with a `;`, a space or a stray backtick in its value,
+because Spool cannot tell which part is the key. A password inside an address such as
+`DATABASE_URL` is not noticed. For a key that is listed, say where it may go:
 
 ```sh
 spool vault set ACME_API_KEY --for api.acme.dev
@@ -99,6 +100,11 @@ Keys that aren't for an account come along as stand-ins, except those that sign
 in to a tool, such as `GITHUB_TOKEN`. Variables of the surrounding shell that are named
 like a key or belong to one of these tools are left behind, and so are Git settings from
 `GIT_CONFIG_COUNT`. Others come along, even with a password inside: `DATABASE_URL`.
+
+[The loop](improve.md#give-it-full-authority) and what Spool asks about your
+[teammates](persistent-agents.md) choose the account by themselves. Only where none is for
+that owner do they act as whoever signed in last. Where two are, or the list cannot be
+read, they leave GitHub alone and say why.
 
 `spool account list` shows which tools have a sign-in in the files of an account. It
 does not ask the services, so one that has ended since is still listed. To change an

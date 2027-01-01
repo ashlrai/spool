@@ -3,6 +3,7 @@
 //! are found first. No network, no account and no home folder of a person.
 #![cfg(unix)]
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
@@ -98,9 +99,12 @@ print(json.dumps(report))
 sys.exit(2 if report["status"] == "error" else 0)
 "#;
 
-/// GitHub's command line, which says yes to every file of a release.
+/// GitHub's command line, which says yes to every file of a release. Without a
+/// network it cannot say anything, and ends as it does for a wrong proof.
 const GH: &str = r#"#!/bin/sh
 [ "$1" = --version ] && { echo "gh version 2.88.1 (2026-03-12)"; exit; }
+[ -e ROOT/cut ] && { echo "Failed to verify the TUF repository: no such host" >&2; exit 1; }
+[ "$2" = trusted-root ] && { echo '{"mediaType":"a root"}'; exit; }
 [ -e ROOT/forged ] && exit 1
 sum=$(shasum -a 256 "$3" 2>/dev/null || sha256sum "$3")
 cat <<END
@@ -759,7 +763,13 @@ fn a_build_of_ones_own_and_a_forged_release_change_nothing() {
     let said = computer.update(&tool);
     assert_eq!(version(&tool), OLD, "{said}");
     let answer = said["answer"].as_str().unwrap();
-    assert!(answer.contains("proof"), "{answer}");
+    assert!(answer.contains("does not carry the proof"), "{answer}");
+    // Nobody could say. That is no reason to take it, and none to call it forged.
+    fs::rename(computer.path("forged"), computer.path("cut")).unwrap();
+    let said = computer.update(&tool);
+    assert_eq!(version(&tool), OLD, "{said}");
+    let answer = said["answer"].as_str().unwrap();
+    assert!(answer.contains("proof cannot be checked"), "{answer}");
 }
 
 #[test]
@@ -805,6 +815,83 @@ fn an_updater_that_cannot_run_says_why_and_is_not_tried_with_every_command() {
 }
 
 #[test]
+fn a_look_that_failed_is_no_success_and_says_when_the_next_one_is() {
+    let computer = Computer::new();
+    let tool = computer.tool("home");
+    computer.release();
+    fs::write(computer.path("offline"), "").unwrap();
+    let out = computer.run(&tool, &["upkeep", "self", "update"]);
+    assert_eq!(out.status.code(), Some(2));
+    let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(said["reason"], "GitHub cannot be reached", "{said}");
+    let answer = said["spool"]["answer"].as_str().unwrap();
+    assert!(answer.contains("It looks again in 1"), "{answer}");
+    fs::remove_file(computer.path("offline")).unwrap();
+    assert_eq!(computer.update(&tool)["updated"]["to"], json!(newer()));
+}
+
+#[test]
+fn a_link_that_stops_the_update_is_named_and_not_looked_at_every_quarter_of_an_hour() {
+    let computer = Computer::new();
+    let tool = computer.tool("home");
+    computer.release();
+    let long = || {
+        let record: Value = serde_json::from_slice(&fs::read(computer.record()).unwrap()).unwrap();
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        assert!(
+            record["next_at"].as_u64().unwrap() > now + 5 * 3600,
+            "{record}"
+        );
+    };
+    for (path, says) in [
+        (
+            ".local/share",
+            "~/.local/share is a link, and Spool updates itself only",
+        ),
+        (
+            ".config/spool",
+            "~/.config/spool is a link, so Spool cannot see",
+        ),
+    ] {
+        let (path, disk) = (computer.path("home").join(path), computer.path("disk"));
+        fs::create_dir_all(&disk).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&disk, &path).unwrap();
+        computer.run(&tool, &["upkeep", "self", "update"]);
+        let said = computer.json(&tool, &["upkeep", "status"])["spool"].take();
+        assert!(said["answer"].as_str().unwrap().contains(says), "{said}");
+        long();
+        assert_eq!(version(&tool), OLD);
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir_all(&disk).unwrap();
+    }
+    assert_eq!(computer.update(&tool)["updated"]["to"], json!(newer()));
+}
+
+#[test]
+fn what_sudo_left_to_root_is_named() {
+    let computer = Computer::new();
+    let tool = computer.tool("home");
+    computer.update(&tool);
+    let folder = computer.record().parent().unwrap().to_owned();
+    let allow = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+    allow(0);
+    // Root may still read it.
+    if fs::read(computer.record()).is_err() {
+        let says = "~/.local/share/spool belongs to somebody else";
+        let said = computer.json(&tool, &["upkeep", "status"])["spool"].take();
+        assert!(said["answer"].as_str().unwrap().contains(says), "{said}");
+        for word in ["update", "off"] {
+            let out = computer.run(&tool, &["upkeep", "self", word]);
+            assert_eq!(out.status.code(), Some(2));
+            let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+            assert!(said.contains(says), "{word}: {said}");
+        }
+    }
+    allow(0o700);
+}
+
+#[test]
 fn a_rollback_stays_until_the_next_version() {
     let computer = Computer::new();
     let tool = computer.tool("home");
@@ -823,6 +910,9 @@ fn a_rollback_stays_until_the_next_version() {
     let kept = computer.json(&tool, &args);
     assert_eq!(kept["status"], "disabled");
     assert_eq!(kept["spool"]["status"], "complete", "{kept}");
+    assert_eq!(version(&tool), OLD);
+    // The button Check for updates does this.
+    computer.json(&tool, &["upkeep", "self", "update", "--unasked"]);
     assert_eq!(version(&tool), OLD);
     let status = computer.json(&tool, &["--pool", "pool.json", "upkeep", "status"]);
     let answer = status["spool"]["answer"].as_str().unwrap();
@@ -868,6 +958,33 @@ fn the_status_takes_what_a_person_did_since_the_last_look_for_done() {
 }
 
 #[test]
+fn a_program_that_a_newer_version_does_not_reach_is_not_called_current() {
+    let computer = Computer::new();
+    let tool = computer.tool("home");
+    let at = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    fs::create_dir_all(computer.record().parent().unwrap()).unwrap();
+    let answer = |places: Value| {
+        let record = json!({"version":1,"checked_at":at,"next_at":at + 3600,
+            "latest":newer(),"places":places});
+        fs::write(computer.record(), record.to_string()).unwrap();
+        let said = &computer.json(&tool, &["upkeep", "status"])["spool"];
+        said["answer"].as_str().unwrap().to_owned()
+    };
+    // An older Spool wrote nothing about one that is made for another chip.
+    let said = answer(json!({}));
+    let out = format!("Spool {} is out, and this is {OLD}.", newer());
+    assert!(said.starts_with(&out), "{said}");
+    let path = tool.to_str().unwrap();
+    let said = answer(json!({path:{"kind":"cli","version":OLD,"state":"manual",
+        "reason":"other_chip","to":newer()}}));
+    assert!(said.contains("made for another chip"), "{said}");
+    assert!(said.contains("install line"), "{said}");
+    // The one that just brought the next version is itself the old one.
+    let said = answer(json!({path:{"kind":"cli","version":newer(),"state":"current"}}));
+    assert!(said.starts_with("Everything is current"), "{said}");
+}
+
+#[test]
 fn what_waits_on_each_computer_is_known_without_anybody_asking() {
     let computer = Computer::new();
     let tool = computer.tool("home");
@@ -907,7 +1024,17 @@ fn whoever_has_only_the_command_line_can_go_back() {
     let named = ["--pool", "other.json", "upkeep", "self", "rollback"];
     assert!(!computer.run(&tool, &named).status.success());
     assert_eq!(version(&tool), newer());
-    let back = computer.json(&tool, &["upkeep", "self", "rollback"]);
+    let back = ["upkeep", "self", "rollback"];
+    fs::write(computer.path("forged"), "").unwrap();
+    let refused = computer.run(&tool, &back);
+    assert_eq!(refused.status.code(), Some(2));
+    let refused: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(refused["reason"], "attestation_failed", "{refused}");
+    assert_eq!(version(&tool), newer());
+    // The copy was checked when it came, so without a network it is still the way back.
+    fs::rename(computer.path("forged"), computer.path("cut")).unwrap();
+    fs::write(computer.path("offline"), "").unwrap();
+    let back = computer.json(&tool, &back);
     assert_eq!(back["status"], "rolled_back", "{back}");
     assert_eq!(version(&tool), OLD);
 }
@@ -1059,6 +1186,270 @@ fn a_pause_for_an_update_waits_for_one_call_and_not_for_the_whole_job() {
         does.contains(&"works") && !does.contains(&"other"),
         "{places}"
     );
+}
+
+/// The calls of the account `slow` last until the file `release` is there.
+const TWO: &str = r#"
+import json, sys, time
+from pathlib import Path
+root, who = Path(sys.argv[1]), sys.argv[2]
+if "--probe" in sys.argv:
+    print(json.dumps(dict(version=1, state="available", evidence="worker_ready")))
+    sys.exit(0)
+json.load(sys.stdin)
+with (root / "calls").open("a") as log:
+    print(who, file=log)
+deadline = time.monotonic() + 100
+while who == "slow" and not (root / "release").exists() and time.monotonic() < deadline:
+    time.sleep(0.02)
+# As an adapter starts another one only when it needs that.
+script = Path(sys.argv[3])
+with (root / "read").open("a") as log:
+    print(who, script, script.exists() and script.read_bytes() == b"earlier\n", file=log)
+print(json.dumps(dict(brief="done", edits={"code":"fixed\n"})))
+"#;
+
+/// A factory of two accounts with one place each. `spool service` keeps its queue in short
+/// rounds, and this test stands in for the system that would start it.
+struct Kept {
+    // Before the folder goes, all of it has ended.
+    supervisor: Ended,
+    tool: PathBuf,
+    computer: Computer,
+}
+
+impl Kept {
+    const FOLDER: &str = "my factory";
+
+    fn new(round: u64) -> Self {
+        let computer = Computer::new();
+        let tool = computer.tool("home");
+        let dir = computer.path(Self::FOLDER);
+        fs::create_dir_all(dir.join(".spool")).unwrap();
+        // Only one test is about the agents' own programs.
+        fs::write(dir.join(".spool/software-looked"), "").unwrap();
+        fs::write(dir.join("agent.py"), TWO).unwrap();
+        fs::write(dir.join("code"), "broken\n").unwrap();
+        let worker = |who: &str| {
+            json!({"group":who,"units":1,"context_bytes":8192,"probe":true,
+                "command":["python3","-I","-S",dir.join("agent.py"),dir,who,dir.join("visible.py")]})
+        };
+        let account = json!({"billing":"local","slots":1,"limit":30});
+        let pool = json!({"version":1,"default":"slow",
+            "resources":{"slow":worker("slow"),"quick":worker("quick")},
+            "groups":{"slow":account,"quick":account},
+            "actions":{"slow":{"writer":"slow"},"quick":{"writer":"quick"}}});
+        fs::write(dir.join("pool.json"), pool.to_string()).unwrap();
+        // What `spool service start` writes down.
+        let path = std::env::var("PATH").unwrap();
+        let path = format!("{}:{path}", computer.path("bin").display());
+        let order = json!({"args":["queue","work"],"seconds":round,"folder":dir,
+            "pool":dir.join("pool.json"),"path":path,"stops":0,"turn":1});
+        let book = json!({"version":1,"program":tool,"commands":{"queue":order}});
+        fs::write(dir.join(".spool/service.json"), book.to_string()).unwrap();
+        let supervisor = Self::supervise(&computer, &tool);
+        Self {
+            supervisor,
+            tool,
+            computer,
+        }
+    }
+
+    fn supervise(computer: &Computer, tool: &Path) -> Ended {
+        let mut run = Self::command(computer, tool, &["service", "run"]);
+        run.stdout(Stdio::null()).stderr(Stdio::null());
+        Ended(run.spawn().unwrap())
+    }
+
+    fn command(computer: &Computer, tool: &Path, args: &[&str]) -> Command {
+        let pool = computer.path(Self::FOLDER).join("pool.json");
+        let mut command = computer.command(tool, &["--pool", pool.to_str().unwrap()]);
+        // A round is over long before a shift makes a pause by itself.
+        command.args(args).env("SPOOL_TEST_UPDATES", "600");
+        command
+    }
+
+    fn at(&self, name: &str) -> PathBuf {
+        self.computer.path(Self::FOLDER).join(name)
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        let out = Self::command(&self.computer, &self.tool, args);
+        let out = { out }.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?} {said}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    /// A job that only this account may do.
+    fn add(&self, id: &str, who: &str) {
+        let mission = json!({"version":1,"family":"repair","goal":"fix","root":".","files":["code"],
+            "writable":["code"],"verify":["grep","-qx","fixed","code"],"budget":2,
+            "timeout_ms":120_000,"allow_resources":[who]});
+        let file = self.at(&format!("{id}.json"));
+        fs::write(&file, mission.to_string()).unwrap();
+        self.json(&["queue", "add", file.to_str().unwrap(), "--id", id]);
+    }
+
+    fn job(&self, id: &str) -> (String, u64) {
+        let job = self.json(&["queue", "status", id]);
+        let status = job["status"].as_str().unwrap().to_owned();
+        (status, job["units"].as_u64().unwrap())
+    }
+
+    /// How often this account was asked to work.
+    fn calls(&self, who: &str) -> usize {
+        let calls = fs::read_to_string(self.at("calls")).unwrap_or_default();
+        calls.lines().filter(|line| *line == who).count()
+    }
+
+    /// The version that gives out jobs now.
+    fn gives(&self) -> Option<String> {
+        let raw = fs::read(self.at(".spool/queue/worker.json")).ok()?;
+        let said: Value = serde_json::from_slice(&raw).ok()?;
+        Some(said["version"].as_str()?.to_owned())
+    }
+
+    /// The programs that older shifts still go on with.
+    fn older(&self) -> Vec<PathBuf> {
+        let files = fs::read_dir(self.at(".spool/queue/older"));
+        let files = files.into_iter().flatten().flatten().map(|f| f.path());
+        files.filter(|file| file.extension().is_none()).collect()
+    }
+
+    /// The scripts beside the pool are those of the version that works.
+    fn scripts_of_an_earlier_version(&self) {
+        let digest = format!("{:x}", Sha256::digest(b"earlier\n"));
+        fs::write(self.at("visible.py"), "earlier\n").unwrap();
+        fs::write(
+            self.at(".scripts.json"),
+            json!({"visible.py":[digest]}).to_string(),
+        )
+        .unwrap();
+    }
+
+    /// For each call that ended the script that it read, and whether that was the earlier one.
+    fn read(&self, who: &str) -> Vec<(PathBuf, bool)> {
+        let read = fs::read_to_string(self.at("read")).unwrap_or_default();
+        let read = read.lines().filter_map(|line| line.strip_prefix(who));
+        read.map(|line| {
+            let (path, earlier) = line.trim().rsplit_once(' ').unwrap();
+            (path.into(), earlier == "True")
+        })
+        .collect()
+    }
+
+    /// The same as `wait`, and says how things stand if it was in vain.
+    fn until(&self, what: &str, done: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            let read = |file: PathBuf| fs::read_to_string(file).unwrap_or_default();
+            assert!(
+                start.elapsed() < Duration::from_secs(90),
+                "no {what}\n{}\n{}",
+                read(self.computer.record()),
+                read(self.at(".spool/service.log"))
+            );
+            sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn look(&self) {
+        self.computer.later();
+        self.json(&["status"]);
+    }
+
+    fn end(mut self) {
+        self.json(&["service", "stop"]);
+        assert!(self.supervisor.0.wait().unwrap().success());
+        assert_eq!(self.older(), [""; 0].map(PathBuf::from));
+        let left = fs::read_dir(self.at(".spool/queue/finishing"));
+        assert_eq!(left.into_iter().flatten().count(), 0);
+    }
+}
+
+/// #767
+#[test]
+fn the_next_version_gives_out_jobs_while_the_old_one_ends_a_long_call() {
+    let kept = Kept::new(6);
+    kept.add("long", "slow");
+    kept.add("short", "quick");
+    // The same account has only one place, whoever gives out its jobs.
+    kept.add("after", "slow");
+    kept.until("the long call", || kept.calls("slow") == 1);
+    kept.until("the short job", || {
+        kept.job("short") == ("verified".into(), 1)
+    });
+    kept.scripts_of_an_earlier_version();
+    kept.computer.release();
+    kept.look();
+    kept.until("the exchange", || version(&kept.tool) == newer());
+    kept.add("other", "quick");
+    kept.until("a job of the new version", || {
+        kept.job("other") == ("verified".into(), 1)
+    });
+    // Between two rounds nobody does for a moment.
+    kept.until("the new version", || kept.gives() == Some(newer()));
+    // The older one still has its call, and its own program for what comes after that.
+    assert_eq!(kept.job("long").0, "running");
+    kept.until(
+        "the program of the older one",
+        || matches!(&kept.older()[..], [only] if version(only) == OLD),
+    );
+    // Rounds come and go meanwhile.
+    sleep(Duration::from_secs(8));
+    assert_eq!((kept.calls("slow"), kept.job("after").1), (1, 0));
+    fs::write(kept.at("release"), "").unwrap();
+    for id in ["long", "after"] {
+        kept.until(id, || kept.job(id) == ("verified".into(), 1));
+    }
+    assert_eq!((kept.calls("slow"), kept.calls("quick")), (2, 2));
+    // Each version reads its own scripts, and nobody replaced one that a call still needed.
+    let beside = (kept.at("visible.py"), true);
+    assert_eq!(kept.read("slow")[0], beside);
+    let own = [kept.read("slow").remove(1), kept.read("quick").remove(1)];
+    for (script, earlier) in own {
+        assert!(
+            script.starts_with(kept.at(".spool/kit")) && !earlier,
+            "{script:?}"
+        );
+    }
+    kept.end();
+}
+
+/// The power goes, or somebody ends the supervisor, just as the older shift has let go. The
+/// next supervisor puts the version in place that waited, and no job is done twice.
+#[test]
+fn an_update_goes_on_after_the_supervisor_was_killed_beside_an_older_shift() {
+    let mut kept = Kept::new(5);
+    kept.add("long", "slow");
+    kept.until("the long call", || kept.calls("slow") == 1);
+    // The installer waits here, so the supervisor dies in the middle of the exchange.
+    fs::write(kept.computer.path("hold"), "").unwrap();
+    kept.computer.release();
+    kept.computer.later();
+    let _ = fs::remove_file(kept.computer.path("asked"));
+    kept.until("the older shift", || kept.older().len() == 1);
+    kept.until("the installer", || kept.computer.path("asked").exists());
+    kept.supervisor = Kept::supervise(&kept.computer, &kept.tool);
+    fs::remove_file(kept.computer.path("hold")).unwrap();
+    kept.add("other", "quick");
+    kept.until("another job", || {
+        kept.job("other") == ("verified".into(), 1)
+    });
+    assert_eq!(
+        (kept.job("long").0, kept.calls("slow")),
+        ("running".into(), 1)
+    );
+    kept.look();
+    kept.until("the exchange", || version(&kept.tool) == newer());
+    kept.until("the new version", || kept.gives() == Some(newer()));
+    fs::write(kept.at("release"), "").unwrap();
+    kept.until("the long job", || {
+        kept.job("long") == ("verified".into(), 1)
+    });
+    assert_eq!(kept.calls("slow"), 1);
+    kept.end();
 }
 
 /// A client keeps such a bridge for days.

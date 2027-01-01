@@ -1,0 +1,5 @@
+delivery_id,event_id,kind,units
+d1,s1,sale,3
+d2,r1,return,1
+d3,r1,return,1
+d4,r2,return,1

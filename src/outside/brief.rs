@@ -30,6 +30,13 @@ pub(super) fn run(s: &Session) -> Result<Value> {
     let (said, ask) = (room.path().join("said"), room.path().join("ask"));
     fs::write(&ask, ASK)?;
     let argv = command(s.tool, id, &said.to_string_lossy(), &ask.to_string_lossy());
+    let argv = argv.with_context(|| {
+        format!(
+            "Spool cannot ask {} for a summary of a session. Tell the leader in a few sentences \
+             what you work on",
+            s.tool
+        )
+    })?;
     let pass = [
         "HOME",
         "USER",
@@ -80,7 +87,7 @@ pub(super) fn run(s: &Session) -> Result<Value> {
 
 /// No tools, no settings of the person, nothing kept where the tool allows that. The words
 /// for it go through the input or a file, so they do not start with a dash or a slash.
-fn command(tool: &str, id: &str, said: &str, ask: &str) -> Vec<String> {
+fn command(tool: &str, id: &str, said: &str, ask: &str) -> Option<Vec<String>> {
     let argv: &[&str] = match tool {
         "Claude Code" => &[
             "claude",
@@ -117,7 +124,7 @@ fn command(tool: &str, id: &str, said: &str, ask: &str) -> Vec<String> {
             id,
             "-",
         ],
-        _ => &[
+        "Grok Build" => &[
             "grok",
             "--no-auto-update",
             "--resume",
@@ -136,8 +143,9 @@ fn command(tool: &str, id: &str, said: &str, ask: &str) -> Vec<String> {
             "--prompt-file",
             ask,
         ],
+        _ => return None,
     };
-    argv.iter().map(|part| (*part).to_owned()).collect()
+    Some(argv.iter().map(|part| (*part).to_owned()).collect())
 }
 
 /// The session with this ID, among those that Spool shows.

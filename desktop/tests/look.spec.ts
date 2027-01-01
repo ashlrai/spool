@@ -48,7 +48,7 @@ async function boot(page:Page,change:(s:Snapshot)=>void=()=>{},theme='light',out
     if(r.op==='history')return {turns:[],unreadable:0}
     if(r.op==='outside')return cloudFeed.respond?cloudFeed.respond(r.on):{...cloudFeed,sessions:outside}
     if(r.op==='activity')return {as_of:now,since:0,runs:[],unreadable:0,truncated:false,hands_stopped:false}
-    if(r.op==='snapshot')return {...snapshot,queue:{...snapshot.queue,jobs:snapshot.queue.jobs.filter(j=>!['verified','failed'].includes(j.status)||j.updated_at>=(r.since??0))}}
+    if(r.op==='snapshot')return {...snapshot,queue:{...snapshot.queue,jobs:snapshot.queue.jobs.filter(j=>!['verified','failed','unanswered'].includes(j.status)||j.updated_at>=(r.since??0))}}
     if(r.op==='trace')return []
     if(r.op==='compute')return {version:1,as_of:now,pool_sha256:'b'.repeat(64),machines:{}}
     return null
@@ -414,6 +414,13 @@ test('an agent that gives no answer leads to it',async({page})=>{
   await expect(page.getByRole('searchbox').first()).toHaveValue('grok')
 })
 
+test('a shift without a key of its former terminal leads to the agents',async({page})=>{
+  const what='The shift goes on without the key MY_API_KEY for 4 minutes'
+  await boot(page,s=>{s.still=[{id:'keys-MY_API_KEY-1',kind:'keys',key:'MY_API_KEY',since:now-240,places:0,what,says:what+': it was set only where it first began.'}]})
+  await page.getByRole('main').getByRole('button',{name:'See the agents'}).click()
+  await expect(page.getByRole('heading',{level:1,name:'Everything'})).toBeAttached()
+})
+
 test('a shift that ended without being told to starts again with one press',async({page})=>{
   const what='The shift ended 4 minutes ago',says=what+': nobody told it to, and it left no word. Nothing runs that could start it again. spool queue again does.'
   const {snapshot,asked}=await boot(page,s=>{s.still=[{id:'ended-queue-1',kind:'ended',key:'queue',since:now-240,places:0,what,says}]})
@@ -424,6 +431,24 @@ test('a shift that ended without being told to starts again with one press',asyn
   await expect(page.getByText('It goes on with the options and the time it had.')).toBeVisible()
   expect(asked.filter(r=>r.op==='control')).toEqual([{op:'control',action:'again'}])
   await expect(page.locator('.still')).toHaveCount(0)
+})
+
+test('in search the chosen line stays the same one when a job begins meanwhile',async({page})=>{
+  const {snapshot}=await boot(page,s=>{s.queue.jobs=[job('fix-parser-one','claude'),{...job('fix-parser-two','grok'),updated_at:now-90}]})
+  await page.getByRole('button',{name:'Search and commands'}).click()
+  const field=page.getByLabel('Search views, agents and jobs'),lines=page.getByRole('option'),chosen=page.getByRole('option',{selected:true})
+  await field.fill('parser')
+  await expect(lines).toHaveCount(2)
+  await expect(chosen).toContainText('one')
+  snapshot.queue.jobs.push({...job('fix-parser-three','codex'),updated_at:now-30})
+  await expect(lines).toHaveCount(3)
+  await expect(lines.first()).toContainText('three')
+  await expect(chosen).toContainText('one')
+  await field.press('ArrowDown')
+  await expect(chosen).toContainText('two')
+  snapshot.queue.jobs.push({...job('fix-parser-four','codex'),updated_at:now-20})
+  await expect(lines).toHaveCount(4)
+  await expect(chosen).toContainText('two')
 })
 
 test('a job can be cancelled while its agent works, and says so until that has ended',async({page})=>{
@@ -568,7 +593,7 @@ test('owner-local external cloud reports appear separately from jobs and expire 
   await page.setViewportSize({width:680,height:930})
   const report=(mark:'codex'|'devin',hex:string,more:Partial<ReportedCloud>={}):ReportedCloud=>({id:mark+':'+hex.repeat(64),tool:mark==='codex'?'Codex':'Devin',mark,source:'owner_local',observed_at:now-1,until:now+119,working:true,...more})
   const codex=report('codex','a'),devin=report('devin','b'),conflict=report('devin','c')
-  const invalid=[report('codex','d',{until:now+500}),report('codex','e',{observed_at:now+1,until:now+121}),report('codex','f',{observed_at:now-121,until:now-1}),report('codex','1',{working:false}),report('codex','2',{mark:'devin'}),report('codex','3',{id:'other:'+('3'.repeat(64))}),report('devin','4',{tool:'Codex'}),report('devin','5',{source:'provider' as 'owner_local'}),conflict,{...conflict,working:false}]
+  const invalid=[report('codex','d',{until:now+500}),report('codex','e',{observed_at:now+60,until:now+180}),report('codex','f',{observed_at:now-121,until:now-1}),report('codex','1',{working:false}),report('codex','2',{mark:'devin'}),report('codex','3',{id:'other:'+('3'.repeat(64))}),report('devin','4',{tool:'Codex'}),report('devin','5',{source:'provider' as 'owner_local'}),conflict,{...conflict,working:false}]
   const feed={on:true,reported_cloud:[codex,codex,devin,...invalid] as unknown}
   expect(reportedCloudWorking(feed.reported_cloud,now)).toEqual([codex,devin])
   expect(reportedCloudWorking(undefined,now)).toEqual([])
@@ -990,6 +1015,28 @@ test('only jobs that changed come again, and all of them when some are missing',
   await expect(page.getByText('4,000 older jobs are not in this list.')).toBeVisible()
   await next()
   expect(since()).toBe(s.as_of-60)
+  // The next look comes as soon with forty thousand jobs. It had waited ten seconds.
+  s.queue.older=40_000;s.queue.all_counts.verified=40_002
+  await next()
+  await next()
+  await expect(page.getByText('40,000 older jobs are not in this list.')).toBeVisible()
+  await next()
+  expect(since()).toBe(s.as_of-60)
+})
+
+test('a judge that gave no answer that could be used stays in the list and among the results',async({page})=>{
+  await page.clock.install()
+  const {snapshot:s,asked,times}=await boot(page,s=>{
+    s.queue.jobs.push({...job('judge','grok',false),status:'unanswered',updated_at:now-7200});s.queue.all_counts={running:3,unanswered:1}
+  })
+  const work=page.getByRole('table',{name:'Recent work'})
+  for(let n=0;n<3;n++){
+    await expect(work.getByRole('row',{name:/judge/})).toContainText('Unanswered')
+    const before=times('snapshot')
+    await page.clock.runFor(3600)
+    await expect.poll(()=>times('snapshot')).toBe(before+1)
+  }
+  expect(asked.flatMap(r=>r.op==='snapshot'?[r.since]:[])).toEqual([0,...Array(3).fill(s.as_of-60)])
 })
 
 test('the app is drawn with the letters it brings, and figures stand in columns',async({page})=>{
@@ -1081,7 +1128,7 @@ test('rows slide to a new place and a new one arrives, but not for whoever asked
 
 test('the text has four sizes, which the window draws, the settings offer and the keys change',async({page})=>{
   const {asked}=await boot(page),sizes=()=>asked.flatMap(r=>r.op==='textSize'?[r.percent]:[])
-  await page.keyboard.press('Control+,')
+  await page.keyboard.press('ControlOrMeta+,')
   const size=page.getByRole('dialog').getByRole('group',{name:'Text size'})
   await expect(size.getByRole('button',{name:'Normal',exact:true})).toHaveAttribute('aria-pressed','true')
   // The window has that size when it opens.
@@ -1090,10 +1137,10 @@ test('the text has four sizes, which the window draws, the settings offer and th
   await expect.poll(sizes).toEqual([115])
   await page.keyboard.press('Escape')
   // It ends at the last one.
-  for(const key of ['=','=','-'])await page.keyboard.press('Control+'+key)
+  for(const key of ['=','=','-'])await page.keyboard.press('ControlOrMeta+'+key)
   await expect.poll(sizes).toEqual([115,135,115])
-  await page.keyboard.press('Control+=')
-  await page.keyboard.press('Control+,')
+  await page.keyboard.press('ControlOrMeta+=')
+  await page.keyboard.press('ControlOrMeta+,')
   await expect(size.getByRole('button',{name:'Very large'})).toHaveAttribute('aria-pressed','true')
   // It is asked for again as soon as the app opens.
   asked.length=0
@@ -1142,4 +1189,31 @@ test('every text reaches 4.5 to 1 in all shades and accents',async({page})=>{
     return [...new Set(low)]
   })
   expect(weak).toEqual([])
+})
+
+test('cloud details distinguish the requested model and mode from owner observations',async({page})=>{
+  await page.clock.install({time:now*1000})
+  await page.setViewportSize({width:420,height:930})
+  const base={id:'codex:'+'c'.repeat(64),tool:'Codex',mark:'codex',source:'owner_local',working:true,observed_at:now-1,until:now+119}
+  const row={...base,observers:['1'.repeat(64),'2'.repeat(64)],requested_model:'gpt-6.2-sol',requested_mode:'standard',observed_model:'gpt-6.3-astra',observed_mode:'persistent'}
+  const displayed=reportedCloudWorking([row,row],now)
+  expect(displayed).toHaveLength(1)
+  expect(displayed[0]).toMatchObject({requested_model:'gpt-6.2-sol',observed_model:'gpt-6.3-astra',observed_mode:'persistent'})
+  expect(reportedCloudWorking([{...base,requested_model:'gpt-6.3-astra'}],now)[0]).not.toHaveProperty('observed_model')
+  expect(reportedCloudWorking([row,{...row,observed_model:'gpt-6.2-sol'},row],now)[0]).not.toHaveProperty('observed_model')
+  expect(reportedCloudWorking([{...row,observed_model:'https://example.invalid/private'}],now)[0]).not.toHaveProperty('observed_model')
+  for(const observers of [[],['private'],['b'.repeat(64),'b'.repeat(64)],null]){
+    expect(reportedCloudWorking([{...row,observers}],now)).toEqual([])
+  }
+  expect(reportedCloudWorking([row,{...row,working:false}],now)).toEqual([])
+  expect(reportedCloudWorking([row],now+119)).toEqual([])
+  await boot(page,s=>{s.queue.jobs=[];s.queue.counts={}},'light',[],{on:true,reported_cloud:[row]})
+  const badge=page.locator('.bead.cloudActivity')
+  await expect(badge).toHaveCount(1)
+  await expect(badge).toHaveAccessibleName(/provider session unverified.*Requested GPT-6.2 Sol.*standard.*Owner observed GPT-6.3 Astra.*persistent/i)
+  const reports=page.getByRole('region',{name:'Working now'})
+  await expect(reports).toContainText('Owner observed GPT-6.3 Astra')
+  await expect(reports).not.toContainText(row.observers[0])
+  await expect(page.getByRole('heading',{name:'Reported cloud activity'})).toBeVisible()
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true)
 })

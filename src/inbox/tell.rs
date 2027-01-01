@@ -48,6 +48,9 @@ pub(crate) struct Choice {
     /// What the app has to show now. It gets that once.
     #[arg(long, hide = true, conflicts_with_all = ["about", "quiet", "app"])]
     next: bool,
+    /// A version of the pool file that waits for a yes, which only the app knows.
+    #[arg(long, hide = true, requires = "next")]
+    pool_waits: Option<String>,
 }
 
 impl Choice {
@@ -216,9 +219,11 @@ pub(crate) fn waits(state: &Path, inbox: &Value) -> Result<Value> {
 }
 
 pub(crate) fn choose(state: &Path, inbox: &Value, choice: Choice) -> Result<Value> {
-    let entries = rows(inbox, "entries");
+    let mut entries = rows(inbox, "entries");
     if choice.next {
-        let told = next(state, inbox, &[APP])?;
+        let pool = choice.pool_waits.map(|pool| format!("pool-{pool}"));
+        entries.extend(pool.map(|id| json!({"id":id,"kind":"pool"})));
+        let told = next(state, &json!({"entries":entries}), &[APP])?;
         return Ok(json!({"version":1,"notice":told.map(|(_, notice)| notice)}));
     }
     if !choice.looks() {
@@ -281,6 +286,7 @@ fn called(kind: &str) -> (&'static str, &'static str) {
     match kind {
         "held" => ("a job that broke off", "jobs that broke off"),
         "failed" => ("a failed job", "failed jobs"),
+        "plan" => ("a plan that stopped", "plans that stopped"),
         "review" => ("a change to look at", "changes to look at"),
         "question" => ("a question", "questions"),
         "message" => ("a message", "messages"),
@@ -305,6 +311,7 @@ fn called(kind: &str) -> (&'static str, &'static str) {
             "projects with failing checks",
         ),
         "red" => ("a failing pull request", "failing pull requests"),
+        "branch" => ("a failing main branch", "failing main branches"),
         "oversized" => ("a job that is too large", "jobs that are too large"),
         "script" => ("a changed script", "changed scripts"),
         "mac" => ("a permission", "permissions"),

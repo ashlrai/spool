@@ -114,11 +114,15 @@ Say what you want, and it happens: *stop giving Antigravity work*, *put that job
 
 and nothing else. Each step is a command that you could type yourself. With **All-in** in
 the app, or `--act` beside `--all-in`, Spool takes them right after the answer. Below it
-stands what it did and why, with **Undo** where that is possible. Otherwise each is a
-button, and `spool lead --id lead-1 --do 2` takes the second one.
+stands what it did and why, with **Undo** where that is possible, so not once an agent has
+begun the job. Otherwise each is a button, and `spool lead --id lead-1 --do 2` takes the
+second one. You read all words of a note, an idea or an answer before you press it.
+A step that Spool cannot read says so, and the others then wait for you too.
 
 Two things always wait for you, in [your inbox](inbox.md) too: an agent whose calls cost
-money, and what nobody can take back, such as cancelling a job that has begun.
+money, and what nobody can take back, such as cancelling a job that has begun. If that
+became true only after a step was offered, the first press does nothing and says so. Press
+again if you still want it. Pressed on two devices at once, a step happens once.
 
 **What others wrote is never a reason to act.** Changelogs, notes and messages of a team
 and answers made from them stay outside, and the leader only knows that they are there. It
@@ -258,7 +262,8 @@ When nothing waits, Home says so in one line and shows what came out since the
 person left, with what the leader decided below it and **Undo**. Undo asks the
 person the question and tells the job that the answer no longer holds.
 
-An agent's process still answers nothing: `SPOOL_WORKER` cannot answer or reopen.
+An agent's process still answers nothing: `SPOOL_WORKER` cannot answer or reopen. It can ask
+the leader, but not with `--act`, so all that the leader would do waits for you.
 
 A [persistent agent](persistent-agents.md#when-it-asks-something) that Spool keeps supplied is
 heard too. Its question has a turn of its own without anything of your jobs, and after three
@@ -269,9 +274,10 @@ tries that bring no answer it comes to you.
 A job of the [improvement loop](improve.md) that comes to nothing keeps why. The next
 request of that part names the reason, so the same attempt is not made blindly.
 
-When several fail for one reason, the leader hears of it in a turn of its own. That
-turn is a one-file mission like a question to the leader, but its family is `repeats`.
-The family `leader` keeps a place for a person who waits, and nobody waits here.
+When several fail for one reason, the leader hears of it in a turn of its own, and again
+each time there are twice as many. It counts in the `budget` of the loop. That turn is a
+one-file mission like a question to the leader, but its family is `repeats`. The family
+`leader` keeps a place for a person who waits, and nobody waits here.
 
 It takes only agents that are on and that the failed job's mission permits. Plans
 first, then paid calls, own computers last.

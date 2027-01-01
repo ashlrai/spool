@@ -15,6 +15,9 @@ struct State {
     running: bool,
     #[serde(default = "ready")]
     reply: String,
+    /// The chat that is open.
+    #[serde(default = "title")]
+    title: String,
     #[serde(default)]
     texts: Vec<String>,
     #[serde(default)]
@@ -39,6 +42,10 @@ fn ready() -> String {
     "On it.".into()
 }
 
+fn title() -> String {
+    "Chat".into()
+}
+
 pub struct FileDesk {
     path: PathBuf,
     state: State,
@@ -53,6 +60,7 @@ impl FileDesk {
                 id: chat_id(),
                 running: false,
                 reply: ready(),
+                title: title(),
                 texts: vec!["Ready.".into()],
                 field: String::new(),
                 log: vec![],
@@ -97,7 +105,7 @@ impl FileDesk {
         }
         Part {
             role: "Window".into(),
-            name: "Chat".into(),
+            name: self.state.title.clone(),
             window: 1,
             does: vec!["Raise".into()],
             kids,

@@ -1,7 +1,7 @@
 //! The producer alone knows the plan. Reconstruct each generation from
 //! verified replies. Never edit the checkout or trust a worker directory.
 pub(super) mod inbox;
-use super::*;
+use super::{land::replaced, *};
 use crate::{Permissions, engine::Engine};
 use std::{
     collections::BTreeSet,
@@ -30,13 +30,23 @@ pub struct Options {
 
 impl Options {
     /// Why there is no patch, or why nobody but the queue goes on with a plan.
-    fn not_yet(&self) -> String {
+    fn not_yet(&self, producer: &Producer) -> String {
+        let id = &self.id;
+        if let Some(why) = inbox::waits_for_files(producer.queue, id) {
+            return format!("{id} waits. {why}");
+        }
+        if self.patch && inbox::passed(producer) {
+            return format!(
+                "{id} passed, and its plan, its files, its checks or the pool changed since. If \
+                 you applied its patch, nothing is left to do. Otherwise put them back as they were"
+            );
+        }
         let why = if self.patch {
             "has no result yet"
         } else {
             "was given to the queue, which goes on with it by itself"
         };
-        format!("{} {why}. `spool queue status` says how far it is", self.id)
+        format!("{id} {why}. `spool queue status` says how far it is")
     }
 }
 
@@ -64,7 +74,50 @@ struct Suite {
 
 type Passing = BTreeSet<usize>;
 
+/// Why a plan cannot go on now, although nothing of it has changed: half of a file was
+/// there, or a check did not end in time.
+#[derive(Debug)]
+struct Later(String);
+
+impl std::fmt::Display for Later {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A file, a check or the pool is not as it was when the plan began. The same plan goes on once
+/// it is, and with nothing else: its checks have passed on the files as they were.
+#[derive(Debug)]
+struct Changed(&'static str);
+
+impl std::fmt::Display for Changed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for Changed {}
+
 impl Suite {
+    /// All that a plan was approved with but its pool, by names that a person knows.
+    fn inputs(&self) -> Result<Map<String>> {
+        let mut all = Map::new();
+        for (name, text) in &self.files {
+            all.insert(name.clone(), digest(text.as_bytes()));
+        }
+        let root = &self.missions[0].root;
+        for (path, sha) in &self.verifier {
+            let name = Path::new(path).strip_prefix(root);
+            let name = name.map_or(path.clone(), |name| name.display().to_string());
+            all.insert(name, sha.clone());
+        }
+        for (name, mission) in self.plan.missions.iter().zip(&self.missions) {
+            all.insert(name.display().to_string(), hash(mission)?);
+        }
+        all.insert("the plan itself".into(), hash(&self.plan)?);
+        Ok(all)
+    }
+
     fn load(path: &Path, pool: &Pool) -> Result<Self> {
         let path = crate::spec::find(path)?;
         let base = path.parent().context("missing plan directory")?;
@@ -131,9 +184,8 @@ impl Suite {
         })
     }
 
-    // A verified candidate that cannot land stops the plan early: its
-    // target check runs first, then the checks it may not regress, then
-    // the rest, whose results are still promoted together.
+    // A job has just passed its own check and, as guards, all that passed before it, on these
+    // very files. So only the others run, whose results are promoted together with those.
     fn classify(
         &self,
         queue: &Queue,
@@ -142,21 +194,16 @@ impl Suite {
         candidate: Option<(usize, &Passing)>,
         proceed: impl Fn() -> Result<bool>,
     ) -> Result<Option<Passing>> {
-        crate::sandbox::prove(pool)?;
+        crate::sandbox::prove(pool).context(Later("the checks need their sandbox".into()))?;
         let count = self.missions.len();
-        let (order, required): (Vec<usize>, Passing) = match candidate {
-            Some((target, prior)) => (
-                [target]
-                    .into_iter()
-                    .chain(prior.iter().copied())
-                    .chain((0..count).filter(|i| *i != target && !prior.contains(i)))
-                    .collect(),
-                prior.iter().copied().chain([target]).collect(),
-            ),
-            None => ((0..count).collect(), Passing::new()),
-        };
-        let mut passing = Passing::new();
-        for index in order {
+        let mut passing: Passing = candidate
+            .into_iter()
+            .flat_map(|(target, prior)| prior.iter().copied().chain([target]))
+            .collect();
+        for index in (0..count)
+            .filter(|index| !passing.contains(index))
+            .collect::<Vec<_>>()
+        {
             if !proceed()? {
                 return Ok(None);
             }
@@ -171,11 +218,7 @@ impl Suite {
             };
             let passed = engine
                 .check(files)
-                .with_context(|| format!("check {} failed to run", index + 1))?;
-            ensure!(
-                passed || !required.contains(&index),
-                "candidate failed its target or regressed a passing check"
-            );
+                .with_context(|| Later(format!("check {} failed to run", index + 1)))?;
             if passed {
                 passing.insert(index);
             }
@@ -254,10 +297,32 @@ impl History {
     }
 }
 
+/// The job that passed in place of a step of a plan that did not, after somebody sent it back.
+/// It has the same files and checks as the step.
+fn instead(queue: &Queue, step: &Entry) -> Result<Option<Entry>> {
+    if !step.status.finished() || step.status == Status::Verified {
+        return Ok(None);
+    }
+    let made = |entry: &Entry| {
+        entry.status == Status::Verified && replaced(queue, entry).any(|old| old.id == step.id)
+    };
+    let all = queue.entries()?.0.into_iter().filter(made);
+    Ok(all.max_by_key(|entry| entry.submitted_ns))
+}
+
+/// What a step cost, with what was made in place of it.
+fn cost(step: &Entry, done: &Entry) -> u64 {
+    let more = if step.id == done.id { 0 } else { done.units };
+    step.units + more
+}
+
 fn candidate(queue: &Queue, e: &Entry, job: &Snapshot) -> Result<Map<String>> {
     queue.check_verified(e)?;
+    let mut identity = e.identity.clone();
+    // What somebody said when they sent it back changes neither its files nor its checks.
+    (identity.revises, identity.revision_sha256) = Default::default();
     ensure!(
-        e.identity == job.identity && e.units <= u64::from(job.mission.budget),
+        identity == job.identity && e.counted() <= u64::from(job.mission.budget),
         "job or cost changed"
     );
     let (before, after) =
@@ -292,17 +357,23 @@ fn restore(
     for (index, promotion) in history.promotions.iter().enumerate() {
         let target = suite.next(prior).context("unexpected extra promotion")?;
         monotone(prior, &promotion.passing, target, count)?;
-        ensure!(promotion.job == key(id, index), "unexpected job");
-        let entry = queue
-            .get(&promotion.job)
-            .with_context(|| format!("missing promoted job {}", promotion.job))?;
+        let get = |job: &str| {
+            let entry = queue.get(job);
+            entry.with_context(|| format!("missing promoted job {job}"))
+        };
+        let (step, entry) = (get(&key(id, index))?, get(&promotion.job)?);
+        ensure!(
+            step.id == entry.id || replaced(queue, &entry).any(|old| old.id == step.id),
+            "unexpected job"
+        );
         let job = suite.job(target, prior, u64::from(suite.plan.budget) - spent, &files)?;
         files = candidate(queue, &entry, &job)?;
         ensure!(
-            promotion.units == entry.units && promotion.candidate_sha256 == hash(&files)?,
+            promotion.units == cost(&step, &entry) && promotion.candidate_sha256 == hash(&files)?,
             "changed promotion"
         );
-        spent += entry.counted();
+        // What a person had made beside the plan is not for its budget.
+        spent += step.counted();
         prior = &promotion.passing;
     }
     Ok((files, spent))
@@ -335,11 +406,11 @@ impl Producer<'_> {
     }
 
     fn unchanged(&self) -> Result<()> {
-        let current = Suite::load(&self.opts.plan, &read::<Pool>(self.pool_path)?)?;
-        ensure!(
-            self.suite.fingerprint == current.fingerprint,
-            "plan, source, verifier or pool changed"
-        );
+        let current = read::<Pool>(self.pool_path)
+            .and_then(|pool| Suite::load(&self.opts.plan, &pool))
+            .context(Later("the plan or a file of it cannot be read".into()))?;
+        let same = self.suite.fingerprint == current.fingerprint;
+        ensure!(same, Changed("plan, source, verifier or pool changed"));
         Ok(())
     }
 
@@ -371,7 +442,7 @@ impl Producer<'_> {
 
     fn advance(&self, deadline: Option<Instant>) -> Result<Value> {
         let _lock = lock(&self.checkpoint.with_extension("lock"))?;
-        ensure!(inbox::authorized(self)?, "{}", self.opts.not_yet());
+        ensure!(inbox::authorized(self)?, "{}", self.opts.not_yet(self));
         let suite = &self.suite;
         let queue = self.queue;
         let opts = self.opts;
@@ -388,7 +459,7 @@ impl Producer<'_> {
         let mut history: History = if let Some(history) = self.recorded()? {
             history
         } else {
-            ensure!(!opts.patch, "{}", opts.not_yet());
+            ensure!(!opts.patch, "{}", opts.not_yet(self));
             let Some(baseline) = classify(&suite.files, None)? else {
                 return Ok(deferred());
             };
@@ -418,7 +489,7 @@ impl Producer<'_> {
             }
         }
         if let Some(id) = &history.pending {
-            ensure!(!opts.patch, "{}", opts.not_yet());
+            ensure!(!opts.patch, "{}", opts.not_yet(self));
             ensure!(
                 *id == key(&opts.id, history.promotions.len()),
                 "pending ID changed"
@@ -439,8 +510,10 @@ impl Producer<'_> {
             if adopted {
                 self.persist(&history)?;
             }
-            if e.status == Status::Verified {
-                let after = candidate(queue, &e, &job)?;
+            let instead = instead(queue, &e)?;
+            let done = instead.as_ref().unwrap_or(&e);
+            if done.status == Status::Verified {
+                let after = candidate(queue, done, &job)?;
                 let Some(passing) = classify(&after, Some((target, history.passing())))? else {
                     return Ok(deferred());
                 };
@@ -453,8 +526,8 @@ impl Producer<'_> {
                 );
                 self.unchanged()?;
                 history.promotions.push(Promotion {
-                    job: id.clone(),
-                    units: e.units,
+                    job: done.id.clone(),
+                    units: cost(&e, done),
                     candidate_sha256: sha,
                     passing,
                 });
@@ -614,7 +687,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: Options) -
     if opts.enqueue {
         return inbox::register(&producer);
     }
-    ensure!(inbox::authorized(&producer)?, "{}", opts.not_yet());
+    ensure!(inbox::authorized(&producer)?, "{}", opts.not_yet(&producer));
     let end = Instant::now() + Duration::from_secs(opts.wait_seconds);
     loop {
         let result = producer.advance((opts.wait_seconds != 0).then_some(end))?;

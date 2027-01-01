@@ -3,7 +3,7 @@ import { Bot, Box, ChevronsDownUp, ChevronsUpDown, CircleAlert, Cloud, Cpu, Lapt
 import { glance, lacks, mateAllowance, mateActive, mateWork, spoken, tightest, said, mood } from './accounts'
 import { Brand, brandKey } from './brands'
 import { freshCompute, type ComputeReport, type ComputeSample } from './Compute'
-import { bestMode, inventory, stateOf, tally, type Row } from './inventory'
+import { bestMode, inventory, stateOf, tally, type ModelNow, type Row } from './inventory'
 import { duration, effortSays, jobName, jobsOf, modes, nextStatus, staleQueue, targetLabel, targetReady, tones, type Mode } from './model'
 import { outsideOf } from './Outside'
 import { AccountTip } from './Pool'
@@ -19,7 +19,7 @@ import './topology.css'
 // and the tool calls a model. Every link is a worker of this pool. A thread
 // is as thick as the allowance behind it, and moves only during a call. What the person
 // does with an account outside Spool runs from this computer to it, not from Spool.
-type Spot={key:string;column:0|1|2;name:string;more?:string|null;query:string;rows:Row[];y:number;target?:ExecutionTarget}
+type Spot={key:string;column:0|1|2;name:string;model?:ModelNow;query:string;rows:Row[];y:number;target?:ExecutionTarget}
 type Wire={key:string;from:Spot;to:Spot;rows:Row[]}
 
 const clamp=(low:number,value:number,high:number)=>Math.min(high,Math.max(low,value))
@@ -44,9 +44,9 @@ function draw(rows:Row[],s:Snapshot){
   for(const row of [...rows].sort((a,b)=>local(a)-local(b)||destination(a).localeCompare(destination(b))||who(a).localeCompare(who(b)))){
     const t=target(row),host=spot(0,destination(row),'"'+destination(row)+'"',row,t),tool=spot(1,who(row),shared?through(row):here(row),row,t)
     wire(host,tool,row)
-    if(row.model){
-      const model=spot(2,row.uses?.name??row.model,'"'+row.model+'"',row)
-      model.more=row.uses?.more;wire(tool,model,row)
+    for(const m of row.models??[]){
+      const model=spot(2,m.name,'"'+m.words+'"',row)
+      model.model=m;wire(tool,model,row)
     }
   }
   const [hosts,tools,models]=[0,1,2].map(c=>[...spots.values()].filter(s=>s.column===c)),ties=[...wires.values()]
@@ -122,23 +122,26 @@ function MapSpot({n,i,active,query,s,now,current,sample,reading,slim,at,faded,sa
   const {mode,state,brief,text,since,bad=[],own:you}=say(n),on=new Set(n.rows.map(r=>r.host)),look=tally(bad)
   const [first]=n.rows,own=first.kind==='local'
   const tool=n.column===1&&first.account&&first.tool!==first.account?'through '+first.tool:''
-  const maker=n.column===2?brandKey(first.uses?.mark??n.name)??(own?brandKey(first.mark):null):own?brandKey(n.name):null
+  const maker=n.column===2?brandKey(n.model?.mark??n.name)??(own?brandKey(first.mark):null):own?brandKey(n.name):null
   const account=n.column===1?accountFor(s,first):undefined
   const target=n.column===0?n.target:undefined
+  const layout=n.column===2?' tpModel':n.column===1&&at.width<200?' tpNarrow':''
   const launches=[...on].join(', '),targetKind=target?.kind==='computer'?'Computer use target':'Cloud execution target'
   const model=n.column===0&&!target?sample?.model:null
   const known=n.column===0&&!target&&!!sample&&!reading
   const os=known&&sample?systems[sample.platform]:null
   const Icon=n.column===2?Cpu:n.column===1?Box:target?(target.kind==='computer'?Monitor:Cloud):n.name==='This computer'?Laptop:Server
-  const title=n.column===2?[first.uses?.name??n.name,first.uses?.more,first.uses?.model??first.model,first.worker&&effortSays(first.worker,first.tool)].filter(Boolean).join('\n')
+  // Where its level comes from is known of an agent that is set to it, and not of one that has it for one call.
+  const set=n.column===2?n.rows.find(r=>r.model===n.model?.words):undefined
+  const title=n.column===2?[n.name,n.model?.more,n.model?.model,set?.worker&&effortSays(set.worker,set.tool)].filter(Boolean).join('\n')
     :target?[targetKind,n.name,state,text,'Launch host: '+launches,'No machine capacity inferred'].filter(Boolean).join('\n')
     :n.column===0?[model??n.name,n.name,known?sample?.processor:reading?.detail??unread,text].filter(Boolean).join('\n')
     :[n.name,tool,state,text,since,look,you?.words,you?.say].filter(Boolean).join(', ')
   const tip=useTip(()=>target?<div className="accountTip"><header><Icon size={20}/><span><b>{n.name}</b><small>{targetKind}</small></span></header><p>{state}. {text}. Launch host: {launches}. The route is declared by the pool. A reported session belongs to its worker; its actual provider machine and capacity are not observed.</p></div>:n.column===0?<ComputerTip name={n.name} sample={sample} reading={reading} runs={agents(n.rows.length)}/>
     :<AccountTip s={s} a={account!} now={now} used={false} queueCurrent={current} outside={you?.tip}/>,!(n.column===0||account))
-  return <button data-spot={i} data-os={os??undefined} data-target={target?.kind} tabIndex={n.key===active?0:-1} className={'tpSpot tp-'+mode+(n.column===2?' tpModel':'')+faded}
+  return <button data-spot={i} data-os={os??undefined} data-target={target?.kind} tabIndex={n.key===active?0:-1} className={'tpSpot tp-'+mode+layout+faded}
     style={{left:at.x,top:n.y,width:at.width}} aria-pressed={!!query&&query===n.query}
-    aria-label={[target?targetKind+', '+n.name:n.column===2?first.model:n.name,model,tool,n.column===1?(n.target?'launch host '+launches:'on '+(on.size>1?on.size+' computers':first.host)):target?'launch host '+launches:'',n.column===2?'used by '+agents(n.rows.length):text,state,since,look,n.column===0&&!target&&!known?(reading?.label??notRead).toLowerCase():'',you?.words,you?.say].filter(Boolean).join(', ')}
+    aria-label={[target?targetKind+', '+n.name:n.column===2?n.model?.words:n.name,model,tool,n.column===1?(n.target?'launch host '+launches:'on '+(on.size>1?on.size+' computers':first.host)):target?'launch host '+launches:'',n.column===2?'used by '+agents(n.rows.length):text,state,since,look,n.column===0&&!target&&!known?(reading?.label??notRead).toLowerCase():'',you?.words,you?.say].filter(Boolean).join(', ')}
     title={title} {...tip} onPointerEnter={()=>setOver(n)} onFocus={()=>{setActive(n.key);setOver(n)}} onBlur={()=>setOver(null)} onClick={()=>onPick(query===n.query?'':n.query)}>
     {!n.column&&slim?null:n.column===0?(os?<Brand id={os} size={16}/>:<Icon size={16}/>):n.column===1&&!(own&&first.model)?<WorkerMark id={first.worker!} of="account" size={20}/>:maker?<Brand id={maker} size={n.column===1?20:16}/>:<Icon size={n.column===1?20:16}/>}
     <span><b>{n.column===0?(model??n.name):n.name}</b>{n.column===0&&!target&&(model||!known)?<small>{model?(!known?(reading?.label??notRead)+', ':'')+n.name:reading?.label??notRead}{text&&!slim&&<>, <i>{text}</i></>}</small>
@@ -214,12 +217,14 @@ export const FleetMap=memo(function FleetMap({app,s,outside,query='',shown,onPic
     :'M'+place[from.column].end+' '+y(from)+bend(place[from.column].end,y(from),place[to.column].x,y(to))
   const spoolRoute=(n:Spot)=>compact?'M29 '+(mid+38)+'C8 '+(mid+38)+' 8 '+y(n)+' '+place[n.column].x+' '+y(n)
     :'M58 '+mid+bend(58,mid,place[n.column].x,y(n))
-  const live=rows.filter(r=>r.mode==='working'),used=new Set<Mode>(rows.map(r=>r.mode==='busy'?'ready':r.mode))
+  // The last writer still owns a running job while its checks run between calls.
+  const onCall=(r:Row)=>r.mode==='working'&&jobsOf(s,r.worker!).some(j=>j.calling)
+  const live=rows.filter(onCall),used=new Set<Mode>(rows.map(r=>r.mode==='busy'?'ready':r.mode))
   const lit=over&&new Set(over.rows.map(r=>r.key))
   const faded=(list:Row[])=>(lit&&!list.some(r=>lit.has(r.key)))||(shown&&!list.some(r=>shown.has(r.worker!)))?' tpFade':''
   const at=(n:Spot)=>place[n.column]
   /** The state that matters most, what else needs a look, and what is going on. */
-  function say({column,more,rows,target}:Spot){
+  function say({column,model,rows,target}:Spot){
     const [row]=rows,mode=bestMode(rows),same=rows.filter(r=>r.mode===mode),all=same.length===rows.length
     const jobs=current?[...new Set(rows.flatMap(r=>s.workers[r.worker!]?.target?targetCalls(r):jobsOf(s,r.worker!)))].filter(j=>j.calling):[]
     if(column===0&&target){
@@ -227,11 +232,14 @@ export const FleetMap=memo(function FleetMap({app,s,outside,query='',shown,onPic
       const state=calls.length?(calls.some(j=>j.away)?'Reported session':'Call recorded'):matched===rows.length?'Target matched':matched?'Some matched':'Target unconfirmed'
       return {mode:calls.length?'working' as const:matched?'ready' as const:'unread' as const,state,brief:state.replace('Target ','').replace('Reported session','Reported').replace('Call recorded','Call'),text:agents(rows.length)}
     }
-    if(column===2)return {mode,state:'',brief:'',text:more??''}
-    const state=!column&&mode!=='working'?'':all?stateOf(row):same.length+' of '+rows.length+' '+same[0].state.toLowerCase()
+    if(column===2)return {mode,state:'',brief:'',text:model?.more??''}
+    const state=!column&&!jobs.length?'':mode==='working'&&!jobs.length?'Running checks'
+      :all?stateOf(row):same.length+' of '+rows.length+' '+same[0].state.toLowerCase()
     const own=column?rows.map(r=>yours.get(r.key)).find(Boolean):undefined
-    // Leave room for the separate outside activity label.
-    const brief=state==='Activity unconfirmed'&&(width<700||own)?'Unknown':width<900?state.replace(/ of \d+/,''):state
+    // Leave room for the allowance and the separate outside activity label.
+    const brief=state==='Activity unconfirmed'&&(width<700||own)?'Unknown'
+      :state==='Running checks'&&(place[1].width<240||own)?'Checks'
+      :width<900?state.replace(/ of \d+/,''):state
     if(!column)return {mode,state,brief,text:state?'':agents(rows.length)}
     const bad=rows.filter(r=>tones[r.mode]==='warn'&&r.mode!==mode)
     const left=row.left?.old||row.left?.own||row.mode==='signin'||(row.mode==='limited'&&row.until)?'':row.left?.share==null?row.left?.text??'No limit set':row.left.text+' left'
@@ -258,13 +266,14 @@ export const FleetMap=memo(function FleetMap({app,s,outside,query='',shown,onPic
             return <path key={key} className={'tpWire tp-'+bestMode(list)+faded(list)} strokeWidth={1.4+(share??0)*(shared?.012:.026)}
               d={route(from,to)}/>
           })}
-          {wires.filter(w=>w.to.column===1&&w.rows.some(r=>yours.has(r.key))&&!w.rows.some(r=>r.mode==='working')).map(({key,from,to,rows:list})=>
+          {wires.filter(w=>w.to.column===1&&w.rows.some(r=>yours.has(r.key))&&!w.rows.some(onCall)).map(({key,from,to,rows:list})=>
             <g key={'you'+key} data-thread={list[0].mark} className={faded(list)}><path className="tpLive tpYou" d={route(from,to)}/></g>)}
           {live.map(row=>{
-            // One thread from Spool to the model. It passes behind the cards.
-            const through=spots.filter(n=>n.rows.includes(row))
-            const path=compact?through.map((n,i)=>i?route(through[i-1],n):spoolRoute(n)).join(' '):through.reduce<{d:string;x:number;y:number}>((p,n,i,all)=>
+            // One thread from Spool to each model it calls. It passes behind the cards.
+            const all=spots.filter(n=>n.rows.includes(row)),way=all.filter(n=>n.column<2),ends=all.filter(n=>n.column===2)
+            const thread=(through:Spot[])=>compact?through.map((n,i)=>i?route(through[i-1],n):spoolRoute(n)).join(' '):through.reduce<{d:string;x:number;y:number}>((p,n,i,all)=>
               ({d:p.d+bend(p.x,p.y,at(n).x,n.y)+'H'+(at(n).end-(i===all.length-1?20:0)),x:at(n).end,y:n.y}),{d:'M58 '+mid,x:58,y:mid}).d
+            const path=ends.length?ends.map(n=>thread([...way,n])).join(' '):thread(way)
             return <g key={row.key} data-thread={row.mark} className={faded([row])}><path className="tpLive" d={path}/></g>
           })}
         </svg>

@@ -23,15 +23,16 @@ print(json.dumps(dict(n=1, kind="testing", at=0, end=65000, target="cargo test")
 kind = next((k for k in ("verdict", "area", "faults", "answer") if k + ".json" in request["files"]), "change")
 if "repair.diff" in request["files"]:
     kind = "delivery-repair"
-with (root / "asked").open("a") as log:
-    print(json.dumps(dict(request, by=name, kind=kind)), file=log)
+# In one piece, because another agent can write its own line at this moment.
+with (root / "asked").open("ab", buffering=0) as log:
+    log.write((json.dumps(dict(request, by=name, kind=kind)) + "\n").encode())
 if kind == "verdict" and (root / "reject-verdict").exists():
     (root / "reject-verdict").unlink()
     print(json.dumps(dict(version=1, status="proposal_rejected")))
     sys.exit(66)
 answer = json.loads((root / kind).read_text())
 away = root / "away"
-if kind in ("faults", "verdict") and away.exists():
+if kind in ("faults", "verdict", "area") and away.exists():
     gone = set(away.read_text().split())
     if name in gone or len(gone) < 3:
         away.write_text(" ".join(gone | {name}))
@@ -238,7 +239,9 @@ impl Factory {
     fn requests(&self, kind: &str) -> Vec<Value> {
         fs::read_to_string(self.root().join("asked"))
             .unwrap_or_default()
-            .lines()
+            .split_inclusive('\n')
+            // An agent can be at the last one just now.
+            .filter(|line| line.ends_with('\n'))
             .map(|l| serde_json::from_str::<Value>(l).unwrap())
             .filter(|r| r["kind"] == kind)
             .collect()
@@ -329,6 +332,12 @@ def result(check, head):
     return check
 if argv[0] == "repo" and "visibility" in argv:
     print((root / "visibility").read_text())
+elif argv[0] == "api" and "/check-runs" in verb and "details_url" in argv[-1]:
+    link = "https://github.com/acme/app/actions/runs/1/job/22"
+    said = root / ("runs-" + verb.split("/commits/")[1].split("/")[0])
+    runs = [[name, "failure"] for name in lines("red")] or [["Linux", "success"]]
+    for name, end in json.loads(said.read_text()) if said.exists() else runs:
+        print(json.dumps(dict(name=name, conclusion=end, detailsUrl=link)))
 elif argv[0] == "api" and "/check-runs" in verb:
     print("\n".join(lines("red")))
 elif argv[0] == "api" and verb.startswith("repos/"):
@@ -399,6 +408,8 @@ fn on_github() -> Factory {
     f
 }
 
+// Each file that includes this uses its part of it.
+#[allow(dead_code)]
 #[cfg(unix)]
 impl Factory {
     /// As if the request had been sent so many seconds earlier.
@@ -546,4 +557,102 @@ impl Factory {
         let goals = asked.iter().filter_map(|r| r["goal"].as_str());
         goals.filter(|goal| goal.contains(words)).count()
     }
+}
+
+fn open(f: &Factory) -> String {
+    let done = f.pass();
+    let rows = done["open"].as_array().unwrap().iter();
+    let mut areas: Vec<_> = rows.map(|r| r["area"].as_str().unwrap()).collect();
+    areas.sort_unstable();
+    areas.concat()
+}
+
+fn idea(f: &Factory, area: &str) {
+    f.json(&["improve", "idea", area, "Reject what is no number."]);
+}
+
+/// An agent that reads the files and leaves them as they are.
+const NOTHING: &str = "An empty list gives zero already, in the first line of mean.";
+
+impl Factory {
+    /// Somebody breaks the test that the project has.
+    fn breaks(&self) -> String {
+        let broken = CODE.replace("len(rows)", "(len(rows) + 1)");
+        fs::write(self.root().join("app/code_.py"), &broken).unwrap();
+        self.commit("Count the rows in a simpler way");
+        broken
+    }
+    /// The next agent does not find it.
+    fn miscounts(&self, broken: &str) {
+        let edits = json!({"code_.py": broken.replace("+ 1", "+ 2")});
+        let answer = json!({"brief": "Count two more.", "edits": edits});
+        fs::write(self.root().join("change"), answer.to_string()).unwrap();
+    }
+    /// The next agents say nothing that could be used.
+    fn mumbles(&self) {
+        fs::write(self.root().join("change"), r#"{"brief":"","edits":{}}"#).unwrap();
+    }
+    /// The next agent takes that back, and the test is as it was.
+    fn mends(&self) {
+        let edits = json!({"code_.py": CODE, "check.py": TEST});
+        let brief = "Divide by the number of rows again. One more was counted.";
+        let answer = json!({"brief": brief, "edits": edits});
+        fs::write(self.root().join("change"), answer.to_string()).unwrap();
+        let said = json!({"verdict":"land","reason":REASON,"quote":"return sum(rows) / len(rows)","next":""});
+        let answer = json!({"brief":"Judged.","edits":{"verdict.json":said.to_string()}});
+        fs::write(self.root().join("verdict"), answer.to_string()).unwrap();
+    }
+}
+
+impl Factory {
+    /// So the queue leaves a job that an agent had begun and that nobody goes on with.
+    fn ends(&self, job: &str, status: &str, reason: &str) {
+        let jobs = self.root().join(".spool/queue/jobs");
+        edit(&jobs.join(job).join("receipt.json"), |job| {
+            job["status"] = json!(status);
+            job["reason"] = json!(reason);
+            job["units"] = json!(1);
+        });
+    }
+
+    /// A person takes back the job that waits.
+    fn take_back(&self) {
+        let queue = self.json(&["queue", "status"]);
+        let jobs = queue["jobs"].as_array().unwrap().iter();
+        let mut waits = jobs.filter(|job| job["status"] == "queued");
+        let id = waits.next().unwrap()["id"].as_str().unwrap();
+        self.json(&["queue", "cancel", id]);
+    }
+}
+
+/// A loop that takes these issues, asks once for each change and ships. The
+/// check on GitHub passes.
+#[cfg(unix)]
+fn with_issues(issues: &[Value]) -> Factory {
+    let f = on_github();
+    f.program(json!({"issues":"agent ready","attempts":1,"ship":{"every_minutes":0}}));
+    f.ci("SUCCESS");
+    f.issues(issues);
+    f
+}
+
+/// Give the project more history, without any of its files on the disk.
+fn history(f: &Factory, commits: &str) {
+    let mut git = Command::new("git")
+        .current_dir(f.root().join("app"))
+        .args(["fast-import", "--quiet", "--force"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = git.stdin.take().unwrap();
+    said.write_all(commits.as_bytes()).unwrap();
+    drop(said);
+    assert!(git.wait().unwrap().success());
+    f.git(&["reset", "-q", "--hard"]);
+}
+
+/// One commit for it. The first of a branch begins at `main`.
+fn commit(branch: &str, first: &str, files: &str) -> String {
+    let by = "committer Op <op@localhost> 1700000000 +0000";
+    format!("commit refs/heads/{branch}\n{by}\ndata 4\nMore\n{first}{files}\n")
 }

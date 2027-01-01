@@ -138,7 +138,10 @@ fn what_was_in_the_way_of_duet_is_said_until_its_page_is_read() {
         (&limits[1]["percent_left"], &limits[1]["help"]),
         (&json!(87.0), &Value::Null)
     );
-    assert_eq!(limits[0]["note"], "Its time starts with the first use.");
+    assert_eq!(
+        limits[0]["note"],
+        "It has not started. Its time begins with the first request."
+    );
     let mut kept: Value = serde_json::from_slice(&fs::read(&ledger).unwrap()).unwrap();
     assert!(kept["claude_page"].is_null());
 
@@ -283,4 +286,41 @@ fn offers_are_named_only_to_those_who_have_an_account_there() {
     );
     after[0] = before[0].clone();
     assert_eq!(after, before);
+}
+
+#[test]
+fn an_organization_is_no_computer_without_a_bill() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut pool = pool();
+    let asked = root.join("asked");
+    let keep = "import sys; open(sys.argv[1], 'w').write(sys.stdin.read())";
+    for (id, billing) in [("openai", "credit"), ("anthropic", "api")] {
+        pool["groups"][id] = json!({"billing":billing,"slots":1,"limit":9});
+        pool["resources"][id] = json!({"group":id,"units":1,"context_bytes":32768,
+            "command":["python3","-I","-S","-c",keep,asked]});
+        pool["actions"][id] = json!({"writer":id});
+    }
+    fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+    let turn = ["lead", "--id", "one", "--resource", "openai"];
+    let turn = [&turn[..], &["--allow", "credit"]].concat();
+    // It gives no answer. What it was told is what counts here.
+    let _ = spool(
+        root,
+        &turn,
+        &json!({"version":1,"message":"Who should do this?"}),
+    );
+    let request: Value = serde_json::from_slice(&fs::read(asked).unwrap()).unwrap();
+    let fleet = request["files"]["fleet.json"].as_str().unwrap();
+    let fleet: Value = serde_json::from_str(fleet).unwrap();
+    let accounts = fleet["accounts"].as_array().unwrap();
+    for (id, paid) in [
+        ("openai", "money paid in advance, which each call spends"),
+        ("anthropic", "money for each call"),
+    ] {
+        let account = accounts.iter().find(|a| a["id"] == id).unwrap();
+        assert_eq!(account["kind"], "Organization");
+        assert_eq!(account["paid"], paid);
+        assert_eq!(account["cost"], "What a job costs is not known yet.");
+    }
 }

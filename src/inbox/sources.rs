@@ -2,9 +2,19 @@
 //! contacts nobody.
 use super::*;
 use crate::{
-    access, contribute::receive, engine, fleet::LOCAL, hands, holdings, kit, lead, offers, queue,
-    rehearsal, report::countdown, requests, service, show::usd, sign_ins, store::Ledger, team,
-    teammates, topology, trace::long, upkeep,
+    access,
+    contribute::{receive, waiting},
+    engine,
+    fleet::LOCAL,
+    hands, holdings, kit, lead, offers, queue, rehearsal,
+    report::countdown,
+    requests, service,
+    show::usd,
+    sign_ins,
+    store::Ledger,
+    team, teammates, topology,
+    trace::long,
+    upkeep,
 };
 use std::{cell::OnceCell, collections::BTreeMap, time::UNIX_EPOCH};
 
@@ -21,6 +31,8 @@ struct See<'a> {
     at: u64,
     jobs: Vec<&'a Value>,
     loops: Vec<Value>,
+    /// The plans that do not go on by themselves.
+    plans: BTreeMap<String, Value>,
     /// The missions of the jobs that wait for an agent.
     stuck: OnceCell<Vec<(&'a Value, Mission)>>,
 }
@@ -35,15 +47,19 @@ pub(super) fn all(pool: &Pool, state: &Path, book: &Book, data: &Value) -> Vec<E
         at: data["as_of"].as_u64().unwrap_or(0),
         jobs: jobs.into_iter().flatten().collect(),
         loops: improve::loops(state),
+        plans: queue::stopped_plans(state),
         stuck: OnceCell::new(),
     };
     [
         See::ended,
+        See::plans,
         See::questions,
         See::requests,
+        See::passing,
         See::decisions,
         See::steps,
         See::queue,
+        See::unread,
         See::oversized,
         See::computers,
         See::sign_ins,
@@ -56,6 +72,7 @@ pub(super) fn all(pool: &Pool, state: &Path, book: &Book, data: &Value) -> Vec<E
         See::mates,
         See::deliveries,
         See::strangers,
+        See::maintainers,
         See::software,
     ]
     .iter()
@@ -68,6 +85,8 @@ const DAY: u64 = 24 * HOUR;
 /// What the agent hears that starts over on work that failed.
 const AGAIN: &str =
     "Nobody could finish this so far. Find out why first, and then take another way.";
+const REQUESTS: &str = "https://spoolsf.com/docs/requests#the-check-has-to-be-able-to-fail";
+const SANDBOX: &str = "https://spoolsf.com/docs/sandbox#what-spool-tries-first";
 /// How a person gives work to an agent with a computer of its own.
 const DUET: &str = "https://spoolsf.com/docs/persistent-agents";
 const ELSEWHERE: &str = "It goes on with something else until you answer.";
@@ -92,7 +111,8 @@ fn on(host: &str) -> String {
     }
 }
 
-/// A person signs in in a terminal, which Spool opens where it can.
+/// A person signs in in a terminal, which Spool opens where it can. A second account of a tool
+/// has a name of its own.
 fn sign_in(tool: &str, host: &str, done: String) -> Answer {
     if !sign_ins::opens(tool) {
         return Answer::open(
@@ -122,6 +142,22 @@ impl<'a> See<'a> {
     fn working(&self) -> bool {
         let q = &self.data["queue"];
         q["consumer_active"] == true || q["kept"].is_object()
+    }
+
+    /// Its checks did not even begin, since the sandbox of the pool does not start.
+    fn unfenced(&self, job: &str) -> bool {
+        let path = self.state.join("queue/jobs").join(job).join("receipt.json");
+        let receipt: Option<Value> = read(&path).ok();
+        receipt.is_some_and(|receipt| said(&receipt, "why").starts_with(crate::sandbox::BROKEN))
+    }
+
+    /// Whether the first check of a job ran. A split job does without one, and others work on it.
+    fn checked(&self, job: &str) -> bool {
+        let split = self.state.join("queue/jobs").join(job).join("split.json");
+        let record = run_dir(self.state, &format!("q-{job}")).ok();
+        let record: Option<Record> = record.and_then(|dir| read(&dir.join("record.json")).ok());
+        split.is_file()
+            || record.is_some_and(|record| record.events.iter().any(|e| e["event"] == "baseline"))
     }
 
     fn mission(&self, job: &str) -> Option<Mission> {
@@ -174,20 +210,38 @@ impl<'a> See<'a> {
                         ..entry("stale", vec![cancel, Answer::go("")])
                     }
                 }
-                ("held", "input_changed") => entry("changed", vec![retry, cancel]),
+                ("held", "input_changed") => {
+                    let which = Answer::open("", "job", &["queue", "describe", id]);
+                    entry("changed", vec![retry, cancel, which])
+                }
                 // Its question is an entry of its own.
                 ("held", "asked") if self.asks(id) => continue,
-                ("held", _) => entry(HELD, vec![retry, cancel]),
-                ("paused", "requires_original_mode") => entry(
-                    "mode",
-                    vec![
-                        Answer::open("", "work", &["queue", "work", "--help"]),
-                        cancel,
-                    ],
-                ),
+                ("held", _) if self.unfenced(id) => Entry {
+                    case: "held.sandbox",
+                    ..entry(HELD, vec![retry, cancel, Answer::open("", SANDBOX, &[])])
+                },
+                ("held", _) => {
+                    let broke = reason == "execution_error";
+                    let begun = row["units"].as_u64() != Some(0) || broke && self.checked(id);
+                    let why = row["why"].as_str().filter(|_| broke);
+                    Entry {
+                        case: if broke && !begun { "held.start" } else { HELD },
+                        cause: why.map(Into::into),
+                        ..entry(HELD, vec![retry, cancel])
+                    }
+                }
+                ("paused", "requires_original_mode") => {
+                    let first = queue::first_options(self.state, id);
+                    let first = first.unwrap_or_else(|| words(&["--help"]));
+                    let run = [words(&["queue", "work"]), first].concat();
+                    let run: Vec<_> = run.iter().map(String::as_str).collect();
+                    entry("mode", vec![Answer::open("", "work", &run), cancel])
+                }
                 ("failed" | "verified", _) if self.over(row) => continue,
                 // The whole job says what came of it.
                 ("failed" | "verified", _) if whole.is_some() => continue,
+                // Its plan stands still for it, and says so.
+                ("failed", _) if self.stopped(row) => continue,
                 ("failed", _) => {
                     let text = self.again(row, "");
                     let again = Answer {
@@ -213,6 +267,89 @@ impl<'a> See<'a> {
                 },
                 _ => continue,
             });
+        }
+        out
+    }
+
+    /// Whether a plan waits for this job, which failed.
+    fn stopped(&self, row: &Value) -> bool {
+        let plan = self.plans.get(said(row, "plan"));
+        plan.is_some_and(|plan| plan["status"] == "stopped" && plan["job"] == row["id"])
+    }
+
+    /// Plans that do not go on by themselves. Failed jobs can be let go one by one, but behind
+    /// such a step waits all that was meant to come after it.
+    fn plans(&self) -> Vec<Entry> {
+        let mut out = vec![];
+        for (id, plan) in &self.plans {
+            let (job, passed) = (said(plan, "job"), plan["passed"].as_u64().unwrap_or(0));
+            let entry = |case, key: &str, ask: &str, why: &str, answers| Entry {
+                case,
+                answers,
+                ..Entry::new("plan", &format!("{id}-{key}"), ask, why)
+            };
+            let look = || Answer::open("See how far it is", "queue", &["queue", "status"]);
+            match said(plan, "status") {
+                "stopped" => {
+                    let Some(row) = self.jobs.iter().find(|row| row["id"] == job) else {
+                        continue;
+                    };
+                    if said(row, "status") != "failed" || self.over(row) {
+                        continue;
+                    }
+                    let text = self.again(row, "");
+                    let again = Answer {
+                        run: text.run.clone(),
+                        says: Some(AGAIN.into()),
+                        ..Answer::new("again", "", &[])
+                    };
+                    let run = format!("q-{job}");
+                    let see = Answer::open("", "job", &["trace", &run]);
+                    let ask = format!("A step of the plan {id} failed. Try it again?");
+                    let why = format!(
+                        "{passed} of its {} checks pass. Nothing that comes after {job} begins \
+                         before that has passed.",
+                        plan["checks"]
+                    );
+                    out.push(Entry {
+                        job: Some(job.into()),
+                        since: row["updated_at"].as_u64(),
+                        text: Some(text),
+                        ..entry("plan", job, &ask, &why, vec![again, Answer::go(""), see])
+                    });
+                }
+                "invalid" if plan["changed"].is_array() => {
+                    let names = plan["changed"].as_array().into_iter().flatten();
+                    let names: Vec<_> = names.filter_map(Value::as_str).collect();
+                    let what = match &names[..] {
+                        [] => "a file".to_owned(),
+                        names => names.join(", "),
+                    };
+                    let ask = format!("Put {what} back as it was for the plan {id}.");
+                    let why = "That changed since the plan began, and no agent works for a plan \
+                               with other files than you gave it. It goes on by itself after that.";
+                    let drop = Answer::new("cancel", "", &["queue", "cancel-plan", id]);
+                    let key = &digest(names.join("\n").as_bytes())[..12];
+                    out.push(entry("plan.files", key, &ask, why, vec![look(), drop]));
+                }
+                status => {
+                    let why = match status {
+                        "budget_exhausted" => {
+                            "What is left of its budget does not pay for the next step."
+                        }
+                        "no_matching_action" => {
+                            "No agent that is switched on may do its next step."
+                        }
+                        _ => {
+                            "A file or a check of it changed, or a result does not fit what was \
+                             there before."
+                        }
+                    };
+                    let ask = format!("Look at why the plan {id} ended early.");
+                    let answers = vec![look(), Answer::go("")];
+                    out.push(entry("plan.over", status, &ask, why, answers));
+                }
+            }
         }
         out
     }
@@ -324,6 +461,7 @@ impl<'a> See<'a> {
             run: vec![],
         };
         let (mut waiting, mut ended, mut case) = (0, false, "question.elsewhere");
+        let mut kept = false;
         let why = if let Some(job) = &q.job {
             let path = self.state.join("queue/jobs").join(job);
             let row: Value = read(&path.join("receipt.json")).ok()?;
@@ -335,6 +473,7 @@ impl<'a> See<'a> {
                  request."
             } else if matches!(status, "verified" | "failed") {
                 (ended, case) = (true, "question.ended");
+                kept = status == "verified";
                 field = self.again(&row, field.label);
                 "Its job has ended. With an answer, an agent does it again."
             } else if matches!(status, "cancelled" | "abandoned" | "already_passing")
@@ -366,7 +505,12 @@ impl<'a> See<'a> {
             true => Answer::go("Leave it as it is"),
             false => Answer::yourself(&field),
         };
-        let answers = q.answers(&field, last);
+        let mut answers = q.answers(&field, last);
+        // What it wanted to do is in its change, so nobody has to do that again.
+        let took = |a: &&mut Answer| a.says.as_deref().is_some_and(|choice| q.takes(choice));
+        if let Some(taken) = answers.iter_mut().find(took).filter(|_| kept) {
+            (taken.id, taken.run) = ("agreed".into(), vec![]);
+        }
         if q.choices.is_empty() {
             field.label = "Answer";
         }
@@ -421,21 +565,83 @@ impl<'a> See<'a> {
         drafts.filter_map(entry).collect()
     }
 
+    /// What somebody asked for and nobody did, since its check passed before anybody began.
+    fn passing(&self) -> Vec<Entry> {
+        let recent = |row: &&&Value| {
+            said(row, "status") == "already_passing"
+                && row["updated_at"].as_u64().unwrap_or(0) + WEEK > self.at
+        };
+        let rows: Vec<_> = self.jobs.iter().filter(recent).collect();
+        if rows.is_empty() {
+            return Vec::new();
+        }
+        let drafts = requests::drafts(self.state);
+        let entry = |row: &&Value| {
+            let id = said(row, "id");
+            let draft = drafts
+                .iter()
+                .find(|draft| queue::first_name(id) == draft.id)?;
+            let mission = draft.mission.to_str()?;
+            // It is about the last try alone, whatever became of it.
+            let tries = id.strip_prefix(&draft.id)?.strip_prefix("-r");
+            let tries: u32 = tries.map_or(Some(1), |n| n.parse().ok())?;
+            let next = queue::next_name(self.state, id);
+            if next != format!("{}-r{}", draft.id, tries + 1) {
+                return None;
+            }
+            let words: Vec<_> = draft.request.split_whitespace().collect();
+            let mut why =
+                "Its check passed before anybody began, so Spool took it as done.".to_owned();
+            write!(why, "{MISSION}{mission}.").expect("a string");
+            Some(Entry {
+                job: Some(id.into()),
+                since: row["updated_at"].as_u64(),
+                from: Some(draft.by.clone()).filter(|by| !by.is_empty()),
+                answers: vec![
+                    Answer::new("again", "", &["queue", "add", mission, "--id", &next]),
+                    Answer::go(""),
+                    Answer::open("", REQUESTS, &[]),
+                ],
+                ..Entry::new(
+                    "passing",
+                    id,
+                    format!(
+                        "No agent did “{}”. Try again?",
+                        excerpt(&words.join(" "), 100)
+                    ),
+                    why,
+                )
+            })
+        };
+        rows.iter().filter_map(|row| entry(row)).collect()
+    }
+
     /// What the leader wants to do and may not decide.
     fn steps(&self) -> Vec<Entry> {
         let entry = |row: lead::acts::Row| {
             let (turn, _) = row.id.rsplit_once('.')?;
             let run = ["lead", "--id", turn, "--do", &row.n.to_string()];
+            // With a note, an idea or an answer, its words are what a person says yes to. They
+            // have at most 2,000 bytes, so all of them fit below a question that is short.
+            let text = show::line(&row.step.text);
+            let title = excerpt(&text, 100);
+            let ask = match &*title {
+                "" => format!("{}?", row.says),
+                title => format!("{}: “{title}”?", row.says),
+            };
+            let mut why = vec![show::line(&row.step.why)];
+            why.extend(row.asks.clone());
+            if title != text {
+                why.push(format!("All of it: “{text}”"));
+            }
+            let job = row.map_target().filter(|(kind, _)| *kind == "job");
             Some(Entry {
                 from: Some(lead::LEADER.into()),
+                // A phone leaves out the names of its files.
+                job: job.map(|(_, id)| id.into()),
                 since: Some(row.at),
                 answers: vec![Answer::new("yes", "Do it", &run), Answer::go("No")],
-                ..Entry::new(
-                    STEP,
-                    &digest(row.id.as_bytes())[..12],
-                    format!("{}?", row.says),
-                    format!("{} {}", row.step.why, row.asks.unwrap_or_default()),
-                )
+                ..Entry::new(STEP, &digest(row.id.as_bytes())[..12], ask, why.join(" "))
             })
         };
         let rows = lead::acts::waiting(self.state).into_iter();
@@ -459,6 +665,17 @@ impl<'a> See<'a> {
         out
     }
 
+    /// What Spool takes care of without a person, but only while a shift runs. Nobody
+    /// sees these in the list, so they count as work that waits for the agents.
+    fn left(&self) -> Vec<Entry> {
+        let all = self.ended().into_iter().chain(self.questions());
+        all.filter(|entry| {
+            let own = entry.own().is_some_and(|answer| !answer.goes());
+            own && self.book.covers(entry)
+        })
+        .collect()
+    }
+
     fn queue(&self) -> Vec<Entry> {
         let q = &self.data["queue"];
         let mut out = vec![];
@@ -470,6 +687,9 @@ impl<'a> See<'a> {
                     "queued" | "interrupted" => true,
                     "blocked" => reason != "no_agent_allowed",
                     "paused" => reason != "requires_original_mode",
+                    // These go on by themselves, but only while a shift runs.
+                    "held" => reason == "lost_calls",
+                    "uncertain" => row["until"].as_u64().is_none_or(|end| end <= self.at),
                     _ => false,
                 }
         };
@@ -482,14 +702,27 @@ impl<'a> See<'a> {
         };
         let added: Vec<_> = added.chain(barred.into_iter().flatten()).collect();
         let plans = q["ready_plans"].as_u64().unwrap_or(0) as usize;
-        let waiting = added.len() + plans;
-        let blocked_only = plans == 0 && added.iter().all(|row| row["status"] == "blocked");
+        let left = if working { vec![] } else { self.left() };
+        let left_only = plans == 0 && added.is_empty();
+        let some = !left_only || !left.is_empty();
+        // A question that no job asked keeps none waiting, and one job can have several.
+        let of_left = left.iter().filter(|entry| entry.waiting > 0);
+        let jobs: BTreeSet<_> = added
+            .iter()
+            .map(|row| said(row, "id"))
+            .chain(of_left.filter_map(|entry| entry.job.as_deref()))
+            .collect();
+        let waiting = jobs.len() + plans;
+        let blocked_only =
+            plans == 0 && left.is_empty() && added.iter().all(|row| row["status"] == "blocked");
+        // "Not now" to what is left says nothing of jobs that somebody adds later.
         let first = added
-            .into_iter()
+            .iter()
             .map(|row| row["submitted_ns"].as_u64().unwrap_or(0) / 1_000_000_000)
-            .min();
+            .min()
+            .or_else(|| left.iter().filter_map(|entry| entry.since).min());
         let run = ["queue", "work", "--all-in", "--live"];
-        if waiting > 0 && q["paused"] == true {
+        if some && q["paused"] == true {
             let flag = fs::metadata(self.state.join("queue/paused"));
             let since = flag.and_then(|flag| flag.modified()).ok();
             let since = since.and_then(|at| Some(at.duration_since(UNIX_EPOCH).ok()?.as_secs()));
@@ -507,15 +740,26 @@ impl<'a> See<'a> {
                     "You paused the queue, so nobody begins what waits.",
                 )
             });
-        } else if waiting > 0 && !working {
+        } else if some && !working {
             let (ask, why) = if blocked_only {
                 (
-                    "Start the queue to recheck blocked jobs?",
-                    "The queue is stopped and these jobs are recorded as blocked. Starting it may \
-                     recheck them; it does not establish an eligible route. See Queue for their reasons.",
+                    "Start the agents to look at blocked jobs again?",
+                    "When they stopped, nobody could take these jobs. They look again whether \
+                     somebody can. The queue says what each one waits for.",
+                )
+            } else if left_only {
+                (
+                    "Start the agents?",
+                    "Spool tries again what broke off and has the questions of agents answered, \
+                     but only while they work.",
                 )
             } else {
                 ("Start the agents?", "Jobs wait, and nobody works on them.")
+            };
+            let about = first.unwrap_or(0).to_string();
+            let about = match left_only {
+                true => format!("left-{about}"),
+                false => about,
             };
             out.push(Entry {
                 waiting,
@@ -524,7 +768,7 @@ impl<'a> See<'a> {
                     Answer::open("Start them", "work", &run),
                     Answer::go("Not now"),
                 ],
-                ..Entry::new("start", &first.unwrap_or(0).to_string(), ask, why)
+                ..Entry::new("start", &about, ask, why)
             });
         }
         for (name, why, queue) in service::failing(self.state) {
@@ -540,7 +784,7 @@ impl<'a> See<'a> {
                     &name,
                     format!("Look at why {what} cannot run."),
                     format!(
-                        "It failed, and Spool keeps trying. It said: {}",
+                        "It failed, and Spool keeps trying.{BROKE}{}",
                         show::plain(&why)
                     ),
                 )
@@ -565,6 +809,23 @@ impl<'a> See<'a> {
             });
         }
         out
+    }
+
+    /// Nobody can read what is left of the accounts, so all jobs wait.
+    fn unread(&self) -> Vec<Entry> {
+        let mut events = still::events(self.state);
+        events.retain(|event| event.kind == still::UNREAD);
+        let entry = |event: still::Event| {
+            let why = event.said.map_or(event.why, |said| said.text);
+            Entry {
+                since: Some(event.since),
+                waiting: event.evidence["jobs"].as_u64().unwrap_or(0) as usize,
+                answers: vec![Answer::open("", "usage", &["usage", "--refresh"])],
+                cause: Some(why),
+                ..Entry::new("unread", "accounts", "", "")
+            }
+        };
+        events.into_iter().map(entry).collect()
     }
 
     /// Jobs that were too large for every allowed route a day ago and still are. One
@@ -660,8 +921,8 @@ impl<'a> See<'a> {
             // Those that are off need no sign-in.
             if self.data["workers"][&id]["off"] == false
                 && let Some((host, kept)) = sign_ins::kept(self.pool, &id)
-                && let Some((_, tool)) = sign_ins::place(self.pool, &id)
             {
+                let tool = sign_ins::place(self.pool, &id).map_or("", |(_, tool)| tool);
                 out.entry((host, tool, kept)).or_default().push(id);
             }
         }
@@ -675,6 +936,7 @@ impl<'a> See<'a> {
             let key = holdings::key_from(tool).filter(|_| !sign_ins::signs_in(tool));
             let name = key.map_or(topology::title(tool), |(_, maker)| maker);
             let (name, place) = match kept.split_once(':') {
+                _ if tool.is_empty() => (ids[0].clone(), on(host)),
                 Some((_, own)) => (format!("{name} ({own})"), on(host)),
                 None => (name.to_owned(), on(host)),
             };
@@ -720,8 +982,9 @@ impl<'a> See<'a> {
                     "I signed in",
                 )
             };
-            let mut answers =
-                Vec::from_iter(key.is_none().then(|| sign_in(tool, host, done.clone())));
+            let mut answers = Vec::from_iter(
+                (key.is_none() && !tool.is_empty()).then(|| sign_in(&kept, host, done.clone())),
+            );
             if let Some(key) = replacement {
                 answers.push(Answer::open(
                     "Enter the new key",
@@ -738,7 +1001,7 @@ impl<'a> See<'a> {
                 waiting: waits.count(),
                 since: Some(ended.since),
                 answers,
-                provider: Some(tool.into()),
+                provider: (!tool.is_empty()).then(|| tool.into()),
                 host: Some(host.into()),
                 account: account
                     .and_then(|row| row["id"].as_str())
@@ -752,7 +1015,8 @@ impl<'a> See<'a> {
                 )
             }
         };
-        let ended = out.keys().map(|(host, tool, _)| (*host, *tool)).collect();
+        let ended = out.keys().map(|(host, _, kept)| (*host, kept.clone()));
+        let ended = ended.collect();
         let soon = self.sign_ins_that_end(&ended);
         out.into_iter().map(entry).chain(soon).collect()
     }
@@ -807,16 +1071,20 @@ impl<'a> See<'a> {
     }
 
     /// Those that nobody has to renew yet, once, and early enough that no job waits.
-    fn sign_ins_that_end(&self, ended: &BTreeSet<(&str, &str)>) -> Vec<Entry> {
+    fn sign_ins_that_end(&self, ended: &BTreeSet<(&str, String)>) -> Vec<Entry> {
         let ids = self.pool.resources.keys();
         let used = ids.filter(|id| self.data["workers"][id]["off"] == false);
-        let places = used.filter_map(|id| sign_ins::place(self.pool, id));
-        let entry = |(host, tool)| {
-            let ends = access::ends_at(self.pool, self.state, host, tool)?;
-            if ended.contains(&(host, tool)) || ends > self.at + WEEK {
+        let places = used.filter_map(|id| {
+            let (_, tool) = sign_ins::place(self.pool, id)?;
+            Some((sign_ins::kept(self.pool, id)?, tool))
+        });
+        let entry = |(of, tool): ((&str, String), &str)| {
+            let (host, kept) = &of;
+            let ends = access::ends_at(self.pool, self.state, host, kept)?;
+            if ended.contains(&of) || ends > self.at + WEEK {
                 return None;
             }
-            let (name, place) = (topology::title(tool), on(host));
+            let (name, place) = (sign_ins::title(kept), on(host));
             let when = match ends.saturating_sub(self.at) {
                 0 => "at any moment".into(),
                 left => format!("in {}", countdown(left)),
@@ -825,12 +1093,12 @@ impl<'a> See<'a> {
             Some(Entry {
                 case: "signin.soon",
                 due: Some(ends),
-                answers: vec![sign_in(tool, host, done), Answer::go("Later")],
+                answers: vec![sign_in(kept, host, done), Answer::go("Later")],
                 provider: Some(tool.into()),
-                host: Some(host.into()),
+                host: Some((*host).into()),
                 ..Entry::new(
                     "signin",
-                    &format!("{tool}-{host}-{ends}"),
+                    &format!("{}-{host}-{ends}", kept.replace(':', "-")),
                     format!("Sign in to {name} on {place} again."),
                     format!("The sign-in there can end {when}. Then its agents could not work."),
                 )
@@ -1196,7 +1464,9 @@ impl<'a> See<'a> {
             let run = ["improve", "status", "--id", name];
             let look = |label| vec![Answer::open(label, "improve", &run), Answer::go("Leave it")];
             let key = |text: &str| format!("{name}-{}", &digest(text.as_bytes())[..12]);
-            let since = d["at"].as_u64();
+            // Before the first request there is no such time.
+            let sent = d["at"].as_u64().filter(|at| *at > 0);
+            let since = d["failed"][0].as_u64().or(sent);
             if d["stage"] == "closed" {
                 let mut answers = vec![Answer::go("")];
                 if let Some(url) = d["url"].as_str().filter(|url| url.starts_with("https://")) {
@@ -1209,7 +1479,7 @@ impl<'a> See<'a> {
                     ..Entry::new(CLOSED, &format!("{name}-{}", d["number"]), "", "")
                 });
             // Agents repair what fails in an open one.
-            } else if d["stage"] == "idle" && d["why"].is_string() {
+            } else if d["stage"] == "idle" && d["why"].is_string() && d["held"].is_null() {
                 let (then, sent) = (said(d, "then"), said(d, "commit"));
                 out.push(Entry {
                     since,
@@ -1257,6 +1527,40 @@ impl<'a> See<'a> {
                     )
                 });
             }
+            // It does not matter how far the request is. None goes out now.
+            if let Some(titles) = d["held"]["titles"].as_array() {
+                let titles: Vec<_> = titles.iter().filter_map(Value::as_str).collect();
+                let there = said(d, "there").trim_start_matches("refs/remotes/");
+                let more = titles.len().saturating_sub(3);
+                let more = if more > 0 {
+                    format!(" and {more} more")
+                } else {
+                    String::new()
+                };
+                out.push(Entry {
+                    since: d["held"]["since"].as_u64(),
+                    case: "release.rewritten",
+                    answers: vec![
+                        Answer::new("anew", "", &["improve", "anew", "--id", name]),
+                        Answer::go(""),
+                    ],
+                    ..Entry::new(
+                        "release",
+                        &key(&titles.concat()),
+                        "Begin Spool's branch anew?",
+                        format!(
+                            "Somebody rewrote {there}, and Spool's branch still has what was \
+                             taken out: {}{more}. So nothing goes out.{}",
+                            titles[..titles.len().min(3)].join(", "),
+                            if d["held"]["here"] == true {
+                                " Your own folder has it too, so bring that up to date first."
+                            } else {
+                                ""
+                            }
+                        ),
+                    )
+                });
+            }
             if let Some(trouble) = row["trouble"].as_str() {
                 out.push(Entry {
                     answers: look("See which"),
@@ -1270,14 +1574,14 @@ impl<'a> See<'a> {
             }
             // The loop writes `red` while the checks of its own request fail, with the time it
             // began. That says nothing about the branch that the request goes to.
+            let listed = |list: &Value, between: &str| {
+                let names = list.as_array().into_iter().flatten();
+                let names = names.filter_map(Value::as_str).collect::<Vec<_>>();
+                Some(names.join(between)).filter(|names| !names.is_empty())
+            };
             if let Some(since) = d["red"]["since"].as_u64()
                 && self.at.saturating_sub(since) >= 30 * 60
             {
-                let listed = |list: &Value, between: &str| {
-                    let names = list.as_array().into_iter().flatten();
-                    let names = names.filter_map(Value::as_str).collect::<Vec<_>>();
-                    Some(names.join(between)).filter(|names| !names.is_empty())
-                };
                 let request = match d["number"].as_u64() {
                     Some(number) => format!("pull request {number}"),
                     None => "the open pull request".into(),
@@ -1305,6 +1609,25 @@ impl<'a> See<'a> {
                         &format!("{name}-{since}"),
                         format!("Look at why {request} fails."),
                         why,
+                    )
+                });
+            }
+            // The branch that requests go to, once no agent tries to repair that any more.
+            let theirs = &d["theirs"];
+            let over = theirs["repair"]["done"] == true && theirs["repair"]["why"].is_string();
+            if let Some(since) = theirs["since"].as_u64().filter(|_| over) {
+                let branch = said(d, "there").splitn(4, '/').nth(3).unwrap_or("main");
+                let checks = listed(&theirs["names"], ", ").unwrap_or_else(|| "A check".into());
+                out.push(Entry {
+                    since: Some(since),
+                    answers: look("See why"),
+                    ..Entry::new(
+                        "branch",
+                        &format!("{name}-{since}"),
+                        format!("Look at why {branch} fails."),
+                        format!(
+                            "{checks} failed on GitHub without any change of the loop {name}, and an agent could not repair it."
+                        ),
                     )
                 });
             }
@@ -1447,6 +1770,32 @@ impl<'a> See<'a> {
         asks.iter().filter_map(entry).collect()
     }
 
+    /// What people say to a request that Spool opened in their project.
+    fn maintainers(&self) -> Vec<Entry> {
+        let entry = |row: &Value| {
+            let url = Some(said(row, "url")).filter(|url| url.starts_with("https://"))?;
+            let key = digest(format!("{url} {}", said(row, "key")).as_bytes());
+            Some(Entry {
+                since: row["at"].as_u64(),
+                answers: vec![
+                    Answer::open("Open it", url, &["contribute", "--results"]),
+                    Answer::go("Leave it"),
+                ],
+                ..Entry::new(
+                    "maintainer",
+                    &key[..12],
+                    format!(
+                        "Go on with “{}”, your request to {}.",
+                        said(row, "title"),
+                        said(row, "repo")
+                    ),
+                    said(row, "why"),
+                )
+            })
+        };
+        waiting(self.state).iter().filter_map(entry).collect()
+    }
+
     fn software(&self) -> Vec<Entry> {
         let mut out = vec![];
         if let Some(to) = upkeep::asks() {
@@ -1462,7 +1811,8 @@ impl<'a> See<'a> {
                 )
             });
         }
-        for app in upkeep::stalled(self.state, self.pool) {
+        let seen = upkeep::seen(self.state, self.pool);
+        for app in upkeep::stalled(&seen) {
             let (name, to) = (crate::topology::title(&app.tool), &app.to);
             out.push(Entry {
                 answers: vec![
@@ -1480,7 +1830,77 @@ impl<'a> See<'a> {
                 )
             });
         }
-        for app in upkeep::stuck(self.state, self.pool) {
+        for tool in upkeep::broken(self.state, &seen) {
+            let (name, to) = (crate::topology::title(&tool.tool), &tool.to);
+            let (id, at) = match tool.host.as_str() {
+                "local" => (format!("{}-{to}", tool.tool), String::new()),
+                host => (format!("{}-{to}-{host}", tool.tool), format!(" on {host}")),
+            };
+            out.push(Entry {
+                answers: vec![
+                    Answer::open("Look at it", "updates", &["upkeep", "status"]),
+                    Answer::go("Leave it"),
+                ],
+                ..Entry::new(
+                    "updater",
+                    &id,
+                    format!("Update {name}{at} by hand, because an update by Spool broke off."),
+                    format!(
+                        "It is still {}, and {to} is out. Spool tries no version twice, and goes on with the next one.",
+                        tool.from
+                    ),
+                )
+            });
+        }
+        for tool in upkeep::hindered(self.state, self.pool, &seen) {
+            let name = crate::topology::title(&tool.tool);
+            let (key, at) = match tool.host.as_str() {
+                "local" => (String::new(), String::new()),
+                host => (format!("-{host}"), format!(" on {host}")),
+            };
+            let out_now = format!("{name} is {}, and {} is out.", tool.from, tool.to);
+            let (ask, why) = match tool.detail.as_str() {
+                "npm_too_old" => (
+                    format!("Update npm{at}, so that Spool can update {name}."),
+                    format!(
+                        "{out_now} Spool needs npm 11 or newer for that. This brings it: npm install --global npm@11"
+                    ),
+                ),
+                "npm_not_found" => (
+                    format!("Update {name}{at} by hand, because Spool finds no npm there."),
+                    format!(
+                        "{out_now} It came with npm, and the PATH that Spool has leads to none."
+                    ),
+                ),
+                "not_writable" => (
+                    format!("Update {name}{at} by hand, because Spool may not write there."),
+                    format!(
+                        "{out_now} npm put it there with more rights than Spool has, as with sudo."
+                    ),
+                ),
+                _ => (
+                    format!("Install {name}{at} again, because it does not start."),
+                    format!(
+                        "npm put {} there, and it does not even tell its version.",
+                        tool.from
+                    ),
+                ),
+            };
+            out.push(Entry {
+                answers: vec![
+                    Answer::open("Look at it", "updates", &["upkeep", "status"]),
+                    Answer::go("Leave it"),
+                ],
+                ..Entry::new(
+                    "updater",
+                    // The same with each new version, so it asks once.
+                    &format!("{}-{}{key}", tool.tool, tool.detail.replace('_', "-")),
+                    ask,
+                    why,
+                )
+            });
+        }
+        for app in upkeep::stuck(self.state, &seen) {
             let (name, to) = (crate::topology::title(&app.tool), &app.to);
             let run = [
                 "upkeep",

@@ -56,12 +56,19 @@ can include a token setup link from its registry; that link is not needed to
 connect a provider that already has approved access. Use the provider's own
 secure connection flow rather than sending a token or setup link to a chat.
 
-If the teammate has no Messages address, name the app and a worker whose list
-allows it:
+If the teammate has no Messages address, name the app, its chat there and a worker
+whose list allows the app:
 
 ```json
-"duet": {"kind": "claude-duet", "project": "OWNER/REPO", "app": "Claude Duet", "worker": "maker", "work": "agent ready"}
+"duet": {"kind": "claude-duet", "project": "OWNER/REPO", "app": "Claude Duet", "chat": "Spool", "worker": "maker", "work": "agent ready"}
 ```
+
+`chat` is the name of its chat as it stands in the app. Take one that no other chat there has,
+and not the name of the app itself. Spool writes and listens there only
+while the title of the window, a heading or the selected row says that name. Large and small
+letters and digits do not matter. While another chat is open, Spool writes nothing, keeps
+nothing of what it says, and asks you to open the right one. The same goes for an entry
+without `chat`.
 
 `spool teammates --go-on` then hands over, thanks and asks through that app, and
 opens the app in the background when it has no window.
@@ -72,9 +79,14 @@ standby machine or a hosted factory. The desktop app is tried first; the web is
 the fallback. Chrome on that machine needs a signed-in Duet tab and remote
 debugging.
 
-With `"answers": true` Spool reads that page or window as well. Only what stands there for the
-first time counts as an answer. A page that stays as it is says nothing, so Spool asks after a
-while and then lets the issue go.
+Spool leaves words alone that you began to write there. It says that a message went
+out only once the page or the app let it go. If they do not take it, Spool takes it back
+and says that it was not sent.
+
+With `"answers": true` Spool reads that page or window as well. An app or a window that you
+closed stays closed while it reads. Only what stands there for the first time counts as an
+answer. A page that stays as it is says nothing, so Spool asks after a while and then lets the
+issue go.
 
 If the provider supports a direct Messages conversation, and you have explicitly
 approved that recipient and handoff, a Mac can send it from your own account.
@@ -101,6 +113,7 @@ spool teammates --hand dot --issue 12 --send
   the provider's own permissions still apply.
 - `spool teammates --talk dot` shows all that was said. What the agent answers in Messages is
   in there only [if you allow it](#read-what-it-answers). What it writes on GitHub always counts.
+  The app [shows the same](#write-to-it-yourself).
 
 ## Read what it answers
 
@@ -114,14 +127,19 @@ it again. If you want Spool to read that, write `answers` into its entry:
 If a configured Messages read is blocked, [your inbox](inbox.md) reports the last blocked
 check. macOS access can depend on which app launches Spool: a successful Terminal check
 does not prove the desktop app can read Messages. Retry from the app you use, or choose
-**GitHub is enough**. Full Disk Access would let that app read all your files, not just
-Messages. It is not required for GitHub work; leave it off if you do not want that.
+**GitHub is enough**. Until then Spool does not ask that agent again and leaves its issue
+with it, because it may have answered. Full Disk Access would let that app read all your
+files, not just Messages. It is not required for GitHub work; leave it off if you do not
+want that.
 
 - Spool reads only your talk with that number or address, only what the other side wrote, and
   only since its first handoff or a confirmed message sent through `spool teammates --write`.
   A failed or unconfirmed manual send does not open the history. Groups and all other talks stay unread.
   The talk is found by the address, its handle, or a chat guid such as `any;-;` plus that address.
   A reply whose text is only in `attributedBody`, or a bare link with a rich preview, counts too.
+- A tapback, such as a thumbs up on your message, is not read. To Spool, an agent that only
+  taps back has said nothing, so it can be asked again. A message with only an emoji counts as
+  an answer. Neither one finishes the issue.
 - It opens the database of Messages for reading alone, and changes nothing there.
 - An answer is a sign that the agent is there. If it begins with "Waiting for" or asks you to
   confirm something, it stands in your inbox, as on GitHub.
@@ -166,7 +184,7 @@ before a metered worker. Put the address or the app in the pool file only:
 "instinct": {"kind": "instinct", "project": "OWNER/REPO", "messages": "+15550100000",
   "answers": true, "unlimited": true, "channel": "messages"},
 "duet": {"kind": "claude-duet", "project": "OWNER/REPO", "unlimited": true,
-  "channel": "app", "app": "Chat"}
+  "channel": "app", "app": "Chat", "chat": "Spool"}
 ```
 
 `spool status` shows each one's current assignment and last reply. The address
@@ -180,12 +198,21 @@ spool teammates --go-on
 
 ## Write to it yourself
 
-What you write goes out once and as it is, from your own account in Messages, and stands in the
-talk:
+In the app, press the agent in the resource pool. You read what was said, the oldest first, with
+the time, the issue and whether it went out. A line that did not go out says why. Below it you
+write to the agent. This works for an agent whose entry has `messages`, `app` or `web`.
+
+What you write goes out once and as it is, from your own account, and stands in the talk. In a
+terminal:
 
 ```sh
 printf '%s\n' '{"text": "The name is fine, go on."}' | spool teammates --write dot
 ```
+
+- Words that did not go out stay in their field in the app. Repair what the talk names, and press again.
+- If nobody can tell whether they went out, the talk says so. Look there before you write again.
+  Spool does not send the same words twice within a day.
+- What you began to write is still there after you closed the talk.
 
 ## When it asks something
 

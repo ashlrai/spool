@@ -89,6 +89,9 @@ pub(super) fn project(root: &Path) -> Result<Packet> {
         match path.symlink_metadata() {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e.into()),
+            // Many projects keep one file and link the others to it. That one is read
+            // under its own name, and a link to anywhere else is still refused.
+            Ok(meta) if meta.is_symlink() && beside(root, &path) => continue,
             Ok(_) => {}
         }
         let text = file(&path, 65536)
@@ -128,6 +131,72 @@ pub(super) fn project(root: &Path) -> Result<Packet> {
         }
     }
     Ok(packet)
+}
+
+/// Whether this link leads to another instruction file at the top of the same project.
+pub(super) fn beside(root: &Path, link: &Path) -> bool {
+    let target = fs::read_link(link).unwrap_or_default();
+    let named = |(name, _): &(&str, &str)| target == Path::new(name);
+    let there = root.join(&target).symlink_metadata();
+    PROJECT_FILES.iter().any(named) && there.is_ok_and(|meta| meta.is_file())
+}
+
+/// A second project has notes of its own beside those of the first, under names with a
+/// mark of its folder. If it brings just what another one has, such as after its folder
+/// got a new name, it takes that over.
+fn name_apart(team: &Team, packet: &mut Packet) {
+    let Some(project) = packet.project.clone() else {
+        return;
+    };
+    let mark = format!("project-{}-", &project[..8]);
+    let own =
+        |(id, n): (&String, &Memory)| n.project.as_ref() == Some(&project) && id.starts_with(&mark);
+    let mut other = None;
+    for note in &packet.memories {
+        let old = team.memories.get(&note.id).and_then(|n| n.project.as_ref());
+        other = other.or(old.filter(|old| **old != project));
+    }
+    let same = |other: &String| {
+        let of = team.memories.iter();
+        let theirs = of.filter(|(_, n)| n.project.as_ref() == Some(other));
+        let theirs: BTreeSet<_> = theirs.map(|(id, n)| (id, &n.text)).collect();
+        packet
+            .memories
+            .iter()
+            .map(|n| (&n.id, &n.text))
+            .collect::<BTreeSet<_>>()
+            == theirs
+    };
+    let saved = &team.memories;
+    let apart = saved.iter().any(own) || other.is_some_and(|other| !same(other));
+    // Keep the reviewed name of a chunk even after a shorter name becomes free.
+    let mut renamed = Map::new();
+    for (id, old) in saved {
+        if old.project == packet.project
+            && let Some((name, _)) = id.split_once('_')
+        {
+            renamed.insert(name.replacen(&mark, "project-", 1), id);
+        }
+    }
+    for note in &mut packet.memories {
+        if let Some(id) = renamed.get(&note.id) {
+            note.id.clone_from(id);
+            continue;
+        }
+        if apart {
+            note.id = note.id.replacen("project-", &mark, 1);
+        }
+        // A note edited by hand or imported separately keeps its ID.
+        if saved.get(&note.id).is_some_and(|n| n.project.is_none()) {
+            for number in 2..=saved.len() + 1 {
+                let id = format!("{}_{number}", note.id);
+                if !saved.contains_key(&id) {
+                    note.id = id;
+                    break;
+                }
+            }
+        }
+    }
 }
 
 // An updated instruction file can be shorter or disappear. Remove only
@@ -202,8 +271,9 @@ fn merge(team: &mut Team, packet: &Packet, removed: &[String], at: u64) -> Resul
                 "memory origin changed: {}",
                 n.id
             );
+            // `name_apart` left only those that this project takes over.
             ensure!(
-                old.project.is_none() || old.project == packet.project,
+                old.project.is_some() == packet.project.is_some(),
                 "memory belongs to a different project root: {}",
                 n.id
             );
@@ -232,10 +302,11 @@ fn merge(team: &mut Team, packet: &Packet, removed: &[String], at: u64) -> Resul
 pub(super) fn apply(
     pool: &Pool,
     state: &Path,
-    packet: Packet,
+    mut packet: Packet,
     expected: Option<String>,
 ) -> Result<Value> {
     let mut current = get(pool, state)?;
+    name_apart(&current, &mut packet);
     let revision = current.revision;
     let removed = obsolete(&current, &packet);
     let checksum = if packet.project.is_some() {

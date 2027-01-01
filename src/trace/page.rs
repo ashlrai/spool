@@ -149,6 +149,9 @@ fn says(event: &Value) -> Option<String> {
             let same = detail["changed"] == false;
             let how = if passed { "passed" } else { "failed" };
             match same && !passed {
+                true if detail["sent_back"] == true => {
+                    "Nothing new to check: it is the change that was sent back".into()
+                }
                 true => "Nothing new to check: it is a version that failed before".into(),
                 false => {
                     let place = word("computer").map(|c| format!(" on {c}"));
@@ -196,4 +199,23 @@ fn says(event: &Value) -> Option<String> {
             text
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_change_that_nobody_checked_again_says_why() {
+        let told = |more: Value| {
+            let mut detail = json!({"step":1,"passed":false,"changed":false});
+            let more = more.as_object().unwrap().clone();
+            detail.as_object_mut().unwrap().extend(more);
+            says(&json!({"event":"check","detail":detail})).unwrap()
+        };
+        assert!(told(json!({})).ends_with("a version that failed before"));
+        // That one passed, and it was still not what the person wanted.
+        assert!(told(json!({"sent_back":true})).ends_with("the change that was sent back"));
+    }
 }

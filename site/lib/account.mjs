@@ -46,7 +46,8 @@ export async function readEntitlement(store, userId, pricing) {
   return {
     planId,
     planName: plan?.name ?? null,
-    status: row?.status || (planId ? 'active' : 'inactive'),
+    // Somebody can be a customer and have bought nothing yet.
+    status: row?.plan && row.status || (planId ? 'active' : 'inactive'),
     seats: Number(row?.seats) || 0,
     stripeCustomerId: row?.stripe_customer_id ?? null,
     stripeSubscriptionId: row?.stripe_subscription_id ?? null,
@@ -54,12 +55,16 @@ export async function readEntitlement(store, userId, pricing) {
 }
 
 export async function checkQuota(store, userId, name, pricing) {
+  // The two reads do not need each other. Usage is read at once when some plan has this quota.
+  const usage = pricing?.plans.some(plan => plan.quotas && name in plan.quotas) ? store.usage(userId, name) : null
+  // Its error counts only where the answer needs it, at the await below.
+  usage?.catch(() => {})
   const entitlement = await readEntitlement(store, userId, pricing)
   const plan = planById(pricing, entitlement.planId)
   if (!plan || !(name in plan.quotas)) return { ok: false, reason: 'unknown' }
-  if (entitlement.status !== 'active' && entitlement.status !== 'trialing') return { ok: false, reason: 'inactive', limit: plan.quotas[name], used: await store.usage(userId, name) }
-  const used = await store.usage(userId, name)
   const limit = plan.quotas[name]
+  const used = await usage
+  if (entitlement.status !== 'active' && entitlement.status !== 'trialing') return { ok: false, reason: 'inactive', limit, used }
   return { ok: used < limit, reason: used < limit ? null : 'quota', limit, used }
 }
 

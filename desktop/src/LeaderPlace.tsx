@@ -53,6 +53,12 @@ const edge=(x:number,y:number):Side=>x<64?'left':x>innerWidth-64?'right':y>inner
 export function Head({state,children}:{state:LayoutState;children:ReactNode}){
   const [choosing,setChoosing]=useState(false)
   const {profile}=useContext(LeaderIdentity),orb=state.layout.orb
+  // The position button is about to disappear. Focus the message in its new place.
+  function placed(){
+    flushSync(()=>setChoosing(false))
+    const target=document.getElementById('leader-message')??box()
+    target.focus()
+  }
   function drag(e:PointerEvent<HTMLElement>){
     if(e.button!==0||(e.target as Element).closest('button'))return
     const {clientX:x,clientY:y}=e,from=box().getBoundingClientRect(),to=shell(),before=state.layout
@@ -82,7 +88,7 @@ export function Head({state,children}:{state:LayoutState;children:ReactNode}){
       <h2 title={profile.name.trim()||undefined}>{leaderName(profile)}</h2><span className="push"/>
       {!orb&&<button className="iconButton" aria-label="Move leader" title="Move leader, or drag its head" aria-expanded={choosing} onClick={()=>setChoosing(!choosing)}><Move size={16}/></button>}
       {children}
-    </div>{!orb&&choosing&&<div className="leaderSides"><Sides state={state} done={()=>setChoosing(false)}/></div>}</div>
+    </div>{!orb&&choosing&&<div className="leaderSides"><Sides state={state} done={placed}/></div>}</div>
 }
 
 export function LeaderOrb({state,open}:{state:LayoutState;open:()=>void}){
@@ -127,5 +133,5 @@ export function LeaderOrb({state,open}:{state:LayoutState;open:()=>void}){
       const {left,top}=e.currentTarget.getBoundingClientRect()
       state.change({orbSpot:bound(left+x,top+y,e.currentTarget)})
     }}
-    onClick={e=>{if(!dragged.current||e.detail===0)open();dragged.current=false}}><LeaderAvatar profile={profile} size={28}/></button>
+    onClick={e=>{if(!dragged.current||e.detail===0)open();dragged.current=false}}><LeaderAvatar profile={profile} size={state.layout.orbSize-20}/></button>
 }

@@ -3,6 +3,7 @@ import { currentSession, seatsOf } from '../../lib/account.mjs'
 import { equal, fail, hostOk, json, readJson, secretOk, sha256 } from '../../lib/cloud.mjs'
 import { planById } from '../../lib/pricing.mjs'
 import { guard, runtime } from '../../lib/runtime.mjs'
+import { reached, spendCap } from '../../lib/spend.mjs'
 import { openStore } from '../../lib/store.mjs'
 
 const path = '/api/billing/usage'
@@ -52,22 +53,16 @@ function outcomeEstimate(settings, used, billable) {
   return { used, estimated_cents: estimated, billable_cents: billable ? estimated : 0, capped: fees < used }
 }
 
-// The same monthly overage cap in cents that POST /api/cloud/lease enforces. Enterprise has none.
-function spendCap(plan, seats) {
-  if (plan.id === 'enterprise') return null
-  return (plan.id === 'payg' ? 50 : 100) * seats * 100
-}
-
-function spendCapReport(plan, seats, overage, projection) {
-  const cap = spendCap(plan, seats)
+// The same limit that POST /api/cloud/lease keeps to.
+function spendCapReport(cap, overage, nextCosts, projection) {
   if (cap === null) {
     return { cap_cents: null, remaining_cents: null, state: 'unlimited', projected_to_reach: false }
   }
   return {
     cap_cents: cap,
     remaining_cents: Math.max(0, cap - overage),
-    state: overage >= cap ? 'reached' : overage * 100 >= cap * 80 ? 'warning' : 'ok',
-    projected_to_reach: projection !== null && projection.overage_cents >= cap,
+    state: reached(cap, overage, nextCosts) ? 'reached' : cap && overage * 100 >= cap * 80 ? 'warning' : 'ok',
+    projected_to_reach: projection !== null && reached(cap, projection.overage_cents, projection.overage_cents > 0),
   }
 }
 
@@ -95,7 +90,7 @@ function csv(period, usage) {
   } })
 }
 
-function summary(pricing, plan, entitlement, totals, now, month, format, withCap) {
+function summary(pricing, plan, entitlement, totals, now, month, format, ownCap) {
   const interval = entitlement?.interval === 'year' ? 'year' : 'month'
   const { seats, known } = seatsOf(plan, entitlement)
   if (!count(seats) || !seats) return unavailable()
@@ -106,25 +101,29 @@ function summary(pricing, plan, entitlement, totals, now, month, format, withCap
   const fee = annual === null ? subscription : Math.round(annual / 12)
   const lines = [{ kind: 'plan', amount_cents: fee }]
   const rates = plan.id === 'payg' ? pricing.payg_usd : pricing.overage_usd
-  const year = now.getUTCFullYear(), index = now.getUTCMonth()
-  const start = Date.UTC(year, index), end = Date.UTC(year, index + 1)
-  const elapsed = month.past || format === 'csv' ? 0 : now - start
   const usage = {}, alerts = []
-  let overage = 0, projectedOverage = 0
+  const start = Date.UTC(now.getUTCFullYear(), now.getUTCMonth())
+  const end = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1)
+  // What a plan includes is used up once. So the use goes on at its pace, and not what goes beyond
+  // the plan. The first hours say too little about a whole month, so they count as a day.
+  const elapsed = month.past ? 0 : now - start
+  const pace = elapsed && (end - start) / Math.max(elapsed, 24 * 3600 * 1000)
+  let overage = 0, ahead = 0, nextCosts = false
   for (const meter of meters) {
     const used = totals[meter] ?? 0
     const allowance = meter === 'verified_outcome' ? null : plan.included?.[meter + 's']
     if (!count(used) || (allowance !== null && !count(allowance))) return unavailable()
     const included = allowance === null ? null : allowance * seats
     const extra = included === null ? 0 : Math.max(0, used - included)
-    // The allowance covers the whole month, even when usage is still below it.
-    const projectedExtra = elapsed && included !== null ? Math.max(0, used * (end - start) / elapsed - included) : 0
-    const rate = (extra || projectedExtra) && plan.billing?.usage !== false ? rates?.[meter] : 0
+    const more = included === null ? 0 : Math.max(0, used * pace - included)
+    const price = plan.billing?.usage === false ? 0 : rates?.[meter]
+    const rate = extra || more ? price : 0
     if (!amount(rate)) return unavailable()
     // Pay as you go can cost a fraction of a cent per minute.
     const cents = extra * rate * 100
     overage += cents
-    projectedOverage += projectedExtra * rate * 100
+    ahead += more * rate * 100
+    nextCosts ||= included !== null && used >= included && price > 0
     usage[meter] = { used, included, extra, overage_cents: Math.round(cents) }
     if (meter !== 'verified_outcome') lines.push({ kind: 'overage', meter, amount_cents: usage[meter].overage_cents })
     for (const percent of pricing.alert_percents ?? [50, 80, 100]) {
@@ -138,14 +137,17 @@ function summary(pricing, plan, entitlement, totals, now, month, format, withCap
   lines.push({ kind: 'outcome', meter: 'verified_outcome', amount_cents: outcome.billable_cents })
   const total = cents => fee === null ? null : fee + cents + outcome.billable_cents
   const overageCents = Math.round(overage)
-  const projected = Math.round(projectedOverage)
-  const projection = month.past ? null : { is_projection: true, overage_cents: projected, total_cents: total(projected) }
+  let projection = null
+  if (!month.past) {
+    const projected = Math.round(ahead)
+    projection = { is_projection: true, overage_cents: projected, total_cents: total(projected) }
+  }
   return json({
     ...month, plan: plan.id, seats, seats_estimated: plan.per_seat === true && !known,
     meters: usage, overage_cents: overageCents, alerts,
     invoice_preview: { interval, annual, outcome, lines, total_cents: total(overageCents) },
     projection,
-    ...(withCap ? { spend_cap: spendCapReport(plan, seats, overageCents, projection) } : {}),
+    ...(ownCap === undefined ? {} : { spend_cap: spendCapReport(spendCap(plan, seats, ownCap), overageCents, nextCosts, projection) }),
   })
 }
 
@@ -175,7 +177,8 @@ async function report(request, options) {
   const plan = planById(pricing, entitlement?.plan || ctx.pricing.defaultPlan)
   if (!plan) return unavailable()
   const totals = await ctx.store.meterTotals(userId, month.period)
-  return summary(pricing, plan, entitlement, totals, date, month, formats[0], query.get('spend_cap') === '1')
+  const ownCap = query.get('spend_cap') === '1' ? await ctx.store.ownCap(userId) : undefined
+  return summary(pricing, plan, entitlement, totals, date, month, formats[0], ownCap)
 }
 
 export function handler(options = {}) {
