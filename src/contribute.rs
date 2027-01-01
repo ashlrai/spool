@@ -467,8 +467,8 @@ impl Issue {
                 let width = text.len() - text.trim_start_matches(mark).len();
                 if width >= 3 {
                     fence = Some((mark, width));
+                    return false;
                 }
-                return false;
             }
             if text.starts_with('>') {
                 return false;
@@ -2008,6 +2008,7 @@ mod tests {
         };
         for claim in [
             "Two corrections. I take it. helper",
+            "`file`. I take it. helper",
             "I take all of them, from the top. Each has a test. helper\n\n---\nFooter",
             "I take all of them, each with a test. helper",
             "Taking this. helper",
@@ -2022,6 +2023,7 @@ mod tests {
             "I take all of them, except the last two. helper",
             "I take all of them, if you want me to. helper",
             "Comment `Taking this. helper` first.",
+            "`I take it. helper`",
             "> I take all of them. helper",
             "Example:\n```\nTaking this. helper\n```",
             "````markdown\n```\nTaking this. helper\n```\n````",
