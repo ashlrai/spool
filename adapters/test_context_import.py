@@ -1206,6 +1206,7 @@ class Import(unittest.TestCase):
         for secret in ("api_key = PRIVATE", "Authorization: Bearer PRIVATE_VALUE", "SESSION_ID=PRIVATE",
                        "Meeting passcode: 482913", "PASS_CODE=PRIVATE", "pass-code: PRIVATE", "pass code: PRIVATE",
                        "passphrase: PRIVATE", "PASS_PHRASE=PRIVATE", "pass-phrase: PRIVATE", "pass phrase: PRIVATE",
+                       "ACCESS_KEY_ID=PRIVATE", "access-key-id: PRIVATE", "access key id: PRIVATE", "accesskeyid=PRIVATE",
                        "password: PRIVATE", "sk-proj-PRIVATE_abcdefghj01234", "-----BEGIN PRIVATE KEY-----",
                        "_api_key_ = PRIVATE", "__password__: PRIVATE", "_glrt-PRIVATE0abcdefghj0123_", 
                        "https://user:PRIVATE@example.invalid", "GITHUB_TOKEN='PRIVATE'"):
