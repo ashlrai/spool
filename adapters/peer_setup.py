@@ -122,10 +122,11 @@ def read(folder, name):
 
     try:
         check(os.fstat(fd))
+        source = os.fdopen(fd, "rb")
     except BaseException:
         os.close(fd)
         raise
-    with os.fdopen(fd, "rb") as source:
+    with source:
         data = source.read(before.st_size + 1)
         unchanged(len(data) == before.st_size)
         check(os.fstat(fd))
