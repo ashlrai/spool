@@ -100,6 +100,15 @@ class ChecksJsonTests(unittest.TestCase):
         # With 230 of them, one file took five minutes in every fourth run.
         self.assertLess(max(tests.values()), 120)
 
+    def test_the_daily_mac_run_deals_the_checks_over_four_runners(self):
+        # Two Macs ran every engine check of the daily run, and several of those
+        # checks hit the limit of 300 seconds while the others waited.
+        text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertIn("github.event_name == 'schedule' && matrix.daily", text)
+        for part in ("1/4", "2/4", "3/4", "4/4"):
+            self.assertIn(f"daily: {part}", text)
+        self.assertIn("needs: [linux, interface, mac, mac_daily, windows, prove]", text)
+
 
 if __name__ == "__main__":
     unittest.main()
