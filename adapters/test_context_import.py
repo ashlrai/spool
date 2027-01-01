@@ -1094,6 +1094,16 @@ class Import(unittest.TestCase):
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "control_characters")
         self.assertEqual(self.write([*args, "--lines", "2-2"])["text"], answer)
 
+    def test_noncharacters_cannot_hide_a_transcript(self):
+        args = self.args("markdown", self.note)
+        answer = "Assistant: " + ANS
+        for c in ("\ufdd0", "\ufffe", "\U0001fffe", "\U0010ffff"):
+            self.note.write_text("U" + c + "ser: PRIVATE_QUESTION\n" + answer, encoding="utf-8")
+            with self.subTest(c=ascii(c)), self.assertRaisesRegex(converter.Refused, "control_characters"):
+                self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "control_characters")
+        self.assertEqual(self.write([*args, "--lines", "2-2"])["text"], answer)
+
     def test_a_joiner_does_not_hide_a_secret(self):
         for c in ("\u200c", "\u200d", "\u00ad"):
             for secret in ("sk-proj-PRI%sVATE_abcdefghj01234", "pass%sword: PRIVATE", "%ssk-proj-PRIVATE_abcdefghj01234",

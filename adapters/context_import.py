@@ -159,6 +159,8 @@ def safe_text(text):
                 require(unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Co") or JOINERS.match(c),
                         "control_characters")
                 code = ord(c)
+                require(not (0xfdd0 <= code <= 0xfdef or (code & 0xffff) in (0xfffe, 0xffff)),
+                        "control_characters")
                 extra = 1 if code < 2048 else 2 if code < 65536 else 3
                 seen[c] = extra
             size += extra
