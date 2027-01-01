@@ -2,7 +2,7 @@ import { useId } from 'react'
 import { brandKey } from './brands'
 import { creditDollars, windowContext, observedForecast, forecastPace, uncertainForecast } from './accounts'
 import { isCredit, readAt, unread } from './inventory'
-import { about, absolute, duration, lastUsed, meterName, meterParts, percent, readingValid, until } from './model'
+import { about, absolute, duration, endOf, lastUsed, meterName, meterParts, percent, readingValid, until } from './model'
 import type { Account, Reading, Snapshot } from './types'
 import { ResourceName } from './ui'
 import './spools.css'
@@ -120,7 +120,7 @@ export function SpoolRack({s,now}:{s:Snapshot;now:number}){
     {shelves.size>0&&<ul className="shelves" aria-label="Allowance left by provider">{sorted.map(([key,{maker,thread,confirmed,rows}])=>{
       return <li key={key} className="shelf" data-thread={thread}>
         <ul>{rows.map(([id,r])=>{
-          const used=lastUsed(r,now)!,left=100-used,clockAhead=r.kind==='observed'&&r.observed_at!=null&&r.observed_at>now,timeUnknown=r.kind==='observed'&&(!Number.isFinite(r.observed_at)||r.observed_at!<=0),old=!readingValid(r,now)||clockAhead||timeUnknown||!!r.doubt,end=r.reset_at??r.expires_at
+          const used=lastUsed(r,now)!,left=100-used,clockAhead=r.kind==='observed'&&r.observed_at!=null&&r.observed_at>now,timeUnknown=r.kind==='observed'&&(!Number.isFinite(r.observed_at)||r.observed_at!<=0),old=!readingValid(r,now)||clockAhead||timeUnknown||!!r.doubt,end=endOf(r)
           const context=windowContext(s,id,now)
           const {owner,window}=label(id),credit=isCredit(id,r),length=credit?0:lengthOf(id,r,s,now),run=r.kind!=='observed'&&length&&!old&&!context?.skipForecast?pace(r,length,used,now):null
           const limits=(s.accounts??[]).flatMap(a=>a.limits.filter(l=>l.id===id))
@@ -131,7 +131,7 @@ export function SpoolRack({s,now}:{s:Snapshot;now:number}){
             <SpoolGauge left={left} old={old}/>
             <strong className={left<=10?'warn':''}>{about(left)}<span> left</span>{amount&&<small className="rackDollars">{amount}</small>}</strong>
             {name!==maker&&<b>{name}</b>}
-            <small title={absolute(end)}>{end==null?'No reset date':end<=now?'It has reset since':(credit?'Ends in ':'Resets in ')+until(end,now)}</small>
+            <small title={absolute(end)}>{r.unbegun?(old?'':'Has not started. ')+'Its time begins with the first request':end==null?'No reset date':end<=now?'It has reset since':(credit?'Ends in ':'Resets in ')+until(end,now)}</small>
             {old?<small className={r.error?.startsWith('collector')?'warn':''}>{clockAhead?'Reading clock ahead':timeUnknown?'Reading time unknown':r.doubt?'Reading unconfirmed':r.error&&!/^(?:stale|grant check)/.test(r.error)?unread(r):readAt(r,now)}</small>:run&&<small className={run.gone<Infinity?'warn':''} title={percent(used)+' used in the first '+duration(run.past)}>
               {run.gone<Infinity?'Window runs out in about '+duration(Math.max(60,run.gone-now)):'Window should last until reset'}</small>}
             {observed&&<small className={!observed.sure?'rackConstraint':observed.out?'warn':''} title={forecastPace(observed)}>{!observed.sure?uncertainForecast(observed,!!r.reset_at):

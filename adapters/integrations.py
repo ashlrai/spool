@@ -30,7 +30,15 @@ import time
 
 if not globals().get("READY"):
     import runpy
-    _runtime = runpy.run_path(str(Path(__file__).resolve().with_name("runtime.py")))
+    _runtime_path = str(Path(__file__).resolve().with_name("runtime.py"))
+    try:
+        _runtime = runpy.run_path(_runtime_path)
+    except FileNotFoundError as error:
+        if error.filename != _runtime_path:
+            raise
+        raise SystemExit(
+            "Shared runtime missing. Restore runtime.py beside integrations.py and retry."
+        ) from None
     globals().update((key, _runtime[key]) for key in _runtime if not key.startswith("_"))
 
 LIMIT = 16 * 1024 * 1024
@@ -113,12 +121,12 @@ def python_spellings(name):
 
 
 # SDK names may use hyphens or underscores after the first component.
-PYTHON_PREFIXES = tuple(
-    spelling + "-" + digit
-    for name in PYTHON
-    for spelling in python_spellings(name)
-    for digit in "0123456789"
-)
+PYTHON_PREFIXES = {}
+for name in PYTHON:
+    first = name.partition("_")[0]
+    PYTHON_PREFIXES[first] = PYTHON_PREFIXES.get(first, ()) + tuple(
+        spelling + "-" for spelling in python_spellings(name)
+    )
 
 NODE = {
     "@anthropic-ai/sdk": "anthropic",
@@ -327,15 +335,18 @@ def python_sdks():
                 if entry.name[-10:].lower() != ".dist-info":
                     continue
                 lower = entry.name.lower()
-                if not lower.startswith(PYTHON_PREFIXES):
+                separator = lower.find("-")
+                underscore = lower.find("_")
+                if 0 <= underscore < separator:
+                    separator = underscore
+                for prefix in PYTHON_PREFIXES.get(lower[:separator], ()):
+                    if lower.startswith(prefix) and lower[len(prefix)] in "0123456789":
+                        break
+                else:
                     continue
                 version = re.search(r"-[0-9]", lower)
-                if not version:
-                    continue
                 name = lower[:version.start()].replace("-", "_")
-                sdk = PYTHON.get(name)
-                if sdk is None:
-                    continue
+                sdk = PYTHON[name]
                 with suppress(FileNotFoundError, NotADirectoryError):
                     if (
                         real_directory(entry.path)
@@ -626,7 +637,8 @@ def main(args):
     def fail(status, message):
         # print(file=None) would send diagnostics to stdout.
         if sys.stderr is not None:
-            print(message, file=sys.stderr)
+            with suppress(OSError, ValueError):
+                print(message, file=sys.stderr)
         return status
 
     if args not in ([], ["--refresh"]):

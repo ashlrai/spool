@@ -5,7 +5,7 @@ use crate::{
     engine::{Engine, digest, read_limited},
     notify,
     requests::{Artifact, Control, Factory, Request},
-    session::{Access, Draft, Workspace, alias, identifier, names},
+    session::{Access, CHANGED, Draft, Workspace, alias, identifier, names},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -80,6 +80,8 @@ impl<T: Default> Gate<T> {
 
 struct Current {
     pool: Option<Workspace>,
+    /// What the window called it before its file changed.
+    before: Vec<String>,
     /// The disk had no room for what `record` says of it.
     unwritten: bool,
     draft: Option<Draft>,
@@ -191,6 +193,7 @@ impl Bridge {
             session: RwLock::new(()),
             current: Mutex::new(Current {
                 pool: None,
+                before: vec![],
                 unwritten: false,
                 draft: None,
                 checked_case: None,
@@ -274,6 +277,10 @@ impl Bridge {
         state.draft = None;
         state.checked_case = None;
         let before = state.pool.replace(ws.clone());
+        match &before {
+            Some(before) if before.file == ws.file => state.before.push(before.token.clone()),
+            _ => state.before.clear(),
+        }
         self.peer.clear();
         self.proposal.clear();
         self.slack.clear();
@@ -308,6 +315,17 @@ impl Bridge {
             state.unwritten = self.record(&ws, false).is_err();
         }
         drop(state);
+        Ok(ws)
+    }
+
+    /// The open factory for whoever stops what runs in it, whatever its file says now.
+    fn stopping(&self, token: &str) -> Result<Workspace> {
+        let state = self.current()?;
+        let ws = state.pool.clone().context("Open a pool first")?;
+        ensure!(
+            ws.token == token || state.before.iter().any(|before| before == token),
+            CHANGED
+        );
         Ok(ws)
     }
 
@@ -644,7 +662,17 @@ impl Bridge {
             Request::Practice { challenge } => return self.practice(&challenge),
             other => other,
         };
-        let mut ws = self.workspace(token)?;
+        let stops = matches!(
+            op,
+            Request::Control {
+                action: Control::Pause | Control::Checkpoint | Control::Drain | Control::HandsStop,
+                ..
+            }
+        );
+        let mut ws = match self.workspace(token) {
+            Err(_) if stops => self.stopping(token)?,
+            open => open?,
+        };
         let pool = Some(ws.file.as_path());
         let call = |args: &[&str]| self.engine.json(pool, args, None);
         let checked_call = |args: &[&str]| {
@@ -1576,10 +1604,6 @@ impl Bridge {
             }
             Request::Control { action, id } => {
                 // To stop what runs needs no yes to a new version of the pool.
-                let stops = matches!(
-                    action,
-                    Control::Pause | Control::Checkpoint | Control::Drain | Control::HandsStop
-                );
                 if !(stops && self.waits(&ws)) {
                     ws.trusted()?;
                 }

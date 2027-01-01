@@ -34,6 +34,8 @@ export type GrantCheck = {binding_sha256:string; checked_at:number; status:'obse
 /** What a plan had left at its last reset, and on average over four weeks. An unread reset is `null`, not zero. */
 export type AtResets = {last_bps:number|null; average_bps:number|null; under_goal?:boolean|null; read?:number; unread?:number; says?:string}
 export type Reading = {kind:string; limit:number; seconds?:number; used:number|null; remaining:number; observed_at:number|null; observed_remaining_bps:number|null; reset_at:number|null; expires_at:number|null; expired:boolean; error:string|null; valid_until:number|null;
+  /** Whether its time begins with the first request, and there was none yet. The end it names only stands in. */
+  unbegun?:boolean
   unavailable_at?:number|null; grant_check?:GrantCheck|null; reads?:boolean; doubt?:boolean; forecast?:unknown; at_resets?:AtResets|null}
 export type WorkerInfo = {billing:string; group:string; remote:boolean; windows:string[]; peer?:string|null
   kind?:'cli'|'local_api'|'api'|'worker'|'external'; provider?:string|null; tool?:string|null; model?:string|null
@@ -73,7 +75,8 @@ export type Account = {id:string; name:string; kind:string; maker?:string; mark?
 export type Outside = {id?:string; tool:string; mark:string; app?:'desktop'|'terminal'|'editor'; folder:string; workbench?:string; title?:string
   since:number; seen:number; asked?:number; agents:number; working:boolean; steered?:boolean}
 /** A short-lived owner-local assertion about externally started cloud activity. */
-export type ReportedCloud = {id:string;tool:'Devin'|'Codex';mark:'devin'|'codex';source:'owner_local';observed_at:number;until:number;working:boolean}
+export type ReportedCloud = {id:string;tool:'Devin'|'Codex';mark:'devin'|'codex';source:'owner_local';observed_at:number;until:number;working:boolean
+  requested_model?:string;requested_mode?:string;observed_model?:string;observed_mode?:string}
 /** What the leader was told of such a session, in the words of a copy of it. */
 export type Carried = {tool:string; text:string; at:number}
 /** Whom a message is for: a worker, and what it is told where another model is asked for than its own. */

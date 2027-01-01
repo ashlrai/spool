@@ -12,7 +12,7 @@ import { parse, plain } from '../desktop/src/markdown.mjs'
 import { card } from './card.mjs'
 import { NOTHING, draw, line, tell } from './numbers.mjs'
 import { overnight } from './overnight.mjs'
-import { starSnapshot } from './latest-numbers.mjs'
+import { project, starSnapshot } from './latest-numbers.mjs'
 import { persistentReceipts } from './persistent-receipts.mjs'
 import { factoryIllustration } from './factory-illustration.mjs'
 import contactForm from './contact-form.mjs'
@@ -335,6 +335,7 @@ const frame = read('site/index.html')
 const factory = factoryIllustration(JSON.parse(read('site/factory-loop.json')))
 for (const id of factory.marks) write(`marks/${id}.svg`, read(`desktop/public/brands/${id}.svg`))
 facts['factory illustration'] = factory.figure
+facts['factory sidebar'] = factory.sidebar
 function page(file, address, { title, about, nodes, main, words, article = true }) {
   const name = address === '/' ? 'index' : address.slice(1), picture = words ? `/cards/${name}.png` : '/og.png'
   if (words) write(picture, card(words))
@@ -353,20 +354,27 @@ function page(file, address, { title, about, nodes, main, words, article = true 
 // Static build data remains authoritative without JavaScript. Only the two
 // public count pages have a lightweight same-origin freshness client.
 function attachLatest(name) {
-  if (!numbers) {
-    if (name==='index') {
-      const html=readFileSync(join(OUT, name+'.html'), 'utf8')
-      write(name+'.html', html.replace('</body>', () => `<script type="module" src="${named('latest-numbers.mjs')}"></script></body>`))
-    }
-    return
-  }
-  const receipt = { version: numbers.version, repository: numbers.repository, branch: numbers.branch,
+  if (!numbers && name !== 'index') return
+  const receipt = numbers && { version: numbers.version, repository: numbers.repository, branch: numbers.branch,
     commit: numbers.commit, started_at: numbers.started_at, read_at: numbers.read_at, changes: numbers.changes, verified: numbers.verified,
     history: numbers.history && { step: numbers.history.step, rows: numbers.history.rows.map(([at,all,verified]) => [at,all,verified,null]) },
     pace: numbers.pace && { bucket_seconds: numbers.pace.bucket_seconds, rows: numbers.pace.rows },
     ...(stars && { star: stars }) }
+  // Only the refresh client needs the rows. Bind them to this page and send gaps
+  // in quarter-hours instead of repeating the timestamp of each nonempty bucket.
+  const checked = project(receipt, { now: Infinity })
+  let rows = null
+  if (checked) {
+    rows = { history: checked.history.rows, pace: checked.pace.rows.map(([at, all, verified], i, list) =>
+      [(at - (list[i - 1]?.[0] ?? 0)) / checked.pace.bucket_seconds, all, verified]) }
+    delete receipt.history.rows
+    delete receipt.pace.rows
+  }
+  const client = read('site/latest-numbers.mjs') + `\nboot(window,document,fetch,${JSON.stringify(rows)})\n`
+  const integrity = rows ? ` integrity="sha256-${createHash('sha256').update(client).digest('base64')}"` : ''
+  const marker = receipt ? `<div hidden data-latest-receipt>${safe(JSON.stringify(receipt))}</div>` : ''
   const html = readFileSync(join(OUT, name+'.html'), 'utf8')
-  write(name+'.html', html.replace('</body>', () => `<div hidden data-latest-receipt>${safe(JSON.stringify(receipt))}</div><script type="module" src="${named('latest-numbers.mjs')}"></script></body>`))
+  write(name+'.html', html.replace('</body>', () => `${marker}<script type="module" src="${named('latest-numbers.mjs', client)}"${integrity}></script></body>`))
 }
 page('README.md', '/', { title: 'Spool: Claude Code, Codex, Grok and local models as one team', about, nodes: data })
 /* The same page with a script before all others that says on the screen what the browser does with it. */

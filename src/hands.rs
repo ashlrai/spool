@@ -1150,7 +1150,12 @@ pub fn ready(pool: &Path) {
     let _ = POOL.set(pool.into());
 }
 
-/// The pool file of this command. It can have any name.
+/// The pool file of this command, if it has one.
+pub(crate) fn pool() -> Option<&'static Path> {
+    POOL.get().map(PathBuf::as_path)
+}
+
+/// The same, and where it usually is before that is known. It can have any name.
 pub(crate) fn pool_file(state: &Path) -> PathBuf {
     let beside = || state.parent().unwrap_or(state).join("pool.json");
     POOL.get().cloned().unwrap_or_else(beside)
@@ -1471,6 +1476,7 @@ pub fn run(options: Options, pool: &Path, state: &Path) -> Result<Value> {
             Ok(json!(readiness(&shared)?))
         }
         (Command::Resume, None) => {
+            crate::inbox::by_a_person("allow apps again")?;
             for stop in stops(&shared) {
                 if stop.try_exists()? {
                     fs::remove_file(stop)?;
