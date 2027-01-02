@@ -329,21 +329,71 @@ fn a_loop_that_repairs_dependencies_says_so_meanwhile() {
 /// A change fails a check there, and before anything was done about it, what somebody else merged
 /// clashes with another one of ours.
 #[cfg(unix)]
-#[test]
-fn what_fails_there_is_found_although_another_change_no_longer_fits() {
+fn red_and_in_the_way(slow: &str) -> Factory {
     let f = four_wait("import a, b, c, d");
     f.ships();
-    f.slow("import d\nif d.value():\n    raise SystemExit('It took too long.')\n");
+    f.slow(&format!(
+        "import d\n{slow}if d.value():\n    raise SystemExit('It took too long.')\n"
+    ));
     assert_eq!(f.pass()["landed"], 4);
     conflict_in_the_delivered_pair(&f);
     let link = "https://github.com/acme/app/actions/runs/1/job/22";
     f.checks(json!([{"name":"Linux","with":["d.py","return 1"],"detailsUrl":link}]));
     let said = "✗ slow 0.1 s\nIt took too long.";
     fs::write(f.root().join("said22"), said).unwrap();
+    f
+}
+
+#[cfg(unix)]
+#[test]
+fn what_fails_there_is_found_although_another_change_no_longer_fits() {
+    let f = red_and_in_the_way("");
     f.until("merged", json!(1));
     f.git(&["fetch", "-q", "origin", "main"]);
     for (file, value) in [("a", "int(False)"), ("b", "1"), ("c", "1"), ("d", "0")] {
         let there = f.git(&["show", &format!("origin/main:{file}.py")]);
         assert!(there.contains(&format!("return {value}")), "{file}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn other_changes_land_while_it_looks_for_what_failed() {
+    let f = red_and_in_the_way("import time\ntime.sleep(2)\n");
+    let more = json!({"b.py":"def value():\n    return 1\n\n\nANY = 1\n",
+        "check_b.py":"from b import value\nassert value() in (0, 1)\n\
+            assert value() == 1, 'case_of_b'\nfrom b import ANY\nassert ANY == 1\n"});
+    let brief = "Name what is there. Nobody could.";
+    let change = json!({"brief":brief,"edits":more});
+    fs::write(f.root().join("change"), change.to_string()).unwrap();
+    f.json(&["improve", "continue"]);
+    let run = |args: &[&str]| f.spool(args).stdout(Stdio::null()).spawn().unwrap();
+    let time = ["--for-seconds", "60"];
+    let mut both = [
+        run(&[&["queue", "work", "--live"], &time[..]].concat()),
+        run(&[
+            &["improve", "run", "improve.json", "--interval-seconds", "1"],
+            &time[..],
+        ]
+        .concat()),
+    ];
+    let start = Instant::now();
+    let went_on = loop {
+        let now = f.json(&["improve", "status"]);
+        let looks = now["delivery"]["why"].as_str().unwrap_or_default();
+        // The one in the way is gone, and the new one is there.
+        let new = now["overtaken"] == 1 && now["landed"] == 4;
+        if looks.contains("Looking for the change") && new {
+            break true;
+        }
+        if now["delivery"]["merged"] == 1 || start.elapsed() > Duration::from_secs(50) {
+            break false;
+        }
+        sleep(Duration::from_millis(200));
+    };
+    f.json(&["queue", "stop"]);
+    for one in &mut both {
+        one.wait().unwrap();
+    }
+    assert!(went_on, "{}", f.json(&["improve", "status"]));
 }
