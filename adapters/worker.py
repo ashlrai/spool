@@ -2913,6 +2913,11 @@ def acp_reply(stdin, lines, task, room, scratch, *, steps=None):
             method = message.get("method")
             if method == "session/update":
                 update(message["params"]["update"])
+            elif method == "qwen/notify/session/retry-status":
+                # Qwen Code waits as long as its provider says, and that can be hours.
+                told = message["params"]
+                if told.get("active") and told.get("statusCode") in (402, 429) and told.get("delayMs", 0) > 120_000:
+                    raise QuotaPaused(int(told["retryAt"] / 1000))
             elif method == "session/request_permission":
                 send(id=message["id"], result={"outcome": permit(message["params"])})
             elif method and "id" in message:

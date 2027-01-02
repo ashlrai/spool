@@ -549,6 +549,25 @@ for result in (dict(protocolVersion=1), dict(sessionId="s"), None):
                 made = self.start("pass", "acp", options=("--", sys.executable, "-c", script))
                 self.assertEqual((made.returncode, json.loads(made.stdout).get("stage")), expected, made.stderr)
 
+    def test_an_agent_that_would_wait_for_hours_gives_its_place_back(self):
+        # As Qwen Code 0.36.0 says it.
+        def turn(seconds):
+            at = int(time.time()) + seconds
+            told = dict(v=1, sessionId="s", active=True, attempt=1, maxRetries=7, delayMs=seconds * 1000, retryAt=at * 1000,
+                        statusCode=429, phase="http", errorMessage="HTTP 429: Slow down.")
+            chunk = dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text="Done."))
+            lines = [dict(id=0, result=dict(protocolVersion=1)), dict(id=1, result=dict(sessionId="s")),
+                     dict(method="qwen/notify/session/retry-status", params=told),
+                     dict(method="session/update", params=dict(update=chunk)), dict(id=2, result=dict(stopReason="end_turn"))]
+            lines = iter([json.dumps(dict(jsonrpc="2.0", **line)).encode() + b"\n" for line in lines])
+            return at, lambda: acp_reply(io.BytesIO(), lines, "", self.repo, self.repo)
+
+        self.assertEqual(turn(30)[1](), ("Done.", False))
+        at, go = turn(3600)
+        with self.assertRaises(QuotaPaused) as paused:
+            go()
+        self.assertEqual(paused.exception.until, at)
+
     def test_what_an_acp_agent_says_about_another_try_is_no_part_of_the_answer(self):
         chunk = dict(sessionUpdate="agent_message_chunk")
         copilot = [dict(chunk, content=dict(type="text", text=text)) for text in (
