@@ -327,8 +327,9 @@ start from that, without a word from you. One that was cancelled goes on after
 queue. `spool queue first old` brings all that it waits for along.
 
 `spool queue land old` takes the jobs before it along, each as a commit of its own, since its
-patch alone would not fit. A shift of an older Spool leaves a job that waits alone, so let the
-queue run with this one.
+patch alone would not fit. If one of those is left out, `old` lands only if its own check passes
+without it. A shift of an older Spool leaves a job that waits alone, so let the queue run with this
+one.
 
 An agent can split a big task for you, and a list of such jobs can have checks over all of them.
 Read [a big task as jobs that depend on each
@@ -415,7 +416,7 @@ it. If you want that one, merge the branch and land it after that.
 | --- | --- | --- |
 | **Landed** | It is a commit on the branch | Read it, then merge the branch |
 | **Already there** | It landed before, or the same change came another way | Nothing |
-| **Left out by checks** | These checks fail with it and did not before. **With** names the job whose own check it was, or that its own check does not go with | See why with `spool check --commit TRIED` in your project |
+| **Left out by checks** | These checks fail with it and did not before. **With** names the job whose own check it was, or that its own check does not go with or needs | See why with `spool check --commit TRIED` in your project |
 | **Left out by conflict** | It does not fit after the job under **With**, or after your own commits if there is none | Try another order on another `--branch`, or merge first and add it again with a new ID |
 | **Left out** | It could not be tried, or your newest commits pushed it out | Read the reason |
 | **Failing** | These checks failed before and still do | Land a job that repairs them |

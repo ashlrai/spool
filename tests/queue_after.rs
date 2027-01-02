@@ -737,3 +737,53 @@ fn a_split_job_has_to_prove_its_own_change_too() {
     let work = shop.work();
     assert_eq!(shop.row("big")["status"], "failed", "{work}");
 }
+
+/// The checks of the project need not see that what a job began with is not there.
+#[test]
+fn a_job_does_not_land_without_what_it_needs_of_one_that_was_left_out() {
+    let shop = Shop::new();
+    let style = "import sys\nsys.exit('bad' in open('money.txt').read())";
+    let checks = json!({"version":1,"groups":[{"id":"style","run":[PYTHON,"-c",style],
+        "needs":["money.txt"]}]});
+    fs::write(shop.project().join("checks.json"), checks.to_string()).unwrap();
+    shop.git(&["init", "-q"]);
+    shop.git(&["add", "."]);
+    shop.git(&["commit", "-qm", "start"]);
+    let new = ["cents\n", "cents\nbad\nminor\n"];
+    shop.mission("new", &["money.txt"], new, &[]);
+    shop.add("new", "");
+    for (name, needs) in [("stock", &["money.txt", "minor"][..]), ("orders", &[])] {
+        let own = format!("{name}.txt");
+        shop.mission(name, &[&own, "money.txt"], ["cents", "units"], needs);
+        shop.add(name, "new");
+    }
+    shop.mission(
+        "last",
+        &["bills.txt", "stock.txt"],
+        ["cents", "units"],
+        &["stock.txt", "units"],
+    );
+    shop.add("last", "stock");
+    assert_eq!(shop.work()["counts"], json!({"verified":4}));
+    let land = |branch: &str| {
+        let answer = shop.run(&["queue", "land", "last", "orders", "--branch", branch]);
+        let ids = |list: &str, key: &str| {
+            let rows = answer[list].as_array().unwrap().iter();
+            json!(rows.map(|row| row[key].clone()).collect::<Vec<_>>())
+        };
+        let out = "left_out_by_checks";
+        [ids("landed", "id"), ids(out, "id"), ids(out, "with")]
+    };
+    // The one that does not need it lands all the same.
+    let [landed, out, with] = land("ready/one");
+    assert_eq!(landed, json!(["orders"]));
+    assert_eq!(out, json!(["new", "stock", "last"]));
+    assert_eq!(with, json!([null, "new", "new"]));
+    // Somebody made it another way.
+    let minor = START.replace("cents", "minor");
+    fs::write(shop.project().join("money.txt"), minor).unwrap();
+    shop.git(&["commit", "-qam", "minor"]);
+    let [landed, out, _] = land("ready/two");
+    assert_eq!(landed, json!(["stock", "last", "orders"]));
+    assert_eq!(out, json!([]));
+}

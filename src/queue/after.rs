@@ -252,6 +252,15 @@ pub(super) fn landing(q: &Queue, job: Entry) -> Result<Vec<Entry>> {
     Ok(jobs)
 }
 
+/// The jobs whose changes this one began with, as far as they count now, and those of them that
+/// are gone.
+pub(super) fn needs(q: &Queue, job: &Entry) -> Vec<String> {
+    let all = landing(q, job.clone()).unwrap_or_default().into_iter();
+    let all = all.map(|e| e.id).filter(|id| *id != job.id);
+    let gone = job.ahead().iter().filter(|id| q.get(id).is_err());
+    all.chain(gone.cloned()).collect()
+}
+
 /// All open jobs that wait for others.
 fn waiting(q: &Queue) -> Result<Vec<Entry>> {
     let all: Vec<_> = match q.has_active_dir()? {
