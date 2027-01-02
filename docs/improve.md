@@ -69,8 +69,19 @@ runs agents itself, set `"all_runs": true` to list all recent work.
 
 Your project needs [checks](#checks) and a [pool](../README.md#connect-what-you-have)
 with workers on at least two accounts. Commit the project, `checks.json` included,
-because only committed files count. Describe what to improve in `improve.json`,
-beside your `pool.json`, and run the commands there:
+because only committed files count. Then let Spool write `improve.json` beside your
+`pool.json`:
+
+```sh
+spool improve draft ../my-project --aim "A small library for exact sums. Correct first, then fast."
+```
+
+Each source with a test of its own name becomes an area, such as `src/mean.py` with
+`tests/test_mean.py`, or `mean.ts` with `mean.test.ts`. So does a source in Rust that holds
+its own tests. What runs just these tests comes from `checks.json`. The answer also names the
+sources without any, because no change there could prove itself. In a project with more than
+256 such sources, those that changed last are taken. No agent starts, no test runs, and a
+file that is there stays as it is. Correct by hand what the names cannot say:
 
 ```json
 {
@@ -432,7 +443,9 @@ on this computer is left to GitHub.
    and says why there. A log can also name what is innocent. So before the rest goes out,
    what failed runs here on it. If it fails as before, what the log pointed at comes back,
    and Spool tries the changes in halves until it has the one with which that check begins
-   to fail. Among a thousand changes that takes about eleven runs of that one check.
+   to fail. Among a thousand changes that takes about eleven runs of that one check. If
+   several have to go for one check, each of them comes back once more on its own, and stays
+   if the check passes with it: a later change can have mended what it broke.
 6. If no log points at a change, what failed runs once more, unless it fails on the commit
    that the request began from too. Meanwhile Spool looks for the cause. If the log comes
    from `spool check`, Spool runs the checks that failed on this computer, with only some of
