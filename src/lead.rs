@@ -6,7 +6,7 @@ mod history;
 use crate::{
     Permissions,
     engine::{self, Attempt, Choice, Engine, NoEligibleAction},
-    health,
+    health, holdings,
     inbox::{self, Question},
     integrations, map, meter,
     models::{
@@ -478,8 +478,11 @@ pub fn check() -> Result<Value> {
 }
 
 /// How the operator pays for what runs on an account. Nothing works for nothing.
-fn paid(kind: &str, billing: &Value) -> &'static str {
+fn paid(kind: &str, billing: &Value, about: &Value) -> &'static str {
     match kind {
+        _ if about == holdings::UNSEEN => {
+            "nobody here can see who pays: its own settings decide, so a job can be part of a plan or cost money"
+        }
         "Subscription" => {
             "a paid plan at a fixed price: a job adds nothing to the bill, and what is left when a limit starts over is lost"
         }
@@ -517,7 +520,7 @@ fn fleet(data: &Value) -> Value {
         let group = a["groups"][0].as_str().unwrap_or_default();
         let billing = &data["groups"][group]["billing"];
         accounts.push(json!({
-            "id":a["id"], "name":(!own).then_some(&a["name"]), "kind":kind, "paid":paid(kind, billing),
+            "id":a["id"], "name":(!own).then_some(&a["name"]), "kind":kind, "paid":paid(kind, billing, &a["about"]),
             "about":a["about"], "cost":a["cost"]["says"], "state":a["state"],
             "limits":limits.collect::<Vec<_>>(),
         }));
