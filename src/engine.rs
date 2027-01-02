@@ -225,6 +225,8 @@ fn goal<'a>(mission: &'a Mission, last_time: &str, extra: Extra) -> Cow<'a, str>
 const NO_PROPOSAL: &str = "The worker did not return a usable proposal.";
 const NO_EDITS: &str = "The proposal did not include any edits.";
 const CUT: &str = "The answer was cut off, because it was longer than --max-tokens allows.";
+const FULL: &str = "The files and the answer together did not fit into the context of this model. \
+                    Its server needs a larger one, or the job fewer files.";
 const REFUSED: &str = "The model refused to answer.";
 const GIVEN_UP: &str = "The other computer that shares this queue can be at this job by now, so \
                         the call was ended.";
@@ -1593,6 +1595,7 @@ impl Engine<'_> {
             let how = said.stage.map(|stage| match (kind, stage.as_str()) {
                 // The next attempt hears it too, see `proposal_rejections`.
                 ("proposal_rejected", "reply_size") => ("why", CUT.to_owned()),
+                ("proposal_rejected", "context") => ("why", FULL.to_owned()),
                 ("proposal_rejected", "refused") => ("why", REFUSED.to_owned()),
                 _ => ("stage", stage),
             });
@@ -3012,6 +3015,7 @@ mod tests {
             "proposal_json",
             "proposal_shape",
             "reply_size",
+            "context",
             "refused",
         ] {
             let raw = serde_json::to_vec(&json!({"version":1,"status":"uncertain","stage":stage}))

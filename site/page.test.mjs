@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
+import { inline } from '../desktop/src/markdown.mjs'
 import { persistentReceipts } from './persistent-receipts.mjs'
 import { starSnapshot } from './latest-numbers.mjs'
 import './pace.test.mjs'
@@ -159,6 +160,42 @@ const moving = page => page.evaluate(async () => {
 })
 
 describe('site pages', { concurrency: 6 }, () => {
+  for (const [width, colorScheme] of [[320, 'light'], [390, 'dark'], [1280, 'light']]) test(`The README story can play from its still at ${width}px`, async () => {
+    const intro = readFileSync(at('../README.md'), 'utf8').split('\n# Spool\n')[0]
+    const [picture, action] = intro.slice(intro.lastIndexOf('<picture>')).trim().split('\n\n')
+    const [play] = inline(action ?? '')
+    assert.equal(play?.to, 'https://spoolsf.com/docs/images/story.svg')
+    assert.deepEqual(play.children, ['Play the 21-second story'])
+    const page = await browser.newPage({ viewport: { width, height: 844 }, isMobile: width < 600, hasTouch: width < 600, colorScheme, reducedMotion: 'reduce' })
+    try {
+      // Use the README picture and the site's own files. Neither step fetches from a live server.
+      await page.route('**/*', route => {
+        const { origin, pathname } = new URL(route.request().url())
+        if (origin !== 'https://spoolsf.com' || !/^\/docs\/images\/story(-still)?(-dark)?\.svg$/.test(pathname)) return route.abort()
+        return route.fulfill({ path: join(out, pathname), headers: { [policy.key]: policy.value } })
+      })
+      await page.setContent(`<meta name="viewport" content="width=device-width"><base href="https://spoolsf.com/">${picture}<p><a href="${play.to}">${play.children[0]}</a></p>`)
+      const image = page.locator('picture img'), theme = colorScheme === 'dark' ? '-dark' : ''
+      const selected = () => image.evaluate(img => img.complete && img.naturalWidth > 0 && new URL(img.currentSrc).pathname)
+      const frame = async () => createHash('sha256').update(await page.screenshot()).digest('hex')
+      const poster = `/docs/images/story-still${theme}.svg`
+      await expect.poll(selected).toBe(poster)
+      const still = await frame()
+      await page.emulateMedia({ reducedMotion: 'no-preference' })
+      await expect.poll(selected).toBe(`/docs/images/story${theme}.svg`)
+      await expect.poll(frame).not.toBe(await frame())
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await expect.poll(selected).toBe(poster)
+      await expect.poll(frame).toBe(still)
+      await page.getByRole('link', { name: 'Play the 21-second story' }).press('Enter')
+      await expect(page).toHaveURL(play.to)
+      await expect(page.locator('svg:root')).toBeVisible()
+      await expect.poll(frame).not.toBe(await frame())
+    } finally {
+      await page.close()
+    }
+  })
+
   for (const [width, colorScheme] of [[250, 'light'], [320, 'dark'], [351, 'light'], [390, 'light'], [1280, 'dark']]) test(`The GitHub star link and dated count fit at ${width}px without scripts`, () => withPage({ viewport:{width,height:844}, colorScheme, javaScriptEnabled:false }, async page => {
     const star = page.locator('.star-cta')
     await expect(star).toHaveAttribute('href', 'https://github.com/ashlrai/spool')

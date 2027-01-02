@@ -2140,6 +2140,78 @@ fn a_mistake_in_the_pool_file_keeps_nobody_from_stopping_what_runs_and_is_told_o
 }
 
 #[test]
+fn a_mistake_from_before_the_app_was_opened_keeps_nobody_from_stopping_what_runs() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let ws = local_workspace(root.path(), &setup(root.path())?)?;
+    let whole = fs::read_to_string(&ws.file)?;
+    fs::write(&ws.file, whole.replacen(':', "", 1))?;
+    let app = setup(root.path())?;
+    let bootstrap = || app.handle("", Request::Bootstrap {});
+    for _ in 0..2 {
+        let open = bootstrap()?;
+        assert_eq!(open["access"]["trusted"], false);
+        assert!(open["changed"].is_object(), "{open}");
+        let press = |action: &str| {
+            let op = json!({"op":"control","action":action,"id":null});
+            app.handle(open["token"].as_str().unwrap(), request(op))
+        };
+        press("pause")?;
+        press("drain")?;
+        assert!(press("resume").is_err());
+    }
+    // Whole again, it is the version that this person allowed.
+    fs::write(&ws.file, &whole)?;
+    assert_eq!(bootstrap()?["access"]["trusted"], true);
+
+    // One that they never allowed has nothing that they could stop.
+    fs::write(&ws.file, whole.replacen(':', "", 1))?;
+    fs::remove_dir_all(root.path().join("app/access"))?;
+    let choice = root.path().join("app").join("workspace.json");
+    rewrite(&choice, |ws| ws["access"]["trusted"] = json!(false))?;
+    let why = setup(root.path())?.handle("", Request::Bootstrap {});
+    let why = why.unwrap_err().to_string();
+    assert!(why.contains("pool.json: expected"), "{why}");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_factory_that_the_engine_could_not_read_once_gets_its_access_back() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    local_workspace(root.path(), &setup(root.path())?)?;
+    let mut app = setup(root.path())?;
+    wrap(root.path(), &mut app, "[ ! -e busy ] || exit 1")?;
+    let busy = root.path().join("busy");
+    fs::write(&busy, "")?;
+    let trusted = || -> Result<Value> {
+        Ok(app.handle("", Request::Bootstrap {})?["access"]["trusted"].clone())
+    };
+    assert_eq!((trusted()?, trusted()?), (json!(false), json!(false)));
+    fs::remove_file(busy)?;
+    assert_eq!(trusted()?, true);
+    Ok(())
+}
+
+#[test]
+fn an_answer_on_a_notification_counts_also_when_it_opens_the_app() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let app = setup(root.path())?;
+    let ws = local_workspace(root.path(), &app)?;
+    app.handle(&ws.token, request(json!({"op":"tell","app":true})))?;
+    let args = ["ask", "May I go on?", "--from", "claude"];
+    app.engine.json(Some(&ws.file), &args, None)?;
+    shown(root.path(), &app, 0)?;
+    let [id] = &shown(root.path(), &app, 700)?[..] else {
+        panic!("one question waits");
+    };
+    let next = setup(root.path())?;
+    assert!(next.told(id.clone(), "yourself".into()));
+    assert!(!next.told("question-none".into(), "yourself".into()));
+    assert_eq!(shown(root.path(), &app, 700)?, [""; 0]);
+    Ok(())
+}
+
+#[test]
 fn a_changed_pool_that_waits_for_a_yes_is_told_once_and_with_it_what_else_waits() -> Result<()> {
     let root = tempfile::tempdir()?;
     let app = setup(root.path())?;
