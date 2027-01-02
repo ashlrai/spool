@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Stands in for GitHub: one bare repository, one pull request for each branch, the checks
 named in `ci` and the open issues in `issues`. With `strict` it merges only what has the
-newest commit of `main`, and says that otherwise. It lists the issues with the label,
+newest commit of `main`, and says that otherwise. With `squash` it makes one commit of each
+request and refuses another way. It lists the issues with the label,
 one on a page, merges for real and closes what the merged text says it does.
 A check can fail while a file has a text (`with`), and can say something
 else once it was started again (`then`). What failed on `main` is in `red`, or in
@@ -107,6 +108,8 @@ elif verb == "merge" and (root / "queue").exists() and "--from-queue" not in arg
     now.update(queued=argv[argv.index("--match-head-commit") + 1])
 elif verb == "merge" and behind():
     sys.exit((root / "strict").read_text())
+elif verb == "merge" and (root / "squash").exists() and "--squash" not in argv:
+    sys.exit((root / "squash").read_text())
 elif verb == "merge":
     head = argv[argv.index("--match-head-commit") + 1]
     branch = now.get("headRefName", "spool/improve")
@@ -116,7 +119,9 @@ elif verb == "merge":
         closed = re.findall(words, now["body"] + git("log", "--format=%B", f"main..{branch}"))
         issues.write_text(json.dumps([i for i in json.loads(issues.read_text()) if str(i["number"]) not in closed]))
     both = git("merge-tree", "--write-tree", "main", head)
-    made = git("commit-tree", both, "-p", "main", "-p", head, "-m", "Merge")
+    squash = (root / "squash").exists()
+    said = f"{now['title']} (#{argv[2]})\n\n{sys.stdin.read()}" if squash else "Merge"
+    made = git("commit-tree", both, "-p", "main", *([] if squash else ["-p", head]), "-m", said)
     git("update-ref", "refs/heads/main", made)
     now.update(state="MERGED", mergeCommit=dict(oid=made))
 if now:

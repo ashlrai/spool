@@ -1197,7 +1197,12 @@ pub(crate) fn said(text: &str) -> Option<String> {
     let first = lines.next()?;
     // Such a first line only says that there is a rule, as in "GH013: Repository rule violations".
     let refused = first.contains(": GH0");
+    // For a merge each rule has a line, and the last one names what was asked for.
+    let merge = first.ends_with("rule violations found");
     let rules = lines.filter_map(|line| {
+        if merge {
+            return (!line.is_empty() && !line.starts_with('(')).then_some(line);
+        }
         let rule = ["- ", "error: "].iter().find_map(|m| line.strip_prefix(m));
         rule.filter(|rule| refused && !rule.starts_with("failed to push"))
             .map(str::to_owned)
@@ -1897,6 +1902,27 @@ impl<'a> Hub<'a> {
         Ok(self.tree.git(&args, &[])?.code == Some(1))
     }
 
+    /// Merge a request if this is its newest commit. Where the project takes no merge commits, all
+    /// of it becomes one, with this text or else with what GitHub writes.
+    pub fn merge(&self, number: &str, head: &str, text: Option<&str>) -> Result<()> {
+        let go = |way: &[&str], input: &str| {
+            let argv = ["gh", "pr", "merge", number, "--match-head-commit", head];
+            self.text(&[&argv[..], way].concat(), input.as_bytes())
+        };
+        // A rule for a linear history says it in other words, and these are in both.
+        let only_squash =
+            |error: &anyhow::Error| error.to_string().to_lowercase().contains("merge commits");
+        match go(&["--merge"], "") {
+            Err(error) if only_squash(&error) => match text {
+                // By itself GitHub could say all that the branch ever had.
+                Some(text) => go(&["--squash", "--body-file", "-"], text),
+                None => go(&["--squash"], ""),
+            },
+            done => done,
+        }?;
+        Ok(())
+    }
+
     /// Whether GitHub refused a merge only because others merged since. A branch can have the rule
     /// that each request needs the newest commit first, and its checks with that.
     fn behind(&self, number: &str, head: &str, refused: &anyhow::Error) -> Result<bool> {
@@ -2394,7 +2420,7 @@ impl<'a> Hub<'a> {
 
     /// Rewrite the open request from the log as it is now, without sending a
     /// new commit or starting the checks again.
-    fn refresh(&self, d: &Delivery, head: &str, before: &Value) -> Result<()> {
+    fn refresh(&self, d: &Delivery, head: &str, before: &Value) -> Result<String> {
         let made = self.tree.made(&format!("{}..{head}", self.there()))?;
         let before = before.as_str().unwrap_or_default();
         let (title, body) = self.words(&made, before, d.sent(head));
@@ -2412,7 +2438,7 @@ impl<'a> Hub<'a> {
             ],
             body.as_bytes(),
         )?;
-        Ok(())
+        Ok(body)
     }
 
     /// The checks in an answer about a pull request, without those to ignore.
@@ -3480,11 +3506,9 @@ impl<'a> Hub<'a> {
         }
         // The issue may have been edited since the request went out. GitHub
         // closes whatever the merged text still names.
-        self.refresh(d, head, &now["body"])?;
+        let body = self.refresh(d, head, &now["body"])?;
         // Only the exact commit whose checks were read here.
-        let merge = ["gh", "pr", "merge", &number, "--merge"];
-        let merge = [&merge[..], &["--match-head-commit", head]].concat();
-        if let Err(error) = self.text(&merge, &[]) {
+        if let Err(error) = self.merge(&number, head, Some(&body)) {
             if !self.behind(&number, head, &error)? {
                 return Err(error);
             }

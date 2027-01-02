@@ -696,10 +696,8 @@ impl Desk<'_, '_> {
                 "GitHub took it out of its merge queue again. Most likely a check fails together with what landed before it. Merge {into} into it and look."
             )]));
         }
-        let argv = ["gh", "pr", "merge", &id, "--merge"];
         // Only the exact commit that was looked at here.
-        let argv = [&argv[..], &["--match-head-commit", &pull.head]].concat();
-        Ok(match self.hub.text(&argv, &[]) {
+        Ok(match self.hub.merge(&id, &pull.head, None) {
             Ok(_) => {
                 self.merged = true;
                 self.goes_in(own, pull.trial);
