@@ -189,6 +189,25 @@ class InventoryTests(unittest.TestCase):
         with self.assertRaises(cloud.Invalid):
             cloud.active_count(json.dumps(rows + [rows[0]]))
 
+    def test_claude_reads_each_session_field_once(self):
+        reads = []
+
+        class Row(dict):
+            def get(self, key, default=None):
+                reads.append(key)
+                return super().get(key, default)
+
+            def __getitem__(self, key):
+                reads.append(key)
+                return super().__getitem__(key)
+
+        rows = [Row({**BACKGROUND, "id": f"PRIVATE_id{index}"}) for index in range(16)]
+        with patch.object(cloud, "decode_object", return_value=rows):
+            self.assertEqual(cloud.active_count(b"[]"), len(rows))
+        for key in ("startedAt", "cwd", "kind", "id", "state"):
+            self.assertEqual(reads.count(key), len(rows))
+        self.assertEqual(len(reads), 5 * len(rows))
+
     def test_claude_ignores_flags_before_agents_usage(self):
         help_text = ("Unsupported options:\n  --setting-sources\n"
                      "Usage: claude agents [options]\n  --json")
@@ -199,7 +218,8 @@ class InventoryTests(unittest.TestCase):
         self.assertIsNone(row["active_local"])
 
     def test_claude_ignores_unsupported_agent_flags(self):
-        for heading in ("Unsupported options:", "  Removed Flags:"):
+        for heading in ("Unsupported options:", "  Removed Flags:", "Example:", "  Usage examples:",
+                        "Examples:\n  Load user settings only:"):
             help_text = (f"Usage: claude agents [options]\n{heading}\n    --setting-sources <list>\n"
                          "Options:\n  --json")
             row = self.inspect("claude", "Commands:\n  agents [options]",
@@ -384,6 +404,8 @@ class InventoryTests(unittest.TestCase):
         top = "Commands:\n  sessions  List sessions\nOptions:\n  -p, --single [prompt]\n"
         for version, text in [(VERSION["grok"], top + "Commands:\n  cloud  Cloud"),
                               ("grok 2.0.0", top + "          cloud send is available elsewhere"),
+                              ("grok 2.0.0", top + "  Usage: grok sessions [COMMAND]\nCommands:\n"
+                                             "  cloud  List cloud sessions"),
                               ("grok 2.0.0", top + "Unsupported Commands:\n  cloud  Not available"),
                               ("grok 2.0.0", "Commands:\n  sessions  List sessions\n  Unsupported Commands:\n"
                                              "    cloud  Not available\nOptions:\n  -p, --single"),
@@ -491,6 +513,13 @@ class InventoryTests(unittest.TestCase):
         with patch.object(subprocess, "Popen", side_effect=AssertionError("launched")):
             with self.assertRaises(cloud.Invalid):
                 cloud.run("never", ["--help"], folder, time.monotonic() + 5)
+
+    def test_run_rejects_relative_and_network_homes(self):
+        for bad in (Path("."), Path("//evil/share"), Path(r"\\evil\share")):
+            with patch.object(os, "lstat", side_effect=AssertionError("touched")), \
+                    patch.object(subprocess, "Popen", side_effect=AssertionError("launched")):
+                with self.assertRaises(cloud.Invalid):
+                    cloud.run("never", ["--help"], bad, time.monotonic() + 5)
 
     def test_run_skips_claude_if_the_profile_disappears(self):
         profile = self.root / ".claude"
@@ -633,6 +662,21 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual(cloud.folder_entries(self.root, True), {"codex.exe", "claude.cmd"})
         self.assertEqual(folded, 4 * len(names) + sum(map(len, names[:2])))
 
+    def test_windows_path_skips_name_checks_in_folders_with_only_dlls(self):
+        checked = []
+
+        class Names(frozenset):
+            def __contains__(self, name):
+                checked.append(name)
+                return super().__contains__(name)
+
+        listings = [["lib.dll"]] * 15 + [["other.exe"]]
+        entries = tuple(self.root / str(i) for i in range(len(listings)))
+        with patch.object(os, "listdir", side_effect=listings), \
+                patch.object(cloud, "frozenset", Names, create=True):
+            self.assertIsNone(cloud.executable_in("codex", entries, True))
+        self.assertEqual(checked, ["codex.exe", "codex.cmd"])
+
     def test_windows_path_search_builds_each_filename_once(self):
         suffixes = []
 
@@ -726,6 +770,18 @@ class InventoryTests(unittest.TestCase):
                                "evidence": ["claude_print"], "active_local": None})
         self.assertEqual(other, cloud.empty("unrecognized"))
 
+    def test_recursive_cleanup_failure_does_not_lose_the_result(self):
+        real = tempfile.TemporaryDirectory.cleanup
+
+        def cleanup(folder):
+            real(folder)
+            raise RecursionError("maximum recursion depth exceeded")
+
+        with patch.object(tempfile.TemporaryDirectory, "cleanup", cleanup):
+            row = self.inspect("claude", "  -p, --print")
+        self.assertEqual(row, {"state": "ok", "cli_version": "2.1.354", "local": True, "cloud": False,
+                               "evidence": ["claude_print"], "active_local": None})
+
     def test_slow_command_at_the_deadline_does_not_lose_the_result(self):
         def run(binary, argv, cwd, deadline, **kw):
             if argv == ["--version"]:
@@ -784,7 +840,10 @@ class InventoryTests(unittest.TestCase):
         runtime = {"READY": True, "WINDOWS": cloud.WINDOWS, "background": background}
         read_only = open(os.devnull, "r")
         self.addCleanup(read_only.close)
+        detached = open(os.devnull, "w")
+        detached.detach().close()
         for stdout, message in ((None, "open stdout"), (Mock(closed=True), "open stdout"),
+                                (detached, "open stdout"),
                                 (read_only, "stdout is read-only.*Redirect stdout.*run it again")):
             with patch.object(sys, "argv", [cloud.__file__]), patch.object(sys, "stdout", stdout):
                 with self.assertRaisesRegex(SystemExit, message):
@@ -821,11 +880,22 @@ class InventoryTests(unittest.TestCase):
         stdout.flush.side_effect = OSError(errno.EINVAL, "Invalid argument")
         stdout.fileno.return_value = 1
         with patch.object(cloud, "WINDOWS", True), patch.object(sys, "stdout", stdout), \
+                patch.object(os, "fstat", return_value=Mock(st_mode=cloud.stat.S_IFIFO)), \
                 patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
                 patch.object(os, "close"):
             with self.assertRaisesRegex(SystemExit, "open stdout"):
                 cloud.write_report({})
         redirect.assert_called_once_with(3, 1)
+
+    def test_windows_regular_file_invalid_output_error_is_preserved(self):
+        stdout = Mock()
+        stdout.flush.side_effect = OSError(errno.EINVAL, "Invalid argument")
+        stdout.fileno.return_value = 1
+        with patch.object(cloud, "WINDOWS", True), patch.object(sys, "stdout", stdout), \
+                patch.object(os, "fstat", return_value=Mock(st_mode=cloud.stat.S_IFREG)):
+            with self.assertRaises(OSError) as error:
+                cloud.write_report({})
+        self.assertEqual(error.exception.errno, errno.EINVAL)
 
     def test_closed_stdout_descriptor_reports_the_interrupted_write(self):
         stdout = Mock()
@@ -850,6 +920,23 @@ class InventoryTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "open stdout"):
                 cloud.write_report({})
         close.assert_not_called()
+
+    def test_failed_stdout_redirect_still_reports_write_error(self):
+        stdout = Mock()
+        stdout.flush.side_effect = OSError(errno.ENOSPC, "No space left on device")
+        stdout.fileno.side_effect = OSError(errno.EBADF, "Bad file descriptor")
+        with patch.object(sys, "stdout", stdout):
+            with self.assertRaisesRegex(SystemExit, "disk is full.*Free space.*run it again"):
+                cloud.write_report({})
+        stdout.fileno.side_effect = None
+        stdout.fileno.return_value = 1
+        with patch.object(sys, "stdout", stdout), \
+                patch.object(os, "open", return_value=3), \
+                patch.object(os, "dup2", side_effect=OSError(errno.EBADF, "Bad file descriptor")), \
+                patch.object(os, "close") as close:
+            with self.assertRaisesRegex(SystemExit, "disk is full.*Free space.*run it again"):
+                cloud.write_report({})
+        close.assert_called_once_with(3)
 
     def test_blocked_stdout_says_how_to_retry_the_report(self):
         stdout = Mock()
@@ -893,6 +980,28 @@ class InventoryTests(unittest.TestCase):
                 patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
                 patch.object(os, "close"):
             with self.assertRaisesRegex(SystemExit, "file size limit.*Raise the limit.*redirect stdout.*run it again"):
+                cloud.write_report({})
+        redirect.assert_called_once_with(3, 1)
+
+    def test_read_only_filesystem_says_how_to_retry_the_report(self):
+        stdout = Mock()
+        stdout.flush.side_effect = OSError(errno.EROFS, "Read-only file system")
+        stdout.fileno.return_value = 1
+        with patch.object(sys, "stdout", stdout), \
+                patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
+                patch.object(os, "close"):
+            with self.assertRaisesRegex(SystemExit, "read-only.*Redirect stdout.*run it again"):
+                cloud.write_report({})
+        redirect.assert_called_once_with(3, 1)
+
+    def test_permission_denied_stdout_says_how_to_retry_the_report(self):
+        stdout = Mock()
+        stdout.flush.side_effect = PermissionError(errno.EACCES, "Permission denied")
+        stdout.fileno.return_value = 1
+        with patch.object(sys, "stdout", stdout), \
+                patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
+                patch.object(os, "close"):
+            with self.assertRaisesRegex(SystemExit, "denied.*Redirect stdout.*run it again"):
                 cloud.write_report({})
         redirect.assert_called_once_with(3, 1)
 
@@ -941,6 +1050,17 @@ class InventoryTests(unittest.TestCase):
         self.assertNotIn("lost", message)
         redirect.assert_called_once_with(3, 1)
 
+    def test_binary_stdout_reports_the_interrupted_write(self):
+        stdout = Mock()
+        stdout.write.side_effect = TypeError("write() argument must be str, not bytes")
+        stdout.fileno.return_value = 1
+        with patch.object(sys, "stdout", stdout), \
+                patch.object(os, "open", return_value=3), patch.object(os, "dup2") as redirect, \
+                patch.object(os, "close"):
+            with self.assertRaisesRegex(SystemExit, "does not accept text.*terminal or a file.*run it again"):
+                cloud.write_report({})
+        redirect.assert_called_once_with(3, 1)
+
     def test_other_stdout_errors_are_not_reported_as_a_broken_pipe(self):
         for windows, code in [(False, errno.EINVAL), (True, errno.EIO)]:
             with self.subTest(windows=windows, code=code):
@@ -966,6 +1086,92 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(flags, {"json"})
         self.assertEqual(commands, {"list"})
 
+    def test_crlf_normalization_skips_help_after_the_matching_usage(self):
+        copied = []
+
+        class Help(str):
+            def replace(self, old, new):
+                copied.append(len(self))
+                return super().replace(old, new)
+
+            def __getitem__(self, key):
+                part = super().__getitem__(key)
+                return Help(part) if isinstance(key, slice) else part
+
+        head = "Usage: codex [OPTIONS]\r\nCommands:\r\n  exec   Run\r\n"
+        tail = "\r\nUsage: codex exec [OPTIONS]\r\n" + "  --cloud\r\n" * 2000
+        flags, commands = cloud.help_fields(Help(head + tail), "codex")
+        self.assertEqual(flags, set())
+        self.assertEqual(commands, {"exec"})
+        self.assertEqual(copied, [len(head)])
+
+    def test_help_parsing_does_not_copy_text_after_the_matching_usage(self):
+        copies = []
+        real_split = cloud.re.split
+
+        def split(pattern, text, *args, **kw):
+            parts = real_split(pattern, text, *args, **kw)
+            copies.extend(map(len, parts))
+            return parts
+
+        text = ("Usage: codex [OPTIONS]\nCommands:\n  exec   Run\n"
+                "\nUsage: codex exec [OPTIONS]\n" + "  --cloud\n" * 2000)
+        with patch.object(cloud.re, "split", split):
+            flags, commands = cloud.help_fields(text, "codex")
+        self.assertEqual(flags, set())
+        self.assertEqual(commands, {"exec"})
+        self.assertEqual(sum(copies), 0)
+
+    def test_help_parsing_skips_splitting_lines_before_command_tables(self):
+        split_lines = []
+
+        class Help(str):
+            def __getitem__(self, key):
+                part = super().__getitem__(key)
+                return Help(part) if isinstance(key, slice) else part
+
+            def replace(self, old, new):
+                return Help(super().replace(old, new))
+
+            def splitlines(self, keepends=False):
+                lines = super().splitlines(keepends)
+                split_lines.append(len(lines))
+                return lines
+
+        options = "Options:\n" + "  --flag   Describe flag\n" * 64
+        flags, commands = cloud.help_fields(Help("Usage: codex exec [OPTIONS]\n" + options), "codex exec")
+        self.assertEqual(flags, {"flag"})
+        self.assertEqual(commands, set())
+        self.assertEqual(split_lines, [])
+        flags, commands = cloud.help_fields(
+            Help("Usage: codex [OPTIONS]\n" + options + "\nCommands:\n  exec   Run\n"),
+            "codex",
+        )
+        self.assertEqual(flags, {"flag"})
+        self.assertEqual(commands, {"exec"})
+        self.assertEqual(split_lines, [2])
+
+    def test_help_indent_counts_leading_spaces_without_copying_blocks(self):
+        copied = []
+
+        class Block(str):
+            def lstrip(self, chars=None):
+                copied.append(len(self))
+                return super().lstrip(chars)
+
+        real_split = cloud.re.split
+
+        def split(pattern, text, *args, **kw):
+            return [Block(part) for part in real_split(pattern, text, *args, **kw)]
+
+        text = ("Usage: claude [OPTIONS]\nOptions:\n" + "  --flag\n" * 1000
+                + "\nExamples:\n    --example\n")
+        with patch.object(cloud.re, "split", split):
+            flags, commands = cloud.help_fields(text, "claude")
+        self.assertEqual(flags, {"flag"})
+        self.assertEqual(commands, set())
+        self.assertEqual(copied, [])
+
     def test_plain_help_output_skips_ansi_stripping(self):
         calls = []
         real_sub = cloud.re.sub
@@ -981,6 +1187,47 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(flags, {"json"})
         self.assertEqual(commands, {"exec"})
         self.assertEqual(calls, [])
+
+    def test_macos_sandbox_confines_writes_to_the_disposable_home(self):
+        launched = []
+
+        def popen(argv, **kw):
+            launched.append(argv)
+            raise OSError("stop")
+
+        with patch.object(cloud, "MAC", True), patch.object(cloud, "WINDOWS", False), \
+                patch.object(Path, "is_file", lambda p: p.as_posix() == "/usr/bin/sandbox-exec"), \
+                patch.object(subprocess, "Popen", side_effect=popen):
+            with self.assertRaises(OSError):
+                cloud.run(self.root / "codex", ["--version"], self.root,
+                          time.monotonic() + 5)
+        argv, = launched
+        rule = argv[argv.index("-p") + 1]
+        self.assertIn("WORK=" + str(self.root), argv)
+        self.assertIn("(deny file-write*)", rule)
+        self.assertIn('(allow file-write* (subpath (param "WORK")) (literal "/dev/null"))', rule)
+        self.assertLess(rule.index("(deny file-write*)"), rule.index("(allow file-write*"))
+
+    def test_macos_sandbox_resolves_symlinked_working_folder_path(self):
+        real_parent = self.root / "real"
+        real_work = real_parent / "work"
+        real_work.mkdir(parents=True)
+        link_parent = self.root / "link"
+        self.make_directory_symlink(link_parent, real_parent)
+        launched = []
+
+        def popen(argv, **kw):
+            launched.append(argv)
+            raise OSError("stop")
+
+        with patch.object(cloud, "MAC", True), patch.object(cloud, "WINDOWS", False), \
+                patch.object(Path, "is_file", lambda p: p.as_posix() == "/usr/bin/sandbox-exec"), \
+                patch.object(subprocess, "Popen", side_effect=popen):
+            with self.assertRaises(OSError):
+                cloud.run(self.root / "codex", ["--version"], link_parent / "work",
+                          time.monotonic() + 5)
+        argv, = launched
+        self.assertIn("WORK=" + str(real_work), argv)
 
     def test_macos_sandbox_resolves_symlinked_profile_path(self):
         real_home = self.root / "real"
@@ -1040,6 +1287,26 @@ class InventoryTests(unittest.TestCase):
                     patch.object(Path, "is_file", lambda file: file == app):
                 self.assertEqual(cloud.report()["computer_use"],
                                  {"freefall": False, "noca": False, "chatgpt_desktop": True})
+
+    def test_indented_commands_heading_starts_a_command_table(self):
+        _, commands = cloud.help_fields(
+            "  Usage: codex [OPTIONS]\n  Commands:\n    exec   Run\n",
+            "codex",
+        )
+        self.assertEqual(commands, {"exec"})
+        row = self.inspect("codex", "  Commands:\n    exec   Run non-interactively", {
+            ("exec", "--help"): "Usage: codex exec [OPTIONS]\n      --json",
+        })
+        self.assertEqual(row["evidence"], ["codex_exec", "codex_json"])
+        self.assertIn(("exec", "--help"), self.calls)
+
+    def test_indented_usage_line_is_parsed(self):
+        flags, commands = cloud.help_fields(
+            "  Usage: codex exec [OPTIONS]\n  Options:\n    --cloud\n",
+            "codex exec",
+        )
+        self.assertEqual(flags, {"cloud"})
+        self.assertEqual(commands, set())
 
     def test_nested_usage_accepts_spaces_and_tabs_between_commands(self):
         _, commands = cloud.help_fields(
@@ -1465,6 +1732,48 @@ class InventoryTests(unittest.TestCase):
                 patch.object(cloud, "background", backgrounded):
             providers = cloud.report()["providers"]
         self.assertEqual(providers, {tool: cloud.empty("ok") for tool in VERSION})
+
+    def test_timed_out_posix_run_signals_process_group_once(self):
+        class FakeChild:
+            pid = 42
+            returncode = None
+            stdout = Mock()
+
+            def wait(self, timeout=None):
+                return 0
+
+        task = Mock()
+        task.result.side_effect = FutureTimeout()
+        with patch.object(cloud, "MAC", False), patch.object(cloud, "WINDOWS", False), \
+                patch.object(cloud, "background", return_value=task), \
+                patch.object(subprocess, "Popen", return_value=FakeChild()), \
+                patch.object(os, "killpg", create=True) as killpg, \
+                patch.object(cloud.signal, "SIGKILL", 9, create=True):
+            for _ in range(4):
+                with self.assertRaises(FutureTimeout):
+                    cloud.run(self.root / "codex", ["--version"], self.root,
+                              time.monotonic() + 5)
+        self.assertEqual(killpg.call_count, 4)
+
+    def test_executable_rejects_symlinks_that_resolve_to_network_paths(self):
+        path = self.root / "codex"
+        path.write_bytes(b"never execute")
+        path.chmod(0o700)
+        for target in (Path("//evil/share/codex"), Path(r"\\evil\share\codex")):
+            with patch.object(cloud, "SEARCH", (self.root,)), \
+                    patch.object(cloud, "WINDOWS", False), \
+                    patch.object(Path, "resolve", return_value=target):
+                cloud.executable_in.cache_clear()
+                self.assertIsNone(cloud.executable("codex"))
+
+
+    def test_stdout_closing_before_flush_reports_the_interrupted_write(self):
+        stdout = Mock()
+        stdout.flush.side_effect = ValueError("I/O operation on closed file")
+        stdout.fileno.side_effect = ValueError("I/O operation on closed file")
+        with patch.object(sys, "stdout", stdout):
+            with self.assertRaisesRegex(SystemExit, "open stdout"):
+                cloud.write_report({})
 
 
 if __name__ == "__main__":

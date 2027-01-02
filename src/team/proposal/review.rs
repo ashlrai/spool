@@ -113,16 +113,13 @@ pub(crate) fn visible(text: &str) -> bool {
 fn diff(before: &Map<String>, after: &Map<String>) -> Result<String> {
     // Git must both produce a textual review and reproduce the exact candidate
     // when it applies the complete patch to a disposable copy.
-    ensure!(
-        before.keys().all(|name| after.contains_key(name)),
-        "a proposal takes no file away"
-    );
     let raw = patch::diff(before, after)?;
     ensure!(raw.len() <= MAX_PATCH, "proposal patch exceeds 768 KiB");
     let text = String::from_utf8(raw).context("proposal patch must be UTF-8")?;
     ensure!(
         text.starts_with("diff --git ")
-            && text.contains("\n@@ ")
+            // An empty file has no lines to show when it goes away.
+            && (text.contains("\n@@ ") || text.contains("\ndeleted file mode "))
             && visible(&text)
             && !text
                 .lines()
@@ -149,18 +146,17 @@ pub(super) fn inspect(
         "the verifier changed during review"
     );
     let source = snap.files;
-    let mut candidate = source.clone();
     ensure!(
-        candidate.keys().all(|name| portable_path(name)),
+        source.keys().all(|name| portable_path(name)),
         "expected portable source paths"
     );
-    for (name, body) in &submission.edits {
-        let old = candidate
-            .get_mut(name)
+    for name in submission.edits.keys() {
+        let old = source
+            .get(name)
             .context("proposal must edit existing files")?;
         ensure!(visible(old), "proposal requires plain text files");
-        old.clone_from(body);
     }
+    let candidate = spec::with_edits(&source, &submission.edits);
     ensure!(
         candidate.values().map(String::len).sum::<usize>() <= spec::MAX,
         "proposal exceeds the mission size limit"
@@ -225,21 +221,26 @@ impl Review {
         Ok(())
     }
 
+    fn engine<'a>(&'a self, mission: &'a Mission, permissions: &'a Permissions) -> Engine<'a> {
+        Engine {
+            pool: &self.pool,
+            state: &self.state,
+            permissions,
+            mission,
+            files: self.source.clone(),
+            verifier: self.verifier.clone(),
+            plans: Default::default(),
+        }
+    }
+
     fn check(
         &self,
         mission: &Mission,
         files: &Map<String>,
         active: &dyn Fn() -> Result<()>,
     ) -> Result<Verdict> {
-        let engine = Engine {
-            pool: &self.pool,
-            state: &self.state,
-            permissions: &Permissions::default(),
-            mission,
-            files: self.source.clone(),
-            verifier: self.verifier.clone(),
-            plans: Default::default(),
-        };
+        let permissions = Permissions::default();
+        let engine = self.engine(mission, &permissions);
         let result = engine.assess_while(files, &|| {
             self.recheck()?;
             active()
@@ -255,6 +256,22 @@ impl Review {
 
     /// Nothing, if the check proves the change.
     pub(super) fn verify_while(&self, active: impl Fn() -> Result<()>) -> Result<Option<Fault>> {
+        if self
+            .source
+            .keys()
+            .any(|name| !self.candidate.contains_key(name))
+            && let Some(why) = self
+                .engine(&self.mission, &Permissions::default())
+                .needs_all()
+        {
+            return Ok(Some(Fault {
+                output: why.into(),
+                ..Fault::new(
+                    "check_failed",
+                    "The check cannot do without a file that this deletes.",
+                )
+            }));
+        }
         // A failing regression guard alone is not evidence of the target bug.
         let mut primary = self.mission.clone();
         primary.guards.clear();
@@ -334,7 +351,7 @@ mod tests {
                 actor: offer.agent.clone(),
                 source: "mcp".into(),
                 request_sha256: offer.request_sha256.clone(),
-                edits: Map::from([(TARGET.into(), AFTER.into())]),
+                edits: Map::from([(TARGET.into(), Some(AFTER.into()))]),
             };
             Ok(Self {
                 root,
@@ -373,8 +390,7 @@ mod tests {
             row["verify_files"][expected.to_str().unwrap()],
             digest(AFTER.as_bytes())
         );
-        let mut candidate = f.files.clone();
-        candidate.extend(f.submission.edits.clone());
+        let candidate = spec::with_edits(&f.files, &f.submission.edits);
         assert_eq!(row["candidate_sha256"], hash(&candidate)?);
         assert!(review.verify()?);
         let patch = review.patch()?;
@@ -386,7 +402,8 @@ mod tests {
         assert_eq!(review.digest(), f.inspect()?.digest());
         f.submission.source = "file".into();
         assert_ne!(review.digest(), f.inspect()?.digest());
-        f.submission.edits.insert(TARGET.into(), "wrong\n".into());
+        let wrong = Some("wrong\n".into());
+        f.submission.edits.insert(TARGET.into(), wrong);
         assert!(!f.inspect()?.verify()?);
         Ok(())
     }
@@ -433,17 +450,30 @@ mod tests {
             (TARGET, "\x1b[2J"),
             (TARGET, "hidden\u{202e}name"),
         ] {
-            f.submission.edits = Map::from([(name.into(), text.into())]);
+            f.submission.edits = Map::from([(name.into(), Some(text.into()))]);
             assert!(f.inspect().is_err());
         }
         assert!(visible("ok\r\n\tline\n"));
-        assert!(diff(&f.files, &Map::from([(TARGET.into(), "bad".into())])).is_err());
+        let without = diff(&f.files, &Map::from([(TARGET.into(), BEFORE.into())]))?;
+        assert!(without.contains("deleted file mode") && without.contains("-untouched"));
         let mut large = f.files.clone();
         large.insert(TARGET.into(), "x".repeat(MAX_PATCH));
         assert!(diff(&f.offer.files, &large).is_err());
         let binary = Map::from([(TARGET.into(), "a\0b".into())]);
         let other = Map::from([(TARGET.into(), "c\0d".into())]);
         assert!(diff(&binary, &other).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_check_that_reads_every_file_keeps_each_of_them() -> Result<()> {
+        let mut f = Fixture::new(|mission, _| {
+            mission["verify"] = json!([std::env::current_exe().unwrap(), "check"]);
+        })?;
+        f.submission.edits = Map::from([(TARGET.into(), None)]);
+        let fault = f.inspect()?.verify_while(|| Ok(()))?.unwrap();
+        assert_eq!(fault.reason, "check_failed");
+        assert!(fault.output.contains("each has to stay"), "{fault:?}");
         Ok(())
     }
 

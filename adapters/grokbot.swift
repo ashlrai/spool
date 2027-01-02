@@ -18,17 +18,27 @@ func attr(_ node: Node, _ key: String) -> CFTypeRef? {
     return value
 }
 
-func children(_ node: Node) throws -> [Node] {
+func childCount(_ node: Node, max: Int) throws -> Int {
     var count: CFIndex = 0
     let status = AXUIElementGetAttributeValueCount(node, kAXChildrenAttribute as CFString, &count)
-    if status == .noValue || status == .attributeUnsupported { return [] }
-    guard status == .success, (0...512).contains(count) else { throw Unavailable.budget }
-    if count == 0 { return [] }
+    if status == .noValue || status == .attributeUnsupported { return 0 }
+    guard status == .success, (0...max).contains(count) else { throw Unavailable.budget }
+    return count
+}
+
+func copyChildren(_ node: Node, count: Int, limit: Int, start: Int) throws -> [Node] {
+    let copied = start >= count ? 0 : min(count - start, limit)
+    if copied == 0 { return [] }
     var values: CFArray?
-    guard AXUIElementCopyAttributeValues(node, kAXChildrenAttribute as CFString, 0, count,
+    guard AXUIElementCopyAttributeValues(node, kAXChildrenAttribute as CFString, start, copied,
                                        &values) == .success,
-          let items = values as? [Node], items.count == count else { throw Unavailable.layout }
+          let items = values as? [Node], items.count == copied else { throw Unavailable.layout }
     return items
+}
+
+func children(_ node: Node, limit: Int = 512, max: Int = 512, start: Int = 0) throws -> [Node] {
+    let count = try childCount(node, max: max)
+    return try copyChildren(node, count: count, limit: limit, start: start)
 }
 
 func role(_ node: Node) -> String { attr(node, kAXRoleAttribute) as? String ?? "" }
@@ -49,8 +59,10 @@ func frame(_ node: Node) -> CGRect {
 
 func opaqueID(_ name: String) -> String? {
     let text = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        .precomposedStringWithCanonicalMapping.lowercased()
-    guard (1...160).contains(text.utf8.count), text.rangeOfCharacter(from: .controlCharacters) == nil,
+        .lowercased().precomposedStringWithCanonicalMapping
+    let rejected = CharacterSet.controlCharacters.union(CharacterSet.newlines)
+    guard (1...160).contains(text.utf8.count), !text.unicodeScalars.contains(where: { !$0.properties.isJoinControl && rejected.contains($0) }),
+          !text.unicodeScalars.allSatisfy({ $0.properties.isJoinControl }),
           !text.contains("://"), !text.contains("…"), !text.hasSuffix("...") else { return nil }
     let digest = SHA256.hash(data: Data(("spool.grokbot.agent.v1\0" + text).utf8))
     return "gb-" + digest.prefix(16).map { String(format: "%02x", $0) }.joined()
@@ -63,8 +75,8 @@ struct Roster: Equatable {
 
     var ids: [String] { counts.compactMap { $0.value == 1 ? $0.key : nil }.sorted() }
     var state: String {
-        if ids.isEmpty { return "not_visible" }
-        return clipped || incomplete || counts.count != ids.count ? "partial" : "ok"
+        if clipped || incomplete || counts.count != ids.count { return "partial" }
+        return ids.isEmpty ? "not_visible" : "ok"
     }
 
     mutating func record(_ label: String?) {
@@ -95,77 +107,147 @@ struct Reader {
 
     // Stop at the first web landmark. In particular, never enumerate children
     // of AXLandmarkMain, AXDialog, any text field, or any other semantic area.
-    mutating func sidebars(_ node: Node, depth: Int = 0, web: Bool = false) throws -> [Node] {
+    mutating func sidebars(_ node: Node, depth: Int = 0, web: Bool = false, seen: Int = 0) throws -> [Node] {
         try check()
         guard depth <= 14 else { throw Unavailable.layout }
         let name = role(node)
-        if name == "AXGroup" && web && subrole(node) == "AXLandmarkComplementary" { return [node] }
-        guard ["AXWindow", "AXSplitGroup", "AXGroup", "AXScrollArea", "AXWebArea"].contains(name),
-              name == "AXWindow" || subrole(node).isEmpty else { return [] }
-        return try children(node).flatMap { try sidebars($0, depth: depth+1, web: web || name == "AXWebArea") }
+        guard ["AXWindow", "AXSplitGroup", "AXGroup", "AXScrollArea", "AXWebArea"].contains(name) else { return [] }
+        let sub = subrole(node)
+        if name == "AXGroup" && web && sub == "AXLandmarkComplementary" { return [node] }
+        guard sub.isEmpty || name == "AXWindow" && sub == "AXStandardWindow" else { return [] }
+        var found = [Node]()
+        let count = try childCount(node, max: 512)
+        for start in stride(from: 0, to: count, by: 32) {
+            for child in try copyChildren(node, count: count, limit: 32, start: start) {
+                let more = try sidebars(child, depth: depth+1, web: web || name == "AXWebArea", seen: seen + found.count)
+                found += more
+                if seen + found.count > 1 { return found }
+            }
+        }
+        return found
     }
 
-    mutating func sections(_ node: Node, depth: Int = 0) throws -> [(Node, Bool)] {
+    mutating func sections(_ node: Node, depth: Int = 0) throws -> ([(Node, Bool)], Bool) {
+        var found = [(Node, Bool)]()
+        var incomplete = false
+        try sections(node, depth: depth, found: &found, incomplete: &incomplete)
+        return (found, incomplete)
+    }
+
+    private mutating func sections(_ node: Node, depth: Int = 0, found: inout [(Node, Bool)], incomplete: inout Bool) throws {
         try check()
         guard depth <= 10 else { throw Unavailable.layout }
         let name = role(node)
-        if name == "AXList" && marker(node, "sand-agents-list__list") { return [(node, false)] }
-        if name == "AXGroup" && marker(node, "sand-pinned-grid__tiles") { return [(node, true)] }
+        if name == "AXList", marker(node, "sand-agents-list__list"),
+           subrole(node) != "AXLandmarkMain" {
+            guard !found.contains(where: { !$0.1 }) else { throw Unavailable.layout }
+            found.append((node, false))
+            return
+        }
         guard ["AXGroup", "AXScrollArea", "AXSplitGroup"].contains(name),
               ["", "AXLandmarkComplementary", "AXLandmarkRegion", "AXApplicationGroup"].contains(subrole(node))
-        else { return [] }
-        return try children(node).flatMap { try sections($0, depth: depth+1) }
+        else { return }
+        if name == "AXGroup" && marker(node, "sand-pinned-grid__tiles") {
+            guard !found.contains(where: { $0.1 }) else { throw Unavailable.layout }
+            found.append((node, true))
+            return
+        }
+        guard let items = try? children(node) else {
+            incomplete = true
+            return
+        }
+        for child in items {
+            try sections(child, depth: depth+1, found: &found, incomplete: &incomplete)
+        }
     }
 
     mutating func row(_ cell: Node, pinned: Bool, result: inout Roster) throws {
         try check()
         var item = cell
-        if !pinned && role(cell) == "AXGroup" {
-            let controls = try children(cell)
-            guard controls.count == 1 else { result.incomplete = true; return }
+        var itemRole = role(item)
+        if !pinned && itemRole == "AXGroup" {
+            guard subrole(cell) != "AXLandmarkMain", let controls = try? children(cell, max: 1),
+                  controls.count == 1 else { result.incomplete = true; return }
             item = controls[0]
+            itemRole = role(item)
         }
-        guard role(item) == "AXButton", marker(item, "sand-agent-item") else {
+        guard itemRole == "AXButton", marker(item, "sand-agent-item"),
+              subrole(item) != "AXLandmarkMain" else {
             result.incomplete = true; return
         }
         let box = frame(item)
         // Chromium can report an offscreen item as visible with a 1×1 frame.
         guard box.width >= 40, box.height >= (pinned ? 70 : 42) else { result.clipped = true; return }
-        let parts = try children(item)
-        let labels = parts.filter { role($0) == "AXStaticText" }
-        if pinned {
-            // A pinned tile has no conversation preview. Some tiles expose
-            // their name as the prefix of the accessible button label.
-            if parts.isEmpty, let text = pinnedLabel(item), let end = text.range(of: " · ") {
-                let name = String(text[..<end.lowerBound])
-                result.record(name.contains(", ") ? nil : name)
-                return
+        // A row has only a few children. Do not spend the budget on a flood.
+        guard let total = try? childCount(item, max: 32) else { result.incomplete = true; return }
+        guard var parts = try? copyChildren(item, count: total, limit: 3, start: 0) else {
+            result.incomplete = true; return
+        }
+        let expected = pinned ? 1 : 2
+        var labels = [Node]()
+        // Each role read calls the app. One extra label rules out the row.
+        for pass in 0...1 {
+            for part in parts {
+                try check()
+                guard role(part) == "AXStaticText" else { continue }
+                labels.append(part)
+                if labels.count > expected { break }
             }
-            guard labels.count == 1, frame(labels[0]).minY >= box.midY,
-                  frame(labels[0]).height >= 10 else { result.incomplete = true; return }
-            result.record(caption(labels[0]))
+            guard pass == 0, parts.count == 3, labels.count <= expected else { break }
+            guard let rest = try? copyChildren(item, count: total, limit: 29, start: 3) else {
+                result.incomplete = true; return
+            }
+            parts = rest
+        }
+        // A pinned tile has no conversation preview. Some tiles expose
+        // their name as the prefix of the accessible button label.
+        if pinned, labels.isEmpty, let text = pinnedLabel(item), let end = text.range(of: " · ", options: .backwards) {
+            let name = String(text[..<end.lowerBound])
+            result.record(name.contains(", ") ? nil : name)
             return
         }
-        // A normal row has a name header above a separate preview. Do not
-        // fetch the button description or the lower text node's value.
-        guard labels.count == 2 else { result.incomplete = true; return }
+        guard labels.count == expected else { result.incomplete = true; return }
         let first = frame(labels[0])
-        guard first.height >= 10, first.width > 1, first.minY >= box.minY,
-              first.maxY <= box.midY + 1, frame(labels[1]).minY >= box.midY else {
-            result.clipped = true; return
+        guard first.height >= 10, first.width > 1 else { result.clipped = true; return }
+        guard first.minX >= box.minX, first.maxX <= box.maxX else { result.clipped = true; return }
+        if pinned {
+            guard first.minY >= box.midY else { result.incomplete = true; return }
+            guard first.maxY <= box.maxY + 1 else { result.clipped = true; return }
+        } else {
+            // A normal row has a name header above a separate preview. Do not
+            // fetch the button description or the lower text node's value.
+            guard first.minY >= box.minY, first.maxY <= box.midY + 1 else {
+                result.clipped = true; return
+            }
+            // A failed frame read returns .zero, below rows on an upper display.
+            let preview = frame(labels[1])
+            guard preview != .zero, preview.minX >= box.minX, preview.maxX <= box.maxX,
+                  preview.minY >= box.midY, preview.maxY <= box.maxY + 1 else {
+                result.clipped = true; return
+            }
         }
         result.record(caption(labels[0]))
     }
 
     mutating func read(_ windows: [Node]) throws -> Roster {
-        let bars = try windows.flatMap { try sidebars($0) }
+        var bars = [Node]()
+        for window in windows {
+            let more = try sidebars(window, seen: bars.count)
+            bars += more
+            if bars.count > 1 { throw Unavailable.layout }
+        }
         guard bars.count == 1 else { throw Unavailable.layout }
-        let groups = try sections(bars[0])
-        guard !groups.isEmpty, Set(groups.map { $0.1 }).count == groups.count else { throw Unavailable.layout }
+        let (groups, incomplete) = try sections(bars[0])
+        guard !groups.isEmpty else { throw Unavailable.layout }
         var result = Roster()
+        result.incomplete = incomplete
         var count = 0
         for (group, pinned) in groups {
-            for cell in try children(group) {
+            guard let cells = try? children(group, limit: 257 - count, max: Int.max) else {
+                result.incomplete = true
+                continue
+            }
+            for cell in cells {
                 count += 1
                 if count > 256 { result.clipped = true; return result }
                 try row(cell, pinned: pinned, result: &result)
@@ -179,9 +261,8 @@ struct Reader {
 func roster() -> [String: Any] {
     guard CommandLine.arguments.count == 1 else { return packet("unsupported") }
     let running = NSRunningApplication.runningApplications(withBundleIdentifier: "com.anysphere.sand")
-    guard !running.isEmpty else { return packet("not_running") }
-    guard running.count == 1, let app = running.first,
-          app.bundleURL?.standardizedFileURL.path == "/Applications/Grok Bot.app" else {
+    guard let app = running.first else { return packet("not_running") }
+    guard running.count == 1, app.bundleURL?.standardizedFileURL.path == "/Applications/Grok Bot.app" else {
         return packet("unsupported")
     }
     guard AXIsProcessTrusted() else { return packet("permission_unavailable") }

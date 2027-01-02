@@ -23,9 +23,12 @@ use std::{
 pub(crate) mod beside;
 mod inline;
 pub(crate) mod old;
+pub(crate) mod planted;
 
 /// A proof infrastructure failure names only one of these. Never a path or error text.
 const STAGES: [&str; 5] = ["prerequisites", "source", "cache", "setup", FILES];
+/// What a source in Rust says above the tests that stand in it.
+pub(crate) const INSIDE: &str = "#[cfg(test)]";
 /// The tests need more than the files that the job has.
 pub(crate) const FILES: &str = "files";
 
@@ -84,6 +87,14 @@ pub struct Options {
     /// The tests fail before the change already, so it needs no new one.
     #[arg(long, conflicts_with = "shorter")]
     failing: bool,
+    /// The commit on which they passed last. If what broke is a test, the change may only put
+    /// the tests back as they were there.
+    #[arg(long, requires_all = ["failing", "project"], value_name = "COMMIT")]
+    passed: Option<String>,
+    /// The change brings only tests, the first for this code. They have to fail for at least
+    /// half of the small faults that Spool puts into the files of the folder, one at a time.
+    #[arg(long, requires = "project", conflicts_with_all = ["shorter", "failing", "parallel"])]
+    planted: bool,
     /// The Git repository these files belong to. They are placed over a clean
     /// copy of one commit, so a small task is tested inside the whole project.
     #[arg(long, requires_all = ["at", "memory"])]
@@ -139,6 +150,14 @@ pub fn hints() -> Map<String> {
         (
             "nothing-to-prove",
             "Nothing but the tests is new, so there is nothing to prove. Change the code that the new test is about. If it stands in a test file, give it a file of its own.",
+        ),
+        (
+            "changes-code",
+            "Change nothing but the tests. This job is about tests for the code as it is.",
+        ),
+        (
+            "misses-faults",
+            "Your tests pass for most of the small faults that Spool put into the code, such as a comparison turned round or a number that is one off. Test what the code gives back on both sides of each limit, and in every branch.",
         ),
         (
             "changes-tests",
@@ -280,6 +299,15 @@ fn copy_from(
     Ok(())
 }
 
+/// Whether nobody can copy this: a socket is no file, and this user may not read everything.
+fn closed(at: &Path) -> bool {
+    let kind = at.symlink_metadata().map(|meta| meta.file_type());
+    !kind.is_ok_and(|kind| match kind.is_dir() {
+        true => fs::read_dir(at).is_ok(),
+        false => kind.is_symlink() || kind.is_file() && fs::File::open(at).is_ok(),
+    })
+}
+
 /// Take all out of this copy but what a build tool keeps for itself. Without that it would build
 /// everything once more.
 fn empty(top: &Path) -> Result<bool> {
@@ -330,14 +358,32 @@ fn tests(command: &[String], dir: &Path, share: Option<usize>) -> Command {
     run
 }
 
+/// The same for code that is broken on purpose. What it starts can go on for ever and take more
+/// memory all the time. Then there is nothing either.
+fn passes_within(most: u64, seconds: u64, command: &[String], dir: &Path) -> Result<Option<bool>> {
+    let run = tests(command, dir, None);
+    in_time(transport::run_small(
+        run,
+        seconds.saturating_mul(1000),
+        nowhere()?,
+        most,
+    ))
+}
+
+/// Output could carry text from the change.
+fn nowhere() -> Result<fs::File> {
+    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    tagged("setup", fs::File::options().write(true).open(null))
+}
+
 /// Whether they passed, or nothing when their time was up.
 fn in_time(done: Result<bool>) -> Result<Option<bool>> {
     match done {
         Ok(success) => Ok(Some(success)),
         Err(err)
-            if err
-                .chain()
-                .any(|cause| cause.to_string() == "command timed out") =>
+            if err.chain().any(|cause| {
+                ["command timed out", transport::HUGE].contains(&&*cause.to_string())
+            }) =>
         {
             Ok(None)
         }
@@ -356,18 +402,12 @@ fn passes(
     share: Option<usize>,
 ) -> Result<Option<bool>> {
     let limit = seconds.or(last.map(|last| 4 * last + SPARE));
-    // Output could carry text from the change.
     let mut run = tests(command, dir, share);
     // With --seconds the shared runner puts the test in a group of its own and
     // stops that group at the limit, including what a finished test left behind.
     if let Some(seconds) = seconds {
-        let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
-        let log = tagged("setup", fs::File::options().write(true).open(null))?;
-        return in_time(transport::run_logged(
-            run,
-            seconds.saturating_mul(1000),
-            log,
-        ));
+        let most = seconds.saturating_mul(1000);
+        return in_time(transport::run_logged(run, most, nowhere()?));
     }
     // Without --seconds the test stays in the group of whoever began the proof,
     // so a job that ends takes a hanging test with it. The first proof of a
@@ -475,6 +515,25 @@ fn few(top: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
         link.map_or("", String::as_str)
     );
     Ok(own.files)
+}
+
+/// The files from before the change that count. A job has a few of a whole project: then the
+/// same few do, and nothing else there is looked at, not even whether it can be read.
+fn former(opts: &Options, is: &Own) -> Result<Own> {
+    if !opts.part {
+        return gather(&opts.original);
+    }
+    let mut was = Own::default();
+    for name in is.files.keys().chain(&opts.gone) {
+        let at = opts.original.join(name);
+        if at.is_file() {
+            was.files.insert(name.clone(), fs::read(at)?);
+        }
+    }
+    let links = is.links.iter();
+    let links = links.filter(|name| opts.original.join(name).is_symlink());
+    was.links = links.cloned().collect();
+    Ok(was)
 }
 
 /// What Git leaves out of this folder.
@@ -648,7 +707,7 @@ pub(crate) type Found = std::result::Result<Vec<String>, &'static str>;
 #[derive(Default, Deserialize, Serialize)]
 pub(crate) struct Proof {
     with: Files,
-    /// Nothing, where only less code was asked for.
+    /// Nothing, where only less code was asked for, or the tests are put back.
     without: Option<Files>,
     pub(crate) command: Vec<String>,
     /// The change with the tests and their settings as they were, if it touched any.
@@ -656,6 +715,11 @@ pub(crate) struct Proof {
     old: Option<(Files, old::Names)>,
     #[serde(skip)]
     until: Option<Instant>,
+    /// Whether it brings only tests, and the same with one small fault each.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    planted: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    faults: Vec<Files>,
     /// For the new tests alone.
     alone: Option<Vec<String>>,
     keep: Vec<String>,
@@ -694,10 +758,27 @@ impl Proof {
             packages: plan.and_then(|plan| plan.proof_packages(&opts.command)),
             seconds: opts.seconds,
             parallel: opts.parallel,
+            planted: opts.planted,
             ..Self::default()
         };
-        if !opts.shorter {
+        if opts.planted {
+            // In Rust they stand in the file with the code.
+            let code = own
+                .iter()
+                .filter(|(name, _)| !opts.test_file.contains(name) || inline::is_source(name));
+            let code: Vec<_> = code
+                .filter_map(|(name, text)| Some((&**name, std::str::from_utf8(text).ok()?)))
+                .collect();
+            for (name, text) in planted::faults(&code) {
+                let from = tagged("setup", tempfile::NamedTempFile::new())?;
+                tagged("setup", fs::write(from.path(), text))?;
+                let paths = BTreeMap::from([(name.to_owned(), from.path().to_path_buf())]);
+                let files = tagged("source", source.with(&proof.with, &paths))?;
+                proof.faults.push(files);
+            }
+        } else if !opts.shorter {
             let was = tagged("prerequisites", few(&opts.original))?;
+            let back = puts_back(opts, here);
             let mut paths: BTreeMap<_, _> = was.keys().map(|n| at(&opts.original, n)).collect();
             let mixed = tagged("setup", Folder::new())?;
             for (i, name) in opts.test_file.iter().enumerate() {
@@ -708,8 +789,11 @@ impl Proof {
                 }
                 paths.insert(name.clone(), from);
             }
-            proof.without = Some(tagged("source", source.with(&files, &paths))?);
-            proof.alone = alone(&opts.command, &was, &own, &opts.test_file);
+            // The tests from before pass without the change to the code, if that did not break.
+            if !back {
+                proof.without = Some(tagged("source", source.with(&files, &paths))?);
+                proof.alone = alone(&opts.command, &was, &own, &opts.test_file);
+            }
             let back = old::back(&was, &own, &opts.test_file);
             if !back.is_empty() {
                 let own = own.keys().filter(|name| !back.contains_key(*name));
@@ -733,7 +817,7 @@ impl Proof {
     pub(crate) fn trees(&self) -> impl Iterator<Item = &Files> {
         let old = self.old.as_ref().map(|(files, _)| files);
         let all = [Some(&self.with), self.without.as_ref(), old];
-        all.into_iter().flatten()
+        all.into_iter().flatten().chain(&self.faults)
     }
 
     /// Cached packages are copied into separate trees.
@@ -803,7 +887,21 @@ impl Proof {
         };
         tagged("cache", fs::write(&known, took.to_string()))?;
         let Some(without) = &self.without else {
-            return Ok(Ok(vec![]));
+            return match (self.planted, &cached) {
+                (false, _) => Ok(Ok(self.before(source, &mut kept, cached.as_ref(), took))),
+                (_, Some((_, folders))) => {
+                    let mut was = &self.with;
+                    self.finds(took, command, folders[0].path(), |files| {
+                        source.lay(folders[0].path(), was, files)?;
+                        was = files;
+                        Ok(())
+                    })
+                }
+                _ => {
+                    let dir = kept.dir.clone();
+                    self.finds(took, command, &dir, |files| kept.lay_again(source, files))
+                }
+            };
         };
         let short = self.short(here, took, None)?;
         let there = if let Some((_, folders)) = &cached {
@@ -816,6 +914,37 @@ impl Proof {
         Ok(match Self::verdict(passed, self.parallel) {
             Some(why) => Err(why),
             None => Ok(self.before(source, &mut kept, cached.as_ref(), took)),
+        })
+    }
+
+    /// Whether the tests fail for at least half of the faults. It ends as soon as that is clear.
+    fn finds<'a>(
+        &'a self,
+        took: u64,
+        command: &[String],
+        dir: &Path,
+        mut lay: impl FnMut(&'a Files) -> Result<()>,
+    ) -> Result<Found> {
+        let need = self.faults.len().div_ceil(2);
+        let (mut found, mut missed) = (0, 0);
+        for files in &self.faults {
+            if found == need || missed > self.faults.len() - need {
+                break;
+            }
+            let until = self.until.unwrap_or_else(|| end(None));
+            let Some(most) = last_run(until, self.seconds, took) else {
+                break;
+            };
+            tagged("source", lay(files))?;
+            // One that makes a loop go on for ever is found, too.
+            match passes_within(cores::share(), most, command, dir)? {
+                Some(true) => missed += 1,
+                _ => found += 1,
+            }
+        }
+        Ok(match need > 0 && found == need {
+            true => Ok(vec![]),
+            false => Err("misses-faults"),
         })
     }
 
@@ -838,10 +967,8 @@ impl Proof {
         cached: Option<&(&Vec<String>, Vec<tempfile::TempDir>)>,
         took: u64,
     ) -> Vec<String> {
-        let most = self
-            .until
-            .and_then(|until| last_run(until, self.seconds, took));
-        let (Some((files, names)), Some(most)) = (&self.old, most) else {
+        let most = || last_run(self.until?, self.seconds, took);
+        let (Some((files, names)), Some(_)) = (&self.old, most()) else {
             return vec![];
         };
         let mut tried = || {
@@ -855,7 +982,7 @@ impl Proof {
                     (&self.command, &*kept.dir)
                 }
             };
-            names.run(tests(command, dir, None), most)
+            names.run(|| Some((tests(command, dir, None), most()?)))
         };
         tried().unwrap_or_default()
     }
@@ -920,6 +1047,34 @@ pub(crate) fn parallel_requested(command: &[String]) -> bool {
     options(command).is_some_and(|options| options.parallel)
 }
 
+/// Whether the tests are again what they were when they passed last, and were not before the
+/// change. What broke was one of them then, and no run without the change can show that.
+fn puts_back(opts: &Options, here: &Path) -> bool {
+    let (Some(repo), Some(commit)) = (&opts.project, &opts.passed) else {
+        return false;
+    };
+    let read = |top: &Path, name: &String| fs::read(top.join(name)).ok();
+    let differs = |name: &String| read(here, name) != read(&opts.original, name);
+    opts.test_file.iter().any(differs) && as_on(repo, commit, &opts.test_file, |n| read(here, n))
+}
+
+/// Whether each of these files is what this commit of the project has.
+pub(crate) fn as_on(
+    repo: &Path,
+    commit: &str,
+    names: &[String],
+    now: impl Fn(&String) -> Option<Vec<u8>>,
+) -> bool {
+    // Git can give a file in a folder other line ends.
+    let plain = |text: &[u8]| String::from_utf8_lossy(text).replace("\r\n", "\n");
+    names.iter().all(|name| {
+        let there = ["show", &format!("{commit}:{name}")];
+        let there = transport::project_git(repo, &there, &[], None).ok();
+        let there = there.filter(|out| out.success);
+        there.is_some_and(|out| now(name).is_some_and(|now| plain(&now) == plain(&out.stdout)))
+    })
+}
+
 /// What refuses a change before anything runs.
 fn refused(opts: &Options, here: &Path) -> Result<Option<&'static str>> {
     let mut changed = false;
@@ -955,14 +1110,21 @@ fn refused(opts: &Options, here: &Path) -> Result<Option<&'static str>> {
         let (was, is) = (size(&was.files), size(&is.files));
         return Ok((is.0 >= was.0 || is.1 >= was.1).then_some("not-shorter"));
     }
-    if opts.failing && !changed {
+    if opts.failing && (!changed || puts_back(opts, here)) {
         // Whoever says so has seen them fail on these files, and they may never end.
-        let was = tagged("prerequisites", gather(&opts.original))?;
         let is = tagged("prerequisites", gather(here))?;
+        let was = tagged("prerequisites", former(opts, &is))?;
         return Ok((was.files == is.files).then_some("tests-fail"));
     }
     if !changed {
         return Ok(Some("no-new-test"));
+    }
+    if opts.planted {
+        let alone = |name: &String| {
+            !inline::is_source(name) || tests_alone(here, name, &opts.original).is_some()
+        };
+        let only = opts.test_file.iter().all(alone) && only_tests(opts, here)?;
+        return Ok((!only).then_some("changes-code"));
     }
     // Both runs would have the same files then. A test that passes once and then fails would
     // count as proof.
@@ -971,18 +1133,11 @@ fn refused(opts: &Options, here: &Path) -> Result<Option<&'static str>> {
 
 /// Whether nothing but the tests is another one than before.
 fn only_tests(opts: &Options, here: &Path) -> Result<bool> {
-    let [mut was, is] = [&*opts.original, here].map(|top| {
-        let mut own = tagged("prerequisites", gather(top))?;
+    let mut is = tagged("prerequisites", gather(here))?;
+    let mut was = tagged("prerequisites", former(opts, &is))?;
+    for own in [&mut was, &mut is] {
         own.files.retain(|name, _| !opts.test_file.contains(name));
-        Ok::<_, anyhow::Error>(own)
-    });
-    if let (true, Ok(was), Ok(is)) = (opts.part, &mut was, &is) {
-        // It has the whole project, of which only these few are looked at.
-        was.files
-            .retain(|name, _| is.files.contains_key(name) || opts.gone.contains(name));
-        was.links.retain(|name| is.links.contains(name));
     }
-    let (was, is) = (was?, is?);
     // One can lead to another place now, or be a program.
     let like = |name: &String| {
         let [was, is] = [&*opts.original, here].map(|top| {
@@ -1072,6 +1227,9 @@ fn refusal(opts: &Options, old: &mut Vec<String>) -> Result<Option<&'static str>
             Err(why) => Some(why),
         });
     }
+    // A test can leave something behind that is no file.
+    let part = opts.part.then(|| gather(&here)).transpose();
+    let part = tagged("prerequisites", part)?;
     let took = match with(opts.seconds, &opts.command, &here, None, None)? {
         Ok(took) => took,
         Err(why) => return Ok(Some(why)),
@@ -1080,16 +1238,15 @@ fn refusal(opts: &Options, old: &mut Vec<String>) -> Result<Option<&'static str>
         return Ok(None);
     }
     let mut passed = || {
-        *old = before(opts, &here, last_run(until, opts.seconds, took));
+        *old = before(opts, &here, || last_run(until, opts.seconds, took));
         Ok(None)
     };
     // Everything as it was, except the tests.
     let without = tagged("setup", Folder::new())?;
     let original = &opts.original;
-    if opts.part {
+    if let Some(own) = &part {
         // Another test of the project may fail for reasons of its own.
-        let own = tagged("prerequisites", gather(&here))?.files;
-        for name in own.keys().chain(&opts.gone) {
+        for name in own.files.keys().chain(&opts.gone) {
             if original.join(name).is_file() {
                 tagged("prerequisites", lay(original, name, without.path()))?;
             }
@@ -1117,10 +1274,9 @@ fn refusal(opts: &Options, old: &mut Vec<String>) -> Result<Option<&'static str>
     }
     // They can also fail because of the folder: it was never set up, it lies elsewhere, or the
     // first run left something that is in the way. Then they fail there with the change as well.
-    let own = tagged("prerequisites", gather(&here))?;
-    let lacks = match opts.part {
-        true => vec![],
-        false => lacks(&own, &here, original),
+    let lacks = match &part {
+        Some(_) => vec![],
+        None => lacks(&tagged("prerequisites", gather(&here))?, &here, original),
     };
     let most = last_run(until, opts.seconds, took);
     if lacks.is_empty() && most.is_none() {
@@ -1131,7 +1287,9 @@ fn refusal(opts: &Options, old: &mut Vec<String>) -> Result<Option<&'static str>
     let left = |at: &Path| {
         let name = at.strip_prefix(&top).ok().and_then(Path::to_str);
         let name = name.map(|name| name.replace('\\', "/"));
-        filled(at) == Some(Filled::Cache) || name.is_some_and(|name| lacks.contains(&name))
+        filled(at) == Some(Filled::Cache)
+            || name.is_some_and(|name| lacks.contains(&name))
+            || opts.part && closed(at)
     };
     tagged("prerequisites", copy_but(&here, without.path(), &left))?;
     let seconds = opts.seconds.or(most.filter(|_| lacks.is_empty()));
@@ -1154,14 +1312,13 @@ fn refusal(opts: &Options, old: &mut Vec<String>) -> Result<Option<&'static str>
 }
 
 /// The same as in a project, in one more copy of the changed folder.
-fn before(opts: &Options, here: &Path, most: Option<u64>) -> Vec<String> {
-    let Some(most) = most else {
+fn before(opts: &Options, here: &Path, most: impl Fn() -> Option<u64>) -> Vec<String> {
+    if most().is_none() {
         return vec![];
-    };
+    }
     let tried = || {
-        let (mut was, own) = (gather(&opts.original)?.files, gather(here)?.files);
-        // Then it has the whole project, and what is not here was not taken out.
-        was.retain(|name, _| !opts.part || own.contains_key(name) || opts.gone.contains(name));
+        let own = gather(here)?;
+        let (was, own) = (former(opts, &own)?.files, own.files);
         let back = old::back(&was, &own, &opts.test_file);
         if back.is_empty() {
             return Ok(vec![]);
@@ -1177,8 +1334,8 @@ fn before(opts: &Options, here: &Path, most: Option<u64>) -> Vec<String> {
                 None => fs::remove_file(folder.path().join(name))?,
             }
         }
-        let run = tests(&opts.command, folder.path(), None);
-        old::Names::of(&back, &was, &opts.test_file).run(run, most)
+        let run = || Some((tests(&opts.command, folder.path(), None), most()?));
+        old::Names::of(&back, &was, &opts.test_file).run(run)
     };
     tried().unwrap_or_default()
 }
@@ -1202,7 +1359,8 @@ fn runs_here(opts: &Options, project: &Path, here: &Path) -> Result<()> {
         return Ok(());
     }
     let whole = tagged("setup", Folder::new())?;
-    tagged("prerequisites", copy(project, whole.path()))?;
+    // What nobody can copy is no reason to ask for more files, and none to stop.
+    tagged("prerequisites", copy_but(project, whole.path(), &closed))?;
     for name in own.files.keys() {
         tagged("prerequisites", lay(here, name, whole.path()))?;
     }
@@ -1412,6 +1570,8 @@ mod tests {
             shorter: false,
             part: false,
             failing: true,
+            planted: false,
+            passed: None,
             project: None,
             at: None,
             memory: None,
@@ -1452,6 +1612,8 @@ mod tests {
             shorter: false,
             part: false,
             failing: false,
+            planted: false,
+            passed: None,
             project: Some(app.clone()),
             at: Some("main".into()),
             memory: Some(memory.clone()),

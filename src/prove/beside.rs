@@ -93,9 +93,16 @@ fn open(kind: &str, line: &str, mut within: Option<&'static str>) -> Option<&'st
     }
 }
 
+/// What test runners have behind the dot of `describe`, `it` and `test` in JavaScript.
+const THEIRS: &str = "after afterAll afterEach before beforeAll beforeEach cb concurrent describe \
+    each effect extend fail failing fails fixme for if layer live only parallel prop runIf scoped \
+    sequential serial shuffle skip skipIf slow step todo todoIf use";
+
 /// A file by its lines.
 struct Lines<'a> {
     kind: String,
+    /// Whether the whole file is a test by its name or its folder.
+    test: bool,
     all: Vec<&'a str>,
     /// Whether each begins within a text.
     within: Vec<bool>,
@@ -113,7 +120,13 @@ impl<'a> Lines<'a> {
             within
         });
         let within = each.collect();
-        Self { kind, all, within }
+        let test = called_test(name);
+        Self {
+            kind,
+            test,
+            all,
+            within,
+        }
     }
 
     fn space(&self, at: usize) -> usize {
@@ -127,10 +140,44 @@ impl<'a> Lines<'a> {
     }
 
     fn begins(&self, at: usize) -> bool {
-        !self.within[at] && begins(&self.kind, self.all[at].trim())
+        let line = self.all[at].trim();
+        !self.within[at] && begins(&self.kind, line) && (self.test || self.found(at))
     }
 
-    /// Where what begins here ends: all that stands deeper belongs to it, and what closes it.
+    /// Whether a test runner can find this one in a file that is no test by its name. An iterator
+    /// is often called `it`, and a client of a database has a `test_connection`.
+    fn found(&self, at: usize) -> bool {
+        let line = self.all[at].trim();
+        let starts = |words: &[&str]| words.iter().any(|word| line.starts_with(word));
+        if starts(&["describe.", "it.", "test."]) {
+            let mut words = line.split(|c: char| !c.is_alphanumeric());
+            let word = words.nth(1);
+            return THEIRS.split(' ').any(|own| Some(own) == word);
+        }
+        let mut deep = self.space(at);
+        if !starts(&["async def ", "def ", "func ", "function ", "public "]) {
+            return true;
+        } else if deep == 0 {
+            // Go looks for them in files of their own alone.
+            return self.kind != "go";
+        }
+        // Only its name makes this one a test. If what stands around it does not say so too, it
+        // still is one if it asserts something.
+        let around = (0..at).rev().any(|up| {
+            let line = self.all[up];
+            let holds = !self.within[up] && self.space(up) < deep;
+            let holds = holds && line.contains(char::is_alphanumeric);
+            if holds {
+                deep = self.space(up);
+            }
+            holds && (line.contains("Test") || line.contains("Case"))
+        });
+        let mut own = self.all[at..self.end(at)].iter();
+        around || own.any(|line| line.to_lowercase().contains("assert"))
+    }
+
+    /// Where what begins here ends: all that stands deeper belongs to it, and what opens and
+    /// closes that.
     fn end(&self, at: usize) -> usize {
         let own = self.space(at);
         let mut marked = self.marks(at);
@@ -139,8 +186,8 @@ impl<'a> Lines<'a> {
             let line = self.all[to].trim();
             let deeper = line.is_empty() || self.within[to] || self.space(to) > own;
             let beside = self.space(to) == own;
-            let closes = line.starts_with(['}', ')', ']']) || line == "end";
-            if !deeper && !(beside && (marked || closes)) {
+            let edge = line.starts_with(['}', ')', ']']) || ["{", "end"].contains(&line);
+            if !deeper && !(beside && (marked || edge)) {
                 break;
             }
             marked &= deeper || self.marks(to);
@@ -340,6 +387,102 @@ mod tests {
             );
         }
         assert!(!takes("a.sh", "test -f a\nb\n", "b\n"));
+    }
+
+    #[test]
+    fn what_only_has_the_name_of_a_test_is_code() {
+        for (name, was, is) in [
+            (
+                "db.py",
+                "class Db:\n    def test_connection(self):\n        ok = self.ping()\n        return ok\n",
+                "class Db:\n    def test_connection(self):\n        return self.ping()\n",
+            ),
+            (
+                "db.py",
+                "def over(least):\n    def test(one):\n        more = one > least\n        return more\n    return test\n",
+                "def over(least):\n    def test(one):\n        return one > least\n    return test\n",
+            ),
+            (
+                "db.go",
+                "func TestConnection(db *Db) bool {\n\tok := db.Ping()\n\treturn ok\n}\n",
+                "func TestConnection(db *Db) bool {\n\treturn db.Ping()\n}\n",
+            ),
+            (
+                "Db.php",
+                "class Db\n{\n    public function testConnection()\n    {\n        $ok = $this->ping();\n        return $ok;\n    }\n}\n",
+                "class Db\n{\n    public function testConnection()\n    {\n        return $this->ping();\n    }\n}\n",
+            ),
+            (
+                "rows.js",
+                "const it = rows.values();\nit.next();\nit.count = 0;\nit.count += 1;\nit.forEach(one);\n",
+                "const it = rows.values();\nit.next();\nit.count = 1;\nit.forEach(one);\n",
+            ),
+            (
+                "quiz.ts",
+                "test.score = 0;\ntest.score += 1;\ntest.run();\n",
+                "test.score = 1;\ntest.run();\n",
+            ),
+        ] {
+            assert!(!takes(name, was, is), "{name}: {was}");
+        }
+        // The same is a test where a test runner looks for one, or if it asserts something.
+        for (name, test) in [
+            (
+                "test_db.py",
+                "class Db:\n    def test_connection(self):\n        one()\n",
+            ),
+            (
+                "tests/db.py",
+                "class Db:\n    def test_connection(self):\n        one()\n",
+            ),
+            (
+                "db.py",
+                "class TestDb:\n    def test_connection(self):\n        one()\n",
+            ),
+            (
+                "db.py",
+                "class DbTests(Base):\n    def test_connection(self):\n        one()\n",
+            ),
+            (
+                "db.py",
+                "class Db(BaseCase):\n    if NEW:\n        def test_connection(self):\n            one()\n",
+            ),
+            (
+                "db.py",
+                "class Db(Base):\n    def test_connection(self):\n        self.assertTrue(one())\n",
+            ),
+            ("db.py", "def test_connection():\n    one()\n"),
+            (
+                "db_test.go",
+                "func TestConnection(t *testing.T) {\n\tone()\n}\n",
+            ),
+            (
+                "Db.php",
+                "class DbTest extends TestCase\n{\n    public function testConnection()\n    {\n        one();\n    }\n}\n",
+            ),
+            ("a.js", "it.each([1, 2])('a %i', (n) => {\n  one();\n});\n"),
+            ("a.js", "it.skip('a', () => {\n  one();\n});\n"),
+            (
+                "a.js",
+                "test.each`\n  a\n  ${1}\n`('a $a', () => {\n  one();\n});\n",
+            ),
+            ("a.js", "test.serial('a', () => {\n  one();\n});\n"),
+            (
+                "a.js",
+                "test.describe.parallel('a', () => {\n  one();\n});\n",
+            ),
+            (
+                "Db.php",
+                "class Db extends Own\n{\n    public function testConnection()\n    {\n        $this->assertTrue(one());\n    }\n}\n",
+            ),
+            // In a file of tests all counts as it did.
+            ("a.spec.js", "test.setTimeout(one());\n"),
+            ("a.js", "describe.only('a', () => {\n  one();\n});\n"),
+        ] {
+            let less = test.replacen("one()", "", 1);
+            assert!(takes(name, test, &less), "{name}: {test}");
+            assert!(takes(name, test, ""), "{name}: {test}");
+        }
     }
 
     #[test]

@@ -118,9 +118,11 @@ that room as available. It takes a moment to come back, so Spool also waits when
 less than 2 GiB is free right now.
 
 If nothing more can be written at all, a shift and a loop keep what they have in hand, try
-again every two seconds and go on where they were. `spool status` says so first. A check that
-fails while the disk is full says nothing about the answer of the agent. Spool keeps that
-answer, asks nobody else, and checks it again once there is room.
+again every two seconds and go on where they were. `spool status` says so first. A shift that
+was told to end waits like that until its agents have answered, and five minutes more. A
+second `spool queue stop` ends it sooner. A check that fails while the disk is full says
+nothing about the answer of the agent. Spool keeps that answer, asks nobody else, and checks
+it again once there is room.
 
 An idle factory cleans too after `spool upkeep configure --cleanup`, every six hours
 while the app is open. A factory inside the temp folder is a trial, and its shifts

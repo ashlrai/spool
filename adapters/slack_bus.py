@@ -34,6 +34,11 @@ EMPTY = "(This has no text that can be shown here. It is only in Slack.)"
 REST = "\n(The rest is only in Slack.)"
 LONGEST = 4096
 NAME = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}"
+# x after a Latin, Greek or Cyrillic letter is inside a word. Some other scripts use no spaces.
+# A URL escape such as %3D, or a written \n, \r or \t, ends a word too.
+SLACK_TOKEN = r"(?:(?<![A-Za-z0-9\u00c0-\u052f\u1e00-\u1fff])|(?<=%[0-9A-Fa-f]{2})|(?<=\\[nrt]))x(?:ox[a-z](?:\.xox[a-z])?|app)-[A-Za-z0-9][A-Za-z0-9._-]{9,}"
+SLACK_WEBHOOK = r"(?i:https://hooks\.slack\.com)(?::443)?/services/[A-Z0-9]{7,23}/[A-Z0-9]{7,23}/[A-Za-z0-9_-]{20,}"
+SLACK_SECRET = "(?:" + SLACK_TOKEN + "|" + SLACK_WEBHOOK + ")"
 # What Slack says when it did not take a message. The first have a state of their own.
 STATES = ("not_in_channel", "channel_not_found", "missing_scope", "invalid_auth", "token_revoked")
 REFUSALS = ("access_denied", "cannot_reply_to_message", "ekm_access_denied", "is_archived",
@@ -121,7 +126,11 @@ def api(token, method, params):
         if response.status == 429:
             raise Refused("rate_limited", **_retry_details(response))
         check(response.status == 200, "service_unavailable")
-        data = decode(response.read(LIMIT + 1))
+        body = response.read(LIMIT + 1)
+        # read(n) does not raise when the connection closes before Content-Length is met.
+        left = getattr(response, "length", None)
+        check(len(body) > LIMIT or type(left) is not int or left == 0, "service_unavailable")
+        data = decode(body)
         if data.get("ok") is not True:
             code = data.get("error")
             # Each of these needs a new token, so name the credential as the cause.
@@ -130,8 +139,17 @@ def api(token, method, params):
             elif code in ("ratelimited", "rate_limited"):
                 # The same state as an HTTP 429.
                 raise Refused("rate_limited", **_retry_details(response))
+            details = {}
+            if code == "missing_scope":
+                details["next"] = "grant_scope"
+                needed = data.get("needed")
+                if (isinstance(needed, str)
+                        and re.fullmatch(r"[a-z][a-z0-9_.:-]{0,63}", needed)):
+                    details["needed_scope"] = needed
+            elif code == "not_in_channel":
+                details["next"] = "invite_sender"
             if code in STATES:
-                raise Refused(code)
+                raise Refused(code, **details)
             if isinstance(code, str) and code.startswith(REFUSALS):
                 raise Refused("service_declined")
             # The same state as an HTTP 5xx: Slack failed, it did not refuse.
@@ -157,7 +175,8 @@ def _label(labels, key, value):
     # Keep arbitrary formatting, links and service error text out of reviews.
     if (labels is not None and isinstance(value, str) and 0 < len(value) <= 80
             and value == value.strip() and any(c.isalnum() for c in value)
-            and all(c.isalnum() or c in " ._-" for c in value)):
+            and all(c.isalnum() or c in " ._-" for c in value)
+            and not re.search(SLACK_TOKEN, value)):
         labels[key] = value
 
 
@@ -176,19 +195,31 @@ def identity(token, workspace, labels=None, writing=False):
     return user
 
 
-def connected(token, workspace, target, labels=None, *, writing=False, posting=False):
+def connected(token, workspace, target, labels=None, *, writing=False, posting=False, expected=None):
     user = identity(token, workspace, labels, writing or posting)
+    if expected is not None:
+        check(user == expected, "different_sender")
     response = api(token, "conversations.info", {"channel": target})
     info = response.get("channel")
-    check(isinstance(info, dict) and info.get("id") == target and info.get("is_member") is True
-          and info.get("is_archived") is False and info.get("is_ext_shared") is False
-          and all(info.get(key) is None or info.get(key) is False
-                  for key in ("is_shared", "is_org_shared", "is_pending_ext_shared",
-                              "is_im", "is_mpim"))
-          and all(info.get(key) is None or info.get(key) == []
-                  for key in ("pending_shared", "pending_connected_team_ids",
-                              "connected_team_ids", "connected_limited_team_ids",
-                              "shared_team_ids")), "channel_not_approved")
+    if not isinstance(info, dict) or info.get("id") != target:
+        raise Hold("channel_not_approved", cause="channel_mismatch", next="rebind_channel")
+    # A direct message has no is_member and nobody to invite, so name it first.
+    if any(info.get(key) is not None and info.get(key) is not False for key in ("is_im", "is_mpim")):
+        raise Hold("channel_not_approved", cause="direct_message", next="rebind_channel")
+    # An archived channel cannot be invited to, so name it before is_member.
+    if info.get("is_archived") is not False:
+        raise Hold("channel_not_approved", cause="channel_archived", next="rebind_channel")
+    # A shared channel must be rebound, not joined, so name it before is_member.
+    if (info.get("is_ext_shared") is not False
+            or any(info.get(key) is not None and info.get(key) is not False
+                   for key in ("is_shared", "is_org_shared", "is_pending_ext_shared"))
+            or any(info.get(key) is not None and info.get(key) != []
+                   for key in ("pending_shared", "pending_connected_team_ids",
+                               "connected_team_ids", "connected_limited_team_ids",
+                               "shared_team_ids"))):
+        raise Hold("channel_not_approved", cause="shared_channel", next="rebind_channel")
+    if info.get("is_member") is not True:
+        raise Hold("channel_not_approved", cause="not_in_channel", next="invite_sender")
     _label(labels, "channel_name", info.get("name"))
     if posting:
         # Bind the sender and a recent lower bound from Slack's clock in
@@ -212,11 +243,14 @@ def sender_key(packet, user):
     return hashlib.sha256(json.dumps(parts, separators=(",", ":")).encode("utf8")).hexdigest()
 
 
-def pending_sender(packet, token, labels=None):
+def pending_sender(packet, token, labels=None, expected=None):
     key = packet.get("sender_sha256")
     check(isinstance(key, str) and re.fullmatch(SCOPE, key), "sender_unbound")
-    user = connected(token, packet["workspace"], packet["target"], labels)
-    check(sender_key(packet, user) == key, "different_sender")
+    if expected is not None:
+        check(sender_key(packet, expected) == key, "different_sender")
+    user = connected(token, packet["workspace"], packet["target"], labels, expected=expected)
+    if expected is None:
+        check(sender_key(packet, user) == key, "different_sender")
     return user
 
 
@@ -225,7 +259,11 @@ class Local:
         self.scope = args.expect_pool
         check(re.fullmatch(SCOPE, self.scope), "pool_changed")
         for path in (args.pool, args.spool):
-            check(path.is_absolute() and path.is_file() and not path.is_symlink(), "invalid_paths")
+            try:
+                ok = path.is_absolute() and path.is_file() and not path.is_symlink()
+            except OSError:
+                ok = False
+            check(ok, "invalid_paths")
         self.argv = [str(args.spool), "--pool", str(args.pool), "bus", "--expect-pool", self.scope]
         self.environment = {name: os.environ[name] for name in ("SystemRoot", "TMP", "TEMP", "TMPDIR")
                             if name in os.environ}
@@ -265,7 +303,7 @@ class Local:
             check(item.get("id") == msg and item.get("transport") == "slack"
                   and all(isinstance(item.get(key), str) and re.fullmatch(pattern, item[key])
                           for key, pattern in (("workspace", r"T[A-Z0-9]{7,23}"),
-                                               ("target", r"[CG][A-Z0-9]{7,23}"),
+                                               ("target", r"[CDG][A-Z0-9]{7,23}"),
                                                ("expect", SCOPE))))
         return item
 
@@ -274,15 +312,41 @@ def shown(text, file):
     """An answer as local mail can hold it. It stands in Slack as it was, and one that cannot
     be taken would hold up everything after it."""
     # Slack writes only these three as entities, and the ampersand last.
-    text = legible(text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&"))
-    if file:
-        text = "\n".join(part for part in (text, FILE) if part.strip())
+    if "&" in text:
+        text = text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+    text = legible(text)
+    # Redact before the byte limit can split a token.
+    if ("xox" in text or "xapp-" in text
+            or ("/services/" in text and "hooks.slack.com" in text.casefold())):
+        text = re.sub(SLACK_SECRET, "[redacted]", text)
     if not text.strip():
-        return EMPTY
-    raw = text.encode("utf8", "replace")
-    if len(raw) <= LONGEST:
-        return raw.decode("utf8")
-    return raw[:LONGEST - len(REST)].decode("utf8", "ignore") + REST
+        if not file:
+            return EMPTY
+        text = ""
+    suffix = (("\n" if text else "") + FILE) if file else ""
+    extra = len(suffix)
+    if len(text) + extra <= LONGEST and text.isascii():
+        return text + suffix
+    part = text[:LONGEST]
+    try:
+        raw = part.encode("utf8")
+        exact = True
+    except UnicodeEncodeError:
+        raw = part.encode("utf8", "replace")
+        exact = False
+    if len(text) <= LONGEST and len(raw) + extra <= LONGEST:
+        return (text if exact else raw.decode("utf8")) + suffix
+    end = LONGEST - len(REST) - extra
+    return raw[:end].decode("utf8", "ignore") + suffix + REST
+
+
+def mailable(text):
+    # What local mail can hold: shown signs, tabs or newlines, and within the byte limit.
+    return (isinstance(text, str) and len(text) <= LONGEST
+            and text.strip() != ""
+            and (text.isprintable() or all(c.isprintable() or c in "\n\t" for c in text))
+            and (len(text) <= LONGEST // 4 or text.isascii()
+                 or len(text.encode("utf8")) <= LONGEST))
 
 
 def words(text):
@@ -315,9 +379,7 @@ def proof(packet, row, reply=False, senders=None):
     elif (isinstance(message, str) and message != packet["text"]
           and words(message) == words(html.escape(packet["text"], quote=False))):
         message = packet["text"]
-    check(isinstance(message, str) and message.strip()
-          and all(sign.isprintable() or sign in "\n\t" for sign in message)
-          and len(message.encode("utf8")) <= LONGEST)
+    check(mailable(message))
     stamp = row.get("ts")
     check(isinstance(stamp, str) and re.fullmatch(STAMP, stamp))
     thread = packet.get("thread")
@@ -325,7 +387,7 @@ def proof(packet, row, reply=False, senders=None):
         thread = packet["external_id"] if thread is None else thread
     else:
         check(message == packet["text"], "changed_body")
-        check(thread is None or re.fullmatch(STAMP, thread))
+        check(thread is None or isinstance(thread, str) and re.fullmatch(STAMP, thread))
     if thread is None:
         check(row.get("thread_ts") in (None, stamp))
     else:
@@ -364,10 +426,10 @@ def publish(local, token, msg, digest, sender):
     thread = preview.get("thread")
     check(thread is None or isinstance(thread, str) and re.fullmatch(STAMP, thread))
     check(isinstance(sender, str) and re.fullmatch(r"[UW][A-Z0-9]{7,23}", sender), "different_sender")
-    user, floor = connected(token, preview["workspace"], preview["target"], posting=True)
-    check(user == sender, "different_sender")
+    user, floor = connected(token, preview["workspace"], preview["target"], posting=True, expected=sender)
+    key = sender_key(preview, user)
     # From here on only a clear no permits a second post. Recovery uses a readback.
-    packet = local.call("claim", msg, digest, sender_sha256=sender_key(preview, user), service_time=floor)
+    packet = local.call("claim", msg, digest, sender_sha256=key, service_time=floor)
     try:
         check(packet == preview, "preview_changed")
         body = {
@@ -381,10 +443,11 @@ def publish(local, token, msg, digest, sender):
         check(response.get("channel") == packet["target"] and isinstance(sent, dict)
               and sent.get("ts") == response.get("ts") and sent.get("user") == user)
         # Slack took it. How the text looks there now proves nothing more.
-        return local.call("deliver", msg, digest, proof(packet, dict(sent, text=packet["text"])))
+        return local.call("deliver", msg, digest, proof(packet, dict(sent, text=packet["text"]),
+                                                          senders={user: key}))
     except Hold as err:
         if not isinstance(err, Refused) or not unclaimed(local, msg, digest):
-            err.details["next"] = "reconcile"
+            err.details.setdefault("next", "reconcile")
         raise
 
 
@@ -396,7 +459,7 @@ def unclaimed(local, msg, digest):
 
 
 def reconcile(local, token, msg, digest, stamp, sender):
-    check(re.fullmatch(STAMP, stamp))
+    check(isinstance(stamp, str) and re.fullmatch(STAMP, stamp))
     packet = local.call("pending", msg)
     check(packet["expect"] == digest, "preview_changed")
     root = packet.get("thread")
@@ -405,10 +468,10 @@ def reconcile(local, token, msg, digest, stamp, sender):
     check(isinstance(sender, str) and re.fullmatch(r"[UW][A-Z0-9]{7,23}", sender), "different_sender")
     floor = packet.get("service_time")
     if floor is None:
-        floor = packet["submitted"]
+        floor = packet.get("submitted")
     check(type(floor) is int and int(stamp.split(".")[0]) >= floor, "different_sender_or_time")
-    user = pending_sender(packet, token)
-    check(user == sender, "different_sender")
+    check(mailable(packet.get("text")))
+    user = pending_sender(packet, token, expected=sender)
     fields = {"channel": packet["target"], "latest": stamp,
               "oldest": stamp, "inclusive": "true", "limit": 1}
     if root is not None:
@@ -420,7 +483,8 @@ def reconcile(local, token, msg, digest, stamp, sender):
           and all(isinstance(row, dict) for row in rows))
     rows = [row for row in rows if row.get("ts") != root]
     check(len(rows) == 1 and rows[0].get("ts") == stamp and rows[0].get("user") == user)
-    return local.call("deliver", msg, digest, proof(packet, rows[0]))
+    senders = {user: packet.get("sender_sha256")}
+    return local.call("deliver", msg, digest, proof(packet, rows[0], senders=senders))
 
 
 def stamp(value):
@@ -433,7 +497,7 @@ def stamp(value):
 
 def receive(local, token, msg, after=None, replay=False):
     packet = local.call("thread", msg)
-    root = packet["external_id"]
+    root = packet.get("external_id")
     thread = packet.get("thread")
     if thread is None:
         thread = root
@@ -443,13 +507,14 @@ def receive(local, token, msg, after=None, replay=False):
     if not replay:
         after = packet["after"]
     boundary = stamp(root)
-    check(stamp(thread) <= boundary)
     args = {"ts": thread, "channel": packet["target"], "limit": 15}
     if thread != root:
+        check(stamp(thread) <= boundary)
         args.update(oldest=root, inclusive="false")
     if after is not None:
-        check(stamp(after) > boundary)
-        boundary = stamp(after)
+        current = stamp(after)
+        check(current > boundary)
+        boundary = current
         args.update(oldest=after, inclusive="false")
     connected(token, packet["workspace"], packet["target"])
     data = api(token, "conversations.replies", args)
@@ -460,8 +525,7 @@ def receive(local, token, msg, after=None, replay=False):
     receipts = []
     senders = {}
     for index, row in enumerate(rows):
-        check(isinstance(row, dict))
-        if row.get("ts") == thread:
+        if isinstance(row, dict) and row.get("ts") == thread:
             # Only our own post must stay unedited. Another author may edit theirs.
             check(index == 0 and not (thread == root and row.get("edited"))
                   and row.get("thread_ts") in (None, thread)
@@ -476,8 +540,9 @@ def receive(local, token, msg, after=None, replay=False):
     metadata = data.get("response_metadata", {})
     check(isinstance(metadata, dict) and isinstance(metadata.get("next_cursor", ""), str)
           and isinstance(data.get("has_more", False), bool))
+    # The parent can count toward the page limit without being a receipt.
     more = bool(data.get("has_more") or metadata.get("next_cursor")
-                or (len(receipts) == 15 and "has_more" not in data
+                or (len(rows) >= args["limit"] and "has_more" not in data
                     and "next_cursor" not in metadata))
     # Never advertise a next page that would just request this page again.
     check(len(receipts) <= 15 and (not more or receipts))

@@ -26,10 +26,16 @@ mod ship;
 pub(crate) mod still;
 mod trial;
 use super::{
-    tree::{Glance, Tree, Trial},
+    tree::{Glance, Tree, Trial, Unsound},
     *,
 };
-use crate::{checks, cores, engine::billing, flow, pace, transport};
+use crate::{
+    checks, cores,
+    engine::billing,
+    flow, pace,
+    prove::{INSIDE, planted},
+    transport,
+};
 pub(crate) use issues::{RIGHTS, seen, unlinked};
 pub(crate) use issues::{ready, ready_issues};
 #[cfg(test)]
@@ -96,6 +102,8 @@ const ANGLES: &[(&str, &str)] = &[
     ),
 ];
 const SIMPLIFY: &str = "simplify";
+/// What an area gets first that has no test yet.
+const FIRST_TESTS: &str = "first_tests";
 const TENFOLD: &str = "tenfold";
 const VERDICT: &str = "verdict.json";
 const FORM: &str = "verdict.json needs exactly verdict (land or refuse), reason (40 to 600 characters), quote (one exact line from change.diff) and optionally next, with public (true or false).";
@@ -599,7 +607,7 @@ pub(super) fn fit_history(
             !r.disabled
                 && !off.is_some_and(|off| off.contains(id))
                 && m.permits(id, r)
-                && size - saved + feedback <= r.input_limit()
+                && size - saved + feedback <= r.room(sizes.text)
                 && (!pool.groups[&r.group].shared || m.shareable())
         };
         pool.actions.values().any(|a| {
@@ -645,6 +653,9 @@ struct Progress {
     /// Why nothing can land at the moment, whatever it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     trouble: Option<String>,
+    /// The project's last commit, if it fails checks and the loop goes on without it, and which.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    left_aside: Option<(String, String)>,
     #[serde(default)]
     delivery: ship::Delivery,
     #[serde(default)]
@@ -764,6 +775,15 @@ impl Track {
             idea.issue = other.issue;
         }
         self.ideas.insert(0, idea);
+    }
+
+    /// Whether its tests passed, and then somebody else changed what belongs to it, up to this
+    /// commit.
+    fn touched(&self, area: &Area, tree: &Tree, to: &str) -> bool {
+        // One that is broken already waits for whoever repairs it.
+        let passed = self.passed_on.as_ref().filter(|_| self.failing.is_none());
+        let files = Vec::from_iter(area.own());
+        passed.is_some_and(|(commit, _)| tree.touched(commit, to, &files))
     }
 
     /// Whether an idea of a person goes nowhere, because the area is gone.
@@ -1122,16 +1142,26 @@ pub(crate) fn line(text: &str, max: usize) -> String {
 
 /// The first sentence, as a commit title.
 pub(super) fn title(brief: &str) -> String {
-    let first = brief
-        .split_inclusive(['.', '\n'])
-        .scan(String::new(), |all, part| {
-            all.push_str(part);
-            Some(all.clone())
-        })
-        // "e.g." and "v1.2" are not the end of a sentence.
-        .find(|s| s.ends_with('\n') || s.trim_end().chars().count() > 24)
-        .unwrap_or_else(|| brief.to_owned());
+    // "e.g.", "v1.2" and "code.py" are not the end of a sentence.
+    let ends = |(at, mark): &(usize, &str)| {
+        let over = brief[at + 1..]
+            .chars()
+            .next()
+            .is_none_or(char::is_whitespace);
+        *mark == "\n" || over && brief[..*at].chars().count() > 23
+    };
+    let end = brief.match_indices(['.', '\n']).find(ends);
+    let first = end.map_or(brief, |(at, _)| &brief[..at]);
     line(first.trim().trim_end_matches('.'), 72)
+}
+
+/// What it says in one line beyond the title that was made from it, if anything.
+pub(super) fn below(title: &str, brief: &str) -> String {
+    let all = line(brief, 1200);
+    let rest = all.strip_prefix(title);
+    let rest = rest.filter(|rest| rest.is_empty() || rest.starts_with(['.', ' ']));
+    rest.map_or(all.as_str(), |rest| rest.trim_start_matches(['.', ' ']))
+        .to_owned()
 }
 
 /// Accepted changes while their checks run. That takes minutes, and everything
@@ -1143,6 +1173,44 @@ struct Flight {
     trial: JoinHandle<Result<(Glance, Trial)>>,
     /// Closes when the trial is over.
     over: Receiver<()>,
+}
+
+/// The listed areas with the files that the project has now, and those that it has beside them
+/// if the program wants to `find` more.
+fn fitted(listed: &[Area], find: bool, tree: &Tree, progress: &Progress) -> Result<Vec<Area>> {
+    let mut areas = areas::fit(listed, tree)?;
+    if find {
+        let open = progress.log.iter().filter(|c| c.state.open());
+        let ideas = progress.areas.iter().filter(|(_, t)| !t.ideas.is_empty());
+        let busy = open.map(|c| &c.area).chain(ideas.map(|(id, _)| id));
+        areas.extend(draft::more(&tree.dir, listed, &busy.collect())?);
+    }
+    Ok(areas)
+}
+
+/// What to say while checks fail that no change is to blame for.
+fn nothing_lands(failing: &str) -> String {
+    format!("These checks fail without any new change, so nothing lands: {failing}")
+}
+
+fn unsound(failing: String) -> Unsound {
+    let said = format!(
+        "the project's last commit fails its own checks, so no change could pass them: {failing}. Run `spool check --commit HEAD`"
+    );
+    Unsound(failing, said)
+}
+
+/// Whether a repair of broken tests is on its way, or this commit can have broken those of a
+/// part, as they passed before.
+fn mendable(progress: &Progress, areas: &[Area], tree: &Tree, to: &str) -> bool {
+    let changes = progress.log.iter();
+    let ideas = progress.areas.values().flat_map(|track| &track.ideas);
+    changes.filter(|c| c.heals).any(|c| c.state.open())
+        || ideas.into_iter().any(Idea::heals)
+        || areas.iter().any(|area| {
+            let track = progress.areas.get(&area.id);
+            track.is_some_and(|track| track.touched(area, tree, to))
+        })
 }
 
 struct Round<'a> {
@@ -1161,6 +1229,9 @@ struct Round<'a> {
     grounded: Option<Instant>,
     /// The repair of the whole request is not tried again before.
     mends: Option<Instant>,
+    /// The commit that fails checks by itself, and which. While the branch ends with it, only
+    /// a repair of that can land.
+    unsound: Option<(String, String)>,
     others: others::Others,
     quiet: Quiet,
 }
@@ -1199,7 +1270,9 @@ impl Round<'_> {
     /// agent could get it.
     fn source(&self, area: &Area) -> Result<std::result::Result<String, String>> {
         let mut files = Map::new();
-        let own = area.own();
+        // A job can make the first tests.
+        let bare = self.bare(area);
+        let own = area.own().filter(|name| !bare || area.files.contains(name));
         // A request goes without what it could read there, if that is gone.
         let read = area.read.iter().map(|name| (name, false));
         for (name, needed) in own.map(|name| (name, true)).chain(read) {
@@ -1217,6 +1290,44 @@ impl Round<'_> {
             }
         }
         hash(&files).map(Ok)
+    }
+
+    /// Whether nobody has written a test for this area yet, and a job can: one that somebody
+    /// has an idea for, or one where Spool can tell whether the tests are good.
+    fn bare(&self, area: &Area) -> bool {
+        let at = |name: &String| self.tree.dir.join(name);
+        let text = |name| Some((String::as_str(name), fs::read_to_string(at(name)).ok()?));
+        // In Rust they can stand in the source.
+        let own = |name: &String| name.ends_with(".rs") && area.files.contains(name);
+        let none = |name| {
+            text(name).is_none_or(|(_, text)| !text.contains(INSIDE) && !text.contains("#[test]"))
+        };
+        if area
+            .tests
+            .iter()
+            .any(|name| at(name).exists() && !(own(name) && none(name)))
+        {
+            return false;
+        }
+        let track = self.progress.areas.get(&area.id);
+        if track.is_some_and(|track| !track.ideas.is_empty()) {
+            return true;
+        }
+        let texts: Vec<_> = area.files.iter().filter_map(text).collect();
+        planted::fits(texts.iter().map(|(name, text)| (*name, &**text)))
+    }
+
+    /// Whether one more area may get its first tests. Where none can run, for example because
+    /// a program is missing, no such job comes to anything. So the first one goes alone, and
+    /// after three in a row that failed there is none for a day.
+    fn may_test(&self) -> bool {
+        let log = self.progress.log.iter().rev();
+        let all = || log.clone().filter(|c| c.angle == FIRST_TESTS);
+        if !all().any(|c| c.state == State::Landed) && all().any(|c| c.state.open()) {
+            return false;
+        }
+        let failed = |c: &&Change| c.state == State::Nothing && c.at + 86_400 > now();
+        all().take(3).filter(failed).count() < 3
     }
 
     /// How much an agent that changes this area has to read.
@@ -1260,13 +1371,30 @@ impl Round<'_> {
                 }
                 area.own().any(|file| last.2.contains(file))
             }
-            None => self.tree.touched(passed, &Vec::from_iter(area.own())),
+            None => self
+                .tree
+                .touched(passed, "HEAD", &Vec::from_iter(area.own())),
         };
         if !touched {
             let seen = (passed.clone(), head.to_owned());
             self.quiet.areas.insert(area.id.clone(), seen);
         }
         touched
+    }
+
+    /// The commit that its tests passed on last, with the command that it has now.
+    fn passed(&self, area: &Area) -> Option<&String> {
+        let (commit, test) = self.progress.areas.get(&area.id)?.passed_on.as_ref()?;
+        (*test == area.test).then_some(commit)
+    }
+
+    /// The last commit up to this one that has its tests as they passed. A change of the loop
+    /// that came after the last look proved its own.
+    fn passed_on(&self, area: &Area, to: &str) -> Option<String> {
+        let passed = self.passed(area)?;
+        let tests = Vec::from_iter(&area.tests);
+        let own = self.tree.last_own(passed, to, &tests);
+        Some(own.unwrap_or_else(|| passed.clone()))
     }
 
     /// Whether the area's tests pass on the base. Without that no change can prove itself.
@@ -1461,18 +1589,8 @@ impl Round<'_> {
         if self.fitted == head {
             return Ok(());
         }
-        self.program.areas = areas::fit(&self.listed, &self.tree)?;
-        if self.program.find_areas {
-            let open = self.progress.log.iter().filter(|c| c.state.open());
-            let ideas = self
-                .progress
-                .areas
-                .iter()
-                .filter(|(_, t)| !t.ideas.is_empty());
-            let busy = open.map(|c| &c.area).chain(ideas.map(|(id, _)| id));
-            let more = draft::more(&self.tree.dir, &self.listed, &busy.collect())?;
-            self.program.areas.extend(more);
-        }
+        let find = self.program.find_areas;
+        self.program.areas = fitted(&self.listed, find, &self.tree, &self.progress)?;
         self.fitted = head;
         self.lacks()
     }
@@ -1500,6 +1618,9 @@ impl Round<'_> {
 
     fn next(&mut self) -> Result<Option<Next>> {
         self.fit()?;
+        if self.unsound()?.is_some() {
+            return self.rescue();
+        }
         let out = self.out();
         if self.program.at_once.is_some() {
             if out >= self.cap()? {
@@ -1529,15 +1650,33 @@ impl Round<'_> {
     }
 
     /// Nothing gets through while tests are broken. So one repair goes beside as many jobs as
-    /// there may be, or some that take long would keep it back.
+    /// there may be, or some that take long would keep it back. And nothing else is asked for
+    /// while the project's own checks fail here.
     fn rescue(&mut self) -> Result<Option<Next>> {
-        let mends = |c: &Change| c.heals && c.state.open();
+        // Two parts can be broken, and one repair lands only with the other.
+        let unsound = self.unsound()?.is_some();
+        let waits = |c: &Change| unsound && c.state == State::Landing;
+        let mends = |c: &Change| c.heals && c.state.open() && !waits(c);
         if self.progress.log.iter().any(mends)
             || !self.affords(u64::from(self.program.attempts) + 2)
         {
             return Ok(None);
         }
-        self.pick(None, Want::Repair)
+        let mut left = usize::MAX;
+        loop {
+            let next = self.pick(None, Want::Repair)?;
+            if !unsound || next.is_some() {
+                return Ok(next);
+            }
+            // Each look is at the tests of one part, and they can pass.
+            let head = self.tree.head()?;
+            let areas = 0..self.program.areas.len();
+            let now = areas.filter(|index| self.touched(*index, &head)).count();
+            if now == 0 || now >= left {
+                return Ok(next);
+            }
+            left = now;
+        }
     }
 
     /// These files, and those that somebody works on now.
@@ -1667,6 +1806,7 @@ impl Round<'_> {
         // the loop asks for no more of them, unless a person wants to know.
         let stuck = if others { vec![] } else { self.stuck_with() };
         let head = self.tree.head()?;
+        let may_test = !others && self.may_test();
         let (mut open, mut broken) = (BTreeMap::new(), None);
         for index in 0..self.program.areas.len() {
             let area = &self.program.areas[index];
@@ -1683,6 +1823,7 @@ impl Round<'_> {
                 continue;
             }
             let source = self.source(area)?;
+            let bare = self.bare(area);
             let track = self.progress.areas.entry(area.id.clone()).or_default();
             let missing = source.as_ref().err().cloned();
             if let Some(name) = missing.as_ref().filter(|_| track.missing != missing) {
@@ -1693,6 +1834,9 @@ impl Round<'_> {
             let Ok(source) = source else {
                 continue;
             };
+            if bare && (others || track.ideas.is_empty() && !may_test) {
+                continue;
+            }
             if !stuck.is_empty() && !track.ideas.first().is_some_and(Idea::once) {
                 let size = self.reads(area);
                 let same = |(requires, least): &(Vec<String>, usize)| {
@@ -1702,9 +1846,13 @@ impl Round<'_> {
                     continue;
                 }
             }
-            let ok = self.known(area, &source, &head)?;
+            // There is no test that could fail.
+            let ok = match bare {
+                true => Some(true),
+                false => self.known(area, &source, &head)?,
+            };
             // An older Spool did not write down when.
-            if ok == Some(true) {
+            if ok == Some(true) && !bare {
                 let track = self.progress.areas.entry(area.id.clone()).or_default();
                 let now = || (head.clone(), area.test.clone());
                 track.passed_on.get_or_insert_with(now);
@@ -1749,16 +1897,28 @@ impl Round<'_> {
                 open.insert(turn, (source, false));
             }
         };
+        let area = &self.program.areas[index];
+        let bare = self.bare(area);
         let track = self
             .progress
             .areas
-            .get_mut(&self.program.areas[index].id)
+            .get_mut(&area.id)
             .context("missing area")?;
         if !track.ideas.is_empty() {
             return Ok(Some(Next {
                 index,
                 idea: Some(track.ideas.remove(0)),
                 angle: "idea",
+                text: "",
+            }));
+        }
+        if bare {
+            // Nothing else can be proven before, and once for each version of the code is enough.
+            track.tried = ANGLES.len();
+            return Ok(Some(Next {
+                index,
+                idea: None,
+                angle: FIRST_TESTS,
                 text: "",
             }));
         }
@@ -1840,7 +2000,8 @@ impl Round<'_> {
         if !area.aim.trim().is_empty() {
             goal.push_str(&format!("About this part: {}\n\n", area.aim.trim()));
         }
-        goal.push_str(ONE);
+        let first = next.angle == FIRST_TESTS;
+        goal.push_str(if first { NO_TEST } else { ONE });
         match &next.idea {
             Some(i) if i.repairs.is_some() => goal.push_str(&look::repair(self, i)),
             Some(i) if i.judge => goal.push_str(&format!(
@@ -1875,15 +2036,33 @@ impl Round<'_> {
             goal.push_str("\n\nThe tests of this part fail as the project is now, without any change. They have to pass with yours.");
         }
         let tests = area.tests.join(" or ");
-        goal.push_str(STYLE);
-        goal.push_str(" and with the helpers it already has. ");
-        // What a person asked for can be a rename, an option or another library.
-        let asked = next.idea.as_ref().is_some_and(Idea::asked);
-        goal.push_str(match asked {
-            true => "No dependency, option, rename or reformatting that this does not need. ",
-            false => "No new dependencies, options, renames or reformatting. ",
-        });
-        goal.push_str(&if next.angle == SIMPLIFY {
+        if first {
+            let place = match area.tests.iter().any(|name| area.files.contains(name)) {
+                true => "into a module of their own below `#[cfg(test)]` at its end.",
+                false => "which is empty now.",
+            };
+            let like = match &*area.read {
+                [] => "the other tests of this project".into(),
+                read => read.join(" and "),
+            };
+            goal.push_str(&format!(
+                "They go into {tests}, {place} Change nothing else. \
+                 Write them like {like}, with what this project already uses.\n\
+                 Test what somebody who calls this code can see: what it gives back for an ordinary input, on both sides of each limit, for an empty one and for one that is wrong. No test may depend on the time, on the network or on another test.\n\
+                 Spool runs them on the code as it is, and there they have to pass. Then it puts small faults into the code, one at a time, such as a comparison turned round or a number that is one off. At least half of these have to make your tests fail.\n\
+                 If the code does something wrong, leave that out of the tests and say it in your brief.\n\
+                 Start your brief with one plain sentence of at most 70 characters saying what is tested now, such as \"Test how a row with an empty cell is read\". It becomes the commit title. Then say what your tests leave out."
+            ));
+        } else {
+            goal.push_str(STYLE);
+            goal.push_str(" and with the helpers it already has. ");
+            // What a person asked for can be a rename, an option or another library.
+            let asked = next.idea.as_ref().is_some_and(Idea::asked);
+            goal.push_str(match asked {
+                true => "No dependency, option, rename or reformatting that this does not need. ",
+                false => "No new dependencies, options, renames or reformatting. ",
+            });
+            goal.push_str(&if next.angle == SIMPLIFY {
             format!(
                 "Prefer one real simplification over many small ones.\n\
                  Leave the tests in {tests} as they are. They have to pass with your change.\n\
@@ -1896,7 +2075,10 @@ impl Round<'_> {
                 _ => "Make the smallest change that fully solves it. Prefer a real problem you can name over a likely one.",
             };
             let test = match heals {
-                true => format!("Never weaken a test. Extend {tests} only if it does not show all that is wrong."),
+                true => format!("Never weaken a test. Extend {tests} only if it does not show all that is wrong.{}", match self.passed(area) {
+                    Some(_) => " If a test itself is what somebody broke, put it back exactly as it was when it passed.",
+                    None => "",
+                }),
                 false => format!("Add a test in {tests} that fails without your change and passes with it."),
             };
             format!(
@@ -1905,6 +2087,7 @@ impl Round<'_> {
                  Start your brief with one plain sentence of at most 70 characters saying what the project does now, such as \"Resume a paused job after the computer restarts\". It becomes the commit title. Then say which input or state went wrong before."
             )
         });
+        }
         let names: Vec<String> = area.own().cloned().collect();
         goal.push_str(&look::recent(&self.tree, &names));
         let required = goal.len();
@@ -2012,6 +2195,7 @@ impl Round<'_> {
             files: area.own().chain(&read).cloned().collect(),
             writable: match tests.is_empty() {
                 true => area.files.clone(),
+                false if next.angle == FIRST_TESTS => area.tests.clone(),
                 false => area.own().cloned().collect(),
             },
             verify: area.test.clone(),
@@ -2082,12 +2266,22 @@ impl Round<'_> {
         let at = self.tree.head()?;
         let memory = checks::home(&self.tree.dir)?;
         let project = [self.tree.dir.as_path(), Path::new(&at), &memory];
-        let parallel = self.program.areas[next.index].parallel_proof_seconds;
+        let asked = &self.program.areas[next.index];
+        let parallel = asked.parallel_proof_seconds;
+        let passed;
+        let shows = match next.angle {
+            FIRST_TESTS => Shows::Faults,
+            _ if heals && !tests.is_empty() => {
+                passed = self.passed_on(asked, &at);
+                Shows::Failing(passed.as_deref())
+            }
+            _ => Shows::New,
+        };
         self.q.improve(
             &job,
             self.pool,
             &path,
-            (&tests, heals && !tests.is_empty()),
+            (&tests, shows),
             &history,
             Some((project, lot, parallel)),
         )?;
@@ -2203,6 +2397,17 @@ impl Round<'_> {
         self.save()
     }
 
+    /// Whether this repair puts tests back as they were when they passed. They prove nothing then.
+    fn puts_back(&self, change: &Change, before: &Map<String>, after: &Map<String>) -> bool {
+        let area = self.program.area(&change.area).filter(|_| change.heals);
+        area.is_some_and(|area| {
+            let differs = |name: &String| before.get(name) != after.get(name);
+            let now = |name: &String| after.get(name).map(|text| text.clone().into_bytes());
+            let as_on = |at: String| crate::prove::as_on(&self.tree.dir, &at, &area.tests, now);
+            area.tests.iter().any(differs) && self.passed_on(area, "HEAD").is_some_and(as_on)
+        })
+    }
+
     /// A change holds what its own test says. Where that is not enough to land,
     /// have it judged.
     fn judge(&mut self, index: usize, entry: &Entry) -> Result<()> {
@@ -2214,6 +2419,7 @@ impl Round<'_> {
         let removed = look::removed(&self.tree, &before, &after);
         let held = look::held(&self.tree, &removed, &brief, repairs.as_deref());
         let mut undoes = look::undone_jobs(&self.tree, &removed);
+        let back = self.puts_back(&self.progress.log[index], &before, &after);
         let change = &mut self.progress.log[index];
         change.title = Some(title(&brief));
         change.by.clone_from(&entry.writer);
@@ -2225,6 +2431,8 @@ impl Round<'_> {
             undoes.retain(|job| job != repairs);
         }
         change.undoes = undoes;
+        // Somebody can have meant what a repair puts back.
+        change.read_first = back;
         if let Some(why) = held {
             change.why = Some(why);
             change.turn(State::Refused);
@@ -2266,6 +2474,11 @@ impl Round<'_> {
             (
                 "It is meant to do exactly the same in less code. The tests pass, and none that Spool found was changed, neither in a file of its own nor beside the code.",
                 "Land it only if all of this is true: every input and state you can think of still ends the same way, including errors, limits and order; it is easier to read, not just denser; no comment or message that helps is lost; and a careful maintainer would be glad to have fewer lines this way. Name the riskiest input you compared. Refuse it if anything behaves differently, or if you are not sure.",
+            )
+        } else if change.angle == FIRST_TESTS {
+            (
+                "It only brings tests, the first ones of this part. They pass on the code as it is, and fail for at least half of the small faults that Spool put into it.",
+                "Land it only if all of this is true: each test says what the code should do, and not only what it does now; none holds on to something that is wrong; none depends on the time, the network or another test; they read like the other tests of the project; and a careful maintainer would be glad to have them. Refuse it if a test would have to change with every change of the code, or if you are not sure.",
             )
         } else if change.heals {
             (
@@ -2429,6 +2642,8 @@ impl Round<'_> {
             let track = self.progress.areas.entry(change.area).or_default();
             if let Some(idea) = change.idea {
                 track.ideas.insert(0, idea);
+            } else if change.angle == FIRST_TESTS {
+                track.tried = 0;
             } else if let Some(at) = ANGLES.iter().position(|(id, _)| *id == change.angle) {
                 track.next = at;
                 track.tried = track.tried.saturating_sub(1);
@@ -2658,7 +2873,9 @@ impl Round<'_> {
         }
         self.recall()?;
         let (mut changes, mut patches, mut spoiled) = (vec![], vec![], vec![]);
-        let waiting = self.progress.log.iter();
+        // With others beside it nobody could tell which of them fails.
+        let unsound = self.unsound()?.is_some();
+        let waiting = self.progress.log.iter().filter(|c| c.heals || !unsound);
         for change in waiting.filter(|c| c.state == State::Landing) {
             let title = change.title.as_deref().filter(|t| !t.is_empty());
             let mut said = unlinked(title.unwrap_or("Improve this area"));
@@ -2675,7 +2892,10 @@ impl Round<'_> {
                         continue;
                     }
                 };
-                said.push_str(&format!("\n\n{}", unlinked(&line(&brief, 1200))));
+                let more = below(title.unwrap_or_default(), &brief);
+                if !more.is_empty() {
+                    said.push_str(&format!("\n\n{}", unlinked(&more)));
+                }
                 if !change.old_tests_that_fail.is_empty() {
                     let old = crate::prove::old::sentence(&change.old_tests_that_fail);
                     said.push_str(&format!("\n\n{}", unlinked(&old)));
@@ -2791,8 +3011,7 @@ impl Round<'_> {
         }
         if let Trial::Unsound(failing) = trial {
             let failing = failing.join(", ");
-            let said =
-                format!("These checks fail without any new change, so nothing lands: {failing}");
+            let said = nothing_lands(&failing);
             eprintln!("{said}. Trying again in five minutes");
             self.progress.trouble = Some(said);
             self.grounded = Some(Instant::now() + RETRY);
@@ -2846,21 +3065,59 @@ impl Round<'_> {
         }
     }
 
-    /// With a check that already fails, every change would look like the cause.
-    /// Unless GitHub checks them.
-    fn sound(&mut self) -> Result<()> {
+    /// Which checks the last commit fails by itself, unless GitHub checks them.
+    fn fails(&mut self) -> Result<Option<String>> {
         let head = self.tree.head()?;
         if self.tree.elsewhere || self.progress.sound == head {
-            return Ok(());
+            return Ok(None);
         }
         let failing = self.tree.failing(&head, &[])?;
-        ensure!(
-            failing.is_empty(),
-            "the project's last commit fails its own checks, so no change could pass them: {}. Run `spool check --commit HEAD`",
-            failing.join(", ")
-        );
+        if !failing.is_empty() {
+            return Ok(Some(failing.join(", ")));
+        }
         self.progress.sound = head;
-        self.save()
+        self.save()?;
+        Ok(None)
+    }
+
+    /// With a check that already fails, every change would look like the cause.
+    fn sound(&mut self) -> Result<()> {
+        match self.fails()? {
+            Some(failing) => Err(unsound(failing).into()),
+            None => Ok(()),
+        }
+    }
+
+    /// The same when the loop begins. What somebody broke is then repaired first, if that can be
+    /// why, and nothing else lands before it.
+    fn sound_or_mend(&mut self) -> Result<()> {
+        (self.progress.trouble, self.progress.left_aside) = (None, None);
+        let Some(failing) = self.fails()? else {
+            return Ok(());
+        };
+        let head = self.tree.head()?;
+        let mends = self.program.ship.is_none()
+            && mendable(&self.progress, &self.program.areas, &self.tree, &head);
+        self.unsound = Some((head, failing));
+        if mends { Ok(()) } else { self.given_up() }
+    }
+
+    /// Which checks the branch fails by itself now.
+    fn unsound(&self) -> Result<Option<&str>> {
+        Ok(match &self.unsound {
+            Some((head, failing)) if self.tree.head()? == *head => Some(failing),
+            _ => None,
+        })
+    }
+
+    /// No agent repairs what the branch fails, so the person has to hear of it.
+    fn given_up(&mut self) -> Result<()> {
+        let Some(failing) = self.unsound()?.map(str::to_owned) else {
+            return Ok(());
+        };
+        self.progress.trouble = Some(nothing_lands(&failing));
+        self.save()?;
+        Err(unsound(failing).into())
     }
 
     fn paused(&self) -> Result<bool> {
@@ -3001,6 +3258,7 @@ fn keep_reasons(progress: &mut Progress, q: &Queue) {
 }
 
 const STYLE: &str = "\n\nWrite in the style of the file";
+const NO_TEST: &str = "This part of the project has no test of its own yet. Write its first ones. ";
 const ONE: &str = "Make one improvement to this part of the project. ";
 
 /// An older Spool did not keep the words of a person beside the job that it made of them. Its
@@ -3402,6 +3660,9 @@ fn view(
     if !ideas.is_empty() {
         report["ideas"] = ideas.into();
     }
+    if let Some((commit, failing)) = &progress.left_aside {
+        report["left_aside"] = json!({"commit":commit, "failing":failing});
+    }
     let longest = progress.longest.told();
     if !longest.is_empty() {
         report["longest"] = longest.into();
@@ -3418,6 +3679,20 @@ fn load(dir: &Path) -> Result<Progress> {
     }
 }
 
+/// The last repair of each part whose tests are still broken. Nobody is asked for another one.
+fn unmended(p: &Progress) -> Vec<Value> {
+    let waits = |track: &Track| {
+        let broke = track.failing.is_some() && track.passed_on.is_some();
+        broke && !track.lost && !track.ideas.iter().any(Idea::heals)
+    };
+    let broken = p.areas.iter().filter(|(_, track)| waits(track));
+    let last = broken.filter_map(|(id, _)| p.log.iter().rfind(|c| c.heals && c.area == *id));
+    let vain = [State::Nothing, State::Refused, State::Broke];
+    last.filter(|c| vain.contains(&c.state))
+        .map(|c| json!({"area":c.area, "job":c.job, "at":c.at}))
+        .collect()
+}
+
 /// Each loop here, why nothing of it can land and where its changes are.
 pub(crate) fn loops(state: &Path) -> Vec<Value> {
     let folders = fs::read_dir(state.join("improve"));
@@ -3425,7 +3700,8 @@ pub(crate) fn loops(state: &Path) -> Vec<Value> {
         let (name, dir) = (folder.file_name(), folder.path());
         let p = load(&dir).ok()?;
         Some(json!({
-            "id":name.to_str()?, "trouble":p.trouble, "delivery":p.delivery,
+            "id":name.to_str()?, "trouble":p.trouble, "delivery":p.delivery, "broken":unmended(&p),
+            "left_aside":p.left_aside,
             "repeats":p.delivery.repeats(&dir.join("tree")),
             "works":running(&dir) && !dir.join("paused").exists(), "longest":p.longest.needs(),
             "sessions":p.tracker.offers.need_someone(&dir),
@@ -3820,7 +4096,19 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     };
     let remote = program.ship.as_ref().map(|ship| &*ship.remote);
     ship::goes_to(&tree.dir, remote.unwrap_or("origin"))?;
-    tree.follow(&repo)?;
+    let last = Tree::newest(&repo)?;
+    if let Err(error) = tree.take(&last) {
+        let Some(Unsound(failing, _)) = error.downcast_ref().filter(|_| !opts.plan) else {
+            return Err(error);
+        };
+        let areas = fitted(&program.areas, program.find_areas, &tree, &progress)?;
+        if program.ship.is_some() || !mendable(&progress, &areas, &tree, &last) {
+            (progress.trouble, progress.left_aside) = (Some(nothing_lands(failing)), None);
+            save(&dir.join("progress.json"), &progress)?;
+            return Err(error);
+        }
+        tree.take_unsound(&last)?;
+    }
     look::missing(&tree, &mut progress.log, program.ship.is_none())?;
     let listed = program.areas.clone();
     if !opts.plan {
@@ -3841,6 +4129,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         flight: None,
         grounded: None,
         mends: None,
+        unsound: None,
         others: Default::default(),
         quiet: Quiet::default(),
     };
@@ -3870,7 +4159,8 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             let id = p.program.areas[one.index].id.clone();
             let goal = p.goal(&one, None).0;
             let mut row = json!({"area":id,"angle":one.angle,"goal":goal});
-            let mission = p.mission(&one, goal).0;
+            let mut mission = p.mission(&one, goal).0;
+            let _room = room_for_new(&mut mission)?;
             let files = mission.snapshot(&p.dir)?;
             if let Some(why) = InputSizes::too_large(pool, &mission, &files)? {
                 row["too_large"] = json!(why);
@@ -3887,7 +4177,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         }
         return Ok(json!({"version":1,"status":"plan","branch":p.program.branch,"next":next}));
     }
-    p.sound()?;
+    p.sound_or_mend()?;
     let mut watch = ship::Watch::default();
     let mut build = newest::Watch::default();
     let mut requests = None;
@@ -4018,7 +4308,9 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         if let Some(follow) = follow.as_mut().filter(|_| !held && p.flight.is_none()) {
             moved |= follow.step(&mut p, &repo)?;
         }
-        let repair_active = !stopped && !held && next_repair.is_some() && !queue.paused()?;
+        let unsound = p.unsound()?.is_some();
+        let repair_active =
+            !stopped && !held && !unsound && next_repair.is_some() && !queue.paused()?;
         let start = Instant::now();
         if repair_active
             && next_repair.is_some_and(|due| start >= due)
@@ -4076,6 +4368,14 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             moved = true;
         }
         let time_is_up = Instant::now() >= end;
+        let mends = |c: &Change| c.heals && c.state.open();
+        if !held && !queue.paused()? && !p.progress.log.iter().any(mends) {
+            // An issue about it can still come.
+            match p.given_up() {
+                Err(_) if !time_is_up && p.program.issues.is_some() => {}
+                said => said?,
+            }
+        }
         let switching = !time_is_up && newest::aim(state, false).is_some();
         // What is on its way to the branch would bring the old one back.
         let anew = p.dir.join(ship::ANEW).exists();
@@ -4493,7 +4793,20 @@ mod tests {
             title("Keep v1.2 queues after a restart. Before, a paused job was lost."),
             "Keep v1.2 queues after a restart"
         );
+        assert_eq!(
+            title("Explain the use of access.py on Python 3.9. Nobody could find it."),
+            "Explain the use of access.py on Python 3.9"
+        );
         assert_eq!(title("Retry\n\nSpool-Job: forged"), "Retry");
+        // Below it stands what it leaves out.
+        let below = |brief: &str| below(&title(brief), brief);
+        for end in [". ", "\n\n", ".\n"] {
+            let said = format!("Keep v1.2 queues after a restart{end}Before, a job\nwas lost.");
+            assert_eq!(below(&said), "Before, a job was lost.");
+        }
+        assert_eq!(below("Keep the queue after a restart."), "");
+        let long = format!("{}end. More.", "word ".repeat(60));
+        assert_eq!(below(&long), long);
         let long = title(&"word ".repeat(60));
         assert!(long.chars().count() <= 73 && long.ends_with('…'));
         assert_eq!(line("a\u{1b}[31m b\r\nc", 40), "a[31m b c");

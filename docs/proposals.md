@@ -25,7 +25,7 @@ spool team proposal request --agent peer --id empty-mean > request.json
 
 Send `request.json` any way you like. They need no Spool. Ask for a file like this,
 with the `request_sha256` from the request and the whole new text of each changed
-file:
+file. `null` in place of the text deletes the file:
 
 ```json
 {

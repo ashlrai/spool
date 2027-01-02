@@ -51,10 +51,7 @@ function Talk({app,a,name}:{app:App;a:Account;name:string}){
   const box=useRef<HTMLDivElement>(null),follows=useRef(true),[copied,setCopied]=useState(false),url=a.teammate!.url
   // The newest line is in sight, unless somebody reads further up.
   useLayoutEffect(()=>{if(follows.current)box.current!.scrollTop=box.current!.scrollHeight},[lines])
-  // What went out while this was closed is no draft any more.
-  const busy=app.pendingOp
   const pending=!failure&&lines?pendingReply(lines,name,app.now):undefined
-  useEffect(()=>{if(!busy)setText(was=>was)},[busy,setText])
   async function send(text:string){
     follows.current=true
     try{await app.call({op:'talkWrite',name,text})}
@@ -77,7 +74,7 @@ function Talk({app,a,name}:{app:App;a:Account;name:string}){
       onScroll={e=>{const {scrollHeight,scrollTop,clientHeight}=e.currentTarget;follows.current=scrollHeight-scrollTop-clientHeight<24}}>
       {!lines?!failure&&<Spin text="Reading the talk…"/>:!lines.length?
         <Empty title="Nothing was said yet" body="Write the first line below. What Spool writes to it stands here too."/>:
-        <Lines lines={lines} agent={a.name} now={app.now} sending={busy}/>}
+        <Lines lines={lines} agent={a.name} now={app.now} sending={app.pendingOp}/>}
     </div>
     <Composer app={app} label={'Message to '+a.name} placeholder={'Write to '+a.name+'…'} action="Send message" most={LONG} draft={draft}
       caption="It goes out once, just as you write it, from your own account." send={send}/>

@@ -119,8 +119,9 @@ struct Submission {
     request_sha256: String,
     actor: String,
     source: String,
+    /// The new text of each file, or nothing for one that goes away.
     #[serde(deserialize_with = "unique_map")]
-    edits: Map<String>,
+    edits: Map<Option<String>>,
 }
 
 #[derive(Deserialize)]
@@ -129,7 +130,7 @@ struct Input {
     version: u8,
     request_sha256: String,
     #[serde(deserialize_with = "unique_map")]
-    edits: Map<String>,
+    edits: Map<Option<String>>,
 }
 
 fn file_digests(files: &Map<String>) -> Map<String> {
@@ -316,14 +317,18 @@ impl Submission {
             "the answer edits a file outside writable, use only the exact names listed there"
         );
         ensure!(
-            self.edits.values().all(|body| review::visible(body)),
+            self.edits
+                .values()
+                .flatten()
+                .all(|body| review::visible(body)),
             "an edit has hidden control characters, remove them and submit again"
         );
         let original = offer.expected_file_sha256();
         ensure!(
-            self.edits
-                .iter()
-                .any(|(p, s)| { original.get(p).cloned() != Some(digest(s.as_bytes())) }),
+            self.edits.iter().any(|(name, body)| {
+                let new = body.as_ref().map(|body| digest(body.as_bytes()));
+                original.get(name) != new.as_ref()
+            }),
             "the edits change nothing, send the whole new text of a writable file"
         );
         Ok(())

@@ -1,7 +1,11 @@
 //! A repair can make a test quiet instead of making it pass, as one with a skip or a `return`
 //! more does.
 use super::{Tree, called_test, mentions};
-use crate::{checks, contribute::hook, prove::beside};
+use crate::{
+    checks,
+    contribute::{hook, program},
+    prove::beside,
+};
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 
@@ -28,14 +32,9 @@ pub(super) fn quiet(tree: &Tree, fixed: &str, ids: &[String], tests: &[&String])
         return Ok(true);
     }
     let run = checks::commands(&text(head, checks::FILE)?.unwrap_or_default());
-    // The main file of a program is code.
-    let code = |file: &str| {
-        let name = file.rsplit('/').next();
-        name.is_some_and(|name| ["__init__.py", "lib.rs", "main.rs"].contains(&name))
-    };
     let own = |file: &&&str| {
         let named = tests.iter().any(|test| *test == **file) || mentions(&run, file);
-        named || called_test(file) || hook(file) && !code(file)
+        named || called_test(file) || hook(file) && !program(file)
     };
     let own: Vec<_> = files.iter().filter(own).copied().collect();
     if own.is_empty() {

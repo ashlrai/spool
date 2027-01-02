@@ -418,10 +418,10 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
             Ok(true)
         }),
         Action::Prune { days, revision } => {
-            let before = now().saturating_sub(days * 24 * 60 * 60);
+            let long = days * 24 * 60 * 60;
             let team = get(pool, state)?;
             let Some(revision) = revision else {
-                let done = team.done(before);
+                let done = team.done(long, now());
                 return Ok(
                     json!({"version":1,"pool_sha256":scope,"revision":team.revision,
                     "messages":team.messages.len(),"limit":state::MAX_MESSAGES,"can_go":done.len(),"ids":done}),
@@ -434,7 +434,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
                     "team changed (now {}); run `spool team prune` again",
                     team.revision - 1
                 );
-                let done = team.done(before);
+                let done = team.done(long, now());
                 team.messages.retain(|id, _| !done.contains(id));
                 gone = done.len();
                 Ok(gone > 0)

@@ -93,6 +93,56 @@ class CloudRuntimeTests(unittest.TestCase):
             "SPOOL_LEASE_TOKEN": "lease",
         })
 
+    def test_hosted_readiness_is_only_current_bound_service_evidence(self):
+        self.clock.now = 100
+        self.api.leases["factory"] = {"holder": "standby", "epoch": 4}
+        scope, image = "a" * 64, "b" * 64
+        receipt = {"version": 1, "factory": "factory", "tenant_scope": scope,
+                   "lease_epoch": 4, "image_sha256": image, "observed_at": 85,
+                   "service_healthy": True}
+        self.api.containers["factory"] = {"state": "running", "readiness": receipt}
+        check = lambda: self.runtime.readiness("factory", expected_scope=scope, expected_image=image)
+        self.assertEqual(check(), {"ready": True, "reason": "observed"})
+        self.assertEqual(self.api.order, [])
+        self.assertEqual(self.api.lease("factory"), {"holder": "standby", "epoch": 4})
+        for changed, reason in [
+            ({"factory": "other"}, "receipt_mismatch"), ({"tenant_scope": "c" * 64}, "receipt_mismatch"),
+            ({"lease_epoch": 5}, "receipt_mismatch"), ({"image_sha256": "c" * 64}, "receipt_mismatch"),
+            ({"observed_at": 84}, "receipt_not_fresh"), ({"observed_at": 101}, "receipt_not_fresh"),
+            ({"observed_at": True}, "receipt_not_fresh"), ({"service_healthy": False}, "service_unconfirmed"),
+            ({"service_healthy": 1}, "service_unconfirmed"), ({"lease_epoch": True}, "receipt_invalid"),
+            ({"version": 2}, "receipt_invalid"), ({"extra": "not retained"}, "receipt_invalid"),
+        ]:
+            with self.subTest(changed=changed):
+                self.api.containers["factory"]["readiness"] = {**receipt, **changed}
+                self.assertEqual(check(), {"ready": False, "reason": reason})
+        self.api.containers["factory"]["readiness"] = receipt
+        for clock in [float("nan"), float("inf"), 2**1024, True, -1]:
+            self.clock.now = clock
+            self.assertEqual(check()["reason"], "receipt_not_fresh")
+        self.clock.now = 100
+        self.api.leases["factory"]["epoch"] = 5
+        self.assertEqual(check()["reason"], "receipt_mismatch")
+        self.assertEqual(self.api.order, [])
+
+    def test_readiness_without_authority_or_observation_is_not_ready(self):
+        scope, image = "a" * 64, "b" * 64
+        check = lambda: self.runtime.readiness("factory", expected_scope=scope, expected_image=image)
+        self.assertEqual(self.runtime.readiness("factory")["reason"], "authority_unknown")
+        self.assertEqual(check()["reason"], "lease_unknown")
+        self.api.leases["factory"] = {"holder": None, "epoch": 4}
+        self.assertEqual(check()["reason"], "lease_unknown")
+        self.api.leases["factory"] = {"holder": "standby", "epoch": 4}
+        self.api.containers["factory"] = {"state": "starting"}
+        self.assertEqual(check()["reason"], "service_not_running")
+        self.api.containers["factory"] = {"state": "running"}
+        self.assertEqual(check()["reason"], "receipt_missing")
+        def unavailable(_):
+            raise RuntimeError("private diagnostic")
+        self.api.lease = unavailable
+        self.assertEqual(check(), {"ready": False, "reason": "observation_unavailable"})
+        self.assertEqual(self.api.order, [])
+
     def test_a_held_lease_keeps_the_container_up(self):
         self.runtime.claim("factory", "standby")
         self.runtime.idle("factory")

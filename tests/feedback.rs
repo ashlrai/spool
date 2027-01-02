@@ -162,6 +162,20 @@ fn parse(text: &str) -> Value {
     serde_json::from_str(text).unwrap()
 }
 
+/// The feedback that a model gets when Spool's own worker has this request.
+fn heard(request: &Value) -> Value {
+    let adapters = Path::new(env!("CARGO_MANIFEST_DIR")).join("adapters");
+    let script = "import json, sys\nsys.path.insert(0, sys.argv[1])\nimport worker\n\
+                  print(json.dumps(worker.model_feedback(json.loads(sys.argv[2]))))";
+    let out = Command::new("python3")
+        .args(["-B", "-c", script])
+        .arg(adapters)
+        .arg(request.to_string())
+        .output()
+        .unwrap();
+    parse(std::str::from_utf8(&out.stdout).unwrap())
+}
+
 const RUN: &[&str] = &["run", "m.json", "--id", "repair"];
 const RESUME: &[&str] = &["resume", "m.json", "--id", "repair"];
 
@@ -274,6 +288,11 @@ fn a_retry_keeps_the_baseline_hints_when_the_last_check_named_no_cause() {
     assert_eq!(parse(requests[2]["feedback"].as_str().unwrap()), expected);
     expected["previous_edits"] = json!({"code":"intermediate"});
     assert_eq!(parse(requests[3]["feedback"].as_str().unwrap()), expected);
+    for request in &requests[2..] {
+        let heard = heard(request);
+        let known = &heard["verifier_hints_for_original_files"];
+        assert_eq!(known, &json!(["Handle zero."]), "{heard}");
+    }
 }
 
 #[test]
@@ -536,7 +555,45 @@ fn an_earlier_long_failure_names_the_files_it_changed() {
         json!([{"earlier_failed_files":["first.txt"]}])
     );
     assert!(!feedback.contains(&"a".repeat(8000)));
+    let heard = heard(writer);
+    assert_eq!(heard["rejected_files"], json!(["second.txt"]), "{heard}");
+    assert_eq!(heard["earlier_rejected_edits"], third["earlier_edits"]);
     assert!(feedback.len() <= 4096);
+}
+
+/// It works in a copy of the project, so nothing of this takes room in its context.
+#[test]
+fn an_agent_that_opens_the_files_itself_gets_all_of_the_attempts_before() {
+    for own in [true, false] {
+        let mut p = Project::new();
+        p.mission["attempts"] = json!(3);
+        p.mission["budget"] = json!(6);
+        p.pool["groups"]["machine"]["limit"] = json!(6);
+        if own {
+            let command = p.pool["resources"]["writer"]["command"].as_array_mut();
+            command.unwrap().extend([json!("--project"), json!(".")]);
+        }
+        let worker = WORKER.replace(
+            r#""intermediate""#,
+            r#"{2: "x" * 50000, 4: "y" * 60000, 6: "fixed"}[len((root / "requests").read_text().splitlines())]"#,
+        );
+        p.write("worker.py", &worker);
+        assert_eq!(p.call(RUN, 0)["status"], "verified");
+        let requests = p.requests();
+        for (n, request) in requests.iter().enumerate() {
+            let first = json!({"code":"x".repeat(50_000)});
+            let second = json!({"code":"y".repeat(60_000)});
+            let before = match n {
+                3 if own => json!([first]),
+                5 if own => json!([first, second]),
+                _ => Value::Null,
+            };
+            assert!(request["attempts"] == before, "{n}");
+            let words = request["feedback"].as_str().unwrap();
+            let named = words.contains("previous_edits_omitted");
+            assert_eq!(named, !own && matches!(n, 3 | 5), "{words}");
+        }
+    }
 }
 
 #[test]
@@ -633,6 +690,9 @@ fn a_third_attempt_does_not_repeat_the_first_failed_edit() {
     let third = parse(requests[5]["feedback"].as_str().unwrap());
     assert_eq!(third["previous_edits"], json!({"code":"second"}));
     assert_eq!(third["earlier_edits"], json!([{"code":"first"}]));
+    let heard = heard(&requests[5]);
+    assert_eq!(heard["rejected_edits"], json!({"code":"second"}), "{heard}");
+    assert_eq!(heard["earlier_rejected_edits"], json!([{"code":"first"}]));
 }
 
 #[test]

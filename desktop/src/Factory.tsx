@@ -299,6 +299,7 @@ export function WorkControls({app}:{app:App}){
   })
   const [time,setTime]=useState('0'), keep=time==='keep'
   const s=app.snapshot!, q=s.queue, busy=app.working||running(s)
+  const paid=Object.keys(s.workers).filter(id=>s.workers[id].blocked?.endsWith('--allow api')&&!s.workers[id].off)
   if(busy)return <Modal app={app} title="Stop the queue">
     <div className="body">
       <RadioItem icon={Server} title="Stop after this step" description="Agents at work give their answer, and Spool saves how far each job is. It goes on from there next time." onClick={()=>app.control('checkpoint')}/>
@@ -319,6 +320,7 @@ export function WorkControls({app}:{app:App}){
         <p>Agents take the jobs that wait, and go on with those that stopped in the middle. Each change counts only once it passes the check of its job.</p>
         <Detail label="Waiting">{count(waitingJobs(s),'job')}{q.ready_plans>0&&' and '+count(q.ready_plans,'plan')}</Detail>
         <Detail label="Agents">{s.all_in?'All that are ready: subscriptions, credits, other computers and local models':'Local models only'}</Detail>
+        {paid.length>0&&<p>Each call of {paid.map(workerName).join(', ')} can cost money, so this start leaves {paid.length>1?'them':'it'} out. In a terminal, <code>spool queue work --all-in --allow api --live</code> does not.</p>}
         <div className="inputRow"><label className="field">Accept work<select value={time} onChange={e=>setTime(e.target.value)}>
           <option value={0}>Until no job can start</option><option value={900}>For 15 minutes</option><option value={3600}>For 1 hour</option>
           <option value={14400}>For 4 hours</option><option value={28800}>For 8 hours</option><option value={86400}>For 24 hours</option>

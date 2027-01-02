@@ -2860,6 +2860,217 @@ fn drafted(repo: &Repo) -> Option<Value> {
     noted.then_some(said)
 }
 
+/// Here are stand-ins for the tools. Each wants `HOME`, as the real ones do for their packages, and
+/// reads the code.
+#[test]
+fn a_project_without_a_test_gets_the_command_that_will_run_its_first_one() {
+    let code = "def level(n):\n    return n > 10\n";
+    let script = "export const level = n => n > 10\n";
+    let default = r#"{"scripts":{"test":"echo \"Error: no test specified\" && exit 1"}}"#;
+    let vitest = r#"{"devDependencies":{"vitest":"3"}}"#;
+    let until = "sh -c python3 -m unittest || test $? -eq 5";
+    for (files, run) in [
+        (&[("level.py", code)][..], Some(until)),
+        (&[("a/__init__.py", ""), ("a/level.py", code)], Some(until)),
+        // `unittest` would not find one there.
+        (&[("a/level.py", code)], None),
+        (
+            &[("package.json", default), ("src/level.js", script)],
+            Some("node --test"),
+        ),
+        (&[("package.json", vitest), ("src/level.js", script)], None),
+        (
+            &[
+                ("package.json", "{}"),
+                ("src/level.js", script),
+                ("src/b.ts", ""),
+            ],
+            None,
+        ),
+        (
+            &[("src/level.js", script), ("test/level.js", "throw 1\n")],
+            None,
+        ),
+        // A script beside something else.
+        (
+            &[("Gemfile", ""), ("level.py", code), ("level.js", script)],
+            None,
+        ),
+        (
+            &[("Makefile", "test:\n\tfalse\n"), ("level.py", code)],
+            None,
+        ),
+    ] {
+        let repo = Repo::plain(files);
+        let node = "#!/bin/sh\ntest \"$1\" = --version || { find . -name '*.js' -path '*test*' | grep . && exit 1; echo '# tests 0'; }\n";
+        repo.program("node", node);
+        repo.program("npm", "#!/bin/sh\nexit 1\n");
+        let (_, said) = repo.check(&["--write"]);
+        let Some(run) = run else {
+            assert_eq!(said["status"], "nothing found", "{files:?}: {said}");
+            continue;
+        };
+        let found = &said["checks"][0];
+        assert_eq!(found["runs"], run, "{files:?}: {said}");
+        let note = found["note"].as_str().unwrap();
+        assert!(
+            note.contains("no test here yet") && note.contains("spool improve draft"),
+            "{note}"
+        );
+    }
+
+    // Once there is one, it counts, and a failure does.
+    let repo = Repo::plain(&[("level.py", code)]);
+    assert!(repo.check(&["--write"]).0);
+    assert!(repo.check(&[]).0);
+    let test = |want: &str| {
+        format!(
+            "import unittest\nfrom level import level\nclass T(unittest.TestCase):\n    def test(self):\n        self.assertIs(level(10), {want})\n"
+        )
+    };
+    repo.write("test_level.py", &test("True"));
+    assert!(!repo.check(&[]).0);
+    repo.write("test_level.py", &test("False"));
+    assert!(repo.check(&[]).0);
+}
+
+#[test]
+fn a_first_plan_has_the_usual_tests_of_each_language() {
+    let java = [
+        ("src/main/java/Mean.java", "\n"),
+        ("src/test/java/MeanTest.java", "\n"),
+    ];
+    let phpunit = r#"{"require-dev":{"phpunit/phpunit":"^11"}}"#;
+    let rake = "require \"rake/testtask\"\nRake::TestTask.new\n";
+    type Row<'a> = (&'a [(&'a str, &'a str)], &'a str, &'a str);
+    let cmake = "project(sums CXX)\nenable_testing()\n";
+    let rows: [Row; 15] = [
+        (
+            &[("CMakeLists.txt", cmake), ("src/mean.cpp", "\n")],
+            "sh -c cmake -S . -B build && cmake --build build --parallel 4 && \
+             ctest --test-dir build --output-on-failure",
+            "",
+        ),
+        (
+            &[("meson.build", "\n"), ("build/mean.c", "\n")],
+            "sh -c meson setup build-tests && meson test -C build-tests --print-errorlogs",
+            "",
+        ),
+        (
+            &[("deno.json", "{}"), ("src/mean.ts", "\n")],
+            "deno test",
+            "",
+        ),
+        (
+            &[
+                ("deno.json", r#"{"tasks":{"test":"deno test -A"}}"#),
+                ("src/mean.ts", "\n"),
+            ],
+            "deno task test",
+            "",
+        ),
+        (
+            &[
+                (
+                    "pubspec.yaml",
+                    "dependencies:\n  flutter:\n    sdk: flutter\n",
+                ),
+                ("lib/mean.dart", "\n"),
+            ],
+            "flutter test",
+            "flutter pub get",
+        ),
+        (&[("pom.xml", "\n")], "mvn -B test", ""),
+        (&[("pom.xml", "\n"), ("mvnw", "")], "./mvnw -B test", ""),
+        (&[("build.gradle.kts", "\n")], "gradle test --no-daemon", ""),
+        (
+            &[("settings.gradle", "\n"), ("gradlew", "")],
+            "./gradlew test --no-daemon",
+            "",
+        ),
+        (
+            &[("Sums.sln", "\n"), ("src/Mean.cs", "\n")],
+            "dotnet test",
+            "",
+        ),
+        (
+            &[("Package.swift", "\n"), ("Sources/Mean.swift", "\n")],
+            "swift test",
+            "",
+        ),
+        (
+            &[("mix.exs", "\n"), ("lib/mean.ex", "\n")],
+            "mix test",
+            "mix deps.get",
+        ),
+        (
+            &[("composer.json", phpunit), ("src/Mean.php", "\n")],
+            "php vendor/bin/phpunit",
+            "composer install --no-interaction --no-progress",
+        ),
+        (
+            &[
+                ("Gemfile", "\n"),
+                ("lib/mean.rb", "\n"),
+                ("spec/mean_spec.rb", "\n"),
+            ],
+            "bundle exec rspec",
+            "",
+        ),
+        (
+            &[
+                ("Rakefile", rake),
+                ("lib/mean.rb", "\n"),
+                ("test/mean_test.rb", "\n"),
+            ],
+            "rake test",
+            "",
+        ),
+    ];
+    let tool = "#!/bin/sh\ntest \"$*\" = --version && exit\ntest -n \"$HOME\" || exit 3\n\
+        case $* in *deps.get) mkdir -p deps _build ;; install*) mkdir -p vendor/bin ;;\n\
+        *) find . -type f -exec cat {} + > /dev/null ;; esac\n";
+    for (files, run, first) in rows {
+        let more = if files[0].0.contains(['p', 'g']) && first.is_empty() {
+            &java[..]
+        } else {
+            &[]
+        };
+        let repo = Repo::plain(&[files, more].concat());
+        for (name, text) in files.iter().filter(|(_, text)| text.is_empty()) {
+            assert!(text.is_empty());
+            repo.write(name, tool);
+            let at = repo.root().join(name);
+            fs::set_permissions(at, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        repo.git(&["add", "-A"]);
+        for name in [
+            "mvn", "gradle", "dotnet", "swift", "mix", "php", "composer", "bundle", "rake",
+            "cmake", "ctest", "meson", "deno", "flutter",
+        ] {
+            repo.program(name, tool);
+        }
+        let home = [("HOME", repo.0.path().to_str().unwrap())];
+        let (ok, said) = repo.check_with(&home, &repo.root(), &["--write"]);
+        assert!(ok && said["status"] == "written", "{run}: {said}");
+        let plan = fs::read(repo.root().join("checks.json")).unwrap();
+        let plan: Value = serde_json::from_slice(&plan).unwrap();
+        let words = |key: &str| {
+            let words = plan["groups"][0][key].as_array().into_iter().flatten();
+            words
+                .map(|word| word.as_str().unwrap())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert_eq!(
+            (words("run"), words("first")),
+            (run.into(), first.into()),
+            "{said}"
+        );
+        assert_eq!(plan["groups"].as_array().unwrap().len(), 1, "{said}");
+    }
+}
+
 fn ids(said: &Value) -> Vec<&str> {
     let rows = said["checks"].as_array().unwrap().iter();
     rows.map(|r| r["id"].as_str().unwrap()).collect()
@@ -3467,6 +3678,66 @@ fn a_first_plan_installs_the_packages_of_a_folder_there() {
     // It works in its own folder.
     assert_eq!(repo.after("back/a.py", "2\n"), [""; 0]);
     assert_eq!(repo.after("front/a.js", "2\n"), ["npm-front-test"]);
+}
+
+/// The list has room for 64 checks, and here are 80 packages.
+#[test]
+fn a_first_plan_has_one_row_for_many_packages_that_are_alike() {
+    let mut files = vec![
+        ("libs/core/c.go".to_owned(), "1\n"),
+        ("libs/README.md".into(), "1\n"),
+    ];
+    for n in 10..90 {
+        files.push((format!("libs/p{n}/go.mod"), "module p\n"));
+        files.push((format!("libs/p{n}/docs/a.md"), "1\n"));
+        let code = match n {
+            88 => "broken\n",
+            89 => "import p15\n",
+            _ => "1\n",
+        };
+        files.push((format!("libs/p{n}/a.go"), code));
+    }
+    let files: Vec<_> = files.iter().map(|(name, text)| (&**name, *text)).collect();
+    let repo = Repo::plain(&files);
+    repo.program(
+        "go",
+        "#!/bin/sh\ncase \"$*\" in version | *download) exit ;; -C*test*) ;; *) exit 1 ;; esac\n\
+         cd \"$2\" && cat go.mod ../core/c.go > /dev/null || exit 1\n\
+         case $(cat a.go) in *p15*) cat ../p15/a.go > /dev/null ;; *broken*) exit 1 ;; esac\n",
+    );
+    let Some(said) = drafted(&repo) else { return };
+    assert_eq!(ids(&said), ["go-test-libs", "go-test-libs-p89"]);
+    let row = &said["checks"][0];
+    assert_eq!(row["runs"], "go -C libs/{name} test ./...");
+    assert_eq!(row["packages"], 78);
+    let why = left(&said, "go -C libs/p88 test ./...");
+    assert!(why.contains("fails here"), "{why}");
+    // Each one runs for its own files, and all of them for what they share.
+    assert_eq!(repo.after("libs/p40/a.go", "2\n"), ["go-test-libs/p40"]);
+    repo.git(&["checkout", "-q", "."]);
+    assert_eq!(
+        repo.after("libs/p15/a.go", "2\n"),
+        ["go-test-libs/p15", "go-test-libs-p89"]
+    );
+    repo.git(&["checkout", "-q", "."]);
+    for other in ["libs/p40/docs/a.md", "libs/p88/a.go", "libs/README.md"] {
+        assert_eq!(repo.after(other, "2\n"), [""; 0], "{other}");
+    }
+    repo.git(&["checkout", "-q", "."]);
+    assert_eq!(repo.after("libs/core/c.go", "2\n").len(), 79);
+    repo.git(&["checkout", "-q", "."]);
+    // A new one has its check at once.
+    repo.write("libs/new/go.mod", "module new\n");
+    assert_eq!(repo.after("libs/new/a.go", "1\n"), ["go-test-libs/new"]);
+    // Nobody can ask for files of one package where no check is for it.
+    let plan = fs::read_to_string(repo.root().join("checks.json")).unwrap();
+    repo.write(
+        "checks.json",
+        &plan.replace("\"each\": \"libs/{name}/go.mod\",", ""),
+    );
+    let said = repo.spool(&["--list"]).output().unwrap();
+    let said = String::from_utf8_lossy(&said.stderr).into_owned();
+    assert!(said.contains("so it needs `each`"), "{said}");
 }
 
 #[test]

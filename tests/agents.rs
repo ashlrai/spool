@@ -356,6 +356,73 @@ fn an_agent_joins_a_factory_that_is_already_there() {
     assert_eq!(desk.pool(), pool);
 }
 
+#[test]
+fn a_no_to_what_can_cost_money_can_become_a_yes() {
+    let desk = Desk::new(&["pi", "goose"], &[".pi", ".config/goose"]);
+    // Nobody is there to ask.
+    let (done, said) = desk.spool("init new --connect pi,goose --project repo");
+    assert!(done, "{said}");
+    let later = "spool pool --connect pi,goose --may-cost-money";
+    assert!(
+        said.contains(later) && !said.contains("pool.json."),
+        "{said}"
+    );
+    let (_, doctor) = desk.spool("--pool new/pool.json doctor --all-in");
+    assert!(doctor.contains("requires --allow api"), "{doctor}");
+
+    let before = desk.text();
+    let told = desk.does("pool --connect pi --may-cost-money");
+    let told = told["summary"].as_str().unwrap();
+    assert!(
+        told.contains("Work goes to Pi until its provider"),
+        "{told}"
+    );
+    // One word is another one. Every other letter stays.
+    let groups = before.find("\"groups\"").unwrap();
+    let at = groups + before[groups..].find("\"pi\": {").unwrap();
+    let after = before[at..].replacen("\"api\"", "\"subscription\"", 1);
+    assert_eq!(desk.text(), before[..at].to_owned() + &after);
+    assert_eq!(desk.pool()["groups"]["goose"]["billing"], "api");
+    let (_, doctor) = desk.spool("--pool new/pool.json doctor --all-in");
+    let doctor: Value = serde_json::from_str(&doctor).expect(&doctor);
+    let blocked = |id: &str| doctor["resources"][id]["blocked"].clone();
+    assert_eq!(blocked("goose"), "requires --allow api");
+    assert!(!blocked("pi").to_string().contains("--allow"), "{doctor}");
+
+    desk.does("pool --connect pi --may-cost-money");
+    desk.keeps(
+        "pool --connect goose --project repo",
+        "goose is already in the pool. `spool pool --connect goose --may-cost-money` lets it",
+    );
+    desk.keeps(
+        "pool --connect aider --may-cost-money",
+        "aider is not in the pool yet, so name its --project too",
+    );
+    desk.keeps(
+        "pool --connect codex --may-cost-money",
+        "--may-cost-money is for agents whose bill nobody can see, not for codex",
+    );
+}
+
+#[test]
+fn all_in_asks_for_no_plan_where_none_is_read() {
+    let desk = Desk::new(&["pi"], &[".pi"]);
+    for more in ["", " --connect codex", " --connect codex,pi --project repo"] {
+        desk.refuses(
+            &format!("init new --all-in{more}"),
+            "--all-in needs --track or --limit",
+        );
+    }
+    desk.refuses(
+        "init new --all-in --connect pi",
+        "--connect pi needs --project REPOSITORY",
+    );
+    assert!(!desk.0.path().join("new").exists());
+    let (done, said) = desk.spool("init new --all-in --connect pi --project repo");
+    assert!(done, "{said}");
+    assert_eq!(desk.pool()["groups"]["pi"]["billing"], "api");
+}
+
 /// The question can stand there for a while, and other windows change the pool.
 #[test]
 fn what_changed_in_the_pool_while_a_person_answers_stays() {

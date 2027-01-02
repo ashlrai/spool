@@ -102,6 +102,85 @@ fn an_unsteady_test_proves_nothing_by_failing_once_without_the_change() {
 }
 
 #[test]
+fn first_tests_have_to_find_half_of_the_faults_that_spool_puts_into_the_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git_repo(&root.join("app"));
+    // One fault in it makes a loop that never ends.
+    let code = "def low(n):\n    at = 0\n    while at < n:\n        at += 2\n    return at == n\n";
+    for side in ["original", "changed"] {
+        put(&root.join(side), &[("low.py", code), ("check.py", "")]);
+    }
+    let changed = root.join("changed");
+    let ways = ["--test-file", "check.py", "--planted", "--seconds", "2"];
+    let says = |test: &str| {
+        fs::write(changed.join("check.py"), test).unwrap();
+        // Python may keep what it made of a file, as it does by itself.
+        in_project(root, &[&ways[..], &["--", "python3", "check.py"]].concat())
+    };
+    let failed = |why: &str| json!({"version":1,"failed":[why]});
+    assert_eq!(says(""), failed("no-new-test"));
+    assert_eq!(
+        says("from low import low\nassert low(3)\n"),
+        failed("tests-fail")
+    );
+    assert_eq!(says("import low\n"), failed("misses-faults"));
+    let good = "from low import low\nassert low(4) and not low(3)\n";
+    assert_eq!(says(good), json!({"version":1,"status":"proven"}));
+    // It leaves the code as it is, and there has to be something to find.
+    fs::write(changed.join("low.py"), code.replace("2", "1")).unwrap();
+    assert_eq!(says(good), failed("changes-code"));
+    for side in ["original", "changed"] {
+        put(&root.join(side), &[("low.py", "NAME = 'low'\n")]);
+    }
+    assert_eq!(
+        says("from low import NAME\nassert NAME == 'low'\n"),
+        failed("misses-faults")
+    );
+}
+
+#[test]
+fn first_tests_can_stand_in_the_source_where_rust_has_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git_repo(&root.join("app"));
+    let code = "fn low() { 1 == 2 && 3 < 4 }\n";
+    for side in ["original", "changed"] {
+        put(&root.join(side), &[("src/low.rs", code)]);
+    }
+    // Stands for a test that sees each fault in the code.
+    let test = "want=$(sed -n 's/.*want //p' src/low.rs); grep -qF \"{ $want }\" src/low.rs";
+    let ways = [
+        "--test-file",
+        "src/low.rs",
+        "--planted",
+        "--",
+        "sh",
+        "-c",
+        test,
+    ];
+    let says = |text: &str| {
+        put(&root.join("changed"), &[("src/low.rs", text)]);
+        in_project(root, &ways)
+    };
+    let failed = |why: &str| json!({"version":1,"failed":[why]});
+    let tests = |want: &str| format!("\n#[cfg(test)]\nmod tests {{\n    // want {want}\n}}\n");
+    let proven = json!({"version":1,"status":"proven"});
+    assert_eq!(says(&(code.to_owned() + &tests("1 == 2 && 3 < 4"))), proven);
+    // A fault in a test says nothing about the code.
+    let blind = tests("") + "#[cfg(test)]\nfn more() { 5 == 6 && 7 < 8 || 1 > 2 }\n";
+    assert_eq!(
+        says(&(code.replace("{ 1", "{  } { 1") + &blind)),
+        failed("changes-code")
+    );
+    assert_eq!(says(&code.replace('4', "5")), failed("changes-code"));
+    assert_eq!(
+        says(&(code.replace('4', "5") + &tests("1 == 2 && 3 < 5"))),
+        failed("changes-code")
+    );
+}
+
+#[test]
 fn a_change_that_holds_only_a_test_proves_nothing_whatever_that_test_says() {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let dir = tempfile::tempdir().unwrap();
@@ -176,6 +255,68 @@ fn a_new_test_beside_the_code_or_in_a_part_of_a_project_has_nothing_to_prove_alo
     let nothing = json!({"version":1,"failed":["nothing-to-prove"]});
     assert_eq!(says("1", "#[test] fn two() { 2 }"), nothing);
     assert_eq!(says("2", "#[test] fn two() {}")["status"], "proven");
+}
+
+#[test]
+fn a_part_of_a_project_is_proven_whatever_else_lies_there() {
+    use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt, net::UnixListener};
+    let dir = tempfile::tempdir().unwrap();
+    let [original, changed] = ["original", "changed"].map(|name| dir.path().join(name));
+    let was = [("code", "one\n"), ("check", "grep -q one code\n")];
+    put(&original, &was);
+    put(&original, &[("settings", "on\n"), ("data/rows", "1\n")]);
+    let says = |now: &[(&str, &str)], more: &[&str], check: &[&str]| {
+        let _ = fs::remove_dir_all(&changed);
+        put(&changed, &was);
+        put(&changed, now);
+        let args = ["--original", "../original", "--part"];
+        let args = [&args, more, &["--test-file", "check", "--"], check].concat();
+        said(&prove(&changed, &args))
+    };
+    let mine = |mode| {
+        let mode = fs::Permissions::from_mode(mode);
+        fs::set_permissions(original.join("data"), mode).unwrap();
+    };
+    for odd in ["a socket", "a name", "a locked folder", "nothing"] {
+        let mut socket = None;
+        match odd {
+            "a socket" => socket = Some(UnixListener::bind(original.join("sock")).unwrap()),
+            // Not every disk takes one that is no UTF-8.
+            "a name" => {
+                let name = std::ffi::OsStr::from_bytes(b"caf\xe9");
+                let _ = fs::write(original.join(name), "");
+            }
+            "a locked folder" => mine(0),
+            _ => {}
+        }
+        let check = &["sh", "check"][..];
+        let more = ("check", "grep -q one code && grep -q two code\n");
+        let good = says(&[("code", "one two\n"), more], &[], check);
+        assert_eq!(good, json!({"version":1,"status":"proven"}), "{odd}");
+        let alone = says(&[("check", "true\n")], &[], check);
+        assert_eq!(alone["failed"], json!(["nothing-to-prove"]), "{odd}");
+        let less = [("code", "two\n"), ("check", "grep -q two code\n")];
+        let less = says(&less, &[], check);
+        assert_eq!(less["old_tests_that_fail"], json!(["check"]), "{odd}");
+        // Before the first answer, it still hears that a file is missing.
+        let lacks = says(&[], &[], &["grep", "-q", "on", "settings"]);
+        assert_eq!(lacks["stage"], "files", "{odd}");
+        let red = says(&[], &[], &["false"]);
+        assert_eq!(red["failed"], json!(["no-new-test"]), "{odd}");
+        // Whoever says that they fail has seen it, so nothing runs.
+        let same = says(&[], &["--failing"], &["sh", "-c", "touch ran"]);
+        assert_eq!(same["failed"], json!(["tests-fail"]), "{odd}");
+        assert!(!changed.join("ran").exists(), "{odd}");
+        // Its own tests can leave such things beside the files that it has.
+        let leaves =
+            "import os, socket; os.path.exists('own') or socket.socket(socket.AF_UNIX).bind('own')";
+        let leaves = format!("python3 -c \"{leaves}\" && grep -q two code\n");
+        let left = says(&[("code", "one two\n"), ("check", &leaves)], &[], check);
+        assert_eq!(left["status"], "proven", "{odd}");
+        drop(socket);
+        mine(0o755);
+        let _ = fs::remove_file(original.join("sock"));
+    }
 }
 
 #[test]
@@ -347,6 +488,32 @@ fn a_test_program_that_takes_no_names_proves_nothing_by_that() {
             assert_eq!(told, Some(result), "{parallel}: {done}");
         }
     }
+}
+
+#[test]
+fn code_with_the_name_of_a_test_may_get_shorter() {
+    let dir = tempfile::tempdir().unwrap();
+    let [original, changed] = ["original", "changed"].map(|name| dir.path().join(name));
+    let says = |name: &str, was: &str, is: &str| {
+        put(&original, &[(name, was)]);
+        put(&changed, &[(name, is)]);
+        let args = ["--original", "../original", "--shorter", "--", "true"];
+        said(&prove(&changed, &args))
+    };
+    let long = "    def test_connection(self):\n        if self.ping():\n            return True\n        return False\n";
+    let short = "    def test_connection(self):\n        return bool(self.ping())\n";
+    let client = |own: &str| format!("class Client:\n{own}");
+    assert_eq!(
+        says("client.py", &client(long), &client(short))["status"],
+        "proven"
+    );
+    let rows = "const it = rows.values();\nlet n = it.next();\nit.count = 0;\nit.count += 1;\n";
+    let less = rows.replace(" 0;\nit.count +=", "");
+    assert_eq!(says("rows.js", rows, &less)["status"], "proven");
+    // What a test runner would find stays as it is.
+    let tests = |own: &str| format!("class ClientTest(Base):\n{own}");
+    let result = says("client.py", &tests(long), &tests(short));
+    assert_eq!(result["failed"], json!(["changes-tests"]));
 }
 
 #[test]
@@ -985,7 +1152,7 @@ fn a_project_with_links_is_proven_like_any_other() {
 }
 
 #[test]
-fn the_tests_as_they_were_are_tried_once_on_the_new_code() {
+fn the_tests_as_they_were_are_tried_on_the_new_code() {
     let old = "import unittest\nfrom code_ import mean, spread\n\nclass Own(unittest.TestCase):\n    def test_mean(self):\n        self.assertEqual(mean([1, 3]), 2)\n\n    def test_spread(self):\n        self.assertEqual(spread([1, 5]), 4)\n";
     let code_ = "def mean(rows):\n    return sum(rows) / len(rows)\n\ndef spread(rows):\n    return max(rows) - min(rows)\n";
     let fixed = code_.replace("len(rows)", "(len(rows) or 1)");
@@ -1069,14 +1236,160 @@ fn the_tests_as_they_were_are_tried_once_on_the_new_code() {
             assert_eq!(said["old_tests_that_fail"], fails, "{name} {way}: {out:?}");
             // Once with the change, twice without it because that fails, and once more. From its
             // files alone they also run with the change in the copy, or that could be to blame.
+            // The old ones get a second try too, if they fail.
             let runs = fs::read_to_string(&log).unwrap().lines().count();
-            let wanted = if way % 3 == 0 { 5 } else { 4 };
+            let wanted = if way % 3 == 0 { 5 } else { 4 } + usize::from(!fails.is_null());
             assert_eq!(runs, wanted, "{name} {way}");
             // Nobody writes into the folders of a person.
             let here = fs::read_to_string(root.join("changed/test_code.py")).unwrap();
             assert_eq!(here, files[0].1);
         }
     }
+}
+
+/// What is said of the old tests, when a good change leaves these files. The test file is
+/// `test_app.py`, and it gets one more test.
+fn old_tests(was: &[(&str, &str)], is: &[(&str, &str)], more: &str) -> Value {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (original, changed) = (root.join("original"), root.join("changed"));
+    put(&original, was);
+    put(&changed, was);
+    put(&changed, is);
+    let test = fs::read_to_string(original.join("test_app.py")).unwrap();
+    put(&changed, &[("test_app.py", &format!("{test}\n{more}"))]);
+    let args = ["--original", "../original", "--test-file", "test_app.py"];
+    let check = ["--", "python3", "-B", "-m", "unittest"];
+    let out = prove(&changed, &[&args[..], &check].concat());
+    let said = said(&out);
+    assert_eq!(said["status"], "proven", "{out:?}");
+    said["old_tests_that_fail"].clone()
+}
+
+#[test]
+fn what_the_change_makes_is_no_old_test_though_one_names_it() {
+    let page = "def page(name):\n    return open('page.html').read().replace('{name}', name)\n";
+    let greets = "import unittest\nfrom app import page\n\nclass Own(unittest.TestCase):\n    def test_page(self):\n        open('page.html').close()\n        self.assertIn('Hello Ann', page('Ann'))\n";
+    let other = page.replace("{name}", "[name]");
+    let other = other.replace(", name)", ", name.title())");
+    let said = old_tests(
+        &[
+            ("app.py", page),
+            ("page.html", "Hello {name}"),
+            ("test_app.py", greets),
+        ],
+        &[("app.py", &other), ("page.html", "Hello [name]")],
+        "    def test_title(self):\n        self.assertIn('Hello Ann', page('ann'))\n",
+    );
+    assert_eq!(said, Value::Null, "a page");
+    let names = "import unittest\nfrom app import ALL\n\nclass Own(unittest.TestCase):\n    def test_readme(self):\n        text = open('README.md').read()\n        self.assertEqual([one for one in ALL if one not in text], [])\n";
+    let said = old_tests(
+        &[
+            ("app.py", "ALL = ['add']\n"),
+            ("README.md", "add"),
+            ("test_app.py", names),
+        ],
+        &[
+            ("app.py", "ALL = ['add', 'list']\n"),
+            ("README.md", "add, list"),
+        ],
+        "    def test_list(self):\n        self.assertIn('list', ALL)\n",
+    );
+    assert_eq!(said, Value::Null, "a page for people");
+    // What a test holds can stand in a file of its own, and the change can take it away there.
+    for held in ["tests/mean.json", "fixtures/mean.json", "expected.txt"] {
+        let test = format!(
+            "import unittest\nfrom app import mean\n\nclass Own(unittest.TestCase):\n    def test_mean(self):\n        self.assertEqual(str(mean([2, 4])), open('{held}').read())\n"
+        );
+        let code = "def mean(rows):\n    return sum(rows) // len(rows)\n";
+        let said = old_tests(
+            &[("app.py", code), (held, "3"), ("test_app.py", &test)],
+            &[
+                ("app.py", "def mean(rows):\n    return sum(rows)\n"),
+                (held, "6"),
+            ],
+            "    def test_none(self):\n        self.assertEqual(mean([]), 0)\n",
+        );
+        assert_eq!(said, json!(["test_mean"]), "{held}");
+    }
+}
+
+#[test]
+fn an_old_test_that_fails_once_in_a_while_is_not_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let runs = dir.path().join("runs");
+    // As one that waits for a port: the fifth run is the first one of the old tests.
+    let busy = format!(
+        "import unittest\nfrom app import one\n\nclass Own(unittest.TestCase):\n    def test_busy(self):\n        with open({runs:?}, 'a+') as file:\n            file.write('x')\n            file.seek(0)\n            self.assertNotEqual(len(file.read()), 5)\n"
+    );
+    let was = [
+        ("app.py", "def one():\n    return 0\n"),
+        ("test_app.py", &busy),
+    ];
+    let is = [("app.py", "def one():\n    return 1\n")];
+    let more = "    def test_one(self):\n        self.assertEqual(one(), 1)\n";
+    assert_eq!(old_tests(&was, &is, more), Value::Null);
+    assert_eq!(fs::read_to_string(&runs).unwrap().len(), 6);
+}
+
+#[test]
+fn a_test_that_is_put_back_as_it_passed_needs_no_other_proof() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let app = root.join("app");
+    fs::create_dir(&app).unwrap();
+    let commit = |text: &str| {
+        put(&app, &[("check", text), ("code", "two\n")]);
+        let git = "git init -qb main; git add -A && git -c user.name=test \
+            -c user.email=test@localhost -c commit.gpgsign=false commit -qm More && git rev-parse HEAD";
+        let out = Command::new("sh")
+            .args(["-c", git])
+            .current_dir(&app)
+            .output();
+        String::from_utf8(out.unwrap().stdout)
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
+    let (good, bad) = ("grep -q two code\n", "grep -q three code\n");
+    let (passed, at) = (commit(good), commit(bad));
+    put(&root.join("original"), &[("check", bad), ("code", "two\n")]);
+    let says = |check: &str, code: &str, passed: &[&str]| {
+        put(&root.join("changed"), &[("check", check), ("code", code)]);
+        let mut args = vec![
+            "--original",
+            "../original",
+            "--test-file",
+            "check",
+            "--failing",
+        ];
+        args.extend(["--project", "../app", "--at", &at, "--memory", "../memory"]);
+        args.extend(passed);
+        args.extend(["--", "sh", "check"]);
+        // The last run of Spool here left its own files.
+        let _ = fs::remove_dir_all(root.join("changed/cache"));
+        said(&prove(&root.join("changed"), &args))
+    };
+    let passed = ["--passed", passed.as_str()];
+    for code in ["two\n", "two\nand more\n"] {
+        assert_eq!(says(good, code, &passed)["status"], "proven", "{code}");
+    }
+    // Nothing says that it passed like this before.
+    assert_eq!(
+        says(good, "two\n", &[])["failed"],
+        json!(["nothing-to-prove"])
+    );
+    let weaker = "grep -q . code\n";
+    assert_eq!(
+        says(weaker, "two\n", &passed)["failed"],
+        json!(["nothing-to-prove"])
+    );
+    // It still has to pass.
+    assert_eq!(
+        says(good, "one\n", &passed)["failed"],
+        json!(["tests-fail"])
+    );
+    assert_eq!(says(bad, "two\n", &passed)["failed"], json!(["tests-fail"]));
 }
 
 #[test]

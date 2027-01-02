@@ -387,6 +387,10 @@ submodule or of something beside the folder. Spool puts the change into that cop
 they fail even then, it says so and calls nothing proven.
 
 `--failing` is for tests that fail before the change already: it needs no new one then.
+`--planted` is for the first tests of code that stays as it is. Spool puts small faults into
+the files of the folder, one at a time, such as a comparison turned round, and the tests have
+to fail for at least half of them. In Rust you can name the source, if only its tests are new.
+It needs `--project`.
 `--shorter` in place of the test files asks for less code. It counts neither what a tool put
 into the folder, nor what Git leaves out, nor what a link names. It refuses a change to a
 test, also to one that stands beside the code, and a file of the tests that lost a line.
@@ -402,7 +406,9 @@ folder, reusing what it built. A timeout is reported without a retry.
 
 A change can make an old test say less and still pass. So if it touches a test that was
 there, or a setting of the tests such as `conftest.py`, the tests as they were run once more at the
-end, on the new code. If they fail, the change is still proven: a test can have been wrong,
+end, on the new code. What they expect can stand in a file of its own, such as `expected.json` or
+one in a folder `tests`, and is put back with them. A page or a README that a test names stays as
+the change left it. If they fail twice, the change is still proven: a test can have been wrong,
 or something else is wanted now. But `old_tests_that_fail` names them in the answer, in the
 row of the job in `spool queue status` and in its record, and one sentence tells whoever
 reads the change. Of a Rust source file only the tests go back. Any other file that holds both

@@ -413,6 +413,105 @@ fn hosted_admission_rests_failed_probes_between_ticks() {
     println!("2 failed workers: one probe each on first tick, no probes on second tick");
 }
 
+#[cfg(unix)]
+impl Factory {
+    /// The cloud draws on a plan that one source reads, and another plan has one too. Each look
+    /// is on record.
+    fn reads_plans(&self, left: u64) {
+        let meter = self.root().join("meter.py");
+        fs::write(
+            &meter,
+            r#"
+import json, sys, time
+from pathlib import Path
+root, window = Path(__file__).parent, sys.argv[1]
+with (root / "looks").open("a") as log:
+    print(window, file=log)
+if (root / "signed-out").exists():
+    sys.exit(1)
+left, now = int((root / "left").read_text()), int(time.time())
+print(json.dumps(dict(version=1, observed_at=now, windows={window: dict(remaining_bps=left, reset_at=now + 90000)})))
+"#,
+        )
+        .unwrap();
+        fs::write(self.root().join("left"), left.to_string()).unwrap();
+        edit(&self.root().join("pool.json"), |pool| {
+            for name in ["cloud", "other"] {
+                let window = format!("{name}-week");
+                pool["windows"][&window] =
+                    json!({"kind":"observed","limit":100,"max_age_seconds":300});
+                let command = json!([PYTHON, "-B", meter, window]);
+                pool["collectors"][name] = json!({"command":command,"windows":[window]});
+            }
+            pool["groups"]["cloud"]["windows"] = json!(["cloud-week"]);
+        });
+    }
+    fn looks(&self) -> String {
+        fs::read_to_string(self.root().join("looks")).unwrap_or_default()
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_plan_is_read_for_the_cloud_only_when_nobody_knows_what_is_left() {
+    let f = hosted_admission(33, 100, 100, "");
+    f.reads_plans(8000);
+    for _ in 0..4 {
+        f.hosted_pass();
+    }
+    let starts = fs::read_to_string(f.root().join("hosted-starts")).unwrap();
+    assert_eq!(starts.lines().count(), 1);
+    assert_eq!(f.looks(), "cloud-week\n");
+    // That reading is too old now. But no job waits, and none is to be opened.
+    edit(&f.root().join("pool.json"), |pool| {
+        pool["windows"]["cloud-week"]["max_age_seconds"] = json!(1);
+    });
+    f.hosted_pass();
+    assert_eq!(f.looks(), "cloud-week\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn why_no_session_begins_in_the_cloud_is_said_but_for_a_full_place() {
+    for (how, says) in [
+        (
+            "signed out",
+            "how much is left of cloud-week could not be read. ",
+        ),
+        (
+            "used up",
+            "Nothing is left of `cloud-week` before it starts over.",
+        ),
+        ("off", "cloud is turned off"),
+        ("limit", "The `limit` of its group `cloud` is used up."),
+        ("full", ""),
+    ] {
+        let slots = if how == "full" { 33 } else { 100 };
+        let limit = if how == "limit" { 33 } else { 100 };
+        let f = hosted_admission(33, slots, limit, how);
+        f.reads_plans(if how == "used up" { 0 } else { 8000 });
+        if how == "signed out" {
+            fs::write(f.root().join("signed-out"), "").unwrap();
+        }
+        for _ in 0..3 {
+            f.hosted_pass();
+        }
+        let why = f.json(&["improve", "status"])["issues"]["why"].take();
+        let why = why.as_str().unwrap_or_default();
+        let said = why.split_once("cloud: ").map_or("", |(_, said)| said);
+        assert!(
+            said.contains(says) && said.is_empty() == says.is_empty(),
+            "{how}: {why}"
+        );
+        assert!(
+            f.looks().len() <= "cloud-week\n".len(),
+            "{how}: {}",
+            f.looks()
+        );
+        assert!(!f.root().join("hosted-starts").exists(), "{how}");
+    }
+}
+
 #[test]
 fn the_longest_part_of_the_way_becomes_the_next_job() {
     let f = Factory::new();
@@ -2488,7 +2587,7 @@ fn what_a_worker_says_on_github_names_no_place_on_this_computer() {
         f.git(&["log", "-1", "--format=%B", "spool/improve"]),
     ] {
         assert!(
-            text.contains("tests/app/code_.py. The one in … divided"),
+            text.contains("tests/app/code_.py\n\nThe one in … divided"),
             "{text}"
         );
     }

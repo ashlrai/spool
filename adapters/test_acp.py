@@ -489,7 +489,7 @@ time.sleep(60)
             (["acp"], "need the agent after --"),
             (["codex", "--", "agent"], "need the agent after --"),
             (["codex", "--keep", ".agent"], "--keep needs"),
-            (["acp", "--model", "m", "--", "agent"], "from its own words"),
+            (["acp", "--model", "m", "--", "agent"], "--model needs {model}"),
             (["acp", "--effort", "high", "--", "agent"], "needs an agent that takes one"),
             (["acp", "--keep", ".", "--", "agent"], "not the home folder"),
         ):

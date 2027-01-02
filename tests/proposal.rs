@@ -330,6 +330,77 @@ fn the_patch_for_a_folder_of_a_larger_repository_changes_its_file() {
     assert_eq!(slot.replace("\r\n", "\n"), "CASE_CORRECT\n");
 }
 
+/// A mission with one more file that the teammate may change, and another check.
+fn with_old(text: &str, verify: Option<Value>) -> Lab {
+    let t = Lab::new();
+    t.write("old.txt", text);
+    let bytes = fs::read(t.path("mission.json")).unwrap();
+    let mut mission: Value = serde_json::from_slice(&bytes).unwrap();
+    mission["files"] = json!(["slot.txt", "expected.txt", "old.txt"]);
+    mission["writable"] = json!(["slot.txt", "old.txt"]);
+    if let Some(verify) = verify {
+        mission["verify"] = verify;
+    }
+    t.write("mission.json", mission.to_string());
+    t
+}
+
+fn hand_in(t: &Lab, edits: Value, code: i32) -> Value {
+    let request = match t.proposal(READ, None, 0) {
+        Value::Object(request) => request,
+        other => panic!("{other}"),
+    };
+    let body = json!({"version":1,"request_sha256":request["request_sha256"],"edits":edits});
+    t.proposal(SUBMIT, Some(&body.to_string()), code)
+}
+
+fn offer(t: &Lab) {
+    let pin = t.get(OFFER)["offer_sha256"].as_str().unwrap().to_owned();
+    t.get(&[OFFER, &["--expect", &pin]].concat());
+}
+
+#[test]
+fn an_answer_can_delete_a_file() {
+    let t = with_old("CASE_OLD\n", None);
+    offer(&t);
+    let edits = json!({"slot.txt":"CASE_CORRECT\n","old.txt":null});
+    assert_eq!(hand_in(&t, edits, 0)["status"], "submitted");
+    let review = t.get(REVIEW);
+    let shown = review["patch"].as_str().unwrap();
+    assert!(
+        shown.contains("deleted file mode") && shown.contains("-CASE_OLD"),
+        "{shown}"
+    );
+    let pin = review["review_sha256"].as_str().unwrap();
+    assert_eq!(t.with_pin("verify", pin, 0)["status"], "verified");
+    let patch = t.with_pin("patch", pin, 0)["patch"].clone();
+    t.write("change.patch", patch.as_str().unwrap());
+    // Until somebody takes the patch, all files are where they were.
+    assert!(t.path("old.txt").exists());
+    t.clean();
+    let applied = Command::new("git")
+        .current_dir(t.temp.path())
+        .args(["apply", "--whitespace=nowarn", "change.patch"])
+        .status();
+    assert!(applied.unwrap().success());
+    assert!(!t.path("old.txt").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_answer_that_only_deletes_is_checked_without_the_file() {
+    for (text, shown) in [("CASE_OLD\n", "-CASE_OLD"), ("", "deleted file mode")] {
+        let t = with_old(text, Some(json!(["sh", "-c", "! test -e old.txt"])));
+        offer(&t);
+        hand_in(&t, json!({"old.txt":null}), 0);
+        let review = t.get(REVIEW);
+        assert!(review["patch"].as_str().unwrap().contains(shown));
+        let pin = review["review_sha256"].as_str().unwrap();
+        assert_eq!(t.with_pin("verify", pin, 0)["status"], "verified");
+        t.clean();
+    }
+}
+
 #[test]
 fn a_writable_file_cannot_be_the_verifier_program() {
     let t = Lab::new();
@@ -460,6 +531,11 @@ fn a_refused_answer_says_what_to_correct() {
         (
             sha.clone(),
             json!({"expected.txt":"bad"}),
+            "outside writable",
+        ),
+        (
+            sha.clone(),
+            json!({"expected.txt":null}),
             "outside writable",
         ),
         (

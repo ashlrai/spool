@@ -1052,6 +1052,9 @@ fn app(cli: Cli) -> Result<Value> {
             if let Some(project) = project {
                 return agents::add(&path, state, &connect, &project, &track, may_cost_money);
             }
+            if may_cost_money && track.is_empty() {
+                return agents::allow_cost(&path, state, &connect);
+            }
             if !connect.is_empty() {
                 ensure!(
                     agents::described(&connect).is_empty(),
