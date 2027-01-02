@@ -284,9 +284,9 @@ const works = [
   ['Apps for many agents', 'Continue from a reviewed Git commit.',
     [...workspaces.map(({ name, mark, folder }) => ({ name, mark, status: 'Recognized workspace', how: `Recognized workspace folder: \`${folder}\`. Choose a project and connect a coding agent.`, page: 'docs/apps-many-agents.md#recognized-workspaces' })),
       ...examples.map(row => ({ ...row, status: 'Independent tool' }))], 'workspaces'],
-  ['Models', 'DeepSeek, Qwen, Mistral, Gemma and NVIDIA Nemotron are examples of models served by local Ollama, not separately tested in Spool.', others.models],
+  ['Models', 'Model services, gateways, and local models through Ollama. Check interfaces and limits.', others.models],
   ['Chat', 'Check usage or pause work. You choose whether it can start jobs or ask the leader.', others.chat, 'chat'],
-  ['Where it runs', 'Spool Cloud is a paid private beta. Public signup is closed.',
+  ['Where it runs', 'Paid private beta.',
     [{ name: 'Spool Cloud', mark: 'spool', how: 'Sign in with GitHub if invited.', page: 'docs/hosted.md#spool-cloud' }, ...others.places], 'hosts'],
   ['Work requests', 'Choose which requests become jobs.', others.requests, 'requests'],
 ]
@@ -300,7 +300,7 @@ const logo = mark => {
 }
 // The example vault diagram needs one mark outside the provider cards.
 write('marks/supabase.svg', read('desktop/public/brands/supabase.svg'))
-function worksRow({ name, mark, file, how, page, anchor, grokFamily, former }, kind) {
+function worksRow({ name, mark, badge, file, how, page, anchor, grokFamily, former }, kind) {
   // HTML can jump to a single catalog row. Markdown links to the setup instructions.
   const href = place(anchor ? page.split('#')[0] + '#' + anchor : page, '')
   const css = grokFamily ? ' class="grok-family"' : kind === 'persistent' ? ' class="persistent-agent"' : ''
@@ -308,7 +308,7 @@ function worksRow({ name, mark, file, how, page, anchor, grokFamily, former }, k
   const compact = kind && kind !== 'persistent'
   const description = compact ? how.replaceAll('`', '') : former
   const more = description ? ` aria-description="${safe(description)}"` : ''
-  const icon = file ? `<img src="/images/workspaces/${file}" alt="" width="24" height="24" loading="lazy">` : logo(mark)
+  const icon = badge ? `<i aria-hidden="true">${safe(badge)}</i>` : file ? `<img src="/images/workspaces/${file}" alt="" width="24" height="24" loading="lazy">` : logo(mark)
   const tip = compact ? '' : `<span class="work-tip">${safe(how).replace(/`([^`]+)`/g, '<code>$1</code>')}</span>`
   return `<li><a href="${href}"${css}${more}>${icon}${safe(name)}${tip}</a></li>`
 }
@@ -320,8 +320,9 @@ for (const [name, about, rows, kind] of works) {
   const persistent = name === 'Persistent agents'
   const list = kind ? ` class="compact ${kind}" aria-label="${name}"` : ''
   const links = rows.map(row => worksRow(row, persistent ? 'persistent' : kind)).join('')
-  const contact = kind === 'hosts' ? ' <a href="/account">Sign in</a> with GitHub if invited.' : ''
-  sections.push(`<section><div><h3>${name}</h3><p>${persistent ? persistentHome : about}${contact}</p></div><ul${list}>${links}</ul></section>`)
+  const homeAbout = name === 'Models' ? about.replace('Check interfaces and limits.', '<a href="/docs/providers">Check interfaces and limits</a>.') : about
+  const contact = kind === 'hosts' ? ' <a href="/contact?topic=spool-cloud">Request access</a>. <a href="/pricing">Pricing</a>. <a href="/account">Sign in</a> if invited.' : ''
+  sections.push(`<section><div><h3>${name}</h3><p>${persistent ? persistentHome : homeAbout}${contact}</p></div><ul${list}>${links}</ul></section>`)
 }
 facts['works with'] = sections.join('\n      ')
 
