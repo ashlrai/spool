@@ -4,7 +4,7 @@ import { Brand } from './brands'
 import { inventory, isCredit, kinds, linksOf, nodeStates, ownLimit, readAt, ties, why } from './inventory'
 import { numbered, placeOf, places } from './layout'
 import { absolute, allWork, assignmentWhy, count, currentJobs, duration, elapsed, endOf, formatNum, jobSays, jobsOf, jobTitle, lastUsed, meterName, modelName, otherCapabilities, outdated, percent, pretty, readingValid, recent, runName, running, shortId, staleQueue, targetLabel, targetReady, tones, until, views, waits, workerName, workerState, workName } from './model'
-import { hostIn, hostName, loginOf } from './names'
+import { hostIn, hostName, isSignIn, loginOf, ownLogin } from './names'
 import { ConnectSheet, CreditSheet } from './Connect'
 import { OfferSheet } from './Offers'
 import { KeySheet } from './Keys'
@@ -18,13 +18,13 @@ import { Alone, want } from './Inbox'
 import { heldQuestion } from './jobResponsibility'
 import { useDraft } from './lasting'
 import { LeftNote, NoteBar, NoteList, ReviseBar, takesNotes, useLineNotes, useNotes } from './Notes'
-import { Diff, samePlace, type Place } from './Diff'
+import { Diff } from './Diff'
 import { TalkSheet } from './Talk'
 import { TraceView } from './Trace'
 import { Markdown } from './Reading'
 import type { App } from './useSpool'
 import { LeftoversForm } from './Leftovers'
-import type { Case, Challenge, Details, Issue, Job, Page, Sheet, TopologyReport } from './types'
+import type { Case, Challenge, Details, Issue, Job, Page, Sheet, TopologyReport, Worker } from './types'
 import type { Did } from './types'
 import { useReport, type Report } from './useReport'
 
@@ -64,9 +64,9 @@ function NodeDetail({app,id,report}:{app:App;id:string;report:TopologyReport}){
   </Modal>
 }
 /** Spool opens a terminal for it where it can. Everywhere else a person types the command. */
-function SignIn({app,provider,host}:{app:App;provider?:string|null;host?:string|null}){
-  const [copied,setCopied]=useState(false),[tried,setTried]=useState<{says?:string;failed?:string}>({}),command=loginOf(provider,host)
-  const e=app.snapshot?.inbox?.entries.find(e=>e.kind==='signin'&&e.provider===provider&&e.host===(host??'local')),press=e?.answers.find(a=>a.id==='signin')
+function SignIn({app,provider,host,worker}:{app:App;provider?:string|null;host?:string|null;worker?:Worker}){
+  const [copied,setCopied]=useState(false),[tried,setTried]=useState<{says?:string;failed?:string}>({}),command=loginOf(provider,host),own=worker&&ownLogin(worker)
+  const e=app.snapshot?.inbox?.entries.find(e=>isSignIn(e,provider,host,worker?.sign_in)),press=e?.answers.find(a=>a.id==='signin')
   if(e&&press){
     const doing=tried.says??e.doing?.says,failed=tried.failed??e.failed
     const open=async()=>{
@@ -78,6 +78,7 @@ function SignIn({app,provider,host}:{app:App;provider?:string|null;host?:string|
     return <>{failed&&!doing&&<p className="hint warn" role="alert">That did not work: {failed}</p>}
       <p className="hint" role="status">{doing??<>{e.why} <button className="link" onClick={()=>app.requireTrust()&&void open()}>{press.label}</button></>}</p></>
   }
+  if(own)return <p className="hint">Sign in again with <code>{own}</code> in a terminal, in the folder of this factory. Then choose Check now.</p>
   return <p className="hint">Sign in again in a terminal on {hostIn(hostName(host))}, then choose Check now. {command&&<><code>{command}</code> <button className="link" onClick={async()=>setCopied(await app.copy(command))}>{copied?'Copied':'Copy'}</button></>}</p>
 }
 /** With which model this agent does which kind of work, and what it tries beside that. */
@@ -109,7 +110,7 @@ function AgentDetail({app,id,report}:{app:App;id:string;report?:TopologyReport|n
     <div className="body">
       <div className="between"><span className="inlineName"><WorkerMark id={id} of="account" size={20}/>{kinds[row.kind]}{placement}</span><span className="inlineName"><State id={id} s={s}/><Switch name={workerName(id)} on={!w.off} run={on=>void app.turn(id,on)}/></span></div>
       {w.off?<p className="hint">Turned off on this computer. It finishes what it is doing and gets no new jobs. The leader may still ask it.</p>:
-        row.mode==='signin'?<SignIn app={app} provider={w.provider} host={w.peer}/>:reason&&<p className="hint">{reason}. {help}</p>}
+        row.mode==='signin'?<SignIn app={app} provider={w.provider} host={w.peer} worker={w}/>:reason&&<p className="hint">{reason}. {help}</p>}
       {now.length>0&&<Detail label="Works on"><span className="resourceNames">{now.map(j=><button className="link" key={j.id} title={j.id} onClick={()=>{if(app.requireTrust())app.open({type:'job',id:j.id})}}><JobName id={j.id}/></button>)}</span></Detail>}
       {w.target&&<><Detail label="Launch host"><Host name={w.peer}/></Detail><Detail label="Execution target">{targetLabel(w.target)}</Detail></>}
       {w.target?.accelerator&&<Detail label="Hardware request">{w.target.accelerator}, {targetReady(s,w)?'matched by probe':'unconfirmed'}</Detail>}
@@ -152,8 +153,7 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
   const [tab,setTab]=useState(diff&&j.status==='verified'?'diff':focus!==undefined?'trace':'details')
   const [details,setDetails]=useState<Details>()
   const [patch,setPatch]=useState<string>()
-  const file=app.session?.file,[lineNotes,setLineNotes]=useLineNotes(file,j.id),note=useDraft(file,'note.'+j.id)
-  const [place,setPlace]=useState<Place>()
+  const file=app.session?.file,written=useLineNotes(file,j.id),note=useDraft(file,'note.'+j.id)
   const lines=useRef<HTMLDivElement>(null)
   const [failure,setFailure]=useState('')
   const {notes,failure:noteFailure,setNotes}=useNotes(app,j)
@@ -218,8 +218,8 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
         </>}
       </section>}
       {failure?<div className="errorBox">{failure}</div>:!loaded?<Spin text="Reading the job…"/>:
-      tab==='notes'?<NoteList app={app} job={j} notes={notes} failure={noteFailure}/>:tab==='diff'?<Diff ref={lines} patch={patch!} marked={place?[...lineNotes,place]:lineNotes}
-        pick={community?undefined:p=>setPlace(samePlace(p,place)?undefined:p)}/>:tab==='trace'?<TraceView app={app} run={j.run} live={j.status==='running'} focus={focus}/>:details&&<>
+      tab==='notes'?<NoteList app={app} job={j} notes={notes} failure={noteFailure}/>:tab==='diff'?<Diff ref={lines} patch={patch!} marked={written.place?[...written.notes,written.place]:written.notes}
+        pick={community?undefined:written.pick}/>:tab==='trace'?<TraceView app={app} run={j.run} live={j.status==='running'} focus={focus}/>:details&&<>
         <div className="statement"><Markdown app={app} text={details.goal} title="Goal"/></div>
         {jobTitle(j.id)!==j.id&&<Detail label="Job ID"><code>{j.id}</code></Detail>}
         {j.revises&&<Detail label="Revises"><code>{j.revises}</code></Detail>}
@@ -233,8 +233,7 @@ function JobSheet({app,job:j,diff,focus}:{app:App;job:Job;diff:boolean;focus?:st
       </>}
     </div>
     {!takesNotes(j)?<LeftNote app={app} draft={note}/>:!community&&<NoteBar app={app} job={j} notes={notes} draft={note} sent={n=>{setNotes(n);setTab('notes')}}/>}
-    {tab==='diff'&&patch&&!community&&<ReviseBar app={app} job={j} notes={lineNotes} place={place}
-      setNotes={n=>{setLineNotes(n);lines.current?.focus()}} add={n=>{setLineNotes([...lineNotes,n]);setPlace(undefined);lines.current?.focus()}}/>}
+    {tab==='diff'&&patch&&!community&&<ReviseBar app={app} job={j} lines={written} back={()=>lines.current?.focus()}/>}
     <div className="modalActions">
       {j.status==='verified'&&community&&<button className="btn" onClick={()=>app.perform(async()=>{
         const item=await call<Case>({op:'export',id:j.id});app.open({type:'case',item,job:j.id})
