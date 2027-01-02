@@ -2224,8 +2224,9 @@ fn go_on_reaches_duet_on_the_web_when_the_desktop_app_is_not_there() {
 #[test]
 fn the_same_words_go_out_through_the_app_again_on_another_day() {
     let app = "Apps/Chat.app";
+    // The entry names no worker. The one that may use the app is found.
     let mut place = Place::new(json!({"duet":{"kind":"claude-duet","project":"acme/app",
-        "app":"Chat","chat":"Spool","worker":"one"}}));
+        "app":"Chat","chat":"Spool"}}));
     let root = place.root().canonicalize().unwrap();
     fs::create_dir_all(root.join(app)).unwrap();
     place.pool["resources"]["one"]["apps"] = json!([root.join(app)]);

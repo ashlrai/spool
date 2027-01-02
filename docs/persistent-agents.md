@@ -63,6 +63,8 @@ whose list allows the app:
 "duet": {"kind": "claude-duet", "project": "OWNER/REPO", "app": "Claude Duet", "chat": "Spool", "worker": "maker", "work": "agent ready"}
 ```
 
+Without `worker` Spool takes the first one that is switched on and whose list allows the app.
+
 `chat` is the name of its chat as it stands in the app. Take one that no other chat there has,
 and not the name of the app itself. Spool writes and listens there only
 while the title of the window, a heading or the selected row says that name. Large and small

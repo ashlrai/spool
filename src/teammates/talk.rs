@@ -71,7 +71,7 @@ pub(super) fn check_feed(of: &Teammate, name: &str) -> Result<()> {
         );
     } else {
         ensure!(
-            of.channel.is_none() && of.idle.is_none() && (of.app.is_none() || of.worker.is_some()),
+            of.channel.is_none() && of.idle.is_none(),
             "`channel` and `idle` of teammate {name} need `unlimited`"
         );
     }
