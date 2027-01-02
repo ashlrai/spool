@@ -476,6 +476,7 @@ pub fn existing_lease(state: &Path) -> Result<Option<File>> {
 }
 
 pub fn using_tools(state: &Path) -> Result<File> {
+    crate::again::ends_without(state);
     fs::create_dir_all(state)?;
     lease(
         File::options()

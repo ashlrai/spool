@@ -148,6 +148,7 @@ pub(crate) fn begin(
     most: Option<u64>,
     stops: u64,
 ) {
+    belongs(state);
     if seconds == 0 || watched() {
         return;
     }
@@ -179,6 +180,7 @@ pub(crate) fn begin(
             ..run
         }
     });
+    ends_without(state);
     let left = run.and_then(|run| {
         fs::create_dir_all(folder(state))?;
         save(&path, &run)
@@ -487,27 +489,40 @@ fn clock(state: &Path) {
     }
 }
 
+/// The folder of the factory for which this process works, and which one that is.
+#[cfg(unix)]
+static FOLDER: OnceLock<(PathBuf, (u64, u64))> = OnceLock::new();
+
+#[cfg(unix)]
+fn inode(path: &Path) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(path).map(|now| (now.dev(), now.ino()))
+}
+
+/// From now on `ends_without` counts here.
+pub(crate) fn belongs(state: &Path) {
+    #[cfg(unix)]
+    if let Ok(now) = inode(state) {
+        let _ = FOLDER.set((state.to_owned(), now));
+    }
+    #[cfg(not(unix))]
+    let _ = state;
+}
+
 /// End once the folder of this factory has another name or is gone. What is written after that
 /// would begin a new one under the old name, and nobody would find it.
 pub(crate) fn ends_without(state: &Path) {
     #[cfg(unix)]
     {
-        use std::{collections::BTreeMap, os::unix::fs::MetadataExt, sync::Mutex};
-        static SEEN: Mutex<BTreeMap<PathBuf, (u64, u64)>> = Mutex::new(BTreeMap::new());
-        let known = {
-            let Ok(mut seen) = SEEN.lock() else { return };
-            match fs::metadata(state) {
-                Ok(now) => {
-                    let now = (now.dev(), now.ino());
-                    *seen.entry(state.to_owned()).or_insert(now) == now
-                }
-                // Without rights or with a disk that does not answer nobody can tell.
-                Err(error) => {
-                    error.kind() != std::io::ErrorKind::NotFound || !seen.contains_key(state)
-                }
-            }
+        let Some((_, was)) = FOLDER.get().filter(|(folder, _)| folder == state) else {
+            return;
         };
-        if !known {
+        let gone = match inode(state) {
+            Ok(now) => now != *was,
+            // Without rights or with a disk that does not answer nobody can tell.
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        };
+        if gone {
             eprintln!(
                 "{} is gone, so this ended and its calls with it. If the folder has another name \
                  now, start it there with spool queue again",
