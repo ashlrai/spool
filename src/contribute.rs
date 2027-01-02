@@ -774,13 +774,20 @@ fn files(clone: &Path) -> Result<Result<Vec<String>, &'static str>> {
 }
 
 /// Whether a file is what a project says to those who change it: AGENTS.md at the top, and
-/// CONTRIBUTING with any ending there, in `.github` or in `docs`. No change may touch these.
+/// CONTRIBUTING with any ending of a text there, in `.github` or in `docs`. No change may touch
+/// these.
 fn rule(name: &str) -> bool {
+    const TEXT: &[&str] = &[
+        "adoc", "asciidoc", "htm", "html", "markdown", "md", "mdx", "org", "rst", "txt",
+    ];
     let name = name.to_ascii_lowercase();
     let folder = [".github/", "docs/"];
     let file = folder.iter().find_map(|folder| name.strip_prefix(folder));
     let file = file.unwrap_or(&name);
-    name == "agents.md" || file.starts_with("contributing") && !file.contains('/')
+    let text = file
+        .rsplit_once('.')
+        .is_none_or(|(_, end)| TEXT.contains(&end));
+    name == "agents.md" || file.starts_with("contributing") && !file.contains('/') && text
 }
 
 /// Whether each agent has to read it. "CONTRIBUTING.fr.md" says the same once more.

@@ -1693,6 +1693,19 @@ fn a_project_that_wants_no_agents_or_has_enough_requests_is_left_alone() {
         assert_eq!(report(&out)["status"], "agents_not_allowed", "{name}");
         lab.off();
     }
+    // A picture beside the rules says nothing. Rules that nobody can read could say no.
+    for (name, status) in [
+        ("docs/contributing-flow.png", "limit_reached"),
+        ("docs/contributing.md", "agents_not_allowed"),
+    ] {
+        let lab = Lab::new();
+        let path = lab.dir().join("source").join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"\x89PNG\r\n\xff\xfe").unwrap();
+        lab.commit("A picture");
+        let out = report(&lab.run(json!({"issues":[1]}), &["--yes"], ""));
+        assert_eq!(out["status"], status, "{name}: {out}");
+    }
     let open = |existing: Value| {
         let lab = Lab::new();
         let out = lab.run(
