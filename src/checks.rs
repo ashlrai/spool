@@ -3027,6 +3027,12 @@ fn run_on(
     });
     let changed = Condvar::new();
     let (before, habits) = (habits.clone(), Mutex::new(habits));
+    // The higher, the sooner. What was tried once waits, and nothing can begin without a build.
+    let turn = |task: &Task| match task {
+        Task::Again(..) => -1.0,
+        Task::Check(check, _) => before.get(&check.id).map_or(f64::MAX, |h| h.seconds),
+        Task::Build(..) => f64::INFINITY,
+    };
     let builds = Mutex::new(vec![]);
     let run = |check: &Check, gets: &Files, kept: Option<&Shared>, limit: u64| {
         let limit = until.map_or(limit, |end| limit.min(left(end)).max(1));
@@ -3282,6 +3288,8 @@ fn run_on(
                         let at = if again { 0 } else { b.open.len() };
                         b.open.insert(at, task);
                     }
+                    // What another build lets begin can take longer than these.
+                    b.open.sort_by(|a, b| turn(a).total_cmp(&turn(b)));
                     if over || b.over {
                         b.end();
                     }
