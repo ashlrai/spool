@@ -260,6 +260,7 @@ impl Task {
             mission.revision = Some(revision);
         }
         mission.piece_of = entry.piece_of().map(str::to_owned);
+        mission.began = after::began(queue, &entry, &files);
         mission.source.at.clone_from(&entry.identity.origin);
         if let Some((dir, _)) = &mut mission.source.at
             && !dir.is_dir()

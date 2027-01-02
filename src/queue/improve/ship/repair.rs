@@ -862,6 +862,7 @@ fn advance(p: &mut Round<'_>, held: bool, theirs: bool) -> Result<bool> {
         allow_resources: vec![],
         public: false,
         piece_of: None,
+        began: None,
         last_time: String::new(),
         limits: Map::new(),
         revision: None,

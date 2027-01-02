@@ -91,6 +91,16 @@ fn result(q: &Queue, e: Entry) -> Option<Entry> {
     }
 }
 
+/// The files that a job began with, if other jobs made some of them. The last piece of a job that
+/// was split has more, but what counts for it is the whole.
+pub(super) fn began(q: &Queue, e: &Entry, files: &Map<String>) -> Option<Map<String>> {
+    if e.identity.after.is_some() {
+        return Some(files.clone());
+    }
+    let whole = q.get(e.piece_of()?).ok()?;
+    q.stored_snapshot(&whole).ok()?.mission.began
+}
+
 /// The first of all tries of a job.
 fn first_try(q: &Queue, e: &Entry) -> String {
     replaced(q, e)
@@ -111,10 +121,18 @@ pub(super) fn wait_for(
     id: &str,
     named: &[String],
     snapshot: &mut Snapshot,
+    pool: &Pool,
 ) -> Result<()> {
     if named.is_empty() {
         return Ok(());
     }
+    let verify = &snapshot.mission.verify;
+    let proves = crate::upkeep::ours(&verify[0]) && verify.get(1).is_some_and(|w| w == "prove");
+    ensure!(
+        !proves || pool.check_inside.is_none(),
+        "in a sandbox `spool prove` cannot tell the change of {id} from the ones it waits for. \
+         Write a check that fails until {id} is done, or use a pool without `check_inside`"
+    );
     ensure!(
         named.len() <= MOST,
         "a job can wait for up to {MOST} others"

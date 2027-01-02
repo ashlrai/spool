@@ -32,10 +32,14 @@ if name in together:
     while not all((root / ("here-" + one)).exists() for one in together):
         assert time.monotonic() < end, "nobody else came"
         time.sleep(.01)
-text = request["files"][file]
+files = request["files"]
 bad = (root / ("bad-" + name)).exists()
-text = text + "wrong\n" if bad else text.replace(ask["from"], ask["to"])
-print(json.dumps(dict(brief="Change " + file + ".", edits={file: text})))
+edits = {}
+for more, old, new in [[file, ask["from"], ask["to"]]] + ask.get("more", []):
+    # A part of a job has only some of its files.
+    if more in files:
+        edits[more] = files[more] + "wrong\n" if bad else files[more].replace(old, new)
+print(json.dumps(dict(brief="Change " + file + ".", edits=edits)))
 "#;
 /// Whether every file it is given has the text that comes after its name.
 const HAS: &str = "import sys\nfrom pathlib import Path\nwords = sys.argv[1:]\nassert all(word in \
@@ -638,4 +642,98 @@ fn a_job_starts_from_the_changes_of_others_also_where_the_project_is_not() {
     let why = why.as_str().unwrap();
     assert!(why.contains("it cannot start from that change"), "{why}");
     assert_eq!(shop.calls(), ["new"]);
+}
+
+/// Each word of the test file has to be in the code.
+#[cfg(unix)]
+const WORDS: &str = "import sys\nfrom pathlib import Path\nhave, want = (Path(name)\
+                     .read_text().split() for name in sys.argv[1:])\nassert set(want) <= set(have)";
+
+#[cfg(unix)]
+impl Shop {
+    /// A mission that has to bring a test in the second file for what it does in `money.txt`.
+    fn proves(&self, name: &str, test: &str, changes: &[[&str; 3]], budget: u8) {
+        let [file, from, to] = changes[0];
+        let goal = json!({"name":name,"file":file,"from":from,"to":to,"more":changes[1..]});
+        let verify = json!([
+            env!("CARGO_BIN_EXE_spool"),
+            "prove",
+            "--original",
+            self.project(),
+            "--test-file",
+            test,
+            "--",
+            PYTHON,
+            "-c",
+            WORDS,
+            "money.txt",
+            test
+        ]);
+        let mission = json!({"version":1,"family":"code","root":"project","goal":goal.to_string(),
+            "files":["money.txt",test],"writable":["money.txt",test],"verify":verify,
+            "budget":budget,"attempts":1});
+        self.mark(&format!("{name}.json"), &mission.to_string());
+    }
+}
+
+/// The project has none of what the first job made, and that is no proof of the next one.
+#[cfg(unix)]
+#[test]
+fn a_job_has_to_prove_its_own_change_and_not_that_of_the_one_before_it() {
+    let shop = Shop::new();
+    for (name, text) in [("test.txt", "one\n"), ("own.txt", "")] {
+        fs::write(shop.project().join(name), text).unwrap();
+    }
+    let minor = |file| [file, "one\n", "one\nminor\n"];
+    shop.proves(
+        "new",
+        "test.txt",
+        &[minor("money.txt"), minor("test.txt")],
+        1,
+    );
+    shop.add("new", "");
+    // No test, a test of what was there when it began, and a change with its test.
+    shop.proves("half", "test.txt", &[["money.txt", "two", "2"]], 1);
+    shop.proves("test", "own.txt", &[["own.txt", "", "minor"]], 1);
+    let six = |file| [file, "minor", "minor\nsix"];
+    shop.proves("whole", "test.txt", &[six("money.txt"), six("test.txt")], 1);
+    for name in ["half", "test", "whole"] {
+        shop.add(name, "new");
+    }
+    let work = shop.work();
+    assert_eq!(work["counts"], json!({"failed":2,"verified":2}), "{work}");
+    assert_eq!(shop.calls(), ["half", "new", "test", "whole"]);
+    assert_eq!(shop.row("whole")["status"], "verified");
+
+    // One that is sent back begins with the same files.
+    shop.run(&["queue", "revise", "half", "--id", "again", "Say 2."]);
+    let work = shop.work();
+    assert_eq!(work["counts"], json!({"failed":3,"verified":2}), "{work}");
+
+    // A sandbox does not show the proof what the job began with.
+    let mut pool: Value =
+        serde_json::from_slice(&fs::read(shop.root().join("pool.json")).unwrap()).unwrap();
+    pool["check_inside"] = json!(["env"]);
+    shop.mark("pool.json", &pool.to_string());
+    let add = ["queue", "add", "half.json", "--id", "inside"];
+    let said = shop.refused(&[&add[..], &["--after", "new"]].concat());
+    assert!(said.contains("use a pool without `check_inside`"), "{said}");
+    shop.run(&add);
+}
+
+/// The last part has the changes of all others, and what counts is what the whole began with.
+#[cfg(unix)]
+#[test]
+fn a_split_job_has_to_prove_its_own_change_too() {
+    let shop = Shop::new();
+    let pad = "pad\n".repeat(10_000);
+    for (name, more) in [("money.txt", "two\n"), ("test.txt", "")] {
+        fs::write(shop.project().join(name), format!("one\n{more}{pad}")).unwrap();
+        shop.mission(&name[..4], &[name], ["one\n", "one\nminor\n"], &[]);
+        shop.add(&name[..4], "");
+    }
+    shop.proves("big", "test.txt", &[["money.txt", "two", "2"]], 6);
+    shop.add("big", "mone,test");
+    let work = shop.work();
+    assert_eq!(shop.row("big")["status"], "failed", "{work}");
 }

@@ -312,7 +312,9 @@ Here two agents work on `stock` and `orders` at once as soon as `new` has passed
 last. A job can wait for up to 32 others, which are in the queue already or have ended. It starts
 from the files as they were when you added it, with the changes of all jobs before it, also of
 those that they waited for. Its folder has to be theirs, or one inside or around it. Nothing is
-written into your project.
+written into your project. If its check is `spool prove`, what it began with is no part of its
+change, so it has to bring a test of its own. In a [sandbox](sandbox.md) that cannot be told apart,
+and such a job is refused.
 
 If two of the changes meet in one file, both stay as long as they change other lines, or only add
 some at the same place. If they do not go together, no agent is asked, and `spool queue status
