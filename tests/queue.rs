@@ -4722,6 +4722,64 @@ fn a_split_job_that_is_tried_again_is_not_done_twice() {
     }
 }
 
+/// A shift whose first agent works on `wide-s1` and does not end by itself.
+fn first_part_works(q: &Queue, budget: u32) -> std::process::Child {
+    fs::write(q.root().join("hold"), "").unwrap();
+    add_job_within(q, "wide", [220_000; 2], BOTH_OK, (budget, 1));
+    let shift = q.command(&["work"]).stdout(Stdio::null()).spawn().unwrap();
+    q.wait("started");
+    fs::remove_file(q.root().join("hold")).unwrap();
+    shift
+}
+
+#[test]
+fn a_split_job_cancelled_while_a_part_works_can_go_on() {
+    for when in ["at once", "later", "killed"] {
+        let q = oversized_queue(393_216);
+        let mut shift = first_part_works(&q, 4);
+        q.json(&["cancel", "wide"]);
+        if when != "at once" {
+            assert!(shift.wait().unwrap().success());
+            q.status("wide-s1", "cancelled", 1);
+        }
+        let receipt = q.root().join(".spool/queue/jobs/wide-s2/receipt.json");
+        let cancelled = fs::read(&receipt).unwrap();
+        q.json(&["retry", "wide"]);
+        if when == "killed" {
+            // As if `retry` had ended before it came to this one.
+            fs::write(&receipt, cancelled).unwrap();
+        }
+        shift.wait().unwrap();
+        shift_ends(&q);
+        // What it used counts, and a new job has the rest of its share.
+        q.status("wide", "verified", 3);
+        q.status("wide-s1", "cancelled", 1);
+        q.status("wide-s1-again", "verified", 1);
+        assert_eq!(q.json(&["describe", "wide-s1-again"])["budget"], 1);
+        q.status("wide-s2", "verified", 1);
+        assert_eq!(q.calls().lines().count(), 3, "{when} {}", q.calls());
+    }
+}
+
+#[test]
+fn a_split_job_without_the_budget_to_go_on_pays_for_nothing_more() {
+    let q = oversized_queue(393_216);
+    let mut shift = first_part_works(&q, 2);
+    q.json(&["cancel", "wide"]);
+    shift.wait().unwrap();
+    q.json(&["retry", "wide"]);
+    shift_ends(&q);
+    let whole = q.json(&["status", "wide"]);
+    assert_eq!(whole["status"], "failed", "{whole}");
+    let why = "wide-s1 had begun, and what is left of its share of the budget pays for no call";
+    assert_eq!(whole["why"], why);
+    q.status("wide-s2", "cancelled", 0);
+    assert_eq!(q.calls().lines().count(), 1, "{}", q.calls());
+    q.json(&["revise", "wide", "--id", "wide-r2", "Try it again."]);
+    shift_ends(&q);
+    q.status("wide-r2", "verified", 2);
+}
+
 #[test]
 fn a_split_job_that_failed_is_split_again_for_a_second_try() {
     let q = oversized_queue(393_216);

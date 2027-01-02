@@ -44,6 +44,10 @@ struct Plan {
     /// Since the checks of the whole failed with all parts done.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     again: Option<Again>,
+    /// The jobs that do the rest of one that had begun when somebody cancelled all of it, each
+    /// with that one.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    rest: Map<String>,
 }
 
 /// One part after the other goes on from what they have together, since two at once could
@@ -66,6 +70,7 @@ impl Plan {
     /// Every job that it has or will have.
     fn all(&self) -> impl Iterator<Item = &String> {
         let before = self.again.iter().flat_map(|again| &again.before);
+        let before = self.rest.values().chain(before);
         before.chain(&self.children).chain([&self.join])
     }
 }
@@ -259,14 +264,81 @@ fn hold(queue: &Queue, entry: &Entry, error: &anyhow::Error) -> Result<()> {
 
 /// A split job that was cancelled or tried again goes on with the smaller jobs that it has,
 /// whoever has room for all of it by now. Otherwise both would do the work.
-pub(super) fn goes_on(queue: &Queue, entry: &Entry) -> Result<bool> {
+pub(super) fn goes_on(
+    queue: &Queue,
+    pool: &Pool,
+    permissions: &Permissions,
+    entry: &Entry,
+) -> Result<bool> {
     if !queue.path(&entry.id).join(PLAN).is_file() {
         return Ok(false);
     }
-    let why = format!("Split into{MARK}");
-    queue.defer(entry, Status::Blocked, "no_eligible_route", Some(why))?;
-    queue.note_split(&entry.id);
+    let cx = Cx {
+        queue,
+        pool,
+        permissions,
+        live: permissions.live,
+    };
+    // It concerns only this job. The others go on.
+    go_on(&cx, entry).or_else(|error| hold(queue, entry, &error))?;
     Ok(true)
+}
+
+fn go_on(cx: &Cx, entry: &Entry) -> Result<()> {
+    let queue = cx.queue;
+    let path = queue.path(&entry.id).join(PLAN);
+    let mut plan: Plan = read(&path)?;
+    for part in plan.children.iter_mut().chain([&mut plan.join]) {
+        if !queue.has_job(part)? {
+            continue;
+        }
+        let now = queue.get(part)?;
+        if now.open() && queue.wish(&now.run).is_some_and(|wish| wish.exists()) {
+            // Its agent has not ended yet. A later look goes on.
+            return Ok(());
+        }
+        // One that had begun cannot go back in line.
+        let over = matches!(now.status, Status::Cancelled | Status::Abandoned);
+        if over && !can_return(queue.state, part) {
+            let rest = free_name(queue, part, "again")?;
+            plan.rest
+                .insert(rest.clone(), std::mem::replace(part, rest));
+        }
+    }
+    // The plan comes first, so that whoever cancels the whole finds all that there is.
+    save(&path, &plan)?;
+    for (id, old) in &plan.rest {
+        if !plan.children.contains(id) || queue.has_job(id)? {
+            continue;
+        }
+        let job = queue.get(old)?;
+        let snapshot = whole(queue, &job)?;
+        let (mut mission, files) = (snapshot.mission, &snapshot.files);
+        let fits = |mission: &Mission| fits(mission, files, cx.pool, cx.permissions, cx.live);
+        let before = fits(&mission)?;
+        mission.budget = mission.budget.saturating_sub(job.counted().try_into()?);
+        if before && !fits(&mission)? {
+            let why = format!(
+                "{old} had begun, and what is left of its share of the budget pays for no call"
+            );
+            return fail(queue, entry, &why);
+        }
+        let part = Part {
+            files: mission.files.clone(),
+            writable: mission.writable.clone(),
+        };
+        let job = (&mission, files, entry);
+        publish_child(cx, job, id, &part, &[], &snapshot.root)?;
+    }
+    {
+        // `spool queue retry` can have ended before it came to them.
+        let _lock = queue.edit()?;
+        control(queue, &entry.id, true)?;
+    }
+    let why = format!("Split into{MARK}");
+    let next = queue.defer(entry, Status::Blocked, "no_eligible_route", Some(why))?;
+    queue.note_split(&entry.id);
+    not_in_vain(queue, &next)
 }
 
 /// Runs the original checks for a job before it is split, or for a last job that no route can
@@ -418,6 +490,7 @@ fn split_up(cx: &Cx, entry: &Entry) -> Result<()> {
             .collect::<Result<_>>()?,
         join: free_name(queue, &entry.id, "join")?,
         again: None,
+        rest: Map::new(),
     };
     let mut mission = mission.clone();
     mission.budget = share;
@@ -534,6 +607,7 @@ fn ask_again(cx: &Cx, split: &Entry, plan: Plan, mut again: Again) -> Result<()>
         children: vec![id],
         join,
         again: Some(again),
+        rest: plan.rest,
     };
     save(&queue.path(&split.id).join(PLAN), &plan)?;
     not_in_vain(queue, split)

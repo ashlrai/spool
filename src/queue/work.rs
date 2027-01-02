@@ -686,7 +686,7 @@ fn prepare(
     };
     if e.binding.is_none() {
         let job = (&task.mission, &task.files);
-        if super::split::goes_on(queue, e)?
+        if super::split::goes_on(queue, pool, &opts.permissions, e)?
             || super::split::unpaid(queue, pool, &opts.permissions, job, e)?
         {
             return Ok(None);
