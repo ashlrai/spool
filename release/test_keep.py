@@ -1308,6 +1308,16 @@ class KeepTests(unittest.TestCase):
             os.utime(folder, (self.now - 90000 if folder != new else self.now,) * 2)
         self.keep()
         self.assertEqual([p.exists() for p in (old, new, other)], [False, True, True])
+        # So does what the install line left when it was ended by force.
+        file, folder, own = (tool.with_name(name) for name in (".spool-new-123", ".spool-new-AbC123", ".spool-notes"))
+        for path in (file, own):
+            path.write_text("half")
+        (folder / "old").mkdir(parents=True)
+        for when, there in ((self.now, True), (self.now - 90000, False)):
+            for path in (file, folder, own):
+                os.utime(path, (when, when))
+            self.keep()
+            self.assertEqual([p.exists() for p in (file, folder, own)], [there, there, True])
         # The way back stays.
         self.assertTrue(list(self.home.rglob("spool-v1.0.0-*")))
 

@@ -27,6 +27,11 @@ fetch() {
     stop "The download does not match its checksum. It was not installed."
 }
 
+# What a line that was ended by force left there, once it is a day old.
+tidy() {
+  find "$1" -maxdepth 1 -name '.spool-new-*' -mtime +0 -exec rm -rf {} + 2>/dev/null || true
+}
+
 # Whether that version is higher than the release. For some minutes after a release, some
 # of GitHub's servers still name the one before it.
 newer() {
@@ -39,7 +44,7 @@ newer() {
 # back if the new one cannot take its place.
 mac_app() {
   mkdir -p "${place%/*}"
-  new=$(mktemp -d "${place%/*}/.spool-XXXXXX")
+  new=$(mktemp -d "${place%/*}/.spool-new-XXXXXX")
   trap '[ -e "$place" ] || ! [ -e "$new/old" ] || mv "$new/old" "$place"; rm -rf "$room" "$new"' EXIT
   ditto -x -k "$name" "$new"
   "$new/Spool.app/Contents/MacOS/spool" --version >/dev/null 2>&1 || stop "This system cannot run the app. $build"
@@ -136,6 +141,7 @@ main() {
   mkdir -p "$to"
   to=$(cd "$to" && pwd)
   [ ! -d "$to/spool" ] || stop "$to/spool is a folder, so Spool cannot go there. Name another folder in SPOOL_INSTALL_DIR."
+  tidy "$to"
   new=
   room=$(mktemp -d)
   trap 'rm -rf "$room" ${new:+"$new"}' EXIT
@@ -195,6 +201,11 @@ main() {
       *darwin)
         name=Spool-$tag-$system.app.zip
         place=$HOME/Applications/Spool.app
+        # A line that was ended by force can have left the app aside.
+        for old in "${place%/*}"/.spool-new-*/old; do
+          if [ -e "$old" ] && ! [ -e "$place" ]; then mv "$old" "$place"; fi
+        done
+        tidy "${place%/*}"
         has=$("$place/Contents/MacOS/spool" --version 2>/dev/null || true)
         ;;
       *)

@@ -1989,6 +1989,11 @@ class Keeper:
                     and folder.name not in keep and folder.lstat().st_mtime < time.time() - 86400):
                 directory(folder)
                 shutil.rmtree(folder, ignore_errors=True)
+            elif (folder.parent != app.base and re.fullmatch(r"\.spool-new-[A-Za-z0-9]+", folder.name)
+                    and folder.lstat().st_mtime < time.time() - 86400):
+                # The install line was ended by force.
+                with contextlib.suppress(OSError):
+                    shutil.rmtree(folder) if folder.is_dir() and not folder.is_symlink() else folder.unlink()
 
     def tidy(self):
         """Remove files for other computers that nobody needs any more."""
