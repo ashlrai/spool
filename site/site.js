@@ -2,7 +2,7 @@
 const one = (s, el = document) => el.querySelector(s)
 const all = (s, el = document) => [...el.querySelectorAll(s)]
 
-/* Android reports Linux; iPad reports Mac. Neither has the app. */
+/* Exclude iPad and Android. */
 function system({userAgent, maxTouchPoints}) {
   const [name] = userAgent.match(/iPhone|Mac|Windows|Linux(?!; Android)/) ?? []
   return name === 'iPhone' || name === 'Mac' && maxTouchPoints > 1 ? undefined : name
@@ -33,7 +33,8 @@ async function get(part) {
     }, {once:true})
   } catch {}
 }
-if (one('#get')) get(one('#get'))
+const installer = one('#get')
+if (installer) get(installer)
 
 for (const box of all('.copy')) {
   const text = () => one('code', box).textContent, add = (name, act) => {
@@ -78,7 +79,7 @@ fleetMap?.addEventListener('keydown',event=>{
   fleetMap.scrollLeft+=step
 })
 
-/* Example factory. Move only the marks while the loop is visible. */
+/* Animate visible marks. */
 const factory = one('.factory-illustration')
 if (factory && 'IntersectionObserver' in window) {
   const beads = all('.factory-bead', factory)
@@ -97,7 +98,7 @@ if (factory && 'IntersectionObserver' in window) {
   function tick(now) {
     frame = 0
     if (!allowed()) return
-    // Measure only on the first visible frame. Home follows the rear path in reverse.
+    // Measure once; reverse rear path.
     if (!length) {
       turn = front.getTotalLength()
       length = turn + rear.getTotalLength()
