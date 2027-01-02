@@ -1697,7 +1697,8 @@ impl Round<'_> {
             let areas = self.program.areas.iter().rev();
             let heir = areas.max_by_key(has).filter(|area| has(area) > 0);
             let had = track.strands();
-            if let Some(heir) = heir.filter(|_| !track.ideas.is_empty()) {
+            if let Some(heir) = heir {
+                self.progress.tracker.moves(id, &heir.id);
                 moved.push((heir.id.clone(), std::mem::take(&mut track.ideas)));
             }
             track.lost = heir.is_none();
@@ -1705,6 +1706,7 @@ impl Round<'_> {
                 eprintln!("area {id} is gone. {LOST}");
             }
         }
+        moved.retain(|(_, ideas)| !ideas.is_empty());
         for (heir, ideas) in moved {
             let own = &mut self.progress.areas.entry(heir).or_default().ideas;
             own.splice(0..0, ideas);

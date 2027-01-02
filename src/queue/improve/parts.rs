@@ -98,6 +98,13 @@ pub struct Part {
     pub made: Made,
 }
 
+impl Part {
+    /// Whether somebody could begin it, once those before it are there.
+    pub fn free(&self) -> bool {
+        matches!(self.made.state, None | Some(State::Overtaken))
+    }
+}
+
 /// Which part an idea is about, and what its agent hears of it and of the others.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Step {
@@ -135,10 +142,9 @@ pub fn form(answer: &str) -> String {
 
 /// The parts that can begin now.
 pub fn ready(parts: &[Part]) -> Vec<usize> {
-    let free = |part: &Part| matches!(part.made.state, None | Some(State::Overtaken));
     let due = |part: &Part| part.after.iter().all(|n| parts[n - 1].made.done());
     (0..parts.len())
-        .filter(|at| free(&parts[*at]) && due(&parts[*at]))
+        .filter(|at| parts[*at].free() && due(&parts[*at]))
         .collect()
 }
 
