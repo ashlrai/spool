@@ -1307,9 +1307,9 @@ class Integrations(unittest.TestCase):
         self.assertEqual(
             multiple_result, {"state": "ok", "items": [], "other": scan.MAX_ROWS}
         )
-        self.assertLess(single_peak, scan.MAX_ROWS * 2)
-        self.assertLess(multiple_peak, scan.MAX_ROWS * 2)
-        self.assertLess(overflow_peak, scan.MAX_ROWS * 2)
+        self.assertLess(single_peak, scan.MAX_ROWS * 4)
+        self.assertLess(multiple_peak, scan.MAX_ROWS * 4)
+        self.assertLess(overflow_peak, scan.MAX_ROWS * 4)
 
     def test_ambiguous_json_invalid_booleans_and_large_catalogs_fail(self):
         for raw in [

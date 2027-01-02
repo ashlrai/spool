@@ -12,7 +12,7 @@ import os
 import re
 import shutil
 import subprocess
-from functools import cached_property
+from functools import cached_property, lru_cache
 from pathlib import Path
 import sys
 import threading

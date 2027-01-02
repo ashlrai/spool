@@ -439,7 +439,8 @@ class StepTests(unittest.TestCase):
             "sessionUpdate": f"agent_{kind}_chunk", "content": {"type": "text", "text": text}}}}
         for event in (say("ACTIVE", "One "), say("DONE", "two."), chunk("thought", "Why"), chunk("message", "Three")):
             steps.feed(event)
-        self.assertEqual(steps.words, [["text", "\n\nOne two."], ["thought", "\n\nWhy"], ["text", "\n\nThree"]])
+        self.assertEqual([(kind, "".join(text)) for kind, text in steps.words], [
+            ("text", "\n\nOne two."), ("thought", "\n\nWhy"), ("text", "\n\nThree")])
 
     def test_a_command_in_the_shell_of_the_fence_is_a_command(self):
         given = {"command": "npx playwright test --key hunter2", "seconds": 60}
