@@ -51,8 +51,9 @@ you change the command. Three things do not wait:
 - An issue called "Repair main".
 - An idea of yours that names the failing test.
 
-Such a repair needs no new test, because one fails without it already. Whoever judges it
-looks for a test that says less than before. One at a time begins even when as many jobs are
+The repair of the loop and of such an issue needs no new test, because one fails without it
+already. Whoever judges it looks for a test that says less than before. What your own idea
+asks for brings a test, like any other change. One at a time begins even when as many jobs are
 out as may be, or when another job has that part.
 
 With [`ship`](#give-it-full-authority), parts whose files somebody else changes on a pushed
@@ -166,7 +167,17 @@ Have an idea of your own? It goes first:
 spool improve idea mean "Skip rows that are empty instead of failing."
 ```
 
-It has room for 2,000 characters. Spool refuses a longer one, so nothing of it gets lost.
+Leave the area out if you do not know it, or if your idea needs several:
+
+```sh
+spool improve idea "Say amount in place of cents everywhere."
+```
+
+An agent finds the area then, or [splits your idea into parts](#take-work-from-issues) that are
+done one after the other. `ideas` in `spool improve status` says how far each one is. If yours
+fits nowhere, your [inbox](inbox.md) asks where it belongs.
+
+An idea has room for 2,000 characters. Spool refuses a longer one, so nothing of it gets lost.
 
 It goes out again if its change no longer fits what landed meanwhile, if the shift began
 again with other options, or if an error stopped the job or no agent gave an answer that

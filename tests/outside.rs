@@ -98,10 +98,14 @@ elif what == "api" and "/check-runs" in verb:
     # In `there` is what fails on each commit of the branch it goes to.
     if load("silent", False):
         sys.exit("GitHub gives no answer")
-    failed = load("there", {}).get(verb.split("/commits/")[1].split("/")[0], [])
+    commit = verb.split("/commits/")[1].split("/")[0]
+    failed = load("there", {}).get(commit, [])
     whole = "details_url" in argv[-1]
-    rows = [(name, "failure") for name in failed] or [("Linux", "success")] * whole
+    runs = [(name, None) for name in load("runs", {}).get(commit, [])] * whole
+    rows = [(name, "failure") for name in failed] + runs or [("Linux", "success")] * whole
     print("\n".join(json.dumps(dict(name=name, conclusion=end)) if whole else name for name, end in rows))
+elif what == "api" and "/commits/" in verb and "/status" in verb:
+    print("")
 elif what == "api" and verb.startswith("repos/"):
     print(json.dumps([["1", "completed"]]))
 elif what == "api" and any("isInMergeQueue" in a for a in argv):
@@ -1383,6 +1387,40 @@ fn nobody_is_told_whose_a_failed_check_is_while_github_does_not_say_it() {
     f.later(1200);
     f.pass();
     assert!(f.said(50)[0].contains("These checks fail on GitHub: `Linux`."));
+}
+
+#[test]
+fn nobody_is_told_whose_a_failed_check_is_while_main_still_runs_it() {
+    let f = Outside::new(json!({}));
+    f.pass();
+    f.write("ci", &json!([{"name":"Docs","conclusion":"FAILURE"}]));
+    let main = f.git("hub.git", &["rev-parse", "main"]);
+    f.write("runs", &json!({main.clone():["Docs"]}));
+    f.hand_in(50, json!({}), good);
+    f.pass();
+    assert!(f.said(50).is_empty(), "{:?}", f.said(50));
+    assert!(
+        f.status(41).contains("still runs on `main`"),
+        "{}",
+        f.status(41)
+    );
+    // That lasted, so its author heard of it. Then the answer comes.
+    f.later(3100);
+    f.pass();
+    assert!(
+        f.said(50)[0].contains("still runs on `main`"),
+        "{:?}",
+        f.said(50)
+    );
+    f.write("runs", &json!({}));
+    f.write("there", &json!({main:["Docs"]}));
+    for _ in 0..2 {
+        f.later(1200);
+        f.pass();
+    }
+    let said = f.said(50);
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[1].contains("That is not up to you."), "{said:?}");
 }
 
 #[test]

@@ -11,7 +11,7 @@ const origin = 'https://spoolsf.com'
 const secret = 'session-test-secret-aaaaaaaaaaaaaaaa'
 const env = {
   SESSION_SECRET: secret, GITHUB_CLIENT_ID: 'github-client', GITHUB_CLIENT_SECRET: 'github-secret',
-  STRIPE_SECRET_KEY: 'sk_test_aaaaaaaa', STRIPE_PRICE_PRO_ANNUAL: 'price_pro_year',
+  SPOOL_CLOUD_CHECKOUT: 'open', STRIPE_SECRET_KEY: 'sk_test_aaaaaaaa', STRIPE_PRICE_PRO_ANNUAL: 'price_pro_year',
   SPOOL_TEST_STORE: 'memory',
 }
 const pricing = {

@@ -160,7 +160,12 @@ def next_reset(line, zone, now, *, today=None):
                     lo, hi = (mid, hi) if same else (lo, mid)
                 if hi // 60 <= now // 60:
                     continue
-        reset = timestamp(local, zone)
+        reset, last = (
+            int(local.replace(tzinfo=zone, fold=fold).timestamp()) for fold in (0, 1)
+        )
+        # An hour that comes twice has this time twice, and the earlier one gives nothing
+        # away. Between them nobody knows which one it is. One that is left out never comes.
+        require(reset == last or now < reset < last)
         # A minute-only label cannot distinguish a pending reset from a stale one.
         if reset // 60 == now // 60:
             raise ResetDue()

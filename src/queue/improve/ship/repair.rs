@@ -81,6 +81,9 @@ pub(super) struct Request {
     /// Since when its patch waits for an answer of `gh` or `git`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     waits_since: Option<u64>,
+    /// Since when its job is in line and no agent has begun it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    in_line_since: Option<u64>,
     /// The commit that it became.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) landed: Option<String>,
@@ -167,6 +170,7 @@ impl Request {
             done: false,
             why: None,
             waits_since: None,
+            in_line_since: None,
             landed: None,
             there: false,
         })
@@ -186,6 +190,7 @@ impl Request {
             done: false,
             why: None,
             waits_since: None,
+            in_line_since: None,
             landed: None,
             there: true,
         }
@@ -198,7 +203,7 @@ impl Request {
             self.base = hub.tree.text(&["rev-parse", "--verify", &hub.there()])?;
         }
         (self.job, self.reserved, self.submission) = (None, None, None);
-        (self.waits_since, self.why) = (None, None);
+        (self.waits_since, self.in_line_since, self.why) = (None, None, None);
         Ok(())
     }
 
@@ -216,11 +221,16 @@ impl Request {
     /// meanwhile, so then it is over.
     fn waited(&mut self) -> bool {
         let since = *self.waits_since.get_or_insert_with(store::now);
-        self.done = store::now() >= since + WAITS_FOR;
-        if self.done {
-            self.why = Some("Delivery repair did not land: nobody could begin it for a day".into());
+        let over = store::went_by(since, WAITS_FOR, store::now());
+        if over {
+            self.give_up();
         }
-        self.done
+        over
+    }
+
+    fn give_up(&mut self) {
+        self.done = true;
+        self.why = Some("Delivery repair did not land: nobody could begin it for a day".into());
     }
 
     fn evidence(
@@ -652,7 +662,7 @@ fn advance(p: &mut Round<'_>, held: bool, theirs: bool) -> Result<bool> {
                 p.save()?;
                 return Ok(true);
             }
-            return Ok(false);
+            return in_line(p, d, held, theirs, &job);
         };
         if p.mends.is_some_and(|at| Instant::now() < at) {
             return Ok(false);
@@ -730,7 +740,7 @@ fn advance(p: &mut Round<'_>, held: bool, theirs: bool) -> Result<bool> {
             }
             Some(Err(error)) => {
                 let since = *request.waits_since.get_or_insert_with(store::now);
-                request.done = error.is::<Over>() || store::now() >= since + WAITS_FOR;
+                request.done = error.is::<Over>() || store::went_by(since, WAITS_FOR, store::now());
                 let what = match request.done {
                     true => "Delivery repair did not land",
                     false => "A repair is ready, and Spool tries every five minutes to send it",
@@ -770,32 +780,11 @@ fn advance(p: &mut Round<'_>, held: bool, theirs: bool) -> Result<bool> {
         return Ok(false);
     }
     if !p.affords(u64::from(budget)) {
-        let waits = request.waits_since.is_some();
-        let over = request.waited();
-        if over {
-            told.clone_from(&request.why);
-        }
-        if over || !waits {
-            p.progress.delivery = d;
-            p.save()?;
-        }
-        return Ok(over);
+        return nobody(p, d, theirs, None);
     }
     let Some(limit) = pack::writer_limit(p.pool, budget, &[], false) else {
         let why = "Delivery repair is waiting for an enabled private writer within budget.";
-        if request.waited() {
-            told.clone_from(&request.why);
-            p.progress.delivery = d;
-            p.save()?;
-            return Ok(true);
-        }
-        if request.why.as_deref() != Some(why) || !theirs && told.as_deref() != Some(why) {
-            request.why = Some(why.into());
-            *told = Some(why.into());
-            p.progress.delivery = d;
-            p.save()?;
-        }
-        return Ok(false);
+        return nobody(p, d, theirs, Some(why.into()));
     };
     let hint = "Write a nonempty unified Git patch, with a diff header for each changed file, that leaves checks.json, .github and each line of a test as it is.";
     let what = match request.there {
@@ -826,14 +815,7 @@ fn advance(p: &mut Round<'_>, held: bool, theirs: bool) -> Result<bool> {
     )?
     else {
         let why = format!("Delivery repair request exceeds the {limit}-byte context limit.");
-        let why = Some(why);
-        if request.why != why || !theirs && *told != why {
-            request.why.clone_from(&why);
-            *told = why;
-            p.progress.delivery = d;
-            p.save()?;
-        }
-        return Ok(false);
+        return nobody(p, d, theirs, Some(why));
     };
     let input = tempfile::tempdir()?;
     materialize(input.path(), &files)?;
@@ -862,6 +844,7 @@ fn advance(p: &mut Round<'_>, held: bool, theirs: bool) -> Result<bool> {
         allow_resources: vec![],
         public: false,
         piece_of: None,
+        began: None,
         last_time: String::new(),
         limits: Map::new(),
         revision: None,
@@ -897,6 +880,66 @@ fn advance(p: &mut Round<'_>, held: bool, theirs: bool) -> Result<bool> {
     }
     p.save()?;
     Ok(true)
+}
+
+/// Nobody can be asked now. Status says why, and after a day it is over. Returns whether it is.
+fn nobody(p: &mut Round<'_>, mut d: Delivery, theirs: bool, why: Option<String>) -> Result<bool> {
+    let red = if theirs { &mut d.theirs } else { &mut d.red };
+    let request = red.as_mut().and_then(|red| red.repair.as_mut());
+    let request = request.expect("a repair to ask for");
+    // It can be the same reason as before a pause, and then only the time is new.
+    let mut news = request.waits_since.is_none();
+    let over = request.waited();
+    if !over && why.is_some() && request.why != why {
+        request.why = why;
+        news = true;
+    }
+    if !theirs && request.why.is_some() && d.why != request.why {
+        d.why.clone_from(&request.why);
+        news = true;
+    }
+    if over || news {
+        p.progress.delivery = d;
+        p.save()?;
+    }
+    Ok(over)
+}
+
+/// Its job is in line. If no agent begins it for a day, it is taken back, and then it is over.
+/// Returns whether it is.
+fn in_line(
+    p: &mut Round<'_>,
+    mut d: Delivery,
+    held: bool,
+    theirs: bool,
+    job: &str,
+) -> Result<bool> {
+    let red = if theirs { &mut d.theirs } else { &mut d.red };
+    let red = red.as_mut().expect("recorded failed checks");
+    let request = red.repair.as_mut().expect("queued repair");
+    let entry = p.q.get(job)?;
+    let before = request.in_line_since;
+    // A pause is not the time that it waits.
+    request.in_line_since = match before {
+        _ if held || !entry.unbegun() => None,
+        None => Some(store::now()),
+        since => since,
+    };
+    let late = |since| store::went_by(since, WAITS_FOR, store::now());
+    let over = request.in_line_since.is_some_and(late) && p.q.take_back(job)?;
+    if over {
+        let budget = p.q.stored_snapshot(&entry)?.mission.budget;
+        p.progress.granted = p.progress.granted.saturating_sub(budget.into());
+        request.give_up();
+        if !theirs {
+            d.why.clone_from(&request.why);
+        }
+    }
+    if over || request.in_line_since != before {
+        p.progress.delivery = d;
+        p.save()?;
+    }
+    Ok(over)
 }
 
 enum Adopted {

@@ -1,4 +1,4 @@
-import {withinGrace} from '../../lib/account.mjs'
+import {graceSeconds, withinGrace} from '../../lib/account.mjs'
 import {json, route} from './device.mjs'
 import {ownedFactory} from './state.mjs'
 
@@ -20,13 +20,13 @@ export const POST = route('POST', async ({user, store, body}) => {
   const {status, until_at} = await entitlement ?? {}
   if (status === 'canceled' || status === 'incomplete_expired') {
     response.control = {action: 'checkpoint_and_stop', reason: 'subscription_ended'}
-  } else if (status === 'unpaid' || status === 'past_due' && !withinGrace(until_at)) {
+  } else if (status === 'unpaid' || status === 'paused' || status === 'past_due' && !withinGrace(until_at)) {
     response.control = {action: 'checkpoint_and_stop', reason: 'past_due'}
   } else if (body.warn === true && status === 'past_due') {
     // Still inside grace: say when the factory stops.
     response.warning = {
       reason: 'past_due',
-      stops_at: Number(until_at) + Number(process.env.SPOOL_PAST_DUE_GRACE_SECONDS ?? 259200),
+      stops_at: Number(until_at) + graceSeconds(),
     }
   }
   return json(response)

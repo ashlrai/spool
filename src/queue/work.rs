@@ -260,6 +260,7 @@ impl Task {
             mission.revision = Some(revision);
         }
         mission.piece_of = entry.piece_of().map(str::to_owned);
+        mission.began = after::began(queue, &entry, &files);
         mission.source.at.clone_from(&entry.identity.origin);
         if let Some((dir, _)) = &mut mission.source.at
             && !dir.is_dir()
@@ -2271,6 +2272,7 @@ fn consume(
                     let mut passed = Vec::new();
                     // One that suits an agent with room better, and the job that let it go first.
                     let mut first = VecDeque::new();
+                    let mut whole = false;
                     while let Some(e) = first.pop_front().or_else(|| jobs.next()) {
                         if room(&active) == 0 || interrupted()? {
                             break;
@@ -2278,6 +2280,7 @@ fn consume(
                         // What becomes of a split job depends on its parts alone.
                         let mode = (&opts.permissions, opts.learn);
                         if e.binding.is_none() && super::split::watch(queue, pool, mode, &e)? {
+                            whole |= queue.get(&e.id)?.status.finished();
                             continue;
                         }
                         if refresh {
@@ -2466,6 +2469,12 @@ fn consume(
                             }),
                         });
                         started = true;
+                    }
+                    // The jobs that waited for one that was split come into line with the next
+                    // look, and no agent that ends would bring that about.
+                    if whole && active.is_empty() && !interrupted()? {
+                        next_scan = Instant::now();
+                        continue;
                     }
                     // A later poll can cross an earlier reset or commit a
                     // reading that wakes a blocked job. Reconsider once at

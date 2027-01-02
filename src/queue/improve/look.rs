@@ -118,10 +118,12 @@ impl Change {
 }
 
 /// Give up what still waits for a judge or a repair and is not in this copy of the project, such
-/// as after it was cloned anew before anything went out.
-pub fn missing(tree: &Tree, log: &mut [Change]) -> Result<()> {
+/// as after it was cloned anew before anything went out. One that GitHub merged can still come as
+/// long as nobody has `fetched` from there.
+pub fn missing(tree: &Tree, log: &mut [Change], fetched: bool) -> Result<()> {
     let waits: Vec<_> = (0..log.len())
         .filter(|&at| log[at].unread() || faulty(log, &log[at]))
+        .filter(|&at| fetched || log[at].pull.is_none())
         .collect();
     let commits: Vec<_> = waits
         .iter()
@@ -230,7 +232,9 @@ pub fn ask(p: &mut Round) -> Result<bool> {
         let log = &p.progress.log;
         let out = pile.iter().any(|index| log[*index].judge.is_some());
         let first = pile.iter().map(|index| log[*index].at).min();
-        let due = idle || pile.len() >= MANY || first.is_some_and(|at| now() >= at + WAIT);
+        let due = idle
+            || pile.len() >= MANY
+            || first.is_some_and(|at| crate::store::went_by(at, WAIT, now()));
         // GitHub is asked only when somebody could begin.
         if out || !due || !p.affords(0) || p.awake(&judges).is_empty() {
             continue;

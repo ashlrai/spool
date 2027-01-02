@@ -279,6 +279,18 @@ class Site(unittest.TestCase):
         self.assertIn("Spool Cloud is a paid private beta. Public signup is closed.", markdown)
         self.assertIn("[Request beta access](https://spoolsf.com/contact?topic=spool-cloud)", markdown)
 
+    def test_pages_that_need_a_script_say_so_without_one(self):
+        for address in ("/account", "/account/device", "/cloud/device"):
+            said = re.findall("<noscript>(.*?)</noscript>", PAGES[address].source)
+            self.assertEqual(said, ["<p>This page needs JavaScript. Turn it on, then load this page again.</p>"], address)
+
+    def test_connect_says_that_it_is_not_open_yet(self):
+        page = PAGES["/connect"]
+        text = page.source.split("<article>", 1)[1].split("</article>", 1)[0]
+        self.assertIn("You cannot connect anything here yet.", text)
+        self.assertIn('<a href="/account">', text)
+        self.assertIn("/connect.md): not open yet", (OUT / "llms.txt").read_text())
+
     def test_home_links_to_pairing_for_a_running_factory(self):
         self.assertIn('<a href="/docs/phone">Pair your phone</a>', HOME.source)
         self.assertIn("Its host must stay online and reachable.", HOME.source)
@@ -324,15 +336,9 @@ class Site(unittest.TestCase):
         rows = ElementTree.parse(OUT / "sitemap.xml").getroot()
         self.assertEqual(sum(row[0].text == OURS + address for row in rows), 1)
 
-    def test_the_scripts_table_previews_the_plan_and_the_working_copy(self):
+    def test_the_scripts_table_previews_the_working_copy(self):
         guide = PAGES["/docs/scripts"].source.replace("<wbr>", "")
         table, text = guide.split('id="projects-and-computers"')[1].split("</table>", 1)
-        (example,) = re.findall(r"<code>([^<]*plan_graph\.py [^<]+)</code>", table)
-        self.assertIn("--step", example.split())
-        self.assertNotIn("--submit", example.split())
-        self.assertIn("<code>would_add</code>", text)
-        self.assertIn("<code>--submit</code>", text)
-
         (workspace,) = re.findall(r"<code>(spool queue add [^<]+ --workspace [^<]+)</code>", table)
         examples = re.sub(r"</?span>", "", text)
         self.assertIn(f"<pre><code>{workspace}\n", examples)
@@ -340,7 +346,7 @@ class Site(unittest.TestCase):
     def test_every_page_says_what_it_is(self):
         # A page of `docs` is here as soon as the index lists it, and `tests/docs.py` asks for that.
         listed = set(re.findall(r"\]\(([\w-]+)\.md", (ROOT / "docs/README.md").read_text()))
-        self.assertEqual(LISTED.keys(), {"/", "/agents", "/changelog", "/docs", "/numbers", "/contact", "/pricing", "/account", "/account/device", "/cloud/device", "/connect", "/resources", *(f"/docs/{name}" for name in listed)})
+        self.assertEqual(LISTED.keys(), {"/", "/agents", "/changelog", "/docs", "/numbers", "/contact", "/pricing", "/account", "/account/device", "/cloud/device", "/connect", *(f"/docs/{name}" for name in listed)})
         for words in ("title", "about"):
             found = {}
             for address, page in LISTED.items():

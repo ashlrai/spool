@@ -1370,6 +1370,47 @@ fn a_change_that_passed_its_check_is_sent_later_if_github_does_not_take_it_now()
     assert_eq!(lab.kept()[0]["state"], "failed");
 }
 
+/// The yes of another run is for other projects, and says nothing about this change.
+#[test]
+fn a_ready_change_waits_for_a_yes_to_its_own_project() {
+    let lab = Lab::new();
+    let other = |lab: &Lab| {
+        let works = json!({"issues":{"owner/project":[1]}});
+        lab.invoke(works, &["ashlrai/spool"], &["--yes"], "", true);
+    };
+    let refused = json!({"mode":"refused","issues":[1]});
+    lab.run(refused.clone(), &["--yes"], "");
+    other(&lab);
+    lab.yes(&["ashlrai/spool"]);
+    lab.round(json!({"issues":{"owner/project":[1]}}));
+    assert_eq!(
+        (&lab.kept()[0]["state"], lab.released()),
+        (&json!("sending"), 0)
+    );
+    let result = report(&lab.run(json!({"issues":[1]}), &["--yes"], ""));
+    assert_eq!(result["finished"][0]["issue"], 1, "{result}");
+    assert_eq!(lab.records("workers").len(), 1);
+
+    // It ends at once if the person leaves that project, and for everybody after a day.
+    for leave in [true, false] {
+        let lab = Lab::new();
+        lab.run(refused.clone(), &["--yes"], "");
+        if leave {
+            lab.spool(&["contribute", "owner/project", "--leave"]);
+        } else {
+            let mut kept = lab.kept();
+            kept[0]["at"] = json!(kept[0]["at"].as_u64().unwrap() - 86_401);
+            let path = lab.dir().join(".spool/contributions.json");
+            fs::write(path, kept.to_string()).unwrap();
+        }
+        other(&lab);
+        assert_eq!(
+            (&lab.kept()[0]["state"], lab.released()),
+            (&json!("failed"), 1)
+        );
+    }
+}
+
 #[test]
 fn a_request_whose_answer_was_lost_is_known_and_is_not_sent_twice() {
     let lab = Lab::new();
@@ -1651,6 +1692,19 @@ fn a_project_that_wants_no_agents_or_has_enough_requests_is_left_alone() {
         let out = lab.run(json!({"issues":[1]}), &["--yes"], "");
         assert_eq!(report(&out)["status"], "agents_not_allowed", "{name}");
         lab.off();
+    }
+    // A picture beside the rules says nothing. Rules that nobody can read could say no.
+    for (name, status) in [
+        ("docs/contributing-flow.png", "limit_reached"),
+        ("docs/contributing.md", "agents_not_allowed"),
+    ] {
+        let lab = Lab::new();
+        let path = lab.dir().join("source").join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"\x89PNG\r\n\xff\xfe").unwrap();
+        lab.commit("A picture");
+        let out = report(&lab.run(json!({"issues":[1]}), &["--yes"], ""));
+        assert_eq!(out["status"], status, "{name}: {out}");
     }
     let open = |existing: Value| {
         let lab = Lab::new();
@@ -2231,8 +2285,13 @@ fn what_only_a_person_can_say_is_left_to_them() {
     for (case, said, why) in [
         ("question", line("Why is it new?"), "owner asks a question."),
         (
-            "no",
+            "no on a line",
             line("Sorry, we will not merge this."),
+            "owner says no to it.",
+        ),
+        (
+            "no",
+            json!({"comments":[{"body":"Sorry, we will not merge this."}]}),
             "owner says no to it.",
         ),
         (
@@ -2263,6 +2322,11 @@ fn what_only_a_person_can_say_is_left_to_them() {
         (
             "turned down",
             json!({"reviews":[{"body":"Thanks, but we don't need this."}]}),
+            "owner wrote to you.",
+        ),
+        (
+            "turned down beside a line",
+            with(json!({"reviews":[{"body":"Thanks, but we don't need this."}]})),
             "owner wrote to you.",
         ),
         (
@@ -2358,6 +2422,10 @@ fn what_only_a_person_can_say_is_left_to_them() {
     // A review can also say it without a comment on a line.
     let lab = Lab::open();
     let said = json!({"reviews":[{"body":"Rename `new` to `newer`, please."}]});
+    assert_eq!(lab.hears(said)["answered"][0]["issue"], 1);
+    // One that only points to the lines says nothing else.
+    let lab = Lab::open();
+    let said = with(json!({"reviews":[{"body":"Thanks! I left a few comments inline."}]}));
     assert_eq!(lab.hears(said)["answered"][0]["issue"], 1);
     // Whoever can write to the project counts, also if GitHub does not call them a member.
     let lab = Lab::open();
@@ -2744,6 +2812,26 @@ fn a_project_that_says_no_gets_nothing_until_the_person_answers() {
     assert_eq!(result["opened"].as_array().unwrap().len(), 1);
 }
 
+/// It can stop one request, and the person hears of that. The project did not say no.
+#[test]
+fn an_ordinary_remark_stops_no_project() {
+    for said in [
+        asks("Please stop using `unwrap` here."),
+        asks("This line is a duplicate of the one above. Please remove it."),
+        json!({"comments":[{"body":"The rename is out of scope, please drop that part."}]}),
+        json!({"reviews":[{"body":"I would rather not add a helper. Please inline it."}]}),
+    ] {
+        let lab = Lab::open();
+        let scenario = json!({"became":"OPEN","issues":[2],"said":said});
+        let result = report(&lab.run(scenario, &["--yes"], ""));
+        assert_eq!(result["opened"][0]["issue"], 2, "{said}: {result}");
+        let [entry] = &lab.inbox()[..] else {
+            panic!("{said}: {:?}", lab.inbox());
+        };
+        assert_eq!(entry["why"], "owner says no to it.", "{said}");
+    }
+}
+
 #[test]
 fn two_requests_in_a_row_that_were_closed_let_the_project_rest() {
     let lab = Lab::new();
@@ -2763,7 +2851,8 @@ fn two_requests_in_a_row_that_were_closed_let_the_project_rest() {
     let why = lab.inbox()[0]["why"].as_str().unwrap().to_owned();
     assert!(why.contains("Two requests in a row were closed"), "{why}");
     lab.spool(&["contribute", "owner/project", "--go-on"]);
-    // What was closed before that is settled.
+    // What was closed before that is settled, and so is what was closed in that second.
+    thread::sleep(Duration::from_millis(1100));
     round(5, "CLOSED", 5);
     round(6, "CLOSED", 6);
     round(7, "CLOSED", 6);
@@ -2889,6 +2978,7 @@ fn no_job_begins_before_somebody_read_what_the_last_one_took() {
         let asked = &mut kept["asked"]["grok"][0];
         *asked = json!(asked.as_u64().unwrap() - 700);
         fs::write(books, kept.to_string()).unwrap();
+        thread::sleep(Duration::from_millis(1100));
         lab.later();
     }
     let percent: Vec<_> = lab

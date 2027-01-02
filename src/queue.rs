@@ -14,6 +14,7 @@ mod schedule;
 mod split;
 mod tree;
 pub(crate) use forecast::forecast;
+mod graph;
 mod group;
 pub(crate) mod notes;
 pub(crate) mod revise;
@@ -55,8 +56,13 @@ pub(crate) const ELSEWHERE: &str = "elsewhere.json";
 
 #[derive(clap::Subcommand)]
 pub enum Command {
-    /// Print the fingerprints of a mission. Runs nothing.
-    Inspect { mission: PathBuf },
+    /// Print the fingerprints of a mission, or what a plan would add. Runs nothing.
+    Inspect {
+        mission: PathBuf,
+        /// What a plan may use. Then the file is such a plan of jobs that wait for each other.
+        #[arg(long, value_name = "LIMITS")]
+        limits: Option<PathBuf>,
+    },
     /// Add a mission with its files as they are now. Safe to repeat.
     Add(Submission),
     /// Fix problems that build on each other, one after another.
@@ -158,6 +164,9 @@ pub struct Submission {
     /// Jobs that have to pass first. It starts from your files with their changes.
     #[arg(long, value_name = "JOB", value_delimiter = ',')]
     after: Vec<String>,
+    /// Add a whole plan of jobs that wait for each other. This file says what it may use.
+    #[arg(long, value_name = "LIMITS", conflicts_with_all = ["group", "workspace", "expect_input", "expect_pool", "expect_definition"])]
+    limits: Option<PathBuf>,
     /// Add it only with this input_sha256, which inspect prints.
     #[arg(long)]
     expect_input: Option<String>,
@@ -392,6 +401,12 @@ impl Entry {
     /// Whether it has a place in line.
     fn waits(&self) -> bool {
         self.resumable() && !matches!(self.status, Status::Running | Status::Uncertain)
+    }
+
+    /// Whether it has a place in line and no agent has begun it. One that only heard that a plan
+    /// is used up has not.
+    fn unbegun(&self) -> bool {
+        self.waits() && self.counted() == 0
     }
 
     /// Whether it was approved for one version of the pool: a step of a plan, a find or
@@ -1342,13 +1357,33 @@ impl Queue<'_> {
         Ok(v)
     }
 
-    fn add(&self, submission: Submission, pool: &Pool) -> Result<Value> {
-        let id = submission.id.as_deref().context("missing ID")?;
+    /// Whether a person may give a job this name.
+    fn free_name(&self, id: &str) -> Result<()> {
         validate_id(id)?;
         ensure!(!discover::reserved(id), "reserved discovery ID");
         if let Some(job) = split::owner(self, id) {
             bail!("a part of {job} has this name. Use a new ID");
         }
+        Ok(())
+    }
+
+    /// What happens next to jobs that were just added.
+    fn next(&self) -> Result<&'static str> {
+        Ok(if self.paused()? {
+            "The queue is paused. `spool queue resume` allows new jobs again."
+        } else if self.consumer_active()? {
+            "The shift that runs takes it."
+        } else {
+            "`spool queue work --all-in --live` starts a shift."
+        })
+    }
+
+    fn add(&self, submission: Submission, pool: &Pool) -> Result<Value> {
+        if let Some(limits) = &submission.limits {
+            return graph::add(self, &submission, limits, pool);
+        }
+        let id = submission.id.as_deref().context("missing ID")?;
+        self.free_name(id)?;
         let mission = submission.mission.as_ref().context("missing mission")?;
         let mut snapshot = Snapshot::capture(mission, pool)?;
         let identity = &snapshot.identity;
@@ -1362,7 +1397,7 @@ impl Queue<'_> {
                 "submission changed after inspection"
             );
         }
-        after::wait_for(self, id, &submission.after, &mut snapshot)?;
+        after::wait_for(self, id, &submission.after, &mut snapshot, pool)?;
         // Only now, so that a job which is refused leaves no working copy behind.
         let workspace = if self.has_job(id)? {
             None
@@ -1380,13 +1415,7 @@ impl Queue<'_> {
         }
         let mut job = self.publish(id.to_owned(), submission.priority, snapshot)?;
         if job["duplicate"] != true {
-            let next = if self.paused()? {
-                "The queue is paused. `spool queue resume` allows new jobs again."
-            } else if self.consumer_active()? {
-                "The shift that runs takes it."
-            } else {
-                "`spool queue work --all-in --live` starts a shift."
-            };
+            let next = self.next()?;
             let next = job["why"].as_str().unwrap_or(next);
             let mut said = format!("{id} is in the queue. {next}");
             if let Some(made) = &workspace {
@@ -1534,6 +1563,7 @@ impl Queue<'_> {
         mission.root = source.into();
         let files = mission.snapshot(&base)?;
         mission.root = "source".into();
+        mission.began = after::began(self, entry, &files);
         // Older jobs did not keep it, and a worktree can be gone by now.
         let root = read(&base.join("root.json")).ok();
         let root = root.filter(|root: &PathBuf| root.is_dir());
@@ -1727,8 +1757,24 @@ impl Queue<'_> {
         Ok(())
     }
 
+    /// Cancel a job that no agent has begun. Returns whether it was one, because a worker can
+    /// take it after whoever asks for this has looked.
+    fn take_back(&self, id: &str) -> Result<bool> {
+        let _lock = self.edit()?;
+        let entry = self.get(id)?;
+        let waits = entry.unbegun() && self.idle(&entry)?;
+        if waits {
+            self.controlled(id, false)?;
+        }
+        Ok(waits)
+    }
+
     fn control(&self, id: &str, retry: bool) -> Result<Value> {
         let _lock = self.edit()?;
+        self.controlled(id, retry)
+    }
+
+    fn controlled(&self, id: &str, retry: bool) -> Result<Value> {
         let mut told = self.control_one(id, retry)?;
         let parts = split::control(self, id, retry)?;
         if !parts.is_empty() {
@@ -2462,9 +2508,13 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                     let text = text.map_or_else(|| queue.said(&job), heard)?;
                     queue.revise(&job, id, &text, &pool)
                 }
-                Command::Inspect { mission } => Ok(serde_json::to_value(
-                    Snapshot::capture(&mission, &pool)?.identity,
-                )?),
+                Command::Inspect { mission, limits } => match limits {
+                    Some(limits) => graph::inspect(&mission, &limits, &pool),
+                    None => {
+                        let identity = Snapshot::capture(&mission, &pool)?.identity;
+                        Ok(serde_json::to_value(identity)?)
+                    }
+                },
                 Command::Work(opts) => work::run(&queue, &pool, pool_path, &opts),
                 Command::Land(options) => land::run(&queue, &pool, options),
                 Command::Schedule(options) => schedule::run(&queue, pool_path, &options),
@@ -2514,6 +2564,33 @@ mod tests {
         next.team_sha256 = None;
         entry.grant_sha256 = Some("grant".into());
         assert!(entry.matches_submission(&next, 10));
+    }
+
+    /// Between a look at a job and the lock a worker can take it.
+    #[test]
+    fn only_a_job_that_no_agent_has_begun_is_taken_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let q = Queue::new(dir.path());
+        for (status, units, refused, waits) in [
+            ("queued", 0, 0, true),
+            // It only heard that a plan is used up.
+            ("paused", 1, 1, true),
+            ("queued", 1, 0, false),
+            ("running", 0, 0, false),
+        ] {
+            let job = q.path("job");
+            fs::create_dir_all(&job).unwrap();
+            let receipt = json!({
+                "version":1,"input_sha256":"input","pool_sha256":"pool",
+                "definition_sha256":"mission","id":"job","run":"q-job","priority":0,
+                "submitted_ns":1,"updated_at":1,"status":status,"units":units,
+                "refused":refused,"handoffs":0
+            });
+            save(&job.join("receipt.json"), &receipt).unwrap();
+            assert_eq!(q.take_back("job").unwrap(), waits, "{status} {units}");
+            let cancelled = q.get("job").unwrap().status == Status::Cancelled;
+            assert_eq!(cancelled, waits, "{status} {units}");
+        }
     }
 
     #[test]

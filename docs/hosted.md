@@ -229,8 +229,15 @@ while `spool improve run` goes on.
 **If only you can stop it,** as with Claude and Codex, a session goes on after you closed its issue
 or something else was merged for it. It keeps its place for as long as it may run, up to six hours
 after it began, so no more run than you allowed. Until then `spool improve status` names it and its
-page. A Codex session gives its place back once it ends. Spool cannot see when a
-Claude session ends.
+page. A Codex session gives its place back once it ends.
+
+**If a Claude session has ended** without a request, or you stopped it, Spool cannot see that. Say
+so with the number of its issue, and its place is free within a minute. In [your inbox](inbox.md)
+that is the answer **It has ended**.
+
+```sh
+spool improve ended 41
+```
 
 **When your own computer has no room,** because checks wait for free cores or more programs want
 to run than it has cores, more goes out. Spool then opens a job for each free place in `cloud`,

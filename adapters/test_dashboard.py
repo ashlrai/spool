@@ -56,8 +56,17 @@ class Dashboard(unittest.TestCase):
             noon = int(today.replace(hour=12).timestamp())
             for prefix, days in (("at", 1), ("Sunday", 7)):
                 label = f"Resets {prefix} {clock}"
-                with self.assertRaises(ValueError):
-                    D["next_reset"](label, ZONE, before)
+                if month == 3:
+                    # That time never comes.
+                    with self.assertRaises(ValueError):
+                        D["next_reset"](label, ZONE, before)
+                else:
+                    # It comes twice, and the earlier one gives nothing away.
+                    first = int(today.replace(hour=hour, minute=minute, fold=0).timestamp())
+                    self.assertEqual(D["next_reset"](label, ZONE, before), first)
+                    if prefix == "Sunday":
+                        early = int((today - datetime.timedelta(days=5)).timestamp())
+                        self.assertEqual(D["next_reset"](label, ZONE, early), first)
                 upcoming = today.replace(hour=hour, minute=minute) + datetime.timedelta(days=days)
                 self.assertEqual(D["next_reset"](label, ZONE, noon), int(upcoming.timestamp()))
         # At 1:45 EDT the clock will still repeat 1:15 EST. Do not roll ahead.

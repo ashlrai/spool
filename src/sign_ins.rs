@@ -11,7 +11,7 @@ use crate::{
     show,
     spec::{Map, Pool, Resource, unlimited},
     storage::trial,
-    store::{Ledger, change, lock_file, now},
+    store::{Ledger, change, lock_file, now, went_by},
     topology, trace, transport,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -174,9 +174,11 @@ fn further(pool: &Pool, id: &str, (host, tool): (&str, &str)) -> Option<String> 
     all.find(same).map(|(id, _)| id.clone())
 }
 
-/// What `spool access --sign-in` calls it: the tool, or the worker of a further account.
-pub(crate) fn word(kept: &str) -> &str {
-    kept.split_once(':').map_or(kept, |(_, own)| own)
+/// What `spool access --sign-in` calls it: the tool, or the worker of a further account. The
+/// whole name if that worker is called like a tool, because a tool means its first account.
+fn word(kept: &str) -> &str {
+    let own = kept.split_once(':').map(|(_, own)| own);
+    own.filter(|own| !signs_in(own)).unwrap_or(kept)
 }
 
 /// Whether a command says how this sign-in is.
@@ -555,9 +557,14 @@ struct Meant<'a> {
 }
 
 impl<'a> Meant<'a> {
-    /// `word` is a tool, or a worker of the account that is meant.
+    /// `word` is a tool, a worker of the account that is meant, or its name in `kept`.
     fn new(pool: &'a Pool, word: &'a str, host: &'a str) -> Result<Self> {
-        if signs_in(word) && word != CONSOLE && !pool.resources.contains_key(word) {
+        let is = |id: &String| kept(pool, id).is_some_and(|(at, name)| at == host && name == word);
+        // A tool means its first account there, also if a worker elsewhere or of another
+        // account is called like it. That worker is meant where nobody uses the first one.
+        let called = place(pool, word).is_some_and(|(_, tool)| tool == word);
+        let tool = HOW.iter().any(|(id, ..)| *id == word) && word != CONSOLE;
+        if tool && (!called || pool.resources.keys().any(is)) {
             return Ok(Self {
                 host,
                 tool: word,
@@ -569,7 +576,7 @@ impl<'a> Meant<'a> {
         let of = |id: &&String| place(pool, id) == Some((host, CONSOLE));
         let mut ids: Vec<_> = match word {
             CONSOLE => ids.filter(of).collect(),
-            _ => ids.filter(|id| *id == word).collect(),
+            _ => ids.filter(|id| *id == word || is(id)).collect(),
         };
         ids.sort_by_key(|id| *id != word);
         let id = ids.first().with_context(|| match word {
@@ -801,7 +808,8 @@ fn signed_in(pool: &Pool, state: &Path, meant: &Meant, done: bool) -> Result<Val
         false => machines[host]["providers"][tool]["state"].clone(),
     };
     ensure!(said != "signed_out", "{name} says that nobody is signed in");
-    Ok(json!({"version":1,"tool":word(tool),"host":host,"state":said}))
+    let tool = tool.split_once(':').map_or(tool, |(_, own)| own);
+    Ok(json!({"version":1,"tool":tool,"host":host,"state":said}))
 }
 
 #[cfg(unix)]
@@ -823,7 +831,7 @@ fn save_program(_: &Path, _: &str) -> Result<()> {
 pub(crate) fn look<'a>(pool: &Pool, state: &Path, ids: impl Iterator<Item = &'a String>) {
     let places = ids.filter_map(|id| kept(pool, id));
     for (host, name) in places.filter(|(_, name)| tells(name)) {
-        let due = || access::asked(pool, state, host).is_none_or(|at| at + MINUTE <= now());
+        let due = || access::asked(pool, state, host).is_none_or(|at| went_by(at, MINUTE, now()));
         if due()
             && let Ok(Some(_guard)) = try_poll(state)
             && due()
@@ -872,7 +880,7 @@ fn poll(pool: &Pool, state: &Path, hosts: &[String], idle: bool) -> Result<Vec<S
         .iter()
         .filter(|host| {
             if idle {
-                access::asked(pool, state, host).is_none_or(|at| at + HOUR <= now())
+                access::asked(pool, state, host).is_none_or(|at| went_by(at, HOUR, now()))
             } else {
                 due(pool, state, &ledger, host)
             }
@@ -894,7 +902,7 @@ fn due(pool: &Pool, state: &Path, ledger: &Ledger, host: &str) -> bool {
     let out = tools.is_some_and(|tools| tools.iter().any(out));
     let out = out || rehearsal::waits(ledger, host);
     let pause = if out { 10 * MINUTE } else { HOUR };
-    access::asked(pool, state, host).is_none_or(|at| at + pause <= now())
+    access::asked(pool, state, host).is_none_or(|at| went_by(at, pause, now()))
 }
 
 /// Ask the tools of every computer in use now and then, until the answer of this
