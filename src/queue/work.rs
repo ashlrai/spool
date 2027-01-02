@@ -1791,7 +1791,12 @@ fn consume(
     ]
     .map(|p| queue.state.join(p));
     let mut last_saved = [None; 4];
-    let mut record = Places::new(queue.state);
+    // A shift that `spool service` keeps is followed by the next one.
+    let over = (timed && !crate::service::kept()).then(|| match opts.at_most {
+        Some(most) => end.min(began + Duration::from_secs(most)),
+        None => end,
+    });
+    let mut record = Places::new(queue.state, over);
     let (mut left, mut told) = (false, false);
     let mut final_rescan = false;
     let mut finished = 0usize;

@@ -121,8 +121,13 @@ What a plan still has when its week starts over is lost. So Spool keeps the read
 `.spool/usage.jsonl`, and says ahead of time how much that will be. The first line is
 about all plans together, and each limit has its own sentence below the table.
 
-- A forecast goes on as fast as the last day went, or as much time as is still ahead if
-  that is less. If the last hours lead somewhere else, it says so.
+- A forecast goes on as the last day went, hour by hour, so a night stays a night. A limit
+  of a few hours goes on as fast as in the hours before. If the last hours lead somewhere
+  else, it says so.
+- It counts on your queue only while a shift works: until this one ends, and after that in
+  the hours in which one ran a week before. So what would be lost at night is used up before
+  the evening. A shift without an end and one that `spool service` keeps are always on, apart
+  from the hours in which the computer slept the day before.
 - Hours before a reset that nobody read belong to that day too, and say nothing. So after a
   pause of some days it does not go on as last week did.
 - It needs an hour, or a twentieth of the time that is still ahead if that is more, but no

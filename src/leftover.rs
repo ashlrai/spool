@@ -458,6 +458,121 @@ fn per_call(
     ((much.max(0.0) + LITTLE as f64) / hours, much >= TENTH)
 }
 
+/// How much of a limit goes in an hour, and whether only a shift takes that.
+#[derive(Clone, Copy)]
+struct Pace(f64, bool);
+
+impl Pace {
+    /// What was used in this time, in so much of which a shift ran. If that was most of it,
+    /// nothing goes while none works.
+    fn new((much, time): (f64, f64), ran: Option<f64>) -> Self {
+        let (hours, ran) = (time / HOUR as f64, ran.unwrap_or(0.0));
+        match 2.0 * ran >= hours {
+            true => Self(much / ran, true),
+            false => Self(much / hours, false),
+        }
+    }
+
+    /// In an hour in so much of which a shift works.
+    fn at(self, works: f64) -> f64 {
+        self.0 * if self.1 { works } else { 1.0 }
+    }
+}
+
+/// What went in each hour of the last day, how much of that hour somebody saw, and in how
+/// much of it a shift ran. Nights and days differ, so each hour ahead goes like the same one
+/// of the day before.
+struct Day([(f64, f64, f64); 24]);
+
+impl Day {
+    /// With the pace of the hours in which a shift ran, if there is one.
+    fn new(
+        levels: &[Level],
+        length: Option<u64>,
+        worked: &Worked,
+        at: u64,
+    ) -> (Self, Option<Pace>) {
+        let (mut day, mut shift) = ([(0.0, 0.0, 0.0); 24], (0.0, 0.0));
+        let since = at.saturating_sub(DAY);
+        let steps: Vec<_> = steps(levels, length)
+            // One that is as long as a day does not tell in which hour something went.
+            .filter(|(_, seconds, ..)| (1.0..DAY as f64).contains(seconds))
+            .take_while(|(from, seconds, ..)| *from as f64 + seconds > since as f64)
+            .collect();
+        for hour in since / HOUR..=at / HOUR {
+            let (from, to) = ((hour * HOUR).max(since), ((hour + 1) * HOUR).min(at));
+            let (mut much, mut seen) = (0.0, 0.0);
+            for (start, seconds, _, used) in &steps {
+                let end = (*start as f64 + seconds).min(to as f64);
+                let both = (end - from.max(*start) as f64).max(0.0);
+                much += used * both / seconds;
+                seen += both / HOUR as f64;
+            }
+            let ran = worked.ran(from, to);
+            let all = &mut day[(hour % 24) as usize];
+            *all = (all.0 + much, all.1 + seen, all.2 + ran.unwrap_or(seen));
+            if let Some(ran) = ran.filter(|ran| 2.0 * ran * HOUR as f64 >= (to - from) as f64) {
+                shift = (shift.0 + much, shift.1 + ran.min(seen));
+            }
+        }
+        // Less than half an hour tells nothing about the others.
+        let pace = (shift.1 >= 0.5).then(|| Pace(shift.0.max(0.0) / shift.1, true));
+        (Self(day), pace)
+    }
+
+    /// Whether somebody saw all of these hours the day before.
+    fn saw(&self, from: u64, to: u64) -> bool {
+        let mut hours = from / HOUR..to.div_ceil(HOUR);
+        to <= from + DAY && hours.all(|hour| self.0[(hour % 24) as usize].1 >= 0.5)
+    }
+
+    /// What goes in an hour that is as this one of the day, and in so much of which a shift works.
+    fn at(&self, hour: u64, works: f64, pace: Pace) -> f64 {
+        let (much, seen, ran) = self.0[(hour % 24) as usize];
+        if seen < 0.5 {
+            return pace.at(works);
+        }
+        let (much, ran) = (much.max(0.0) / seen, (ran / seen).min(1.0));
+        match works < ran {
+            true => much * works / ran,
+            false => much + pace.at(works) - pace.at(ran),
+        }
+    }
+}
+
+/// What goes until each moment ahead, hour by hour.
+struct Ahead(Vec<(u64, f64)>);
+
+impl Ahead {
+    fn new(worked: &Worked, from: u64, to: u64, goes: impl Fn(u64, f64) -> f64) -> Self {
+        let mut all = vec![(from, 0.0)];
+        let (mut at, mut much) = (from, 0.0);
+        // Four weeks tell how it goes on after them. Some limits have an end that is years away.
+        for (next, works) in worked.ahead(from, to.min(from + FOUR_WEEKS)) {
+            much += goes(at / HOUR, works) * (next - at) as f64 / HOUR as f64;
+            at = next;
+            all.push((at, much));
+        }
+        if at < to {
+            all.push((to, much * ((to - from) as f64 / (at - from) as f64)));
+        }
+        Self(all)
+    }
+
+    fn all(&self) -> f64 {
+        self.0.last().map_or(0.0, |(_, much)| *much)
+    }
+
+    /// When so much of it is gone.
+    fn gone(&self, much: f64) -> Option<u64> {
+        let mut pairs = self.0.windows(2);
+        let pair = pairs.find(|pair| pair[1].1 >= much)?;
+        let ((from, had), (to, has)) = (pair[0], pair[1]);
+        let part = (much - had).max(0.0) / (has - had).max(f64::MIN_POSITIVE);
+        Some(from + ((to - from) as f64 * part).round() as u64)
+    }
+}
+
 struct Forecast<'a> {
     /// What is left when the limit starts over, if it goes on as it did.
     left: f64,
@@ -466,9 +581,14 @@ struct Forecast<'a> {
     lately: Option<f64>,
     hours: u64,
     used_up_at: Option<u64>,
+    /// When only a tenth of the limit is left. It can be over already.
+    last_tenth_at: u64,
     per_hour: f64,
     /// The other limit that lets less of it through than the pace would take.
     through: Option<&'a str>,
+    /// Whether all that is still to come was seen the day before. Then what both ways to look
+    /// at it leave is lost, however far they are apart.
+    seen_before: bool,
 }
 
 impl Forecast<'_> {
@@ -487,6 +607,7 @@ fn forecast<'a>(
     length: Option<u64>,
     held: Option<(f64, &'a str)>,
     opens: Option<u64>,
+    worked: &Worked,
 ) -> Option<Forecast<'a>> {
     let (first, now) = (levels.first()?, levels.last()?);
     let left = now.left_bps as f64;
@@ -496,8 +617,10 @@ fn forecast<'a>(
             lately: Some(left),
             hours: 0,
             used_up_at: Some(now.at),
+            last_tenth_at: now.at,
             per_hour: 0.0,
             through: None,
+            seen_before: false,
         });
     }
     const AN_HOUR: f64 = HOUR as f64;
@@ -512,18 +635,27 @@ fn forecast<'a>(
     let start = start.filter(|at| *at < first.at);
     let start = start.map(|at| Level::new(at, FULL, first.ends_at));
     let all: Vec<_> = start.iter().chain(levels).cloned().collect();
-    let (much, time) = used(&all, length, span);
+    let seen = used(&all, length, span);
     // Both can come from the same sum, which rounds.
-    if time + 1.0 < least {
+    if seen.1 + 1.0 < least {
         return None;
     }
-    let hours = (span / 8.0 / AN_HOUR).round().max(1.0);
+    let ran = |seconds: f64| worked.ran(now.at.saturating_sub(seconds as u64), now.at);
     let most = held.map_or(left, |(most, _)| most.min(left));
     let begins = opens.map_or(now.at, |at| at.clamp(now.at, now.ends_at));
-    let open = (now.ends_at - begins) as f64;
-    let at_end = |(much, time): (f64, f64)| left - (much / time * open).min(most);
-    let pace = much / time;
-    let end = at_end((much, time));
+    let goes = |goes: &dyn Fn(u64, f64) -> f64| Ahead::new(worked, begins, now.ends_at, goes);
+    let pace = Pace::new(seen, ran(seen.1));
+    // What runs for some hours has none of the day before.
+    let (way, usual, seen_before) = if length.is_some_and(|length| length <= DAY) {
+        (goes(&|_, works| pace.at(works)), seen, false)
+    } else {
+        let (day, shift) = Day::new(levels, length, worked, now.at);
+        let way = goes(&|hour, works| day.at(hour, works, shift.unwrap_or(pace)));
+        let usual = used(&all, length, span.max(DAY as f64));
+        (way, usual, day.saw(begins, now.ends_at))
+    };
+    let end = left - way.all().min(most);
+    let hours = (span / 8.0 / AN_HOUR).round().max(1.0);
     let lately = used(levels, length, hours * AN_HOUR);
     // Minutes after a reset that nobody saw say nothing about the hours before it. The same
     // holds for a pause that a reset ended, whatever was read before that pause.
@@ -531,16 +663,22 @@ fn forecast<'a>(
     let since = reset.and_then(|n| Some((&levels[n], levels.get(n + 1)?)));
     let since = since.filter(|(last, next)| (next.at - last.at) as f64 > hours * AN_HOUR);
     let since = since.map_or(first, |(_, next)| next);
-    let seen = (now.at - since.at) as f64 >= hours * AN_HOUR && lately.1 >= hours * AN_HOUR / 2.0;
+    let known = (now.at - since.at) as f64 >= hours * AN_HOUR && lately.1 >= hours * AN_HOUR / 2.0;
+    let lately = known.then(|| {
+        let pace = Pace::new(lately, ran(lately.1));
+        left - goes(&|_, works| pace.at(works)).all().min(most)
+    });
     Some(Forecast {
         left: end,
-        lately: seen.then(|| at_end(lately)),
+        lately,
         hours: hours as u64,
-        used_up_at: (end <= 0.0).then(|| begins + (left / pace) as u64),
-        per_hour: pace * AN_HOUR,
+        used_up_at: way.gone(left).filter(|_| end <= 0.0),
+        last_tenth_at: way.gone(left - FULL as f64 / 10.0).unwrap_or(now.ends_at),
+        per_hour: usual.0 / usual.1 * AN_HOUR,
         through: held
-            .filter(|_| most < left.min(pace * open))
+            .filter(|_| most < left.min(way.all()))
             .map(|(_, by)| by),
+        seen_before,
     })
 }
 
@@ -750,10 +888,12 @@ struct View<'a> {
     now: BTreeSet<&'a str>,
     /// Which windows are needed together, and whether they are paid for in advance.
     users: Vec<(BTreeSet<&'a str>, bool)>,
+    /// When a shift works. Without one all hours count.
+    worked: Worked,
 }
 
 impl<'a> View<'a> {
-    fn new(pool: &'a Pool, mut all: History, data: &Value, at: u64) -> Self {
+    fn new(pool: &'a Pool, mut all: History, data: &Value, at: u64, worked: Worked) -> Self {
         let mut now = BTreeSet::new();
         for (id, window) in &pool.windows {
             let levels = all.entry(id.clone()).or_default();
@@ -806,6 +946,7 @@ impl<'a> View<'a> {
             all,
             now,
             users,
+            worked,
         }
     }
 
@@ -864,7 +1005,7 @@ impl<'a> View<'a> {
         };
         let needs = self.needs(id);
         let opens = needs.iter().filter_map(gone).map(|l| l.ends_at).max();
-        forecast(levels, length, held, opens)
+        forecast(levels, length, held, opens, &self.worked)
     }
 
     /// The accounts whose plan is used up before it starts over. If only `sure` ones count, the
@@ -908,7 +1049,7 @@ impl<'a> View<'a> {
                 return None;
             }
             let least = f.lately.unwrap_or(f.left).min(f.left);
-            let lost = f.sure() && least >= LITTLE as f64;
+            let lost = (f.sure() || f.seen_before) && least >= LITTLE as f64;
             Some(self.all[longest].last().filter(|_| lost)?.ends_at)
         };
         let groups = self.pool.groups.iter();
@@ -923,7 +1064,7 @@ impl<'a> View<'a> {
     ///
     /// If others take from the same plan too, a call looks dearer than it is. With more of
     /// them that is a smaller part of each, so it comes right by itself.
-    fn needed(&self, worked: &Worked, ledger: &Ledger) -> BTreeMap<String, (f64, u64)> {
+    fn needed(&self, ledger: &Ledger) -> BTreeMap<String, (f64, u64)> {
         let lost = self.unused();
         // What a person keeps of a limit is not for calls.
         let kept = |limit: &str| {
@@ -937,11 +1078,12 @@ impl<'a> View<'a> {
                 let last = last.filter(|_| self.now.contains(*limit))?;
                 let length = holdings::length(self.pool, limit);
                 let (each, known) = per_call(&self.all[*limit], length, |from, to| {
-                    worked.hours(id, from, to)
+                    self.worked.hours(id, from, to)
                 });
-                let ahead = last.ends_at.saturating_sub(self.at).max(1) as f64 / HOUR as f64;
+                let ahead = Ahead::new(&self.worked, self.at, last.ends_at, |_, works| works);
                 let left = last.left_bps.saturating_sub(LITTLE + kept(limit)) as f64;
-                Some((left / (each * ahead * worked.ran), known))
+                // After a minute nobody begins anything.
+                Some((left / (each * ahead.all().max(1.0 / 60.0)), known))
             };
             let chain = self.chain(group.windows.first()?);
             let (longest, shorter) = chain.split_first()?;
@@ -962,7 +1104,7 @@ impl<'a> View<'a> {
 /// The accounts whose plan is used up before it starts over, if it goes on like this.
 pub(crate) fn early(pool: &Pool, state: &Path, ledger: &Ledger, at: u64) -> BTreeSet<String> {
     let data = json!({"windows":ledger.balances(pool, at)});
-    View::new(pool, load(state), &data, at).early(true)
+    View::new(pool, load(state), &data, at, Worked::load(state, at)).early(true)
 }
 
 /// How the accounts stand, for a shift that asks for all of it in every round.
@@ -983,7 +1125,7 @@ pub(crate) struct Standing {
 
 pub(crate) fn standing(pool: &Pool, state: &Path, ledger: &Ledger, at: u64) -> Standing {
     let data = json!({"windows":ledger.balances(pool, at)});
-    let view = View::new(pool, load(state), &data, at);
+    let view = View::new(pool, load(state), &data, at, Worked::load(state, at));
     let early = view.early(false);
     let last = |id: &&String| {
         let longest = view
@@ -1003,7 +1145,7 @@ pub(crate) fn standing(pool: &Pool, state: &Path, ledger: &Ledger, at: u64) -> S
             .collect(),
         early,
         given: view.given(),
-        needed: view.needed(&Worked::load(state, at), ledger),
+        needed: view.needed(ledger),
         unbegun: pool
             .windows
             .keys()
@@ -1026,18 +1168,20 @@ pub(crate) fn unused_from(
     data: Value,
     at: u64,
 ) -> BTreeMap<String, u64> {
-    View::new(pool, history, &data, at).unused()
+    // This goes by what a person uses, and they do not stop when a shift is over.
+    View::new(pool, history, &data, at, Worked::default()).unused()
 }
 
 /// Adds to a usage report what will be left of each window and how its last periods
 /// ended: as numbers for agents, and as sentences for people.
 pub(crate) fn add_report(pool: &Pool, state: &Path, data: &mut Value) {
-    report(pool, load(state), data, wall);
+    let worked = Worked::load(state, data["as_of"].as_u64().expect("usage timestamp"));
+    report(pool, load(state), data, wall, worked);
 }
 
-fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
+fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64, worked: Worked) {
     let at = data["as_of"].as_u64().expect("usage timestamp");
-    let view = View::new(pool, all, data, at);
+    let view = View::new(pool, all, data, at, worked);
     let windows = pool.windows.keys().map(String::as_str);
     let found: BTreeMap<_, _> = windows
         .filter_map(|id| Some((id, view.forecast(id)?)))
@@ -1082,8 +1226,7 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64) {
                 // To the full hour it could be after that.
                 Some(then) => {
                     // Ordinary jobs stop at the last tenth, and then it goes more slowly.
-                    let tenth =
-                        then.saturating_sub((FULL as f64 / 10.0 / f.per_hour * HOUR as f64) as u64);
+                    let tenth = f.last_tenth_at;
                     let kept = "for judges and urgent jobs, so it lasts longer.";
                     let kept = match decides && f.sure() {
                         false => String::new(),

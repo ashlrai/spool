@@ -749,6 +749,33 @@ fn the_last_tenth_of_a_plan_that_runs_out_is_for_judges_and_what_a_person_puts_f
     assert_eq!(job("other")["writer"], "local");
 }
 
+/// Who works in the evening loses what is left at night.
+#[test]
+fn the_last_tenth_is_not_kept_for_hours_in_which_no_shift_works() {
+    let plan = Plan::new();
+    let end = now() + 10 * HOUR;
+    fs::create_dir_all(plan.0.path().join(".spool/queue")).unwrap();
+    // Three hours of a shift took three percent each, and it works for some seconds more.
+    let (mut readings, mut hours) = (String::new(), json!({}));
+    for ago in (0..=3).rev() {
+        let level = json!({"window":"claude-week","at":now() - ago * HOUR,
+            "left_bps":800 + ago * 300,"ends_at":end});
+        readings += &format!("{level}\n");
+        hours[(now() / HOUR - ago).to_string()] = json!({"":{"ran":3_600_000}});
+    }
+    plan.write(".spool/usage.jsonl", &readings);
+    plan.write(".spool/queue/places.json", &hours.to_string());
+    plan.read(800, end, true);
+    let path = plan.0.path().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    pool["resources"]["local"]["disabled"] = json!(true);
+    plan.write("pool.json", &pool.to_string());
+    plan.cli(&["queue", "add", "mission.json", "--id", "any"]);
+    plan.cli(&["queue", "work", "--all-in", "--for-seconds", "5"]);
+    let any = plan.cli(&["queue", "status", "any"]);
+    assert_eq!(any["status"], "verified", "{any}");
+}
+
 #[test]
 fn a_job_that_only_waits_for_time_says_so_and_until_when() {
     let day = |at: u64| {

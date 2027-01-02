@@ -4,6 +4,7 @@
 use super::DAY;
 use crate::{
     health,
+    leftover::FAR,
     queue::{Queue, Status},
     report::countdown,
     spec::{Map, Pool, read},
@@ -27,12 +28,18 @@ const SAVE: Duration = Duration::from_secs(60);
 const HOUR_MS: u64 = 3_600_000;
 /// Hours kept, a week and today.
 const HOURS: u64 = 8 * 24;
+/// Hours of a week.
+const WEEK: u64 = 7 * 24;
 
 pub(crate) const WORKS: &str = "works";
 const NO_JOB: &str = "no_job";
 /// Idle time that could have been used.
 const OPEN_ISSUE: &str = "open_issue";
 const RAN: &str = "ran";
+/// So long the computer slept while a shift was on.
+const SLEPT: &str = "slept";
+/// When the shift that works now is over, as a time and not as a length.
+const UNTIL: &str = "until";
 /// Why a shift gives out no more jobs.
 pub(crate) const NEW_VERSION: &str = "new_version";
 pub(crate) const SHIFT_ENDS: &str = "shift_ends";
@@ -117,7 +124,7 @@ const BEYOND: [(&str, &str, &str); 7] = [
 ];
 
 /// Milliseconds by hour, account and what its places did. The account without a name says
-/// how long a shift looked.
+/// how long a shift looked, and until when one will.
 type Hours = BTreeMap<u64, Map<Map<u64>>>;
 
 /// A job that waits: which accounts may do it, if that is known, and why it does not start
@@ -133,23 +140,32 @@ pub(crate) struct Places {
     /// Since the last look: account, what, and how many places.
     now: Vec<(String, &'static str, u64)>,
     looked: Instant,
+    /// The same on the clock on the wall, which goes on while the computer sleeps.
+    seen_ms: u64,
     /// The time until the next look.
     next: Duration,
     saved: Instant,
+    /// When this shift is over. None if it has no end that anybody knows.
+    end: Option<Instant>,
 }
 
 impl Places {
-    pub(crate) fn new(state: &Path) -> Self {
+    /// From now on everybody can read until when this shift works.
+    pub(crate) fn new(state: &Path, end: Option<Instant>) -> Self {
         let path = state.join(FILE);
-        Self {
+        let mut places = Self {
             // A damaged file costs only the past.
             hours: read(&path).unwrap_or_default(),
             path,
             now: vec![],
             looked: Instant::now(),
+            seen_ms: now_ms(),
             next: LOOK,
             saved: Instant::now(),
-        }
+            end,
+        };
+        places.keep(true);
+        places
     }
 
     pub(crate) fn due(&self) -> bool {
@@ -164,33 +180,40 @@ impl Places {
             true => (2 * self.next).min(LOOK),
             false => LOOK,
         };
-        let now_ms = UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64;
+        let now_ms = now_ms();
         let looked = Instant::now();
         let elapsed_ms = looked.duration_since(self.looked).as_millis() as u64;
         self.looked = looked;
         self.turn_at(now_ms, elapsed_ms);
         self.now = now_do;
         if self.saved.elapsed() >= SAVE {
-            self.keep();
+            self.keep(true);
         }
     }
 
     fn turn_at(&mut self, now_ms: u64, elapsed_ms: u64) {
+        let woke_ms = now_ms.saturating_sub(elapsed_ms);
+        let mut did = self.now.clone();
+        if !did.is_empty() {
+            did.push((String::new(), RAN, 1));
+            // Less than a minute is a clock that was set right.
+            if woke_ms >= self.seen_ms + 60_000 {
+                self.add(self.seen_ms, woke_ms, &[(String::new(), SLEPT, 1)]);
+            }
+        }
+        self.add(woke_ms, now_ms, &did);
+        self.seen_ms = now_ms;
+    }
+
+    fn add(&mut self, from_ms: u64, to_ms: u64, did: &[(String, &'static str, u64)]) {
         // Skip expired hours before walking the interval, even after a long sleep.
-        let first = (now_ms / HOUR_MS).saturating_sub(HOURS - 1);
-        let mut start = now_ms.saturating_sub(elapsed_ms).max(first * HOUR_MS);
-        while start < now_ms {
-            let hour = start / HOUR_MS;
-            let ms = (now_ms - start).min(HOUR_MS - start % HOUR_MS);
-            let ran = (String::new(), RAN, 1);
-            let ran = (!self.now.is_empty()).then_some(&ran);
-            for (group, what, places) in self.now.iter().chain(ran) {
-                let row = self
-                    .hours
-                    .entry(hour)
-                    .or_default()
-                    .entry(group.clone())
-                    .or_default();
+        let first = (to_ms / HOUR_MS).saturating_sub(HOURS - 1);
+        let mut start = from_ms.max(first * HOUR_MS);
+        while start < to_ms {
+            let ms = (to_ms - start).min(HOUR_MS - start % HOUR_MS);
+            for (group, what, places) in did {
+                let hour = self.hours.entry(start / HOUR_MS).or_default();
+                let row = hour.entry(group.clone()).or_default();
                 *row.entry((*what).into()).or_default() += ms * places;
             }
             start += ms;
@@ -198,28 +221,49 @@ impl Places {
     }
 
     /// What cannot be written now comes along the next time.
-    fn keep(&mut self) {
+    fn keep(&mut self, works: bool) {
         self.saved = Instant::now();
-        let first = (now() / 3600).saturating_sub(HOURS);
-        self.hours.retain(|hour, _| *hour > first);
+        let hour = now() / 3600;
+        self.hours.retain(|h, all| {
+            if let Some(looked) = all.get_mut("") {
+                looked.remove(UNTIL);
+            }
+            all.retain(|_, did| !did.is_empty());
+            *h > hour.saturating_sub(HOURS) && !all.is_empty()
+        });
+        if works {
+            let left = |end: Instant| now() + end.saturating_duration_since(self.saved).as_secs();
+            let all = self.hours.entry(hour).or_default();
+            let all = all.entry(String::new()).or_default();
+            all.insert(UNTIL.into(), self.end.map_or(FAR, left));
+        }
         _ = save(&self.path, &self.hours);
     }
+}
+
+fn now_ms() -> u64 {
+    UNIX_EPOCH.elapsed().unwrap_or_default().as_millis() as u64
 }
 
 impl Drop for Places {
     fn drop(&mut self) {
         self.turn(vec![], false);
-        self.keep();
+        self.keep(false);
     }
 }
 
-/// How long the places of each account were at work.
+/// How long the places of each account were at work, and when a shift works.
+#[derive(Default)]
 pub(crate) struct Worked {
     hours: Hours,
     at: u64,
-    /// The part of the time in which a shift ran, for a queue that works only at night. One
-    /// that paused for days goes on longer than that.
-    pub(crate) ran: f64,
+    /// When the shift that works now is over. Zero if none does.
+    until: u64,
+    /// How much of each hour of the day the computer is awake while a shift is on.
+    awake: [f64; 24],
+    /// In how much of each hour of the week a shift runs, once that one is over. None if
+    /// nobody knows anything about it.
+    week: Option<Vec<f64>>,
 }
 
 impl Worked {
@@ -228,20 +272,94 @@ impl Worked {
     }
 
     pub(crate) fn new(hours: Hours, at: u64) -> Self {
-        // An older version did not note how long it looked.
-        let looked = |(hour, all): (&u64, &Map<Map<u64>>)| Some((*hour, *all.get("")?.get(RAN)?));
-        let looked: Vec<_> = hours.iter().filter_map(looked).collect();
-        let first = looked.first().map_or(at, |(hour, _)| hour * 3600);
-        let ran = looked.iter().map(|(_, ms)| ms).sum::<u64>() as f64 / 1000.0;
-        let ran = (ran / at.saturating_sub(first).max(1) as f64).clamp(0.25, 1.0);
-        Self { hours, at, ran }
+        let this = at / 3600;
+        let looked = |hour: u64, what| hours.get(&hour)?.get("")?.get(what).copied();
+        let part = |hour, what| looked(hour, what).unwrap_or(0) as f64 / HOUR_MS as f64;
+        // A shift that died does not take it back. Nobody wrote it again since then.
+        let until = (this.saturating_sub(1)..=this).filter_map(|hour| looked(hour, UNTIL));
+        let until = until.max().filter(|until| *until > at).unwrap_or(0);
+        let awake = |day: u64| {
+            let before = this.saturating_sub(1 + (this + 23 - day) % 24);
+            (1.0 - part(before, SLEPT)).max(0.0)
+        };
+        let awake = std::array::from_fn(|hour| awake(hour as u64));
+        // The shift that is on shows as well at what time of the day one works.
+        let first = hours.keys().find(|hour| looked(**hour, RAN).is_some());
+        let first = first.copied().or((until > 0).then_some(this));
+        let known = (until / 3600).clamp(this, this + WEEK);
+        let works = |hour: u64| {
+            // What is still to come of it. Of the hour that goes on some has gone by.
+            let start = at.max(hour * 3600);
+            let end = until.clamp(start, start.max((hour + 1) * 3600));
+            let ahead = awake[(hour % 24) as usize] * (end - start) as f64 / 3600.0;
+            (part(hour, RAN) + ahead).min(1.0)
+        };
+        let hour_of_week = |first: u64, hour: u64| {
+            // The same hour a week before, or as long as nobody knows that, of the days since.
+            let before = known.saturating_sub(1 + (known + WEEK - 1 - hour) % WEEK);
+            let average = |hours: &mut dyn Iterator<Item = u64>| {
+                let hours = hours.filter(|hour| *hour >= first);
+                let (n, all) =
+                    hours.fold((0.0, 0.0), |(n, all), hour| (n + 1.0, all + works(hour)));
+                (n > 0.0).then(|| all / n)
+            };
+            let seen = match before >= first {
+                true => Some(works(before)),
+                false => average(&mut (before..known).step_by(24)),
+            };
+            // A shift with an end says that none works at the hours it leaves out.
+            let other = || (until == 0).then(|| average(&mut (first..known)));
+            seen.or_else(|| other()?).unwrap_or(0.0)
+        };
+        let week = first.map(|first| (0..WEEK).map(|hour| hour_of_week(first, hour)).collect());
+        Self {
+            hours,
+            at,
+            until,
+            awake,
+            week,
+        }
+    }
+
+    /// From one time to another, in pieces of an hour at most, each with the part of it in
+    /// which a shift works as far as Spool knows. That is until this one is over, and after
+    /// that as in the last week. Without any shift so far all of it counts.
+    pub(crate) fn ahead(&self, from: u64, to: u64) -> impl Iterator<Item = (u64, f64)> {
+        let mut at = from;
+        std::iter::from_fn(move || {
+            let (start, hour) = (at, at / 3600);
+            if start >= to {
+                return None;
+            }
+            let on = start < self.until;
+            at = ((hour + 1) * 3600).min(to);
+            if on {
+                at = at.min(self.until);
+            }
+            let works = match &self.week {
+                _ if on => self.awake[(hour % 24) as usize],
+                Some(week) => week[(hour % WEEK) as usize],
+                None => 1.0,
+            };
+            Some((at, works))
+        })
+    }
+
+    /// In how much of this time a shift ran. None if nobody ever noted one.
+    pub(crate) fn ran(&self, from: u64, to: u64) -> Option<f64> {
+        self.week.as_ref()?;
+        Some(self.sum("", RAN, from, to))
     }
 
     /// The hours of all calls of this account together, between two times.
     pub(crate) fn hours(&self, group: &str, from: u64, to: u64) -> f64 {
+        self.sum(group, WORKS, from, to)
+    }
+
+    fn sum(&self, group: &str, what: &str, from: u64, to: u64) -> f64 {
         let hours = self.hours.range(from / 3600..=to / 3600);
         let part = |(hour, all): (&u64, &Map<Map<u64>>)| {
-            let works = *all.get(group)?.get(WORKS)? as f64 / HOUR_MS as f64;
+            let works = *all.get(group)?.get(what)? as f64 / HOUR_MS as f64;
             // Of the hour that is not over yet, only what has gone by is written down.
             let (start, end) = (hour * 3600, (hour + 1) * 3600);
             let long = self.at.clamp(start + 1, end) - start;
@@ -524,7 +642,10 @@ pub(crate) fn report(state: &Path) -> Result<Value> {
     let mut accounts = Map::<Map<u64>>::new();
     // An older version did not note how long it looked.
     let looked = |hour: &Map<Map<u64>>| hour.get("")?.get(RAN).copied();
-    let ran = hours.values().map(looked).sum::<Option<u64>>();
+    let any = hours
+        .values()
+        .filter(|hour| hour.keys().any(|id| !id.is_empty()));
+    let ran = any.map(looked).sum::<Option<u64>>();
     let rows = hours.into_values().flatten();
     for (group, row) in rows.filter(|(group, _)| !group.is_empty()) {
         for (what, ms) in row {
@@ -619,8 +740,88 @@ mod tests {
         assert_eq!(worked.hours("a", at - 900, at), 0.5);
         assert_eq!(worked.hours("b", 0, at), 0.0);
         // A shift ran for two of the two and a half hours.
-        assert_eq!(worked.ran, 0.8);
-        assert_eq!(Worked::new(Hours::new(), at).ran, 0.25);
+        assert_eq!(worked.ran(10 * 3600, at), Some(2.0));
+        assert_eq!(Worked::new(Hours::new(), at).ran(0, at), None);
+    }
+
+    #[test]
+    fn a_shift_works_until_its_end_and_then_as_in_the_week_before() {
+        // A Thursday at two o'clock. A shift ran from nine to seven on all days but the weekend.
+        let (today, at) = (7 * 24, 7 * 24 * 3600 + 14 * 3600);
+        let history = |days: std::ops::Range<u64>, until: u64| {
+            let mut hours = Hours::new();
+            let days = days.filter(|day| !(2..4).contains(day));
+            for hour in days.flat_map(|day| day * 24 + 9..day * 24 + 19) {
+                if hour * 3600 < at {
+                    let all = hours.entry(hour).or_default();
+                    all.insert("".into(), Map::from([(RAN.into(), HOUR_MS)]));
+                }
+            }
+            if until > 0 {
+                let now = hours.entry(today + 14).or_default();
+                let now = now.entry("".into()).or_default();
+                now.insert(UNTIL.into(), until);
+            }
+            Worked::new(hours, at)
+        };
+        let hours = |worked: &Worked, to: u64| {
+            let (mut start, mut all) = (at, 0.0);
+            for (end, works) in worked.ahead(at, to) {
+                all += works * (end - start) as f64 / 3600.0;
+                start = end;
+            }
+            assert_eq!(start, to);
+            all
+        };
+        let (night, end) = (at + 13 * 3600, (today + 19) * 3600);
+        let five_days = at + 5 * 24 * 3600;
+        // Five hours today, nothing at night, and tomorrow ten again. On Saturday and Sunday none.
+        let week = history(0..8, end);
+        assert_eq!(hours(&week, night), 5.0);
+        assert_eq!(hours(&week, night + 24 * 3600), 15.0);
+        assert_eq!(hours(&week, five_days), 5.0 + 10.0 + 10.0 + 5.0);
+        // This one goes on into the night, and no other did so.
+        assert_eq!(hours(&history(0..8, night), five_days), 13.0 + 25.0);
+        // The first shift shows that alone. Nobody knows of a weekend yet.
+        assert_eq!(hours(&history(7..8, end), night), 5.0);
+        assert_eq!(hours(&history(7..8, end), five_days), 50.0);
+        // Afterwards it is known without one, and so it is for a shift that died.
+        assert_eq!(hours(&history(0..8, 0), night), 5.0);
+        assert_eq!(hours(&history(0..8, at - 60), night), 5.0);
+        // One without an end is always on, and where nobody ever looked nothing else is known.
+        assert_eq!(hours(&history(0..8, FAR), five_days), 120.0);
+        assert_eq!(hours(&history(0..0, 0), five_days), 120.0);
+    }
+
+    #[test]
+    fn everybody_can_read_until_when_a_shift_works_and_when_its_computer_sleeps() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("queue")).unwrap();
+        let hours = |to: u64| {
+            let worked = Worked::load(dir.path(), now());
+            let (at, all) = (now(), worked.ahead(now(), to));
+            let all = all.fold((at, 0.0), |(start, all), (end, works)| {
+                (end, all + works * (end - start) as f64 / 3600.0)
+            });
+            all.1
+        };
+        let near = |is: f64, about: f64| assert!((is - about).abs() < 0.01, "{is}, not {about}");
+        let day = now() + 20 * 3600;
+        let shift = Places::new(dir.path(), Some(Instant::now() + Duration::from_secs(7200)));
+        near(hours(day), 2.0);
+        drop(shift);
+        near(hours(day), 20.0);
+
+        // It was asleep for three hours, so it will be tomorrow.
+        let mut shift = Places::new(dir.path(), None);
+        near(hours(day), 20.0);
+        shift.turn(vec![("a".into(), WORKS, 1)], false);
+        shift.seen_ms -= 3 * HOUR_MS;
+        shift.turn(vec![("a".into(), WORKS, 1)], false);
+        shift.keep(true);
+        // Of the hour that is not over yet nobody knows it, and the three begin 21 hours from now.
+        let slept = hours(now() + 23 * 3600);
+        assert!((21.0..=21.01).contains(&slept), "{slept}");
     }
 
     #[test]
@@ -884,7 +1085,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("queue")).unwrap();
         assert_eq!(report(dir.path()).unwrap(), Value::Null);
-        let mut places = Places::new(dir.path());
+        let mut places = Places::new(dir.path(), None);
         places.turn(
             vec![("a".into(), WORKS, 1), ("a".into(), "no_job", 3)],
             false,
@@ -892,7 +1093,7 @@ mod tests {
         places.looked -= Duration::from_secs(10);
         drop(places);
         // The next shift goes on with the same file.
-        let mut places = Places::new(dir.path());
+        let mut places = Places::new(dir.path(), None);
         places.turn(vec![("b".into(), WORKS, 4)], false);
         places.looked -= Duration::from_secs(10);
         drop(places);
@@ -910,7 +1111,7 @@ mod tests {
     fn a_job_that_starts_is_looked_at_again_before_two_seconds_have_passed() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("queue")).unwrap();
-        let mut places = Places::new(dir.path());
+        let mut places = Places::new(dir.path(), None);
         let does = |what| vec![("a".to_owned(), what, 1)];
         places.turn(does("starts"), true);
         // How long each look counts for what it saw, while the first check goes on.
@@ -935,7 +1136,7 @@ mod tests {
     fn place_time_is_divided_between_the_hours_it_covers() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("queue")).unwrap();
-        let mut places = Places::new(dir.path());
+        let mut places = Places::new(dir.path(), None);
         places.turn(vec![("a".into(), WORKS, 2)], false);
         let hour = now() / 3600;
         places.turn_at(hour * HOUR_MS + 30_000, 90_000);
