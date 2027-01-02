@@ -279,6 +279,11 @@ class Site(unittest.TestCase):
         self.assertIn("Spool Cloud is a paid private beta. Public signup is closed.", markdown)
         self.assertIn("[Request beta access](https://spoolsf.com/contact?topic=spool-cloud)", markdown)
 
+    def test_pages_that_need_a_script_say_so_without_one(self):
+        for address in ("/account", "/account/device", "/cloud/device"):
+            said = re.findall("<noscript>(.*?)</noscript>", PAGES[address].source)
+            self.assertEqual(said, ["<p>This page needs JavaScript. Turn it on, then load this page again.</p>"], address)
+
     def test_connect_says_that_it_is_not_open_yet(self):
         page = PAGES["/connect"]
         text = page.source.split("<article>", 1)[1].split("</article>", 1)[0]
