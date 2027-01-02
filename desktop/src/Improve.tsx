@@ -19,7 +19,7 @@ type Delivery={stage?:string;commit?:string;number?:number;url?:string;why?:stri
 type Issues={why?:string|null;open:Issue[]}
 type ContextBlock={job:string;area:string;why:string;guidance:string;observed_at:number}
 type Program={repo:string;aim:string;areas:number;find_areas:boolean;budget:number;why?:string|null}
-type Drafted={status:string;note?:string;left_out:{why:string;files:string[]}[]}
+type Drafted={status:string;note?:string;left_out:{why:string;files:string[];more?:number}[]}
 type Loop=Report&{
   as_of:number;paused:boolean;running:boolean;waiting:number;noted?:string|null;branch?:string|null
   landed:number;refused:number;nothing:number;broke:number;overtaken:number;taken_back?:number;granted_units:number;lines:number
@@ -146,7 +146,7 @@ function Begin({row,app,acting,mutate}:{row:Loop;app:App;acting:boolean;mutate:(
   const [aim,setAim]=useDraft(app.session?.file,'improve.aim')
   const [time,setTime]=useState('28800')
   const [drafted,setDrafted]=useState<Drafted|null>() // The next look at the record no longer says it.
-  const {program}=row, untested=drafted?.left_out.flatMap(item=>item.files).length??0
+  const {program}=row, untested=drafted?.left_out.reduce((sum,{files,more=0})=>sum+files.length+more,0)??0
   if(!program)return <form className="imForm" aria-label="Choose a project" onSubmit={event=>{event.preventDefault();void mutate({op:'improveDraft',aim:aim.trim()},row=>setDrafted(row.drafted))}}>
     <label className="imField"><span>What matters in the project, in your words</span>
       <textarea value={aim} maxLength={2000} onChange={event=>setAim(()=>event.target.value)}/></label>

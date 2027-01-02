@@ -209,6 +209,22 @@ fn each_source_with_a_test_of_its_own_becomes_an_area() {
             "bundle exec rspec",
             &["mean: lib/mean.rb | spec/mean_spec.rb | bundle exec rspec spec/mean_spec.rb"],
         ),
+        // Perl runs them by their names, so a number can come first.
+        (
+            &[
+                "Makefile.PL",
+                "lib/Rows/Mean.pm",
+                "lib/Rows.pm",
+                "t/01-rows.t",
+                "t/mean.t",
+                "t/00_load.t",
+            ],
+            "prove -lr t",
+            &[
+                "rows: lib/Rows.pm | t/01-rows.t | prove -lr t/01-rows.t",
+                "mean: lib/Rows/Mean.pm | t/mean.t | prove -lr t/mean.t",
+            ],
+        ),
         (
             &[
                 "pom.xml",
@@ -503,6 +519,33 @@ fn of_too_many_sources_those_that_changed_last_are_taken() {
         json!([{"files":["s7.py"],
         "why":"A program has at most 256 areas, and these were changed longest ago"}])
     );
+}
+
+/// It compared each test with each source, and each source without a test with all that have one.
+/// With 42,000 files that did not end.
+#[test]
+fn many_packages_take_seconds_and_few_lines() {
+    let names: Vec<_> = (0..250)
+        .flat_map(|n| {
+            let source = move |m| format!("libs/p{n}/src/p{n}_m{m}.py=a = 1 < 2 < 3\n");
+            let test = move |m| format!("libs/p{n}/tests/test_p{n}_m{m}.py");
+            (0..22).map(source).chain((0..3).map(test))
+        })
+        .collect();
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    let f = Factory::with(&names, json!(["python3 -m pytest"]));
+    let began = Instant::now();
+    let (said, program) = f.drafted();
+    let took = began.elapsed();
+    assert!(took < Duration::from_secs(12), "{took:?}");
+    let areas = program["areas"].as_array().unwrap();
+    assert_eq!(areas.len(), 256);
+    // Those with a test come first.
+    assert!(areas.iter().all(|area| area["read"].is_null()));
+    let left = said["left_out"].as_array().unwrap();
+    assert_eq!(left.len(), 1, "{said}");
+    assert_eq!(left[0]["files"].as_array().unwrap().len(), 20);
+    assert_eq!(left[0]["more"], 250 * 22 - 256 - 20);
 }
 
 #[test]

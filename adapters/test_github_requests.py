@@ -184,6 +184,15 @@ class GitHubRequestsTests(unittest.TestCase):
         other = dict(cfg, repo="o/other", templates={"mention": dict(MISSION, goal="Something else.")})
         self.assertEqual(github_requests.renew(other, names[:1]), 0)
 
+    def test_a_link_leads_to_the_github_that_gave_it(self):
+        """A company can have one on a host of its own."""
+        link, own = github_requests.link, f"https://ghe.corp.example/{REPO}/issues/12#c11"
+        for url in (own, f"https://github.com/{REPO}/issues/12#c11", own.replace("o/r", "O/R")):
+            self.assertEqual(link(url, REPO, "issues", 12), url)
+        for odd in (None, own.replace(REPO, "else/one"), own.replace("https", "http"), own + "\n",
+                    own.replace("//", "//github.com@")):
+            self.assertEqual(link(odd, REPO, "issues", 12), f"https://github.com/{REPO}/issues/12")
+
     def test_a_repeated_run_produces_none(self):
         raw = stream([opened(13, "teammate", AT.format(n=1), 12)])
         self.assertEqual(self.poll(raw, since="2026-12-30")["drafts"], ["pull_request-13-12.json"])

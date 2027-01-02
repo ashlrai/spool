@@ -258,7 +258,106 @@ https://docs.devin.ai/desktop/models
 https://one.google.com/about/google-ai-plans/
 https://codelabs.developers.google.com/getting-started-google-antigravity
 
-NVIDIA NOCA uses a generic interface symbol. This bundle does not
-redistribute NVIDIA artwork.
+NVIDIA NOCA uses a generic interface symbol rather than the maker’s logo.
 https://docs.nvidia.com/noca/docs/overview
 https://www.nvidia.com/en-us/about-nvidia/legal-info/logo-brand-usage/
+
+Additional independent catalog references
+
+The following exact artwork identifies the named tools and does not imply
+a relationship, tested integration, endorsement or wider trademark rights.
+
+  autohand.svg            Autohand brand kit v1.1, black for light backgrounds
+  autohand-dark.svg       Autohand brand kit v1.1, white for dark backgrounds
+https://autohand.ai/company/brand/
+https://autohand.ai/logos/brand/v1.1/autohand-mark-black-for-light-backgrounds.svg
+https://autohand.ai/logos/brand/v1.1/autohand-mark-white-for-dark-backgrounds.svg
+The brand kit permits accurate references. The original sizes/colors are unchanged.
+
+  command-code.svg        Official Command Code compact symbol
+https://commandcode.ai/brand
+https://github.com/CommandCodeAI/command-code/blob/4dd602a7d1d2aeb462b365205ec7ccebfae55ef6/.github/commandcode/symbols/symbol.svg
+The mark is unchanged and used within the brand kit's reference scope.
+
+  oh-my-pi.svg            oh-my-pi website's current favicon
+https://github.com/can1357/oh-my-pi/blob/23660566b01f9ebcb0f2401a6f5d582a869d13d2/site/public/favicon.svg
+MIT, Mario Zechner, Can Bölük and Stencil Labs. See LICENSE-OhMyPi.txt.
+
+  openclaude.svg          OpenClaude's original Ember Block O
+https://github.com/Twigpine/openclaude/blob/28d863c98915d74bed815730a182434ce4c6f5dc/web/public/openclaude-logo.svg
+Original new mark: https://github.com/Twigpine/openclaude/commit/56a920196d0e0496e7171da3be7258ed23fe37a8
+MIT applies to the original project's modifications/additions where legally
+permissible, not Anthropic's underlying work. See LICENSE-OpenClaude.txt.
+
+  reasonix.svg            Reasonix Studio desktop application icon
+https://github.com/esengine/DeepSeek-Reasonix/blob/cd20bb50be3b1eac5fad0648373a158c35767ae4/desktop/electron/assets/icon.svg
+MIT, Reasonix Contributors; the project credits Bernardxu123. See LICENSE-Reasonix.txt.
+
+DeepSeek Harness uses the already attributed deepseek.svg, its maker's whale.
+https://github.com/deepseek-ai/deepseek-harness/blob/361c7c02f1cdfd9afb63042cbbdf7f909d127754/BRAND_GUIDELINES.md
+MiniMax Code uses the already attributed minimax.svg, its maker's symbol.
+https://code.minimax.io/about
+
+  guide-hosted.svg        Original Spool generic cloud worker symbol, not a provider logo
+
+The following PNG marks are website-only images in brand/website-marks/,
+not desktop archive inputs.
+
+  google-colab.png        Google Colab's exact VS Code extension product icon
+https://github.com/googlecolab/colab-vscode/blob/44f6bb0a5ddaf495ce3d562c85446b954a0b732a/icon.png
+Apache-2.0 source repository, see LICENSE-GoogleColab.txt; product trademark
+belongs to Google and factual identification does not imply partnership.
+
+  prime-agent.png         Prime Intellect official parent icon, Prime Agent
+https://www.primeintellect.ai/icons/logo-icon.png
+Original 800x800 SHA-256 3d7b0ddac38e785bace1523d2be274591b47dad82a0a5f3572230a40ff3e9328
+Resized without crop to 144x144 SHA-256 101e1af1abf5c58ea79f9f751a51d1e7ececec7dc3046379fe6f99c082c3b1bb
+
+  trae-cn.png             TRAE CN official docs product icon
+https://docs.trae.cn/cli_agent-client-protocol
+https://p9-arcosite.byteimg.com/tos-cn-i-goo7wpa0wc/f5cd1485db3b4f328599afe28a1b54d9~tplv-goo7wpa0wc-topic.png
+Original 2400x2400 SHA-256 9bd320f7e23594183d7552751f558a5ba57aab267fa9404c2750263507496006
+Resized without crop to 144x144 SHA-256 f6ca1ea63264de9bd38240f764c4b4ec40f33b3f91bdfda5cbe83d07bfd81b2e
+
+  zcode.png               ZCode's official desktop app icon (unmodified)
+https://github.com/zai-org/ZCode/blob/82a618d43999f50b22115cfba5d602ec2c6b9e8b/packages/desktop/build/icons/128x128.png
+SHA-256 1ec553f7eaeae4492c673e9d636692a3898d11800d912628d8c1e667222d6d19
+Apache-2.0 source repository, see LICENSE-ZCode.txt; trademarks remain with the maker.
+
+  rovo-dev.svg            Atlassian Rovo Dev symbol, @atlaskit/logo 23.4.1
+https://www.npmjs.com/package/@atlaskit/logo/v/23.4.1
+Official static geometry and brand color fallbacks; Apache-2.0 source,
+Copyright 2019 Atlassian Pty Ltd; see LICENSE-Atlaskit-Rovo.txt.
+
+  nvidia.png              NVIDIA official complete stacked logo, black text
+  nvidia-dark.png         NVIDIA official complete stacked logo, white text
+https://nvidianews.nvidia.com/file/nvidia-logo-vert-blk
+https://nvidianews.nvidia.com/_gallery/get_file/?file_id=692f50553d6332b453bbc5c2
+https://nvidianews.nvidia.com/_gallery/get_file/?file_id=692f50633d6332b6efbbc605
+Original 2160x1808 SHA-256 (black) 89b2a915f3865239c8ff0328ec2765940295a37987332f45c7ffe0660a59fd2e
+Original 2160x1808 SHA-256 (white) 843ce3a19058c5d48217b19a791fd8041558ebfa1879bdedb4b8eae58c8bdf0b
+Resized without crop to 180x151 SHA-256 (black) 8ec9a8d4e31f4a3da1e2650c23555f456b77a4253dbcbcccadc58076900c47a8
+Resized without crop to 180x151 SHA-256 (white) 48978c1469ab27bf8b07258b83356495e2e013b5e12abbd6780fb23ab67b6492
+NVIDIA GPUs and Nemotron use the maker's complete mark, not a separate
+Nemotron product logo. NVIDIA NOCA continues to use a functional symbol.
+
+  ante.png                Ante official Antigma documentation art
+https://docs.antigma.ai/assets/ante.png
+Unmodified SHA-256 3980e73f4ea14289a9eb18790800d6c4ed05eebf8fc1f47827e87837ee83bed4
+
+  codebuff.png            Final historical Codebuff official icon before renaming
+https://github.com/CodebuffAI/freebuff/commit/7013cc6a0c68f7d94e42951b34cc6db0284c07db
+https://raw.githubusercontent.com/CodebuffAI/freebuff/7013cc6a0c68f7d94e42951b34cc6db0284c07db/web/public/favicon/apple-touch-icon.png
+Original WebP (published with a .png name) Git blob c4a8bdd13ede0b4d216e995c651a68cf3ad3a669,
+SHA-256 6ac6bf242c038b3bf5a75591bff997209f9e1bd0dc8b740a6e95f7155260b751.
+Decoded to lossless 128x128 PNG without resizing or cropping.
+Output SHA-256 0a4a9a55cbca77a76c2944dff1dcf1e15883fbb19d7c4551dbc176e44e170178
+  freebuff.png            Current Freebuff official icon (not the legacy Codebuff mark)
+https://freebuff.com/favicon/apple-touch-icon.png?v=2026-11-15
+Unmodified SHA-256 d6b764732e2d3fcba0a58d824d03e05e5d22620f6b880bdccc153cfc9f735213
+
+  mimo.png                Xiaomi MiMo parent's official website favicon,
+                          not a separate MiMo Code logo
+https://mimo.mi.com/
+https://mimo.mi.com/favicon.png
+Exact original 535x534 PNG SHA-256 30f5305380e8a2f85c652b905ef5e155e0c00c7d56d7ab6bd8b1eb40dad61ba7

@@ -20,9 +20,18 @@ pub(super) fn alike(draft: &Draft) -> Option<(Alike, &str)> {
     let (folder, file) = draft.from.rsplit_once('/')?;
     let name = folder.rsplit('/').next().unwrap_or(folder);
     let any = format!("{}{NAME}", folder.strip_suffix(name)?);
-    let put = |arg: &String| match arg.strip_prefix(folder) {
-        Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{any}{rest}"),
-        _ => arg.clone(),
+    let put = |arg: &String| {
+        // A script for a shell can begin with the way there.
+        let (way, at) = match arg.strip_prefix("cd ") {
+            Some(at) => ("cd ", at),
+            None => ("", &**arg),
+        };
+        match at.strip_prefix(folder) {
+            Some(rest) if rest.is_empty() || rest.starts_with(['/', ' ']) => {
+                format!("{way}{any}{rest}")
+            }
+            _ => arg.clone(),
+        }
     };
     let group = &draft.group;
     // Go downloads for the whole computer, and by itself where nobody did it before.

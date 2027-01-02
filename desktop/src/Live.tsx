@@ -80,6 +80,9 @@ function arrange(data:Activity,now:number,start:number,least:number,kept:Map<str
     const marks=run.marks.filter(m=>m.kind==='handoff')
     let previous:Item|undefined
     for(const c of run.calls){
+      // A finished call outside the current window has no visible interval.
+      // An omitted writer still breaks dispatch adjacency for handoffs.
+      if(c.end!=null&&c.end<start){if(c.role==='writer')previous=undefined;continue}
       const item:Item={...c,run,kind:kind(run,c),row:0},items=by.get(c.worker)??[]
       items.push(item);by.set(c.worker,items)
       if(c.role!=='writer')continue

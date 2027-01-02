@@ -17,6 +17,7 @@ import tempfile
 import unittest
 import zlib
 from datetime import datetime, timezone
+from decimal import Decimal
 from html.parser import HTMLParser
 from pathlib import Path
 from xml.etree import ElementTree
@@ -58,7 +59,7 @@ def git(folder, day, *words):
 # the last one. So a test knows what the page has to say about its history.
 ROOM = tempfile.TemporaryDirectory()
 REPO = Path(ROOM.name).resolve() / "repo"
-for part in ("site", "docs", "skills/spool", "desktop/public/brands"):
+for part in ("site", "docs", "skills/spool", "desktop/public/brands", "brand/website-marks"):
     shutil.copytree(ROOT / part, REPO / part, ignore=shutil.ignore_patterns("out"))
 for part in ("README.md", "desktop/src/markdown.mjs", "desktop/src/brands/catalog.ts", "adapters/agents.json", "adapters/workbenches.json", "adapters/works.json"):
     (REPO / part).parent.mkdir(parents=True, exist_ok=True)
@@ -883,6 +884,35 @@ class Site(unittest.TestCase):
         thread = {a["data-mark"]: a.get("data-thread") for _, a in HOME.tags if "data-mark" in a}
         self.assertEqual(thread["claude"], thread["claude-code"], "Claude is orange, as an agent and as a model")
 
+    def test_story_mark_decimal_compaction_preserves_every_vector_token(self):
+        original = logos.picture(compact=False).encode()
+        compact = logos.picture().encode()
+        self.assertEqual(hashlib.sha256(original).hexdigest(), "e603de830082ca3b39cc6d5808efdc8e60bee194ee3f8db150c2d03139e32707")
+        self.assertEqual(compact, (SITE / "logos.svg").read_bytes())
+        self.assertLess(len(gzip.compress(compact)), len(gzip.compress(original)))
+        before, after = [list(ElementTree.fromstring(value).iter()) for value in (original, compact)]
+        self.assertEqual(len(before), len(after))
+        tokens = re.compile(r"[A-DF-Za-df-z]|[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?")
+        def path(value):
+            self.assertFalse(re.sub(r"[\s,]", "", tokens.sub("", value)))
+            return [part if part.isalpha() else Decimal(part) for part in tokens.findall(value)]
+        for a, b in zip(before, after):
+            self.assertEqual((a.tag, a.text, a.tail), (b.tag, b.text, b.tail))
+            self.assertEqual({k: v for k, v in a.attrib.items() if k != "d"}, {k: v for k, v in b.attrib.items() if k != "d"})
+            self.assertEqual("d" in a.attrib, "d" in b.attrib)
+            if "d" in a.attrib:
+                self.assertEqual(path(a.attrib["d"]), path(b.attrib["d"]))
+
+    def test_grok_bot_header_mark_is_the_existing_source_derived_mask(self):
+        # rsvg-convert -w 24 -h 24 desktop/public/brands/grokbot.svg -o mark.png
+        # magick mark.png -alpha extract -threshold 50% -depth 1 gray:mark.mask
+        source = ROOT / "desktop/public/brands/grokbot.svg"
+        self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), "f9a0eb8ce13421e9b5e372b6e60401600c05484a35aaadc65a539ec7b9f891e6")
+        encoded, = re.findall(r'grok=atob\("([A-Za-z0-9+/=]+)"\)', (SITE / "story.js").read_text())
+        mask = base64.b64decode(encoded, validate=True)
+        self.assertEqual(len(mask), 72)
+        self.assertEqual(hashlib.sha256(mask).hexdigest(), "f176a02a151723cd3c7fb6cf18b8eab4f4033646ea24eade1f8d15a29ee35979")
+
     def test_readme_tour_selects_motion_and_screen_size_before_the_theme_fallback(self):
         source = (REPO / "README.md").read_text()
         markdown = (OUT / "index.md").read_text()
@@ -1085,15 +1115,18 @@ class Site(unittest.TestCase):
             self.assertEqual(said.replace("`", "") if compact else said, "\n".join(plain))
             for row in found:
                 one = expected[row["name"]]
-                if "badge" in one:
-                    path = None
-                elif group == 2 and "file" in one:
+                self.assertNotIn("badge", one, row["name"])
+                if group == 2 and "file" in one:
                     path = f'/images/workspaces/{one["file"]}'
                 else:
-                    path = "/images/instinct.webp" if one["mark"] == "instinct" else f'/marks/{one["mark"]}.svg'
+                    mark = one["mark"]
+                    path = "/images/instinct.webp" if mark == "instinct" else f'/marks/{mark}.{"png" if mark in {"google-colab", "prime-agent", "trae-cn", "zcode", "nvidia", "ante", "codebuff", "freebuff", "mimo"} else "svg"}'
                 self.assertEqual(row["src"], path, row["name"])
-                if path:
-                    self.assertTrue((OUT / path[1:]).is_file(), row["name"])
+                self.assertTrue((OUT / path[1:]).is_file(), row["name"])
+                if path.startswith("/marks/"):
+                    source_dir = "brand/website-marks" if path.endswith(".png") else "desktop/public/brands"
+                    self.assertEqual((OUT / path[1:]).read_bytes(), (REPO / source_dir / path.split("/")[-1]).read_bytes(), row["name"])
+                self.assertEqual(path.startswith("/marks/guide-"), row["name"] == "Hosted agents", row["name"])
                 if group == 0 and not one.get("documented"):
                     if one.get("kind"):
                         how = ("Has finished jobs here." if one.get("tried") else "No completed job recorded here.") + f' `--connect {one["id"]} --project FOLDER`'
@@ -1118,7 +1151,7 @@ class Site(unittest.TestCase):
                     how = "Workspace guide" if row["name"] in ("Codebuff", "Freebuff") else "Interface guide"
                 self.assertEqual(row["how"], how.replace("`", "") if compact else how, row["name"])
                 self.assertEqual(row["href"], "/" + target.replace(".md", ""), row["name"])
-        self.assertEqual(len({row["src"] for row in WorkRows(parts[0][2]).rows if row["src"]}), len(programs), "two agents have the same mark")
+        self.assertEqual(len({row["src"] for row in WorkRows(parts[0][2]).rows if row["name"] in {one["name"] for one in coding}}), len(programs), "two registered agents have the same mark")
         self.assertIn('class="grok-family"', parts[0][2])
         self.assertEqual(parts[0][2].count('class="grok-family"'), 2)
         self.assertIn("Meta Muse", parts[1][2])

@@ -35,12 +35,27 @@ def selected():
     return targets
 
 
+def build_jobs():
+    # The check scheduler gives this build a share of the machine's cores.
+    # Do not take the cores it left for other checks.
+    raw = os.environ.get("SPOOL_CORES", "").strip()
+    digits = raw.removeprefix("+")
+    if not digits.isascii() or not digits.isdigit():
+        return []
+    try:
+        cores = int(raw)
+    except ValueError:
+        return []
+    return ["--jobs", str(cores)] if cores > 0 else []
+
+
 def build(only):
+    jobs = build_jobs()
     # The program itself too, also when no test in this folder starts it.
     picked = only if only else selected()
     # Cargo builds the program for each `--test`, but not for its own unit tests. `docs` and others start it.
     if picked is not None and "--test" not in picked and not only and wanted() != ["unit"]:
-        out = subprocess.run(["cargo", "build", "--bin", "spool", "--locked"])
+        out = subprocess.run(["cargo", "build", "--bin", "spool", "--locked", *jobs])
         if out.returncode:
             return out.returncode
         if not picked:
@@ -49,7 +64,7 @@ def build(only):
             return 0
     what = ["test", "--no-run", *picked] if picked else ["build", "--bins", "--tests"]
     out = subprocess.run(
-        ["cargo", *what, "--locked", "--message-format", "json-render-diagnostics"],
+        ["cargo", *what, "--locked", "--message-format", "json-render-diagnostics", *jobs],
         stdout=subprocess.PIPE)
     if out.returncode:
         return out.returncode

@@ -370,32 +370,32 @@ fn a_connection_that_nobody_noted_keeps_its_place() {
     assert_eq!(unsafe { libc::killpg(id, libc::SIGKILL) }, 0);
 }
 
-/// The numbers of programs begin again when a computer starts, so the one that Spool noted
-/// for a connection can be that of any other program by then.
+/// After a power cut the connection is gone here, and nobody told the worker there. So it goes on,
+/// and its place stays taken. The numbers of programs begin again when a computer starts, so by
+/// then the one that Spool noted for the connection can be that of any other program.
 #[test]
-fn a_program_that_got_the_number_of_an_old_connection_goes_on() {
+fn a_connection_that_spool_did_not_end_keeps_its_place() {
     let place = Place::new(true);
     let mut shift = place.work();
     place.wait_started();
+    let before = place.until();
     kill_shift(&mut shift);
     let link = place.link();
     let (id, began) = group(&link);
     assert_eq!(unsafe { libc::killpg(id, libc::SIGKILL) }, 0);
+    until_gone(&link);
+    let look = ["queue", "work", "--allow", "ssh", "--live"];
+    let look = [&look[..], &["--for-seconds", "1"]].concat();
+    place.json(&look);
+    assert_eq!(place.until(), before);
+
     let mut other = Command::new("sleep");
     let mut other = other.arg("60").process_group(0).spawn().unwrap();
     fs::write(&link, format!("{} {began}", other.id())).unwrap();
-
-    let mut next = place.work();
-    let start = Instant::now();
-    while place.left() > 60 {
-        assert!(
-            start.elapsed() < Duration::from_secs(15),
-            "{}",
-            place.left()
-        );
-        thread::sleep(Duration::from_millis(20));
-    }
-    kill_shift(&mut next);
+    place.json(&look);
+    assert_eq!(place.until(), before);
+    let job = place.status();
+    assert_eq!((&job["pending"], &job["units"]), (&json!(true), &json!(1)));
     assert!(other.try_wait().unwrap().is_none(), "Spool ended it");
     other.kill().unwrap();
     other.wait().unwrap();

@@ -6,7 +6,7 @@ mod repair;
 use super::{Change, Idea, Program, Queue, State, Tree, code, line, look, unlinked};
 use crate::queue::tree::{Landing, Line, ORDER, jobs, mentions};
 use crate::{
-    accounts::{self, Whose},
+    accounts::{self, GITHUB, Place, Whose},
     checks,
     flow::Sent,
     report::countdown,
@@ -30,14 +30,57 @@ use std::{
 
 const LOOK: Duration = Duration::from_secs(20);
 const RETRY: Duration = Duration::from_secs(300);
+const DAY: u64 = 86_400;
 
 /// Where the last answer from GitHub never came, and until when nobody asks there again. The
 /// loop has one thread, so each of those who ask would hold up all other work once more.
 static SILENT: Mutex<BTreeMap<PathBuf, Instant>> = Mutex::new(BTreeMap::new());
 const NO_ANSWER: &str = "GitHub gives no answer.";
-/// The project on GitHub that a loop is about, for the folder with all its worktrees. In a clone
-/// of a fork, `gh` takes the project that it was forked from unless somebody names one.
-static ABOUT: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
+/// How long a transfer may take on a slow line. One that brings nothing ends long before, see
+/// `Hub::command`.
+const TRANSFER_MS: u64 = 60 * 60 * 1000;
+/// What Git and `ssh` say when they ended one for that.
+const STALLED: [&str; 2] = ["Operation too slow", "Timeout, server"];
+/// What a loop is about, for the folder with all its worktrees.
+static ABOUT: Mutex<BTreeMap<PathBuf, About>> = Mutex::new(BTreeMap::new());
+
+#[derive(Clone)]
+struct About {
+    /// The Git remote that it delivers to. Its owner decides about the account.
+    remote: String,
+    /// In a clone of a fork, `gh` takes the project that it was forked from unless somebody names
+    /// one. And `gh api` asks github.com unless somebody names the host.
+    place: Option<Place>,
+    /// That is GitHub for certain.
+    sure: bool,
+    /// Nobody said that it is, but the project has no checks that could run here instead.
+    bare: bool,
+}
+
+fn known(dir: &Path) -> Option<About> {
+    let all = ABOUT.lock().unwrap_or_else(PoisonError::into_inner);
+    dir.ancestors().find_map(|dir| all.get(dir)).cloned()
+}
+
+/// Git hosts that are not GitHub. Any other can be a GitHub Enterprise Server.
+const NOT_GITHUB: [&str; 7] = [
+    "gitlab.com",
+    "bitbucket.org",
+    "codeberg.org",
+    "gitea.com",
+    "git.sr.ht",
+    "dev.azure.com",
+    "ssh.dev.azure.com",
+];
+
+/// How long a call to GitHub may take, where `usual` is enough for each that only asks.
+pub(crate) fn patience(argv: &[&str], usual: u64) -> u64 {
+    let moves = match argv {
+        ["gh", what @ ..] => what.starts_with(&["repo", "clone"]),
+        _ => argv.iter().any(|word| ["fetch", "push"].contains(word)),
+    };
+    if moves { TRANSFER_MS } else { usual }
+}
 
 /// Bring what this commit has and a clone made with `--filter` lacks. Git gets it only when it
 /// needs it, and then as Spool, whom a private project does not know. Here it asks as the person.
@@ -107,17 +150,50 @@ pub(crate) fn complete(dir: &Path, commit: &str) -> Result<()> {
 }
 
 /// From now on, all that `gh` is asked in this worktree and beside it is about the repository
-/// behind `remote`.
+/// behind `remote`, with the account of its owner.
 pub(super) fn goes_to(tree: &Path, remote: &str) -> Result<()> {
     let dir = tree.parent().context("a worktree without a folder")?;
     let ask = ["remote", "get-url", remote];
     let url = transport::project_git(tree, &ask, &[], None)?;
-    let name = accounts::on_github(&String::from_utf8_lossy(&url.stdout));
-    let mut all = ABOUT.lock().unwrap_or_else(PoisonError::into_inner);
-    match name.filter(|_| url.success) {
-        Some(name) => all.insert(dir.into(), name),
-        None => all.remove(dir),
+    let place = String::from_utf8_lossy(&url.stdout);
+    let place = accounts::place(&place).filter(|_| url.success);
+    let about = About {
+        remote: remote.into(),
+        sure: place.as_ref().is_some_and(|place| place.host == GITHUB),
+        bare: false,
+        place,
     };
+    let mut all = ABOUT.lock().unwrap_or_else(PoisonError::into_inner);
+    all.insert(dir.into(), about);
+    Ok(())
+}
+
+/// Find out whether that is GitHub, as long as no request shows it. A company can have GitHub
+/// on a host of its own, and then only `gh` can tell.
+pub(super) fn meets(tree: &Path, ship: &Ship, d: &Delivery) -> Result<()> {
+    let about = known(tree).context("nobody said what the loop is about")?;
+    if let Some(place) = &about.place {
+        ensure!(
+            !NOT_GITHUB.contains(&&*place.host),
+            "`ship` delivers to GitHub, and {} is on {}. Take `ship` out of improve.json. Then changes land on the branch here, once your own checks have passed",
+            ship.remote,
+            place.host
+        );
+    }
+    // This is answered at once. If it is not, nothing else here waits for GitHub.
+    _ = Hub::call(tree, &["git", "ls-remote", &ship.remote, "HEAD"], &[]);
+    if !about.sure && !d.opened() {
+        let name = about.place.map(|place| place.name);
+        let path = format!("repos/{}", name.as_deref().unwrap_or("{owner}/{repo}"));
+        let ask = ["gh", "api", &path, "--jq", ".full_name"];
+        let sure = Hub::call(tree, &ask, &[]).is_ok_and(|out| out.success);
+        let own = format!("HEAD:{}", checks::FILE);
+        let own = transport::project_git(tree, &["cat-file", "-e", &own], &[], None)?;
+        let mut all = ABOUT.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(about) = tree.parent().and_then(|dir| all.get_mut(dir)) {
+            (about.sure, about.bare) = (sure, !sure && !own.success);
+        }
+    }
     Ok(())
 }
 const STUCK_AFTER: u64 = 3600;
@@ -340,6 +416,32 @@ impl Out {
     }
 }
 
+/// What fails here although no log points at a change that is left. To find that one takes many
+/// tries, so it runs beside all else. Nothing goes out before it is over.
+#[derive(Clone, Serialize, Deserialize)]
+struct Blame {
+    base: String,
+    head: String,
+    /// Each check that fails, and what it says.
+    checks: Vec<(String, String)>,
+    /// What came out of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    found: Option<Out>,
+}
+
+impl Blame {
+    fn look(self, tree: Tree) -> JoinHandle<Result<Option<Out>>> {
+        crate::transport::apart(move || {
+            for (id, said) in &self.checks {
+                if let Some(change) = culprit(&tree, &self.base, &self.head, id)? {
+                    return Ok(Some(Out::found(change, id, said)));
+                }
+            }
+            Ok(None)
+        })
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Red {
     names: Vec<String>,
@@ -432,6 +534,10 @@ pub struct Delivery {
     again: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     search: Option<Search>,
+    /// What searches sent that are over. It stays on the branch there until something else goes
+    /// out, and is nobody else's work.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tried: Vec<String>,
     /// What was not sent with the rest. It stays on the branch here until the
     /// rest is merged.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -455,6 +561,8 @@ pub struct Delivery {
     /// When the rest last failed here with nobody to blame, and what it was made of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     unsent: Option<(u64, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    blame: Option<Blame>,
     merged: u64,
     /// Merged commits that wait until a judge has read what is new in them, and
     /// what was wrong is repaired. The oldest comes first.
@@ -474,6 +582,13 @@ pub struct Delivery {
     /// Where it delivers to, as Git calls it here. Empty while it does not.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     there: String,
+    /// What our branch is called on GitHub, since another Spool has the one of that name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    branch: Option<String>,
+    /// When changes of another Spool were seen on our branch there, and the commit it ended
+    /// with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    met: Option<(u64, String)>,
     /// The name of that branch, and the commit it ended with when it was last looked at.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     seen: Option<(String, String)>,
@@ -513,10 +628,58 @@ impl Delivery {
         self.why = Some(said);
     }
 
+    fn end_search(&mut self) {
+        let steps = self.search.take().map(|search| search.steps);
+        let steps = steps.into_iter().flatten();
+        self.tried.extend(steps.filter(|step| !step.is_empty()));
+    }
+
+    /// How long a step that failed waits for its next try. GitHub is mostly back in a moment.
+    /// Where it is not, each wait is as long as the trouble so far.
+    fn pause(&self, now: u64) -> Duration {
+        let since = self.failed.as_ref().map_or(now, |(since, _)| *since);
+        let lasts = now.saturating_sub(since);
+        Duration::from_secs(lasts).clamp(LOOK, RETRY)
+    }
+
     fn exclude(&mut self, one: Out) {
         if !self.out.iter().any(|out| out.change == one.change) {
             self.out.push(one);
         }
+    }
+
+    /// Says what fails here without a change to blame, unless a repair came to nothing before.
+    fn nobody(&mut self, checks: &[(String, String)], so: &str) {
+        let last = self.red.as_ref().and_then(|red| red.repair.as_ref());
+        self.why = last.and_then(|repair| repair.why.clone()).or_else(|| {
+            let names: Vec<_> = checks.iter().map(|(id, _)| id.as_str()).collect();
+            Some(format!("{} still fails here. {so}", names.join(", ")))
+        });
+    }
+
+    /// Nothing goes out with what fails now. Where that is `new`, the change that it fails with is
+    /// looked for.
+    fn ask(
+        &mut self,
+        base: &str,
+        head: &str,
+        checks: Vec<(String, String)>,
+        state: String,
+        new: bool,
+    ) -> Option<String> {
+        let so = if new { LOOKING } else { NOBODY };
+        self.nobody(&checks, so);
+        self.unsent = Some((store::now(), state));
+        self.blame = new.then(|| Blame {
+            base: base.into(),
+            head: head.into(),
+            checks,
+            found: None,
+        });
+        self.stage = Stage::Failing;
+        self.end_search();
+        self.again = true;
+        None
     }
 
     /// Count the time in which GitHub had no computer for its checks.
@@ -535,11 +698,36 @@ impl Delivery {
         red.map_or_else(Vec::new, |red| checks::known(tree, &red.ids))
     }
 
+    /// Whether we pushed this commit, for a request or a search.
+    pub(super) fn sent(&self, commit: &str) -> bool {
+        let steps = self.search.iter().flat_map(|search| &search.steps);
+        commit == self.commit || steps.chain(&self.tried).any(|step| step == commit)
+    }
+
+    /// The number of our open request.
+    pub(super) fn request(&self) -> Option<u64> {
+        self.number
+    }
+
+    /// Our branch on GitHub.
+    pub(super) fn branch<'n>(&'n self, tree: &'n Tree) -> &'n str {
+        self.branch.as_deref().unwrap_or(&tree.branch)
+    }
+
+    /// Whether a request of this loop was ever there.
+    fn opened(&self) -> bool {
+        self.number.is_some() || self.merged > 0
+    }
+
     pub fn open(&self) -> bool {
         // One whose repair is over waits for somebody else.
         let theirs = self.theirs.as_ref();
         let theirs = theirs.is_some_and(|red| red.repair.is_none() || red.repairing());
-        matches!(self.stage, Stage::Checking | Stage::Failing) || self.then.is_some() || theirs
+        // What is ready here goes out once there is a connection again.
+        let failed = self.failed.as_ref().filter(|_| self.stuck);
+        let again = failed.is_some_and(|(_, said)| unreached(said));
+        let waits = matches!(self.stage, Stage::Checking | Stage::Failing) || again;
+        waits || self.then.is_some() || theirs
     }
 
     /// Whether nothing goes out until a person says what happens to our branch.
@@ -553,9 +741,10 @@ impl Delivery {
         Ok(!made.is_empty() && !tree.within("HEAD", &self.commit)?)
     }
 
-    /// Whether that goes out by itself, if only later.
+    /// Whether that goes out by itself, if only later. What failed for more than the lack of a
+    /// connection needs a person first.
     pub(super) fn later(&self, tree: &Tree) -> bool {
-        !self.there.is_empty() && !self.held() && self.more(tree).unwrap_or(false)
+        !self.there.is_empty() && !self.held() && !self.stuck && self.more(tree).unwrap_or(false)
     }
 
     /// The record, and in the words of its commits what waits and what went
@@ -563,11 +752,13 @@ impl Delivery {
     pub(super) fn view(&self, tree: &Tree, words: bool) -> Value {
         let own = Self {
             search: None,
+            tried: vec![],
             out: vec![],
             sent: vec![],
             red: None,
             theirs: None,
             unsent: None,
+            blame: None,
             seen: None,
             rewritten: vec![],
             ..self.clone()
@@ -677,6 +868,7 @@ pub struct Watch {
     then: Option<(String, JoinHandle<Result<bool>>)>,
     /// A search on this computer, and what was sent when it began.
     here: Option<(String, JoinHandle<Result<Option<Search>>>)>,
+    blame: Option<JoinHandle<Result<Option<Out>>>>,
     /// All checks of what was sent, because none ran there.
     all: Option<(String, JoinHandle<Result<bool>>)>,
     /// What was sent and failed, and its repair while that runs.
@@ -835,6 +1027,34 @@ fn still_fails(id: &str) -> String {
     format!("{id} still fails here after leaving changes out")
 }
 
+/// The first change with which a check fails on this computer. None if it fails
+/// without all of them, or if what it fails with is not ours to take back.
+fn culprit(tree: &Tree, base: &str, head: &str, id: &str) -> Result<Option<String>> {
+    let only = [id.to_owned()];
+    let fails = |commit: &str| Ok(!tree.failing(commit, &only)?.is_empty());
+    let Some(change) = tree.first(base, head, &fails)? else {
+        return Ok(None);
+    };
+    let text = tree.text(&["show", "-s", "--format=%B", &change])?;
+    Ok(text.contains("\nSpool-Job: ").then_some(change))
+}
+
+/// What stands before the issues that only the changes of another Spool close.
+const THEIRS: &str = "Another Spool put changes here, too.";
+
+/// Whether the branch that ends with this commit has changes that a Spool made and that are not
+/// of this loop.
+pub(super) fn strange(tree: &Tree, log: &[Change], there: &str, commit: &str) -> Result<bool> {
+    let made = tree.made(&format!("{there}..{commit}"))?;
+    let new = tree.text(&["rev-list", &format!("HEAD..{commit}")])?;
+    let new: BTreeSet<_> = new.lines().collect();
+    let known = |id: &String| log.iter().any(|c| c.commit.as_ref() == Some(id));
+    let mut made = made
+        .iter()
+        .filter(|(_, text)| text.contains("\nSpool-Job: "));
+    Ok(made.any(|(id, _)| new.contains(&**id) && !known(id)))
+}
+
 /// What GitHub says about a commit.
 pub struct Seen<'a> {
     pub head: &'a str,
@@ -857,6 +1077,7 @@ impl Watch {
     pub fn quiet(&self) -> bool {
         self.then.is_none()
             && self.here.is_none()
+            && self.blame.is_none()
             && self.all.is_none()
             && !self.mend.as_ref().is_some_and(|(_, run)| run.is_some())
     }
@@ -865,6 +1086,7 @@ impl Watch {
     pub fn finished(&self) -> bool {
         self.then.as_ref().is_some_and(|(_, run)| run.is_finished())
             || self.here.as_ref().is_some_and(|(_, run)| run.is_finished())
+            || self.blame.as_ref().is_some_and(JoinHandle::is_finished)
             || self.all.as_ref().is_some_and(|(_, run)| run.is_finished())
             || self
                 .mend
@@ -895,17 +1117,64 @@ impl<'a> Seen<'a> {
     }
 }
 
+const LOOKING: &str = "Looking for the change to blame";
+const NOBODY: &str = "No single change is to blame. Nothing was sent";
 const NO_GH: &str =
     "`gh` is missing. Get it from https://cli.github.com, then run `gh auth login`.";
-const NO_LOGIN: &str = "Nobody is signed in to GitHub here. Run `gh auth login`.";
+
+/// Whether nobody is signed in there. `gh` has a number for that only while it knows no host at
+/// all, and naming one is enough to know it.
+fn signed_out(out: &transport::Output, said: &str) -> bool {
+    let asks = said.contains("Try authenticating with") && !said.contains("Bad credentials");
+    out.code == Some(4) || !out.success && asks
+}
+
+fn no_login(dir: &Path) -> String {
+    let place = known(dir).and_then(|about| about.place);
+    match place.filter(|place| place.host != GITHUB) {
+        Some(Place { host, .. }) => format!(
+            "Nobody is signed in to GitHub on {host}. Run `gh auth login --hostname {host}`."
+        ),
+        None => "Nobody is signed in to GitHub here. Run `gh auth login`.".into(),
+    }
+}
+
+/// Whether `git` or `gh` said that they reached nobody, which can end by itself. A missing
+/// sign-in or a remote that does not exist stays until a person does something.
+fn unreached(said: &str) -> bool {
+    let said = said.to_ascii_lowercase();
+    let words = [
+        "gives no answer",
+        "could not resolve host",
+        "couldn't connect",
+        "failed to connect",
+        "error connecting to",
+        "connect to host",
+        "connection refused",
+        "connection reset",
+        "connection closed",
+        "connection was",
+        "timed out",
+        "i/o timeout",
+        "handshake timeout",
+        "no such host",
+        "is unreachable",
+        "no route to host",
+        ": eof",
+        "http 5",
+        "returned error: 5",
+    ];
+    words.iter().any(|words| said.contains(words))
+}
 
 fn missing(error: &anyhow::Error) -> bool {
     let cause = error.root_cause().downcast_ref::<std::io::Error>();
     cause.is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
-/// What git or gh said first about a failure. An address can have a key in it.
-fn said(text: &str) -> Option<String> {
+/// What git or gh said first about a failure, and the rules that GitHub names after that. An
+/// address can have a key in it.
+pub(crate) fn said(text: &str) -> Option<String> {
     let plain = |line: &str| line.trim().trim_start_matches("remote:").trim().to_owned();
     let idle = |line: &str| {
         let line = line.to_ascii_lowercase();
@@ -914,8 +1183,26 @@ fn said(text: &str) -> Option<String> {
                 .iter()
                 .any(|w| line.starts_with(w))
     };
-    let first = text.lines().map(plain).find(|line| !idle(line))?;
-    let words = first.split(' ').map(|word| {
+    let mut lines = text.lines().map(plain).skip_while(|line| idle(line));
+    let first = lines.next()?;
+    // Such a first line only says that there is a rule, as in "GH013: Repository rule violations".
+    let refused = first.contains(": GH0");
+    let rules = lines.filter_map(|line| {
+        let rule = ["- ", "error: "].iter().find_map(|m| line.strip_prefix(m));
+        rule.filter(|rule| refused && !rule.starts_with("failed to push"))
+            .map(str::to_owned)
+    });
+    let keys = ["GH_TOKEN", "GITHUB_TOKEN"].into_iter();
+    let keys = keys.filter_map(|name| Some((name.to_owned(), std::env::var(name).ok()?)));
+    let keys: Vec<_> = keys.filter(|(_, key)| !key.is_empty()).collect();
+    let all = std::iter::once(first.clone()).chain(rules.take(3));
+    let all = all.filter_map(|said| crate::trace::shown(&line(&keyless(&said), 150), &keys));
+    let all = all.collect::<Vec<_>>().join(" ");
+    (!all.is_empty()).then_some(all)
+}
+
+fn keyless(line: &str) -> String {
+    let words = line.split(' ').map(|word| {
         if let Some((way, rest)) = word.split_once("://")
             && let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()))
             && let Some((_, host)) = host.rsplit_once('@')
@@ -926,11 +1213,7 @@ fn said(text: &str) -> Option<String> {
         let key = keys.iter().any(|key| word.contains(key));
         if key { "[a key]" } else { word }.to_owned()
     });
-    let first = line(&words.collect::<Vec<_>>().join(" "), 150);
-    let keys = ["GH_TOKEN", "GITHUB_TOKEN"].into_iter();
-    let keys = keys.filter_map(|name| Some((name.to_owned(), std::env::var(name).ok()?)));
-    let keys: Vec<_> = keys.filter(|(_, key)| !key.is_empty()).collect();
-    crate::trace::shown(&first, &keys)
+    words.collect::<Vec<_>>().join(" ")
 }
 
 /// How many times a refused read is tried again.
@@ -1125,9 +1408,14 @@ impl<'a> Hub<'a> {
             gh_call(whose, argv, input)
         } else {
             let time = if short { 20_000 } else { 120_000 };
+            let time = patience(argv, time);
             transport::heard(Self::command(whose, argv)?, input, time, 8 << 20)
         };
-        if asks && out.as_ref().is_err_and(transport::late) {
+        let silent_there = match &out {
+            Ok((out, why)) => !out.success && STALLED.iter().any(|said| why.contains(said)),
+            Err(error) => transport::late(error),
+        };
+        if asks && silent_there {
             silent().insert(whose.dir().into(), Instant::now() + RETRY);
             bail!(NO_ANSWER);
         }
@@ -1146,20 +1434,33 @@ impl<'a> Hub<'a> {
         let whose = whose.into();
         // GitHub has no part in this one.
         whose.account()?;
-        let out = Self::call(whose, argv, &[])
+        let (out, said) = Self::heard(whose, argv, &[])
             .map_err(|error| anyhow::anyhow!(if missing(&error) { NO_GH } else { failed }))?;
-        // The number that `gh` has for this.
-        ensure!(out.code != Some(4), NO_LOGIN);
+        ensure!(!signed_out(&out, &said), no_login(whose.dir()));
         Ok(out)
     }
     pub fn command<'w>(whose: impl Into<Whose<'w>>, argv: &[&str]) -> Result<Command> {
         let whose = whose.into();
         let dir = whose.dir();
+        let about = known(dir);
+        let whose = match (whose, &about) {
+            (Whose::Folder(dir), Some(about)) => Whose::Remote(dir, &about.remote),
+            _ => whose,
+        };
+        let whose = match whose {
+            // A folder is about this one anyway, or about its only one.
+            Whose::Remote(dir, "origin") => Whose::Folder(dir),
+            _ => whose,
+        };
         let mut full: Vec<String> = vec![];
         if let Some(account) = whose.account()? {
             let me = crate::upkeep::program()?;
             full.push(me.to_str().context("expected a UTF-8 path")?.into());
-            full.extend(["as".into(), account, "--".into()]);
+            full.extend(["as".into(), account]);
+            if let Whose::Remote(_, remote) = whose {
+                full.extend(["--remote".into(), remote.into()]);
+            }
+            full.push("--".into());
         }
         full.extend(argv.iter().map(|a| (*a).to_owned()));
         let keep = [
@@ -1194,29 +1495,35 @@ impl<'a> Hub<'a> {
         command
             .envs(transport::GUARD_ENV)
             .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_HTTP_LOW_SPEED_LIMIT", "1")
+            .env("GIT_HTTP_LOW_SPEED_TIME", "120")
             .env("GH_PROMPT_DISABLED", "1")
             .env("NO_COLOR", "1")
             .env("GIT_ATTR_NOSYSTEM", "1");
-        let all = ABOUT.lock().unwrap_or_else(PoisonError::into_inner);
         if argv.first() == Some(&"gh")
-            && let Some(name) = dir.ancestors().find_map(|dir| all.get(dir))
+            && let Some(place) = about.and_then(|about| about.place)
         {
-            command.env("GH_REPO", name);
+            command.env("GH_REPO", place.name);
+            command.env("GH_HOST", place.host);
         }
         Ok(command)
     }
+    /// Dependency repairs can go to another remote than the changes of the loop.
+    fn whose(&self) -> Whose<'_> {
+        Whose::Remote(&self.tree.dir, &self.ship.remote)
+    }
     fn run(&self, argv: &[&str], input: &[u8]) -> Result<transport::Output> {
-        Self::call(&self.tree.dir, argv, input)
+        Self::call(self.whose(), argv, input)
     }
     pub fn text(&self, argv: &[&str], input: &[u8]) -> Result<String> {
         let (gh, what) = (argv[0] == "gh", format!("`{} {}`", argv[0], argv[1]));
-        let (out, why) = Self::heard((&self.tree.dir).into(), argv, input).map_err(|error| {
+        let (out, why) = Self::heard(self.whose(), argv, input).map_err(|error| {
             if gh && missing(&error) {
                 return anyhow::anyhow!(NO_GH);
             }
             error
         })?;
-        ensure!(!gh || out.code != Some(4), NO_LOGIN);
+        ensure!(!gh || !signed_out(&out, &why), no_login(&self.tree.dir));
         if !out.success {
             match said(&why) {
                 Some(why) => bail!("{what} failed: {why}"),
@@ -1232,6 +1539,21 @@ impl<'a> Hub<'a> {
                 argv[0], argv[1]
             )
         })
+    }
+
+    /// Signing in to GitHub does not help where the project is not on GitHub.
+    fn maybe_elsewhere(&self, d: &Delivery, error: anyhow::Error) -> anyhow::Error {
+        let about = known(&self.tree.dir);
+        let (sure, place) = about.map_or((false, None), |about| (about.sure, about.place));
+        let said = error.to_string();
+        if sure || d.opened() || place.is_none() && !said.contains("known GitHub host") {
+            return error;
+        }
+        let what = place.map_or_else(|| self.ship.remote.clone(), |place| place.host);
+        anyhow::anyhow!(
+            "{}. Spool delivers only to GitHub. If {what} is something else, take `ship` out of improve.json",
+            said.trim_end_matches('.')
+        )
     }
 
     pub fn there(&self) -> String {
@@ -1321,7 +1643,7 @@ impl<'a> Hub<'a> {
             "--state",
             state,
             "--json",
-            "number,url,isCrossRepository,baseRefName,state",
+            "number,url,isCrossRepository,baseRefName,state,author,body",
         ];
         let base = base.map(|base| ["--base", base]);
         let known = self.hub(
@@ -1565,6 +1887,21 @@ impl<'a> Hub<'a> {
         Ok(self.tree.git(&args, &[])?.code == Some(1))
     }
 
+    /// Whether GitHub refused a merge only because others merged since. A branch can have the rule
+    /// that each request needs the newest commit first, and its checks with that.
+    fn behind(&self, number: &str, head: &str, refused: &anyhow::Error) -> Result<bool> {
+        // Before GitHub has worked out how it stands, it is asked and refuses in other words.
+        let state = ["gh", "pr", "view", number, "--json", "mergeStateStatus"];
+        let old = refused.to_string().contains("not up to date")
+            || self
+                .hub(&state, &[])
+                .is_ok_and(|now| now["mergeStateStatus"] == "BEHIND");
+        if old {
+            self.fetch_target()?;
+        }
+        Ok(old && !self.within(&self.there(), head)?)
+    }
+
     /// Whether GitHub will still merge this request by itself.
     pub fn queued(&self, number: &str) -> Result<bool> {
         const ASK: &str = "query=query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){isInMergeQueue autoMergeRequest{enabledAt}}}}";
@@ -1579,20 +1916,23 @@ impl<'a> Hub<'a> {
     }
 
     /// Take in what has changed on GitHub before preparing the next delivery.
-    fn prepare(&self, d: &Delivery) -> Result<(Option<String>, Vec<String>)> {
-        let branch = &self.tree.branch;
-        let seen = self.fetch(branch)?;
+    fn prepare(&self, d: &mut Delivery) -> Result<(Option<String>, Vec<String>)> {
+        let mut seen = self.fetch(d.branch(self.tree))?;
         // What someone else added to either branch is kept, and checked too.
         // What was sent or tried there last is our own.
-        let tried = |c: &&String| d.search.as_ref().is_some_and(|s| s.steps.contains(c));
-        let own = |c: &&String| **c == d.commit || tried(c);
-        if let Some(theirs) = seen.as_ref().filter(|c| !own(c)) {
-            ensure!(
-                self.brings_back(d, theirs)?.is_empty(),
-                "{branch} on GitHub has commits of somebody else, and also what was taken out of {} by force. Save what you need of it and delete it there",
-                self.ship.into
-            );
-            self.tree.take(theirs)?;
+        if let Some(theirs) = seen.clone().filter(|c| !d.sent(c)) {
+            if self.shares(d, &theirs, None)? {
+                self.part(d)?;
+                seen = self.fetch(d.branch(self.tree))?;
+            } else {
+                ensure!(
+                    self.brings_back(d, &theirs)?.is_empty(),
+                    "{} on GitHub has commits of somebody else, and also what was taken out of {} by force. Save what you need of it and delete it there",
+                    d.branch(self.tree),
+                    self.ship.into
+                );
+                self.tree.take(&theirs)?;
+            }
         }
         let left = self.tree.take(&self.there())?;
         // It may have landed with only the quick ones, and now all of them count.
@@ -1600,6 +1940,74 @@ impl<'a> Hub<'a> {
             self.tree.sift(&self.there())?;
         }
         Ok((seen, left))
+    }
+
+    /// Whether another factory works on our branch there, which then ends with the commit `seen`.
+    /// Its changes can also be our own from before this record was lost or put back to an older
+    /// one. So they count only if the request is somebody else's, or once more of them come.
+    fn shares(&self, d: &mut Delivery, seen: &str, open: Option<&Value>) -> Result<bool> {
+        let at = store::now();
+        let met = d.met.take_if(|(since, _)| !store::went_by(*since, DAY, at));
+        if let Some(met) = met.as_ref().filter(|(_, last)| last == seen) {
+            d.met = Some(met.clone());
+            return Ok(false);
+        }
+        if !strange(self.tree, self.log, &self.there(), seen)? {
+            d.met = met;
+            return Ok(false);
+        }
+        d.met = Some((at, seen.into()));
+        let listed = match open {
+            Some(_) => None,
+            None => self.pull(&[], d.branch(self.tree), "open", Some(self.target()))?,
+        };
+        let by = open
+            .or(listed.as_ref())
+            .map(|open| &open["author"]["login"]);
+        // An app has no such name, and then only time can tell.
+        let me = || {
+            self.text(&["gh", "api", "user", "--jq", ".login"], &[])
+                .ok()
+        };
+        let other = by.and_then(Value::as_str).is_some_and(|by| {
+            me().is_some_and(|me| !me.is_empty() && !me.eq_ignore_ascii_case(by))
+        });
+        Ok(other || met.is_some())
+    }
+
+    /// Leave our branch there, with its request, to the other factory. Two that push to one undo
+    /// each other's search for a change that fails. Ours go on with a branch of their own.
+    fn part(&self, d: &mut Delivery) -> Result<()> {
+        if !d.out.is_empty() {
+            self.closed(d, "")?;
+        }
+        let head = self.tree.head()?;
+        let own = format!("{}-", self.tree.branch);
+        // It can have one from before its record was lost.
+        let all = [
+            "git",
+            "ls-remote",
+            "--heads",
+            self.remote(),
+            &format!("{own}*"),
+        ];
+        let all = self.text(&all, &[])?;
+        let mut all = all
+            .lines()
+            .filter_map(|row| row.split_once("\trefs/heads/"));
+        let known = |commit: &str| {
+            let there = self.within(commit, &self.there()).unwrap_or(true);
+            !there && self.within(commit, &head).unwrap_or(false)
+        };
+        let known = all.find(|(commit, _)| known(commit));
+        let name = known.map_or_else(|| format!("{own}{}", &head[..6]), |(_, name)| name.into());
+        eprintln!(
+            "another Spool has {} on GitHub, so this one goes on with {name}",
+            d.branch(self.tree)
+        );
+        self.leave_foreign(d);
+        (d.branch, d.met) = (Some(name), None);
+        Ok(())
     }
 
     /// What this commit would bring back that somebody took out of the branch there by
@@ -1657,7 +2065,7 @@ impl<'a> Hub<'a> {
     }
 
     fn send(&self, d: &mut Delivery) -> Result<()> {
-        if self.held(d)? {
+        if d.blame.is_some() || self.held(d)? {
             return Ok(());
         }
         let (seen, left) = self.prepare(d)?;
@@ -1700,7 +2108,7 @@ impl<'a> Hub<'a> {
             && *had == state(&head)?
         {
             d.stage = Stage::Failing;
-            d.search = None;
+            d.end_search();
             d.again = true;
             return Ok(None);
         }
@@ -1744,17 +2152,12 @@ impl<'a> Hub<'a> {
             let wrong = failing
                 .iter()
                 .find(|(id, _)| d.out.iter().any(|out| out.guessed(id)));
-            if let Some((id, said)) = wrong {
-                let with = |out: &Out| !out.guessed(id);
-                let out: Vec<_> = d.out.iter().filter(|out| with(out)).collect();
-                let out: Vec<_> = out.iter().map(|out| out.change.clone()).collect();
-                let whole = self.tree.without(&base, &out)?;
-                if let Some(change) = self.culprit(&base, &whole, id)? {
-                    d.out.retain(with);
-                    d.exclude(Out::found(change, id, said));
-                    head = self.rest(d)?;
-                    continue;
-                }
+            if let Some(wrong) = wrong {
+                d.out.retain(|out| !out.guessed(&wrong.0));
+                let whole = self.rest(d)?;
+                let state = state(&whole)?;
+                let new = known.as_ref() != Some(&state);
+                return Ok(d.ask(&base, &whole, vec![wrong.clone()], state, new));
             }
             let n = d.out.len();
             for (id, said) in &failing {
@@ -1781,37 +2184,11 @@ impl<'a> Hub<'a> {
                 }
             }
             if d.out.len() == n {
-                // One wrong change hides the next one that fails the same check, and two can fail
-                // it only together. Here no log points at them.
-                let mut hidden = None;
+                // One wrong change can hide the next one that fails the same check, and a request
+                // that no longer fits comes here before anything was found.
                 let state = state(&head)?;
                 let new = known.as_ref() != Some(&state);
-                for (id, said) in failing.iter().filter(|_| new) {
-                    if let Some(change) = self.culprit(&base, &head, id)? {
-                        hidden = Some((id, said, change));
-                        break;
-                    }
-                }
-                // A search that an error ended says nothing, so the next try makes it again.
-                d.unsent = Some((store::now(), state));
-                if let Some((id, said, change)) = hidden {
-                    d.exclude(Out::found(change, id, said));
-                }
-            }
-            if d.out.len() == n {
-                let last = d.red.as_ref().and_then(|red| red.repair.as_ref());
-                d.why = last.and_then(|repair| repair.why.clone()).or_else(|| {
-                    let ids: Vec<_> = failing.iter().map(|(id, _)| id.as_str()).collect();
-                    let said = match n {
-                        0 => format!("{} fails here", ids.join(", ")),
-                        _ => still_fails(&ids.join(", ")),
-                    };
-                    Some(format!("{said}. Nothing was sent"))
-                });
-                d.stage = Stage::Failing;
-                d.search = None;
-                d.again = true;
-                return Ok(None);
+                return Ok(d.ask(&base, &head, failing, state, new));
             }
             head = self.rest(d)?;
         }
@@ -1845,25 +2222,15 @@ impl<'a> Hub<'a> {
         Ok(false)
     }
 
-    /// The first change with which a check fails on this computer. None if it fails
-    /// without all of them, or if what it fails with is not ours to take back.
-    fn culprit(&self, base: &str, head: &str, id: &str) -> Result<Option<String>> {
-        let only = [id.to_owned()];
-        let fails = |commit: &str| Ok(!self.tree.failing(commit, &only)?.is_empty());
-        let Some(change) = self.tree.first(base, head, &fails)? else {
-            return Ok(None);
-        };
-        let text = self.tree.text(&["show", "-s", "--format=%B", &change])?;
-        Ok(text.contains("\nSpool-Job: ").then_some(change))
-    }
-
     fn send_head(&self, d: &mut Delivery, head: &str, seen: Option<&str>) -> Result<()> {
-        let branch = &self.tree.branch;
+        let branch = &d.branch(self.tree).to_owned();
         let made = self.tree.made(&format!("{}..{head}", self.there()))?;
         if made.is_empty() && !d.out.is_empty() {
-            let number = d.number.context("missing number")?.to_string();
-            let said = self.reasons(d);
-            self.text(&["gh", "pr", "close", &number, "--comment", &said], &[])?;
+            // There is none while this only changes its branch.
+            if let Some(number) = d.number {
+                let (number, said) = (number.to_string(), self.reasons(d));
+                self.text(&["gh", "pr", "close", &number, "--comment", &said], &[])?;
+            }
             return self.closed(d, "Every change in it failed a check.");
         }
         let old = !self.brings_back(d, &d.commit)?.is_empty();
@@ -1884,8 +2251,11 @@ impl<'a> Hub<'a> {
             (d.stage, d.commit, d.why) = (Stage::Idle, head.into(), None);
             return Ok(());
         }
-        let (title, body) = self.words(&made);
-        if let Some(open) = self.pull(&[], branch, "open", Some(self.target()))? {
+        let open = self.pull(&[], branch, "open", Some(self.target()))?;
+        let before = open.as_ref().and_then(|open| open["body"].as_str());
+        let ours = seen.is_some_and(|seen| d.sent(seen));
+        let (title, body) = self.words(&made, before.unwrap_or_default(), ours);
+        if let Some(open) = open {
             d.number = open["number"].as_u64();
             d.url = open["url"].as_str().map(str::to_owned);
             let number = d.number.context("missing number")?.to_string();
@@ -1917,6 +2287,7 @@ impl<'a> Hub<'a> {
         d.why = None;
         d.again = false;
         d.search = None;
+        d.tried.clear();
         d.unchecked = !self.tree.elsewhere;
         d.queued = false;
         Ok(())
@@ -1925,7 +2296,10 @@ impl<'a> Hub<'a> {
     /// Title and body of the request for these changes. `Closes` is written
     /// here, not in the commits, because a change left out later stays in the
     /// history, and an issue edited after the request went out must not close.
-    fn words(&self, made: &[(String, String)]) -> (String, String) {
+    ///
+    /// What another Spool made is in none of our records, so what the request said about its
+    /// issues stays. `ours` says that we wrote it.
+    fn words(&self, made: &[(String, String)], before: &str, ours: bool) -> (String, String) {
         let first = made.first().and_then(|(_, text)| text.lines().next());
         let title = match (first, made.len()) {
             (None, _) => "Bring the branches together".into(),
@@ -1950,6 +2324,29 @@ impl<'a> Hub<'a> {
                 }
             }
         }
+        let known = |commit: &String| self.log.iter().any(|c| c.commit.as_ref() == Some(commit));
+        let others = made
+            .iter()
+            .filter(|(_, text)| text.contains("\nSpool-Job: "));
+        if others.clone().any(|(commit, _)| !known(commit)) {
+            let head = before.split("\n### ").next().unwrap_or_default();
+            let from = if ours { THEIRS } else { "" };
+            let head = head.split_once(from).map_or("", |(_, rest)| rest);
+            let own = |line: &str| {
+                let issue = line.rsplit_once('#').and_then(|(_, n)| n.parse().ok());
+                issue.is_none_or(|n| self.log.iter().any(|c| c.issue == Some(n)))
+            };
+            let kept = head.lines().map(str::trim);
+            let kept = kept.filter(|line| {
+                ["Closes #", "Part of #"]
+                    .iter()
+                    .any(|w| line.starts_with(w))
+            });
+            let kept: Vec<_> = kept.filter(|line| !own(line)).collect();
+            if !kept.is_empty() {
+                body.push_str(&format!("\n\n{THEIRS}\n\n{}", kept.join("\n\n")));
+            }
+        }
         for (_, text) in made {
             body.push_str("\n\n### ");
             body.push_str(text);
@@ -1960,9 +2357,10 @@ impl<'a> Hub<'a> {
 
     /// Rewrite the open request from the log as it is now, without sending a
     /// new commit or starting the checks again.
-    fn refresh(&self, d: &Delivery, head: &str) -> Result<()> {
+    fn refresh(&self, d: &Delivery, head: &str, before: &Value) -> Result<()> {
         let made = self.tree.made(&format!("{}..{head}", self.there()))?;
-        let (title, body) = self.words(&made);
+        let before = before.as_str().unwrap_or_default();
+        let (title, body) = self.words(&made, before, d.sent(head));
         let number = d.number.context("missing number")?.to_string();
         self.text(
             &[
@@ -2032,7 +2430,7 @@ impl<'a> Hub<'a> {
         // It is nothing new.
         d.commit = rest;
         d.stage = Stage::Closed;
-        d.search = None;
+        d.end_search();
         d.red = None;
         d.why = Some(why.into());
         Ok(())
@@ -2298,7 +2696,8 @@ impl<'a> Hub<'a> {
         let failed = search.checks.join(", ");
         if search.low < search.high {
             let at = search.next();
-            let there = self.fetch(&self.tree.branch)?;
+            let branch = d.branch.as_ref().unwrap_or(&self.tree.branch);
+            let there = self.fetch(branch)?;
             let known = |c: &String| *c == d.commit || search.steps.contains(c);
             if !there.as_ref().is_some_and(known) {
                 // Somebody added something. All of it is checked once more.
@@ -2320,7 +2719,7 @@ impl<'a> Hub<'a> {
             let next = &search.steps[at];
             // GitHub can be slow to show what is there already.
             if there.as_ref() != Some(next) {
-                self.push(&self.tree.branch, next, there.as_deref(), &[])?;
+                self.push(branch, next, there.as_deref(), &[])?;
                 d.at = store::now();
             }
             return Ok(());
@@ -2553,7 +2952,7 @@ impl<'a> Hub<'a> {
             });
         }
         if let Some(repair) = red.repair.as_mut() {
-            let there = |commit: &String| self.within(commit, &head).unwrap_or(false);
+            let there = |commit: &String| self.has(&head, commit).unwrap_or(false);
             if repair.landed.take_if(|commit| there(commit)).is_some() {
                 repair.why = Some("Its repair is there and did not help".into());
                 // Then an agent is asked after all.
@@ -2673,9 +3072,44 @@ impl<'a> Hub<'a> {
         vec![(None, reason(&lines))]
     }
 
-    /// Write down how long the changes in this merge were under way, and whether every
+    /// The commit that a request ended with, if it was merged without its commits.
+    fn squashed<'v>(&self, number: u64, now: &'v Value, merge: &str) -> Result<Option<&'v str>> {
+        let head = now["headRefOid"].as_str().unwrap_or_default();
+        let here = || self.tree.git(&["cat-file", "-e", head], &[]);
+        if !head.is_empty() && !here()?.success {
+            // Somebody else added to it, and its branch may be gone.
+            let there = format!("refs/pull/{number}/head");
+            let fetch = [
+                "git",
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                self.remote(),
+                &there,
+            ];
+            self.run(&fetch, &[])?;
+        }
+        // It can also have gone to another branch than ours do.
+        let squashed = !head.is_empty()
+            && here()?.success
+            && self.within(merge, &self.there())?
+            && !self.within(head, merge)?;
+        Ok(squashed.then_some(head))
+    }
+
+    /// Whether a commit there has this change, also with another commit.
+    fn has(&self, commit: &str, change: &String) -> Result<bool> {
+        if self.within(change, commit)? {
+            return Ok(true);
+        }
+        let arrived = self.tree.arrivals(&format!("{commit}..HEAD"))?;
+        let mut with = arrived.iter().filter(|one| one.changes.contains(change));
+        Ok(with.any(|one| self.within(&one.with, commit).unwrap_or(false)))
+    }
+
+    /// Write down how long these changes were under way until the merge, and whether every
     /// check had passed.
-    fn arrived(&self, d: &mut Delivery, merge: &str, passed: bool) -> Result<()> {
+    fn arrived(&self, d: &mut Delivery, range: &str, passed: bool) -> Result<()> {
         d.wait(false);
         let times = std::mem::take(&mut d.sent);
         // One that was open before this was measured says nothing.
@@ -2688,7 +3122,7 @@ impl<'a> Hub<'a> {
             passed,
         };
         let state = self.dir.ancestors().nth(2).context("missing state")?;
-        for (_, text) in self.tree.made(&format!("{merge}^1..{merge}"))? {
+        for (_, text) in self.tree.made(range)? {
             let job = text
                 .lines()
                 .find_map(|line| line.strip_prefix("Spool-Job: "));
@@ -2704,21 +3138,20 @@ impl<'a> Hub<'a> {
     fn foreign(&self, d: &Delivery, now: &Value) -> bool {
         let other = now["headRefName"]
             .as_str()
-            .is_some_and(|branch| branch != self.tree.branch);
+            .is_some_and(|branch| branch != d.branch(self.tree));
         let head = now["headRefOid"].as_str().unwrap_or_default();
-        let sent =
-            || head == d.commit || d.search.iter().any(|s| s.steps.iter().any(|c| c == head));
         let moved = match (now["url"].as_str(), &d.url) {
             (Some(url), Some(ours)) => !url.eq_ignore_ascii_case(ours),
             _ => false,
         };
-        other || moved && !sent()
+        other || moved && !d.sent(head)
     }
 
     /// Forget a request that is not ours, so the next step opens one of our own.
     fn leave_foreign(&self, d: &mut Delivery) {
         d.stage = Stage::Idle;
-        (d.number, d.url, d.search, d.red, d.why) = (None, None, None, None, None);
+        d.end_search();
+        (d.number, d.url, d.red, d.why) = (None, None, None, None);
         (d.again, d.queued) = (false, false);
         d.commit.clear();
     }
@@ -2736,20 +3169,29 @@ impl<'a> Hub<'a> {
             self.within(commit, &self.there())?,
             "the reported merge is not on the delivery target"
         );
-        self.tree.take(&self.there())?;
+        let squashed = self.squashed(d.number.context("missing number")?, now, commit)?;
+        let range = match squashed {
+            Some(head) => format!("{commit}..{head}"),
+            None => format!("{commit}^1..{commit}"),
+        };
         let passed = self.seen(now).is_ok_and(|seen| seen.passed(d.unchecked));
-        _ = self.arrived(d, commit, passed);
+        _ = self.arrived(d, &range, passed);
+        if let Some(head) = squashed {
+            self.tree.settle(commit, head)?;
+        }
+        self.tree.take(&self.there())?;
         d.stage = Stage::Idle;
         d.queued = false;
         d.why = None;
-        d.search = None;
+        d.end_search();
         d.red = None;
         self.landed(d, commit);
         Ok(true)
     }
 
     fn request_state(&self, number: &str) -> Result<Value> {
-        let what = "state,url,headRefName,headRefOid,mergeCommit,mergeable,statusCheckRollup";
+        let what =
+            "state,url,headRefName,headRefOid,mergeCommit,mergeable,statusCheckRollup,author,body";
         self.hub(&["gh", "pr", "view", number, "--json", what], &[])
     }
 
@@ -2796,6 +3238,15 @@ impl<'a> Hub<'a> {
             _ => bail!("GitHub gave no state for the pull request"),
         }
         let head = now["headRefOid"].as_str().context("missing commit")?;
+        if !d.sent(head) {
+            self.fetch_target()?;
+            self.fetch(d.branch(self.tree))?;
+            if self.shares(d, head, Some(&now))? {
+                // Ours go out again, as a request of our own.
+                self.part(d)?;
+                return Ok(None);
+            }
+        }
         let seen = self.seen(&now)?;
         if self.clashes(&now["mergeable"], head)? {
             // Someone else's merge came in between. Checks do not even start.
@@ -2817,12 +3268,11 @@ impl<'a> Hub<'a> {
             if self.stuck(d) {
                 // A search checks subsets. Put it back together so the repair
                 // sees the checks and the exact changes that went out together.
-                let there = self.fetch(&self.tree.branch)?;
-                if there.as_ref().is_some_and(|c| {
-                    *c == d.commit || d.search.as_ref().is_some_and(|s| s.steps.contains(c))
-                }) {
-                    self.push(&self.tree.branch, &d.commit, there.as_deref(), &[])?;
-                    d.search = None;
+                let branch = d.branch(self.tree);
+                let there = self.fetch(branch)?;
+                if there.as_ref().is_some_and(|c| d.sent(c)) {
+                    self.push(branch, &d.commit, there.as_deref(), &[])?;
+                    d.end_search();
                     d.at = store::now();
                 } else {
                     self.send(d)?;
@@ -2919,7 +3369,7 @@ impl<'a> Hub<'a> {
                 if self.narrow(d, None).is_ok() {
                     return Ok(None);
                 }
-                d.search = None;
+                d.end_search();
             }
             d.stage = Stage::Failing;
             return Ok(Some((*first).clone()));
@@ -2951,7 +3401,7 @@ impl<'a> Hub<'a> {
         if d.queued {
             if self.queued(&number)? {
                 // The queue merges later. Keep Closes in step with the issues.
-                self.refresh(d, head)?;
+                self.refresh(d, head, &now["body"])?;
                 d.why = Some("In GitHub's merge queue".into());
             } else {
                 let now = view()?;
@@ -2980,20 +3430,17 @@ impl<'a> Hub<'a> {
         }
         // The issue may have been edited since the request went out. GitHub
         // closes whatever the merged text still names.
-        self.refresh(d, head)?;
+        self.refresh(d, head, &now["body"])?;
         // Only the exact commit whose checks were read here.
-        self.text(
-            &[
-                "gh",
-                "pr",
-                "merge",
-                &number,
-                "--merge",
-                "--match-head-commit",
-                head,
-            ],
-            &[],
-        )?;
+        let merge = ["gh", "pr", "merge", &number, "--merge"];
+        let merge = [&merge[..], &["--match-head-commit", head]].concat();
+        if let Err(error) = self.text(&merge, &[]) {
+            if !self.behind(&number, head, &error)? {
+                return Err(error);
+            }
+            self.send(d)?;
+            return Ok(None);
+        }
         d.queued = true;
         // Mostly it is merged by now. If not, the next look will tell.
         _ = view().and_then(|now| self.merged(d, &now));
@@ -3042,7 +3489,13 @@ impl<'a> Hub<'a> {
     /// with one is repaired in it too.
     fn sound(&self, commit: &str) -> Result<bool> {
         let all = self.tree.text(&["rev-list", commit])?;
-        let all: BTreeSet<_> = all.lines().collect();
+        let mut all: BTreeSet<_> = all.lines().collect();
+        let arrived = self.tree.arrivals(&format!("{commit}..HEAD"))?;
+        for one in &arrived {
+            if all.contains(&*one.with) {
+                all.extend(one.changes.iter().map(String::as_str));
+            }
+        }
         let within = |c: &&Change| c.commit.as_deref().is_some_and(|c| all.contains(c));
         let log: Vec<_> = self.log.iter().filter(within).cloned().collect();
         Ok(!log.iter().any(|c| c.unread() || look::faulty(&log, c)))
@@ -3142,7 +3595,7 @@ fn tried(d: &mut Delivery, watch: &mut Watch) {
         Ok(Err(error)) => {
             d.failed(&error);
             d.stuck = true;
-            watch.next = Some(Instant::now() + RETRY);
+            watch.next = Some(Instant::now() + d.pause(store::now()));
         }
         Err(_) => watch.next = Some(Instant::now() + RETRY),
     }
@@ -3159,10 +3612,36 @@ fn found(d: &mut Delivery, watch: &mut Watch) {
     }
 }
 
+/// Take in which change is to blame, waiting for the search if it still runs.
+fn blamed(d: &mut Delivery, watch: &mut Watch) {
+    let Some(run) = watch.blame.take() else {
+        return;
+    };
+    let found = run.join();
+    let Some(blame) = d.blame.take() else {
+        return;
+    };
+    match found {
+        Ok(Ok(Some(found))) => {
+            let found = Some(found);
+            d.blame = Some(Blame { found, ..blame });
+        }
+        Ok(Ok(None)) => d.nobody(&blame.checks, NOBODY),
+        // It says nothing about the changes, so the next look begins again.
+        Ok(Err(error)) => {
+            eprintln!("no search for the change to blame: {error:#}");
+            d.unsent = None;
+        }
+        Err(_) => d.unsent = None,
+    }
+}
+
 /// Whether everything is checked on GitHub before it is merged. That counts
-/// until a request got no checks there.
-pub fn checked(program: &Program, progress: &super::Progress) -> bool {
-    program.ship.is_some() && !progress.delivery.unchecked
+/// until a request got no checks there, and once it is clear that it goes to GitHub.
+pub fn checked(program: &Program, progress: &super::Progress, tree: &Path) -> bool {
+    let d = &progress.delivery;
+    let there = || d.opened() || known(tree).is_some_and(|about| about.sure || about.bare);
+    program.ship.is_some() && !d.unchecked && there()
 }
 
 /// Take in background delivery work that has already finished, without starting more.
@@ -3180,6 +3659,9 @@ fn take_finished(d: &mut Delivery, dir: &Path, watch: &mut Watch) {
         .is_some_and(|(_, run)| run.is_finished())
     {
         found(d, watch);
+    }
+    if watch.blame.as_ref().is_some_and(JoinHandle::is_finished) {
+        blamed(d, watch);
     }
     if watch.all.as_ref().is_some_and(|(_, run)| run.is_finished()) {
         tried(d, watch);
@@ -3209,6 +3691,7 @@ pub fn drain(dir: &Path, progress: &mut super::Progress, watch: &mut Watch) -> b
 pub fn finish(dir: &Path, progress: &mut super::Progress, watch: &mut Watch) {
     ended(&mut progress.delivery, dir, watch);
     found(&mut progress.delivery, watch);
+    blamed(&mut progress.delivery, watch);
     tried(&mut progress.delivery, watch);
     // The next run repairs it again.
     if let Some((_, Some(run))) = watch.mend.take() {
@@ -3274,7 +3757,8 @@ pub fn anew(
                         change.commit = new;
                     }
                 }
-                (d.held, d.why, d.search, d.red) = (None, None, None, None);
+                d.end_search();
+                (d.held, d.why, d.red) = (None, None, None);
                 d.out.clear();
                 if d.stage == Stage::Checking {
                     // The open request still has the old ones, so this goes out at once.
@@ -3332,6 +3816,9 @@ pub fn step(
     let mut d = progress.delivery.clone();
     let before = json!(d);
     d.there = hub.there();
+    // A person gave it another name since.
+    let own = format!("{}-", tree.branch);
+    d.branch.take_if(|branch| !branch.starts_with(&own));
     take_finished(&mut d, dir, watch);
     let mended = |(_, run): &(String, Option<Mending>)| {
         let run = run.as_ref();
@@ -3339,9 +3826,20 @@ pub fn step(
     };
     let due = watch.next.is_none_or(|t| Instant::now() >= t);
     let due = due || watch.mend.as_ref().is_some_and(mended);
-    if due {
+    if d.red.is_none() {
+        d.blame = None;
+    }
+    let found = d.blame.take_if(|blame| blame.found.is_some());
+    if due || found.is_some() {
         watch.next = Some(Instant::now() + LOOK);
         let failed = (|| {
+            if let Some(found) = found.and_then(|blame| blame.found) {
+                d.exclude(found);
+                d.unsent = None;
+                hub.fetch_target()?;
+                hub.send(&mut d)?;
+                return Ok(None);
+            }
             if let (Some(commit), None) = (&d.then, &watch.then) {
                 watch.then = Some((commit.clone(), hub.then(commit, dir)?));
             }
@@ -3469,10 +3967,13 @@ pub fn step(
                     .insert(0, idea);
             }
             Err(error) => {
-                d.failed(&error);
-                watch.next = Some(Instant::now() + RETRY);
+                d.failed(&hub.maybe_elsewhere(&d, error));
+                watch.next = Some(Instant::now() + d.pause(store::now()));
             }
         }
+    }
+    if let (Some(blame), None) = (&d.blame, &watch.blame) {
+        watch.blame = Some(blame.clone().look(tree.clone()));
     }
     sooner(&mut watch.next, d.red.as_ref());
     sooner(&mut watch.there, d.theirs.as_ref());
@@ -3539,23 +4040,72 @@ mod tests {
         git(&["remote", "add", "upstream", "https://github.com/acme/app"])?;
         let told = |dir: &Path, tool: &str| -> Result<Option<String>> {
             let command = Hub::command(dir, &[tool, "--version"])?;
-            let mut all = command.get_envs();
-            let name = all.find(|(name, _)| *name == "GH_REPO");
-            Ok(name.and_then(|(_, value)| Some(value?.to_str()?.to_owned())))
+            let named = ["GH_HOST", "GH_REPO"].map(|name| {
+                let mut all = command.get_envs();
+                all.find(|(found, _)| *found == name)?.1?.to_str()
+            });
+            let [Some(host), Some(name)] = named else {
+                return Ok(None);
+            };
+            Ok(Some(format!("{host} {name}")))
         };
         assert_eq!(told(&tree, "gh")?, None);
         goes_to(&tree, "origin")?;
-        assert_eq!(told(&tree, "gh")?.as_deref(), Some("ann/app"));
+        let ann = Some("github.com ann/app");
+        assert_eq!(told(&tree, "gh")?.as_deref(), ann);
         // Other worktrees of the loop lie beside it.
-        let beside = told(&dir.path().join("other"), "gh")?;
-        assert_eq!(beside.as_deref(), Some("ann/app"));
+        assert_eq!(told(&dir.path().join("other"), "gh")?.as_deref(), ann);
         assert_eq!(told(&tree, "git")?, None);
         goes_to(&tree, "upstream")?;
-        assert_eq!(told(&tree, "gh")?.as_deref(), Some("acme/app"));
-        // Nobody knows what another host stands for.
+        assert_eq!(told(&tree, "gh")?.as_deref(), Some("github.com acme/app"));
+        // A company has it on a host of its own.
+        git(&[
+            "remote",
+            "set-url",
+            "origin",
+            "https://ghe.corp.example/ann/app.git",
+        ])?;
+        goes_to(&tree, "origin")?;
+        let own = Some("ghe.corp.example ann/app");
+        assert_eq!(told(&tree, "gh")?.as_deref(), own);
+        // Nobody knows what such a name stands for.
         git(&["remote", "set-url", "origin", "hub:ann/app"])?;
         goes_to(&tree, "origin")?;
         assert_eq!(told(&tree, "gh")?, None);
+        Ok(())
+    }
+
+    /// On a slow line the same part was loaded again every few minutes, and nothing landed.
+    #[test]
+    fn a_transfer_may_take_long_and_ends_when_nothing_arrives() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let git = |args: &[&str]| transport::project_git(dir.path(), args, &[], None);
+        git(&["init", "-q"])?;
+        for argv in [
+            &["git", "fetch", "--quiet", "origin"][..],
+            &["git", "push", "--quiet", "origin"],
+            &["git", "-C", "x", "-c", "a=b", "fetch", "origin"],
+            &["gh", "repo", "clone", "acme/app"],
+        ] {
+            assert_eq!(patience(argv, 5), TRANSFER_MS, "{argv:?}");
+            let command = Hub::command(dir.path(), argv)?;
+            let has = |name: &str, is: &str| {
+                let mut all = command.get_envs();
+                all.any(|(key, value)| key == name && value.is_some_and(|value| value == is))
+            };
+            assert!(has("GIT_HTTP_LOW_SPEED_LIMIT", "1") && has("GIT_HTTP_LOW_SPEED_TIME", "120"));
+            let mut args = command.get_args().filter_map(|arg| arg.to_str());
+            let alive = args.any(|arg| {
+                arg.starts_with("core.sshCommand=ssh ") && arg.contains("ServerAliveInterval")
+            });
+            assert!(alive || argv[0] == "gh", "{command:?}");
+        }
+        for argv in [
+            &["git", "ls-remote", "origin"][..],
+            &["gh", "pr", "view", "7"],
+        ] {
+            assert_eq!(patience(argv, 5), 5, "{argv:?}");
+        }
         Ok(())
     }
 
@@ -3579,6 +4129,32 @@ mod tests {
     }
 
     #[test]
+    fn a_step_that_failed_is_soon_tried_again_and_later_every_five_minutes() {
+        let mut d = Delivery::default();
+        d.failed(&anyhow::anyhow!("`gh pr` failed: HTTP 502: Bad Gateway"));
+        let begin = d.failed.as_ref().unwrap().0;
+        let (mut waits, mut now) = (vec![], begin);
+        while now < begin + 1000 {
+            let wait = d.pause(now).as_secs();
+            waits.push(wait);
+            now += wait;
+        }
+        assert_eq!(waits, [20, 20, 40, 80, 160, 300, 300, 300]);
+
+        let mut d = Delivery {
+            stage: Stage::Checking,
+            ..Delivery::default()
+        };
+        let run = thread::spawn(|| bail!("the disk is full"));
+        let mut watch = Watch {
+            all: Some((d.commit.clone(), run)),
+            ..Watch::default()
+        };
+        tried(&mut d, &mut watch);
+        assert!(watch.next.unwrap() <= Instant::now() + LOOK);
+    }
+
+    #[test]
     fn a_release_that_ends_well_keeps_what_a_failed_step_said() {
         let mut watch = Watch::default();
         let mut d = Delivery::default();
@@ -3589,6 +4165,44 @@ mod tests {
             watch.then = Some(("commit".into(), run));
             ended(&mut d, Path::new("."), &mut watch);
             assert_eq!(d.why.is_some(), stuck);
+        }
+    }
+
+    #[test]
+    fn a_delivery_that_reaches_nobody_is_tried_again_and_one_that_never_can_is_not() {
+        let open = |said: &str| {
+            let mut d = Delivery::default();
+            d.failed(&anyhow::anyhow!("{said}"));
+            let before = d.open();
+            d.stuck = true;
+            assert!(!before);
+            d.open()
+        };
+        let git =
+            "`git ls-remote` failed: fatal: unable to access 'https://github.com/acme/app/': ";
+        for said in [
+            NO_ANSWER,
+            &format!("{git}Could not resolve host: github.com"),
+            &format!("{git}Failed to connect to 127.0.0.1 port 1: Couldn't connect to server"),
+            &format!("{git}The requested URL returned error: 502"),
+            "`git push` failed: ssh: connect to host github.com port 22: Network is unreachable",
+            "`git fetch` failed: kex_exchange_identification: Connection closed by remote host",
+            "`gh pr` failed: error connecting to api.github.com",
+            "`gh pr` failed: Post \"https://api.github.com/graphql\": EOF",
+            "`gh pr` failed: HTTP 503: Service Unavailable",
+        ] {
+            assert!(open(said), "{said}");
+        }
+        let timed = "`git push` failed: fatal: unable to access 'https://github.com/acme/connection-timeout/': ";
+        for said in [
+            NO_GH,
+            &no_login(Path::new("nowhere")),
+            &format!("{timed}The requested URL returned error: 403"),
+            "`git ls-remote` failed: fatal: 'origin' does not appear to be a git repository",
+            "`git push` failed: Permission to acme/app.git denied.",
+            "`gh pr` failed: HTTP 401: Bad credentials",
+        ] {
+            assert!(!open(said), "{said}");
         }
     }
 
@@ -3678,6 +4292,46 @@ mod tests {
         assert_eq!(tree.take(&base)?.len(), 1);
         let search = Search::new(tree, &base, &tree.head()?, vec![])?.context("a search")?;
         assert_eq!(search.high, 85);
+        Ok(())
+    }
+
+    /// To Git the branch still has what somebody squashed, and the project does not.
+    #[test]
+    fn a_search_after_a_squash_looks_only_at_what_came_later() -> Result<()> {
+        let long = crate::queue::tree::tests::Long::new()?;
+        let tree = &long.tree;
+        long.change("First", &[("shared", "line 10\n => line ten\n")])?;
+        let sent = long.change("Second", &[("new", "new\n")])?;
+        // It builds on the first one, and is here before the squash is.
+        let early = long.change("Early", &[("shared", "line ten\n => line 10.0\n")])?;
+        let with = [("shared", "line 10\n => line ten\n"), ("new", "new\n")];
+        long.upstream(&[with[0], with[1], ("theirs", "t\n")])?;
+        let with = tree.text(&["rev-parse", "main"])?;
+        tree.settle(&with, &sent)?;
+        let late = long.change("Late", &[("late", "l\n")])?;
+        let base = long.upstream(&[("more", "m\n")])?;
+        tree.take(&base)?;
+        let head = tree.head()?;
+        let made = tree.made(&format!("{base}..{head}"))?;
+        let made: Vec<_> = made.iter().map(|(commit, _)| commit).collect();
+        assert_eq!(made, [&early, &late]);
+
+        let mut search = Search::new(tree, &base, &head, vec![])?.context("a search")?;
+        let mut line = search.line(tree, &head)?;
+        for (n, files, ten) in [(0, 0, "ten"), (1, 0, "10.0"), (2, 1, "10.0")] {
+            let state = search.state(tree, &mut line, n)?;
+            let there = tree.text(&["ls-tree", "--name-only", &state])?;
+            // What the project has is in each of them.
+            let has = |name: &str| there.lines().filter(|file| *file == name).count();
+            assert_eq!(
+                ["new", "theirs", "more", "late"].map(has),
+                [1, 1, 1, files],
+                "{n}"
+            );
+            let shared = tree.text(&["show", &format!("{state}:shared")])?;
+            assert!(shared.contains(&format!("line {ten}\n")), "{n}: {shared}");
+        }
+        assert_eq!(search.high, 2);
         Ok(())
     }
 

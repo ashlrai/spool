@@ -447,11 +447,12 @@ on this computer is left to GitHub.
    for that, and what landed last, once the loop has nothing else left to do.
 2. Once all its checks there have passed, also those that wait for others, that exact
    commit is merged. A merge queue is fine: if it gives the request back, Spool takes in
-   what landed before it, and the checks run once more on both together. The branch has
-   to allow merge commits and ask for no review. Name
-   what tests nothing under `ignore`, such as a preview or a service that only comments.
-   Nothing waits for it, and it does not count as a check. `spool improve status` says
-   so when a check has not ended after six hours.
+   what landed before it, and the checks run once more on both together. So it is where the
+   branch wants each request to be up to date and somebody else merged first. The branch has
+   to allow merge commits and ask for no review. Spool does not sign its commits, so a rule
+   that wants signed ones stops it. Name what tests nothing under `ignore`, such as a
+   preview or a service that only comments. Nothing waits for it, and it does not count as a
+   check. `spool improve status` says so when a check has not ended after six hours.
 3. If no check starts there within two minutes, or half an hour in a project with
    workflows, all of them run here before the merge, and what fails is left out. From
    then on they all run before a change lands, until GitHub has checks for it again.
@@ -519,7 +520,9 @@ on this computer is left to GitHub.
    was taken out counts as refused, so no agent is asked for it again. What
    the branch had before stays here under `refs/spool/before/`. If your own folder still has the
    commit, bring that up to date first, because the loop begins with what is there. If you
-   put the commits back instead, it goes on by itself. A squash or a rebase merge on GitHub rewrites nothing.
+   put the commits back instead, it goes on by itself. A squash or a rebase merge on GitHub
+   rewrites nothing. What you merge that way has arrived as with any other merge: it goes out
+   only once, and `then` waits until a judge has read it.
 
 Nobody is asked for approval. What stays is proof: the change's own test and the
 project's checks. A second opinion follows. A repair of a whole request (7) can wait for that
@@ -532,17 +535,37 @@ change opens a new one with all of them. `spool improve status --all` and a [pai
 phone](phone.md) name what was released last and what waits. The phone can also pause
 the loop.
 
+Several people can run a loop for one project. Give each of them a `branch` of their own in
+`improve.json`, such as `spool/ann`. Two loops that push to one branch would undo each
+other's work there. So if the open request on its branch has changes of a loop that somebody
+else runs, Spool leaves both alone and goes on with a new branch, such as
+`spool/improve-3f9a1c`. `branch` under `delivery` in `spool improve status` names it. Where
+it cannot tell who that is, it does so when such changes come a second time within a day,
+because the first ones can be its own, from before its record was lost. Here your project
+keeps the one branch that `improve.json` names.
+
 It uses `git` and [`gh`](https://cli.github.com) as you, or as the
-[account](vault.md#the-right-account-for-each-organization) you added for that
-owner. If it is not clear which one that is, it does nothing on GitHub and
-`spool improve status` says why. Spool gives the workers no sign-in for GitHub, but one
-that uses its own tools [can read what you can](providers.md#let-an-agent-use-its-own-tools).
+[account](vault.md#the-right-account-for-each-organization) you added for the owner of the
+project that `ship` goes to. If it is not clear which one that is, it does nothing on GitHub
+and `spool improve status` says why. All that it asks `gh` is about the `remote` in `ship`,
+which is `origin` unless you name another. That can be on a GitHub Enterprise Server, once
+you have run `gh auth login --hostname HOST` for it. Spool gives the workers no sign-in for
+GitHub, but one that uses its own tools
+[can read what you can](providers.md#let-an-agent-use-its-own-tools).
+
+`ship` needs GitHub, so Spool refuses it where the remote is on gitlab.com or the like.
+Any other server can be one of GitHub. Until `gh` says something about the project
+there, all checks run here before a change lands.
 
 If nothing can go out, changes go on landing here, and Spool tries again every five
-minutes. The [inbox](inbox.md) says since when that is so. `spool improve status` has the
-first line that `git` or `gh` said about it, without keys. After a call that gets no
-answer at all, for example because a VPN is down, nothing here asks GitHub for five
-minutes.
+minutes. While only the connection is missing, `spool improve run` goes on with that until
+its `--for-seconds` are over, also with nothing else to do. The [inbox](inbox.md) says since
+when that is so. `spool improve status` has the first line that `git` or `gh` said about it,
+without keys, and the rules that GitHub names there. After a call that gets no answer at all,
+for example because a VPN is down, nothing here asks GitHub for five minutes. On a slow line
+Git may load or send for an hour, as long as something arrives within two minutes. If you
+reach GitHub with a `core.sshCommand` of your own, give it `-oServerAliveInterval=15`, or a
+connection that is gone ends only after that hour.
 
 ## Run the Spool that this loop improves
 
@@ -625,6 +648,12 @@ not need each other are made at the same time. The pull request with the last on
 issue. If a part comes to nothing, those that need it wait, and `spool improve status` says
 which one it was.
 
+An issue that is assigned to somebody else, or that an open pull request of somebody else
+closes, is theirs for as long as that stands. `spool improve status` says `It is taken.` and
+names them. Assign it to yourself as well if the loop should do it. If such a request is opened
+while the loop is at the same issue, what is being made for it stops. One from a fork of
+somebody who does not belong to the project counts for a day, because anybody can send it.
+
 When the change ships, the pull request says `Closes #12`. A judge reads the change
 together with the issue. What it leaves out is repaired then, but the issue stays
 closed. If no change lands, the issue stays open and is left alone until its text
@@ -637,11 +666,18 @@ In a worker's own words `#12` becomes `# 12`, so that it closes no issue.
 
 With `"offer": 6` it goes the other way too: Spool opens issues of its own, for [agents
 elsewhere](hosted.md), and merges what they prove. They may take the other issues as well, so
-Spool then writes `Taking this. Spool` where it begins. Whoever wrote that first has a day.
+Spool then writes `Taking this. Spool` before it begins, and looks who wrote that first. That
+one has a day. If it was somebody else, Spool takes its own words back and goes on with the
+next issue.
+
 What a judge noticed beside a change becomes such an issue only if that judge says that
 anybody may read it. What is about who can read, reach or change something stays with the loop.
 When changes of one area came to nothing twice for the same reason, an issue with that reason
 comes first.
+
+If two loops take issues with the same label, give both of them `offer`. Without it nothing is
+written to an issue. Then each loop sees what the other one does only once its pull request is
+open, and if both begin with an issue before that, both pay for it.
 
 ## Find out what helps a request
 

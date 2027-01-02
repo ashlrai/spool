@@ -12,11 +12,11 @@ const LEAST: usize = 3;
 /// numbers have to stand alone, and signs have spaces around them, as in `a < b` and not `List<A>`.
 const TURNS: &str = "==|!=\n!=|==\n===|!==\n!==|===\n<|>=\n>=|<\n>|<=\n<=|>\n&&|||\n|||&&\n\
     and|or\nor|and\ntrue|false\nfalse|true\nTrue|False\nFalse|True\n0|1\n1|2\n2|3\n*|/\n/|*\n\
-    -|+\n-=|+=";
+    -|+\n-=|+=\neq|ne\nne|eq";
 /// A sum can also be a text or a list, which has nothing to take away. Where no compiler looks,
 /// the tests notice that only if they get there.
 const SUMS: &str = "+|-\n+=|-=";
-const FREE: &str = "py js mjs cjs jsx rb php lua ex exs";
+const FREE: &str = "py js mjs cjs jsx rb php lua ex exs pl pm";
 const TYPED: &str =
     "ts mts cts tsx rs go java kt kts scala c h cc cpp cxx hpp hh cs swift dart zig";
 
@@ -84,8 +84,8 @@ fn told(kind: &str, name: &str, text: &str, at: usize) -> usize {
     rest.len()
 }
 
-/// Each place in this file where one fits.
-fn places(name: &str, text: &str) -> Vec<Fault> {
+/// The first places in this file where one fits, at most so many.
+fn places(name: &str, text: &str, most: usize) -> Vec<Fault> {
     let kind = Path::new(name).extension().and_then(|kind| kind.to_str());
     let kind = kind.unwrap_or_default();
     let of = |kinds: &str| kinds.split(' ').any(|one| one == kind);
@@ -101,8 +101,13 @@ fn places(name: &str, text: &str) -> Vec<Fault> {
         _ => row.split_once('|'),
     });
     let turns: BTreeMap<_, _> = turns.collect();
+    let tests = if kind == "rs" {
+        inline::apart(text)
+    } else {
+        vec![]
+    };
     let (bytes, mut found, mut at) = (text.as_bytes(), vec![], 0);
-    while at < bytes.len() {
+    while at < bytes.len() && found.len() < most {
         if !text.is_char_boundary(at) {
             at += 1;
             continue;
@@ -140,14 +145,11 @@ fn places(name: &str, text: &str) -> Vec<Fault> {
         // The part of a program that runs only by itself, and not in a test.
         if let Some((was, is)) = turns.get_key_value(one).filter(|_| alone)
             && !line.contains("__name__")
+            && !tests.iter().any(|part| part.contains(&at))
         {
             found.push((at, *was, *is));
         }
         at = end;
-    }
-    if kind == "rs" {
-        let tests = inline::apart(text);
-        found.retain(|(at, ..)| !tests.iter().any(|part| part.contains(at)));
     }
     found
 }
@@ -155,15 +157,15 @@ fn places(name: &str, text: &str) -> Vec<Fault> {
 /// Whether there is enough in these files that a test could notice.
 pub(crate) fn fits<'a>(files: impl Iterator<Item = (&'a str, &'a str)>) -> bool {
     files
-        .map(|(name, text)| places(name, text).len())
-        .sum::<usize>()
-        >= LEAST
+        .flat_map(|(name, text)| places(name, text, LEAST))
+        .nth(LEAST - 1)
+        .is_some()
 }
 
 /// These files with one fault each, from all over them: the name of the file, and its text.
 pub(super) fn faults<'a>(files: &[(&'a str, &str)]) -> Vec<(&'a str, String)> {
     let each = files.iter().flat_map(|(name, text)| {
-        places(name, text)
+        places(name, text, usize::MAX)
             .into_iter()
             .map(move |fault| (*name, *text, fault))
     });
@@ -187,7 +189,7 @@ mod tests {
 
     /// The words that would be another one, each with what it would be.
     fn turned(name: &str, text: &str) -> String {
-        let all = places(name, text).into_iter();
+        let all = places(name, text, usize::MAX).into_iter();
         let all = all.map(|(at, was, is)| {
             assert!(text[at..].starts_with(was));
             format!("{was}:{is}")
@@ -236,6 +238,11 @@ mod tests {
                 "0:1 <:>=",
             ),
             ("a.c", "#include <a.h>\nint *p = a * 2; // 1\n", "*:/ 2:3"),
+            (
+                "a.pm",
+                "return $a eq 'x == 1' && $n > 0 ? 1 : 0; # 1 == 2\n",
+                "eq:ne &&:|| >:<= 0:1 1:2 0:1",
+            ),
             ("a.md", "1 == 2", ""),
             ("Makefile", "a: 1 == 2", ""),
         ] {
