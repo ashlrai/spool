@@ -1472,6 +1472,68 @@ fn a_running_loop_sees_what_is_committed_meanwhile() {
     assert!(has("main") && !has("aside"));
 }
 
+#[cfg(unix)]
+#[test]
+fn the_loop_asks_git_once_what_others_changed_and_not_for_each_part() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = four_parts("");
+    edit(&f.root().join("improve.json"), |p| p["at_once"] = json!(1));
+    f.fails("Nothing here helps.");
+    f.turns(4);
+    // As after a landing in each of them, so nobody knows whether their tests still pass.
+    f.remember(|kept| {
+        let areas = kept["areas"].as_object_mut().unwrap();
+        areas
+            .values_mut()
+            .for_each(|area| area["checked"] = json!(""));
+    });
+    let path = std::env::var_os("PATH").unwrap();
+    let mut git = std::env::split_paths(&path).map(|dir| dir.join("git"));
+    let git = git.find(|git| git.is_file()).unwrap();
+    let calls = f.root().join("calls");
+    let text = format!("#!/bin/sh\necho \"$*\" >> {calls:?}\nexec {git:?} \"$@\"\n");
+    let bin = f.root().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::write(bin.join("git"), text).unwrap();
+    fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+
+    let run = "improve run improve.json --for-seconds 90 --interval-seconds 1";
+    let mut running = f.spawn(&run.split(' ').collect::<Vec<_>>());
+    let until = |jobs: usize| {
+        let end = Instant::now() + Duration::from_secs(40);
+        loop {
+            let open = f.json(&["improve", "status", "--all"])["open"].clone();
+            let open = open.as_array().unwrap().clone();
+            if open.len() == jobs && open[0]["area"] == "a" || Instant::now() > end {
+                return open;
+            }
+            sleep(Duration::from_millis(100));
+        }
+    };
+    // The one place there is has an agent that takes long. The loop goes on looking, and two
+    // commits come in.
+    until(1);
+    fs::write(f.root().join("app/notes.md"), "Two parts.\n").unwrap();
+    f.commit("Say how many");
+    sleep(Duration::from_secs(4));
+    let broken = "def value():\n    return 2\n";
+    fs::write(f.root().join("app/d.py"), broken).unwrap();
+    f.commit("Return two");
+    let open = until(2);
+    running.kill().unwrap();
+    running.wait().unwrap();
+    assert_eq!((open.len(), &open[1]["area"]), (2, &json!("d")), "{open:?}");
+    let calls = fs::read_to_string(calls).unwrap();
+    let asked = calls
+        .lines()
+        .filter(|call| call.contains("Spool-Job") && call.contains("..HEAD"));
+    let asked: Vec<_> = asked
+        .map(|call| call.split(" log ").last().unwrap())
+        .collect();
+    // Each of the four parts once, and then once after each commit.
+    assert!(asked.len() <= 6, "{asked:#?}");
+}
+
 /// The part that each open job is for.
 fn at_work(f: &Factory) -> Value {
     let open = f.pass()["open"].clone();
