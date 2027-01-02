@@ -32,6 +32,26 @@ def trust():
     return context
 
 
+def way_to(host):
+    """Where to connect to reach this host, and the headers for a proxy there, or None without
+    one. That one only hands on what is encrypted for the host. Python speaks to no other kind
+    than http://, so with another one the connection is direct."""
+    from base64 import b64encode
+    from urllib.parse import unquote, urlsplit
+    from urllib.request import getproxies_environment, proxy_bypass_environment
+
+    proxies = getproxies_environment()
+    proxy = proxies.get("https") or proxies.get("all") or ""
+    proxy = urlsplit(proxy if "://" in proxy else "http://" + proxy)
+    if proxy.scheme != "http" or not proxy.hostname or proxy_bypass_environment(host, proxies):
+        return host, None
+    name, password = (unquote(part or "") for part in (proxy.username, proxy.password))
+    sign_in = b64encode(f"{name}:{password}".encode()).decode()
+    address = proxy.netloc.rpartition("@")[2]
+    address = address if proxy.port else f"{address.rstrip(':')}:80"
+    return address, {"Proxy-Authorization": "Basic " + sign_in} if name else {}
+
+
 def unique_pairs(pairs, fail):
     result = dict(pairs)
     if len(result) != len(pairs):

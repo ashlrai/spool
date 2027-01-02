@@ -112,16 +112,11 @@ impl Start {
         if ledger.sessions.get(&self.job) != Some(&self.place) {
             return false;
         }
-        let Some(spent) = ledger.spent.get_mut(&self.place.0) else {
-            return false;
-        };
-        let Some(left) = spent.checked_sub(self.debit.units) else {
-            return false;
-        };
-        *spent = left;
-        ledger.sessions.remove(&self.job);
-        ledger.usage.refund(self.debit, &ledger.unavailable, now());
-        true
+        let back = ledger.give_back(&self.place.0, self.debit);
+        if back {
+            ledger.sessions.remove(&self.job);
+        }
+        back
     }
 }
 
