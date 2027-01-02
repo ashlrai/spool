@@ -364,7 +364,8 @@ impl Pull {
             // One that somebody took back asks for nothing any more.
             if changes || word.state == "COMMENTED" && !ask.text.is_empty() {
                 let clear = ask.text.is_empty() || person::asks(&ask.text);
-                let (wants, unclear) = (changes && clear, changes && !clear);
+                let unclear = changes && !clear && !person::points(&ask.text);
+                let wants = changes && clear;
                 let ask = Ask {
                     wants,
                     unclear,
@@ -535,19 +536,20 @@ fn stand(done: &Done, pull: &Pull) -> Stand {
         red.clear();
     }
     let wants = said.iter().any(|ask| ask.wants);
-    // Whoever turns it down does not want its checks repaired either.
-    let kept = red.iter().any(|red| red.job.is_some()) && !said.iter().any(|ask| ask.unclear);
+    let kept = red.iter().any(|red| red.job.is_some());
+    // Whoever turns it down does not want its lines changed or its checks repaired either.
+    let unclear = said.iter().find(|ask| ask.unclear);
     if said.is_empty() && red.is_empty() && sign.is_empty() {
         return Stand::Quiet;
     }
     match alone(done, pull, &said, &sign, &red) {
         Some(why) => Stand::Person(why),
-        None if wants || kept => {
+        None if (wants || kept) && unclear.is_none() => {
             // Of any other only its own page says why it failed.
             red.retain(|red| red.job.is_some());
             Stand::Asks(Asks { said, red })
         }
-        None => Stand::Person(match said.first() {
+        None => Stand::Person(match unclear.or(said.first()) {
             Some(ask) => format!("{} wrote to you.", ask.by),
             None => format!(
                 "The check {} failed, and only its own page says why.",

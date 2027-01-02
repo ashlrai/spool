@@ -2307,6 +2307,11 @@ fn what_only_a_person_can_say_is_left_to_them() {
             "owner wrote to you.",
         ),
         (
+            "turned down beside a line",
+            with(json!({"reviews":[{"body":"Thanks, but we don't need this."}]})),
+            "owner wrote to you.",
+        ),
+        (
             "taken back",
             json!({"reviews":[{"body":"Please revert all of this."}],"red":["lint"]}),
             "owner wrote to you.",
@@ -2399,6 +2404,10 @@ fn what_only_a_person_can_say_is_left_to_them() {
     // A review can also say it without a comment on a line.
     let lab = Lab::open();
     let said = json!({"reviews":[{"body":"Rename `new` to `newer`, please."}]});
+    assert_eq!(lab.hears(said)["answered"][0]["issue"], 1);
+    // One that only points to the lines says nothing else.
+    let lab = Lab::open();
+    let said = with(json!({"reviews":[{"body":"Thanks! I left a few comments inline."}]}));
     assert_eq!(lab.hears(said)["answered"][0]["issue"], 1);
     // Whoever can write to the project counts, also if GitHub does not call them a member.
     let lab = Lab::open();

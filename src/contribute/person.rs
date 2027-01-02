@@ -195,6 +195,30 @@ pub(super) fn asks(text: &str) -> bool {
     })
 }
 
+/// Whether these words only point to the comments on the lines, as in "Thanks! A few comments
+/// inline."
+pub(super) fn points(text: &str) -> bool {
+    const TO: &[&str] = &[
+        "below",
+        "comment",
+        "comments",
+        "inline",
+        "line",
+        "lines",
+        "nit",
+        "nits",
+        "suggestions",
+    ];
+    const MORE: &[&str] = &[
+        "a", "added", "and", "changes", "couple", "few", "have", "i", "in", "left", "minor",
+        "more", "my", "of", "on", "one", "please", "see", "small", "some", "thank", "thanks",
+        "the", "two", "you",
+    ];
+    let words: Vec<_> = sentences(text).into_iter().flat_map(|s| s.words).collect();
+    let is = |of: &[&str], word: &String| of.contains(&word.as_str());
+    words.iter().any(|word| is(TO, word)) && words.iter().all(|w| is(TO, w) || is(MORE, w))
+}
+
 /// "Rename it to b", and "it is good, but please add a test".
 fn orders(words: &[&str]) -> bool {
     let begins = |words: &[&str]| {
@@ -347,6 +371,10 @@ mod tests {
             "```\nadd a test\n```",
         ] {
             assert!(!asks(text), "{text}");
+            assert!(!points(text), "{text}");
+        }
+        for text in ["A few comments inline.", "See below.", "Thanks, two nits."] {
+            assert!(points(text), "{text}");
         }
     }
 }
