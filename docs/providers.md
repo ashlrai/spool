@@ -459,8 +459,9 @@ fix what breaks and try again. `--project` lets them:
 It works with `claude`, `codex`, `grok` and [any other agent](#use-any-other-agent) on
 macOS and Linux. For each job the worker makes a private copy of that commit, puts the
 job's files on top and starts the agent inside it. What the agent leaves in the writable
-files comes back as an ordinary proposal, which Spool checks and judges as always. If the
-agent changed other files too, its summary names them.
+files comes back as an ordinary proposal, which Spool checks and judges as always. One that
+it deleted is gone in the change too. If the agent changed other files, its summary names
+them.
 
 - The copy shares the original's history but cannot change it, has no remote and
   is deleted afterwards.
@@ -783,7 +784,9 @@ app's settings works as well. The [guide to apps for many agents](apps-many-agen
 ## Give a worker more room
 
 A new worker takes 32 KB of input. For larger files, raise its `context_bytes` in
-`pool.json`. How long an answer may take is up to the job, in its
+`pool.json`. A local model also needs a context with room for them and for the answer. Spool
+tells Ollama how much. Any other server has an option for it, such as `-c` of llama-server.
+When it is too little, `spool trace` says so. How long an answer may take is up to the job, in its
 [`timeout_ms`](protocol.md#the-mission). An agent that fails or takes longer is ended.
 With `--all-in` the job passes on to another worker, and otherwise its next attempt
 begins, or the job fails if that was its last one. These go into the worker's `command`:

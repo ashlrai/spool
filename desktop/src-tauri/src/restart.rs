@@ -106,7 +106,11 @@ pub fn watch(app: &AppHandle) -> std::io::Result<()> {
             if let Ok(report) = bridge.engine.json(None, &["upkeep", "status"], None)
                 && let Some(window) = app.get_webview_window("main")
             {
-                let news = &report["spool"];
+                let mut news = report["spool"].clone();
+                // The engine beside it can be another one by now.
+                if news.is_object() {
+                    news["window"] = json!(VERSION);
+                }
                 let _ = window.eval(format!(
                     "dispatchEvent(new CustomEvent('spool-update',{{detail:{news}}}))"
                 ));

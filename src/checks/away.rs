@@ -1198,7 +1198,7 @@ fn script(bytes: u64) -> String {
         arch => arch,
     };
     format!(
-        r#"umask 077; export PATH="$HOME/.cargo/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        r#"umask 077; export PATH="$HOME/.cargo/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 [ "$(uname -sm)" = "{system} {arch}" ] || {{ echo "{{\"no\":\"it has another system\"}}"; exit; }}
 p="$HOME/{FOLDER}/bin/{id}"; t="$p.$$"
 if [ ! -x "$p" ]; then

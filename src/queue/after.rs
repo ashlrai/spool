@@ -562,7 +562,7 @@ fn changed(q: &Queue, (e, given): (&Entry, &Snapshot), line: &[Entry]) -> Result
         let of = || format!("the change of {} cannot be read", job.id);
         let (before, after, _) = q.verified(job).with_context(of)?;
         let there = folder(q, &job.id)?;
-        for (name, text) in after.iter().filter(|(name, text)| before[*name] != **text) {
+        for (name, text) in &edits_between(&before, &after) {
             // The folder of one job can be inside of that of the other.
             let path = there.join(name);
             let Some(own) = path.strip_prefix(&here).ok().and_then(slashed) else {
@@ -570,6 +570,13 @@ fn changed(q: &Queue, (e, given): (&Entry, &Snapshot), line: &[Entry]) -> Result
             };
             let Some(now) = files.get_mut(&own) else {
                 continue;
+            };
+            let Some(text) = text else {
+                bail!(
+                    "{} deleted {own}, and this job works on it. Cancel this job and add it again \
+                     without that file, under a new ID",
+                    job.id
+                );
             };
             if *now == before[name] {
                 now.clone_from(text);

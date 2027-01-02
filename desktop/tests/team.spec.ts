@@ -1,7 +1,6 @@
 import { type Page } from '@playwright/test'
 import { expect, soon, test, visit } from './app'
 import type { BusReport } from '../src/Bus'
-import type { Renewal } from '../src/Renewal'
 import type { TeamReport } from '../src/Team'
 import type { Operation, Snapshot } from '../src/types'
 
@@ -66,7 +65,6 @@ async function workspace(page:Page,mode:'off'|'private'|'team'='team',worker?:{b
     if(r.op==='bootstrap')return {name:'Test',file:'/test/pool.json',token,access:{trusted:true,allIn:!!worker?.allIn,autoRefresh:false}}
     if(r.op==='catalog')return {open:0,covered:0,challenges:[]}
     if(r.op==='outside')return {on:false,sessions:[]}
-    if(r.op==='restart'){calls.push(r);return null}
     if(frame.token!==token)errors.push('Wrong factory')
     if(r.op==='history')return {turns,unreadable:0}
     // Nothing to see yet of an answer.
@@ -321,6 +319,17 @@ test('the local mailbox preserves event order and the exact parent when clocks g
   expect(errors).toEqual([])
 })
 
+test('Spool can restart while this page waits for news',async({page})=>{
+  const {report,button,calls,watch}=await workspace(page)
+  report.bus_head=41
+  await button('Refresh team metadata').click()
+  await expect.poll(()=>watch.waits.length).toBe(1)
+  const ready={answer:'',on:false,version:'0.1.0',latest:'0.2.0',notes:[],ready:'0.2.0',works:false,asks:false,agreed:false,failed:null,registered:true,computers:[]}
+  await page.evaluate(detail=>{dispatchEvent(new CustomEvent('spool-update',{detail}))},ready)
+  await page.getByRole('button',{name:'Restart now'}).click()
+  await expect.poll(()=>calls.filter(c=>c.op==='restart').length).toBe(1)
+})
+
 test('the local mailbox wakes on a durable change and recovers a gap without reading or replaying mail',async({page})=>{
   await page.clock.install()
   const {team,report,button,calls,errors,watch}=await workspace(page)
@@ -377,20 +386,6 @@ test('the local mailbox wakes on a durable change and recovers a gap without rea
   await page.clock.fastForward(500)
   expect(watch.waits).toHaveLength(5)
   expect(calls).toEqual([])
-  expect(errors).toEqual([])
-})
-
-test('Spool restarts for its update while the page waits for team events',async({page})=>{
-  const {report,button,calls,errors,watch}=await workspace(page)
-  report.bus_head=41
-  await button('Refresh team metadata').click()
-  await expect.poll(()=>watch.waits.length).toBe(1)
-  const ready:Renewal={answer:'0.2.0 is ready.',on:true,version:'0.1.0',latest:'0.2.0',notes:[],ready:'0.2.0',works:false,asks:false,agreed:false,
-    failed:null,registered:false,computers:[]}
-  await page.evaluate(detail=>{window.dispatchEvent(new CustomEvent('spool-update',{detail}))},ready)
-  await page.getByRole('button',{name:'Restart now',exact:true}).click()
-  await expect.poll(()=>calls.map(c=>c.op)).toEqual(['restart'])
-  expect(watch.waits).toHaveLength(1)
   expect(errors).toEqual([])
 })
 

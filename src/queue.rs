@@ -1564,6 +1564,7 @@ impl Queue<'_> {
         let files = mission.snapshot(&base)?;
         mission.root = "source".into();
         mission.began = after::began(self, entry, &files);
+        mission.gone = split::gone(self, entry, &files);
         // Older jobs did not keep it, and a worktree can be gone by now.
         let root = read(&base.join("root.json")).ok();
         let root = root.filter(|root: &PathBuf| root.is_dir());
@@ -1793,12 +1794,11 @@ impl Queue<'_> {
         let mut e = self.get(id)?;
         if retry {
             let back = e.status == Status::Cancelled && can_return(self.state, id);
+            let large = |why| crate::engine::compact_input_size(why).is_some();
+            // One that was split and tried again says only that it is split.
             let size_blocked = e.status == Status::Blocked
                 && e.reason.as_deref() == Some("no_eligible_route")
-                && e.why
-                    .as_deref()
-                    .and_then(crate::engine::compact_input_size)
-                    .is_some();
+                && (split::marked(&e) || e.why.as_deref().is_some_and(large));
             ensure!(
                 e.status == Status::Held || back || size_blocked,
                 "only a held job can be tried again, a cancelled one that had not begun, or one \
@@ -2462,12 +2462,12 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
             if json {
                 // Use the same locked reconstruction as Git export. A consuming
                 // agent needs only the verified changes, never read-only inputs.
-                let (before, mut edits) = patch::verified(state, &mission, &e.run)?;
+                let (before, after) = patch::verified(state, &mission, &e.run)?;
                 ensure!(
-                    Some(hash(&edits)?) == e.candidate_sha256,
+                    Some(hash(&after)?) == e.candidate_sha256,
                     "job candidate changed"
                 );
-                edits.retain(|path, text| before.get(path) != Some(text));
+                let edits = edits_between(&before, &after);
                 ensure!(!edits.is_empty(), "no change to export");
                 return Ok(json!({
                     "version":1, "id":id, "input_sha256":e.identity.input_sha256,
