@@ -665,3 +665,40 @@ fn what_an_agent_elsewhere_hands_in_is_taken_back_if_nobody_can_repair_it() {
         );
     }
 }
+
+/// One that GitHub merged, and then the same project without that commit. GitHub has it, or nobody
+/// any more. Says how many nobody has read yet, and how many nobody will.
+fn cloned_anew(there: bool) -> [Value; 2] {
+    let f = handed_in();
+    let mut done = f.pass();
+    for _ in 0..3 {
+        done = f.pass();
+    }
+    assert_eq!(done["unread"]["changes"], 1, "{done}");
+    let clone = ["clone", "-q", "--no-local", "--single-branch", "."];
+    f.git("app", &[&clone[..], &["../new"]].concat());
+    let hub = f.root().join("hub.git");
+    let origin = ["remote", "set-url", "origin", hub.to_str().unwrap()];
+    f.git("new", &origin);
+    if !there {
+        let start = f.git("new", &["rev-parse", "main"]);
+        f.git("hub.git", &["update-ref", "refs/heads/main", &start]);
+    }
+    fs::rename(f.root().join("app"), f.root().join("old")).unwrap();
+    fs::rename(f.root().join("new"), f.root().join("app")).unwrap();
+    f.pass();
+    f.json(&["queue", "work", "--live"]);
+    done = f.pass();
+    ["changes", "given_up"].map(|key| done["unread"][key].clone())
+}
+
+/// GitHub can merge one after the last look there, and the loop can end before the next one.
+#[test]
+fn what_github_merged_waits_for_a_look_there_when_the_loop_starts_again() {
+    assert_eq!(cloned_anew(true), [0, 0]);
+}
+
+#[test]
+fn what_github_merged_is_given_up_once_it_is_not_there_either() {
+    assert_eq!(cloned_anew(false), [0, 1]);
+}

@@ -118,10 +118,12 @@ impl Change {
 }
 
 /// Give up what still waits for a judge or a repair and is not in this copy of the project, such
-/// as after it was cloned anew before anything went out.
-pub fn missing(tree: &Tree, log: &mut [Change]) -> Result<()> {
+/// as after it was cloned anew before anything went out. One that GitHub merged can still come as
+/// long as nobody has `fetched` from there.
+pub fn missing(tree: &Tree, log: &mut [Change], fetched: bool) -> Result<()> {
     let waits: Vec<_> = (0..log.len())
         .filter(|&at| log[at].unread() || faulty(log, &log[at]))
+        .filter(|&at| fetched || log[at].pull.is_none())
         .collect();
     let commits: Vec<_> = waits
         .iter()

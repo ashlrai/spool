@@ -3623,7 +3623,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     tree.elsewhere = ship::checked(&program, &progress);
     tree.hosts = crate::fleet::checkers(pool);
     tree.follow(&repo)?;
-    look::missing(&tree, &mut progress.log)?;
+    look::missing(&tree, &mut progress.log, program.ship.is_none())?;
     let listed = program.areas.clone();
     if !opts.plan {
         // From here on it hears an idea for any of them, also while it is paused.
