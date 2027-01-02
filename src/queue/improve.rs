@@ -1162,6 +1162,17 @@ struct Round<'a> {
     /// The repair of the whole request is not tried again before.
     mends: Option<Instant>,
     others: others::Others,
+    quiet: Quiet,
+}
+
+/// Up to which commit nobody but the loop changed the files of an area. So after a landing one
+/// call of Git tells it of all areas, and not one call for each.
+#[derive(Default)]
+struct Quiet {
+    /// For each area the commit that its tests passed on, and the last one that was looked at.
+    areas: BTreeMap<String, (String, String)>,
+    /// What others changed between two commits.
+    last: (String, String, BTreeSet<String>),
 }
 
 impl Round<'_> {
@@ -1216,25 +1227,46 @@ impl Round<'_> {
     }
 
     /// What is known about the area's tests on the base without running them.
-    fn known(&self, area: &Area, source: &str) -> Result<Option<bool>> {
+    fn known(&self, area: &Area, source: &str, head: &str) -> Result<Option<bool>> {
         let own = hash(&(source, &area.test))?;
         let track = self.progress.areas.get(&area.id);
         Ok(match track.filter(|track| track.checked == own) {
             Some(track) if track.failing.is_none() => Some(true),
-            Some(track) if track.failed_on == self.tree.head()? => Some(false),
+            Some(track) if track.failed_on == head => Some(false),
             _ => None,
         })
     }
 
     /// Whether its tests passed, and then somebody else changed what belongs to it.
-    fn touched(&self, area: &Area) -> bool {
+    fn touched(&mut self, index: usize, head: &str) -> bool {
+        let area = &self.program.areas[index];
         let track = self.progress.areas.get(&area.id);
         // One that is broken already waits for whoever repairs it.
         let track = track.filter(|track| track.failing.is_none());
-        let files = Vec::from_iter(area.own());
-        track
-            .and_then(|track| track.passed_on.as_ref())
-            .is_some_and(|(commit, _)| self.tree.touched(commit, &files))
+        let Some((passed, _)) = track.and_then(|track| track.passed_on.as_ref()) else {
+            return false;
+        };
+        let seen = self.quiet.areas.get(&area.id);
+        let touched = match seen.filter(|(from, _)| from == passed) {
+            Some((_, seen)) if seen == head => false,
+            Some((_, seen)) => {
+                let last = &mut self.quiet.last;
+                if (&*last.0, &*last.1) != (&**seen, head) {
+                    // Without an answer, its turn comes as before.
+                    let Ok(names) = self.tree.by_others(seen) else {
+                        return false;
+                    };
+                    *last = (seen.clone(), head.into(), names);
+                }
+                area.own().any(|file| last.2.contains(file))
+            }
+            None => self.tree.touched(passed, &Vec::from_iter(area.own())),
+        };
+        if !touched {
+            let seen = (passed.clone(), head.to_owned());
+            self.quiet.areas.insert(area.id.clone(), seen);
+        }
+        touched
     }
 
     /// Whether the area's tests pass on the base. Without that no change can prove itself.
@@ -1634,6 +1666,7 @@ impl Round<'_> {
         // Nobody here could take a job either that needs as much as one that waits for that. So
         // the loop asks for no more of them, unless a person wants to know.
         let stuck = if others { vec![] } else { self.stuck_with() };
+        let head = self.tree.head()?;
         let (mut open, mut broken) = (BTreeMap::new(), None);
         for index in 0..self.program.areas.len() {
             let area = &self.program.areas[index];
@@ -1669,21 +1702,17 @@ impl Round<'_> {
                     continue;
                 }
             }
-            let ok = self.known(area, &source)?;
+            let ok = self.known(area, &source, &head)?;
             // An older Spool did not write down when.
             if ok == Some(true) {
-                let (head, test) = (self.tree.head()?, area.test.clone());
                 let track = self.progress.areas.entry(area.id.clone()).or_default();
-                track.passed_on.get_or_insert((head, test));
+                let now = || (head.clone(), area.test.clone());
+                track.passed_on.get_or_insert_with(now);
             }
             let only = taken || want == Want::Repair;
             // What came back is still due, also when something else landed since.
             let due = only && self.heals_first(index);
-            if ok.is_none()
-                && !others
-                && broken.is_none()
-                && (due || self.touched(&self.program.areas[index]))
-            {
+            if ok.is_none() && !others && broken.is_none() && (due || self.touched(index, &head)) {
                 broken = Some((index, source.clone(), only));
             }
             if only && !(ok == Some(false) && due) {
@@ -3813,6 +3842,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         grounded: None,
         mends: None,
         others: Default::default(),
+        quiet: Quiet::default(),
     };
     p.fit()?;
     if !opts.plan {
