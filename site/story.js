@@ -25,6 +25,44 @@ function story(canvas) {
   Object.assign(title.style,{fontSize:'clamp(24px,6.5vw,36px)',lineHeight:'1.05',marginBottom:'6px'})
   Object.assign(copy.style,{fontSize:'15px',lineHeight:'1.35'})
   const words=steps.map(step=>[one('h1,h2',step),one('p',step)])
+  const mapDetails=one('details',steps[1]), nightDetails=one('details',steps[2])
+  const evidence=[...all(':scope > p',steps[2]).slice(1),one('.key',steps[2])]
+  const detailsTitle=document.createElement('h3')
+  detailsTitle.textContent='Story details';detailsTitle.hidden=true
+  Object.assign(detailsTitle.style,{fontSize:'21px',margin:'0 0 8px'})
+  mapDetails.before(detailsTitle)
+  let compact=false, compactExtra=0
+  function compactChapters(active) {
+    if (compact===active) return
+    const before=root.getBoundingClientRect().height, focus=document.activeElement
+    // Keep the real, accessible narrative once in the DOM. Active mobile
+    // readers already saw its visual captions; the evidence remains at hand.
+    for (const row of words.slice(1)) for (const el of row)
+      Object.assign(el.style,{position:active?'absolute':'',width:active?'1px':'',height:active?'1px':'',overflow:active?'hidden':'',clipPath:active?'inset(50%)':'',whiteSpace:active?'nowrap':'',margin:active?'0':''})
+    detailsTitle.hidden=!active
+    for (const [i,step] of steps.slice(1).entries()) step.style.marginTop=active?`${[24,8,0][i]}px`:''
+    for (const details of [mapDetails,nightDetails]) {
+      const summary=one('summary',details)
+      Object.assign(summary.style,{margin:active?'0':'',padding:active?'12px 14px':'',border:active?'1px solid var(--line)':'',borderRadius:active?'12px':'',background:active?'var(--wash)':'',color:active?'var(--ink)':''})
+    }
+    const destination=active?one('.wide',nightDetails):nightDetails
+    destination.before(...evidence)
+    for (const el of evidence) el.style.margin=active?'12px 0':''
+    if (focus!==document.activeElement && evidence.some(el=>el.contains(focus))) focus.focus({preventScroll:true})
+    compact=active
+    compactExtra=active?before-root.getBoundingClientRect().height:0
+  }
+
+  function captionWords(heading,body) {
+    title.textContent=heading.textContent
+    const tokens=body.textContent.match(/\S+\s*|\s+/g)??[], size=Math.ceil(tokens.length/3)
+    copy.replaceChildren()
+    for(let i=0;i<tokens.length;i+=size) {
+      const phrase=document.createElement('span')
+      phrase.textContent=tokens.slice(i,i+size).join('')
+      copy.append(phrase)
+    }
+  }
 
 
   const random = () => (seed = seed * 16807 % 2147483647) / 2147483647
@@ -82,6 +120,7 @@ function story(canvas) {
     seed = 11
     continuous = !wide && portrait.matches && !still.matches
     root.classList.toggle('continuous', continuous)
+    if (!continuous) compactChapters(false)
     caption.hidden=!continuous
     // The pinned visual gets its own scroll lane after the hero. The real
     // chapter controls remain in normal document flow, below that lane.
@@ -91,6 +130,8 @@ function story(canvas) {
     for (const [i,hole] of holes.entries()) hole.style.display=continuous&&i?'none':''
     one('.pin').style.setProperty('--tail',continuous?'0px':'')
     Object.assign(track.style,{display:continuous?'block':'',position:continuous?'relative':'',inset:continuous?'auto':'',height:continuous?'calc(246svh + 42px)':'',pointerEvents:continuous?'none':''})
+    compactChapters(continuous)
+    if (continuous) track.style.height=`calc(246svh + ${42+compactExtra}px)`
     Object.assign(stage.style,{top:continuous?`${top}px`:'',height:continuous?`calc(${view} - ${top}px)`:'',display:continuous?'flex':'',flexDirection:continuous?'column':'',justifyContent:continuous?'center':'',background:continuous?'var(--paper)':'',overflow:continuous?'visible':''})
     Object.assign(canvas.style,{height:continuous?`min(54svh,calc(${view} - ${top+150}px))`:'',flexShrink:continuous?'0':''})
     Object.assign(caption.style,{textAlign:continuous?'center':'',background:continuous?'var(--wash)':'var(--paper)',margin:continuous?'0 16px 12px':'',padding:continuous?'14px 16px':'0 20px 12px',borderRadius:continuous?'20px':'',minHeight:'',display:continuous?'grid':'',alignContent:continuous?'center':''})
@@ -104,7 +145,7 @@ function story(canvas) {
       }
       caption.style.minHeight=`${tallest}px`
       const [heading,body]=words[Math.round(phoneWhere()??0)]
-      title.textContent=heading.textContent;copy.textContent=body.textContent
+      captionWords(heading,body)
       canvas.style.height=`min(54svh,${max(1,stage.clientHeight-tallest-20)}px)`
       size(canvas)
       const box = {x:16,y:8,w:W-32,h:H-16}
@@ -447,17 +488,17 @@ function story(canvas) {
         const chapter=Math.round(s), [heading,body]=words[chapter], offset=s-chapter
         caption.hidden=false
         if (title.textContent!==heading.textContent) {
-          title.textContent=heading.textContent
-          copy.textContent=body.textContent
+          captionWords(heading,body)
         }
-        // One readable caption: its outgoing words soften and rise, the new
-        // words settle in from below. Scrubbing backwards follows the same
-        // curve; there is no timer, blank frame, or second text layer.
-        const settled=ease(clamp((.5-Math.abs(offset))/.28))
-        for (const line of [title,copy]) {
-          line.style.opacity=.68+.32*settled
-          line.style.transform=`translateY(${-Math.sign(offset)*(1-settled)*6}px)`
-        }
+        // The headline leads, then three supporting phrases settle in turn.
+        // All text remains readable, and reverse/fast scrubs reproduce the
+        // exact frame without timers, layered captions or reflow.
+        const reach=.5-Math.abs(offset), settle=(delay,span)=>ease(clamp((reach-delay)/span))
+        const lead=settle(0,.30), support=settle(.04,.36)
+        title.style.opacity=.68+.32*lead
+        title.style.transform=`translateY(${-Math.sign(offset)*(1-lead)*6}px)`
+        copy.style.transform=`translateY(${-Math.sign(offset)*(1-support)*6}px)`
+        for (const [i,phrase] of [...copy.children].entries()) phrase.style.opacity=.68+.32*settle(i*.05,.36)
       }
       const film=films[0]
       if (!continuous || film.at!==s || seen.has(canvas)) {
