@@ -141,7 +141,8 @@ def open_flags():
     )
 
 
-def fingerprint(path, collect=None):
+def fingerprint(path, collect=None, renamed=False):
+    """With `renamed` the file may get or lose another name while it is read."""
     digest = hashlib.sha256()
     before = stamp(path)
     if collect is not None and before[2] > MAX:
@@ -160,7 +161,10 @@ def fingerprint(path, collect=None):
             digest.update(block)
             if collect is not None and len(collect) <= MAX:
                 collect.extend(block[: MAX + 1 - len(collect)])
-    require(before == stamp(path))
+    after = stamp(path)
+    # A shift of the queue gives the program another name. That changes the last two and not what
+    # is in it. The stamp from before is kept, so the next look reads it again and compares.
+    require(before == after or renamed and before[:4] == after[:4])
     return before, digest.digest()
 
 
@@ -187,7 +191,7 @@ class Pins:
             raise Refused("missing", kind)
         contents = bytearray() if kind == "mission" else None
         try:
-            self.files[path] = (target, *fingerprint(target, contents), kind)
+            self.files[path] = (target, *fingerprint(target, contents, True), kind)
         except TooLarge:
             raise Refused("invalid", "mission",
                           action="shrink the mission file to at most 2 MiB, then restart watch") from None
@@ -228,7 +232,7 @@ class Pins:
                 if changed:
                     require(path.resolve(strict=True) == target)
                     if target not in rehashed:
-                        rehashed[target] = fingerprint(target)
+                        rehashed[target] = fingerprint(target, None, True)
                     now, current = rehashed[target]
                     require(digest == current)
             except PermissionError:
