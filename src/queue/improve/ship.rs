@@ -4048,7 +4048,7 @@ mod tests {
         let timed = "`git push` failed: fatal: unable to access 'https://github.com/acme/connection-timeout/': ";
         for said in [
             NO_GH,
-            NO_LOGIN,
+            &no_login(Path::new("nowhere")),
             &format!("{timed}The requested URL returned error: 403"),
             "`git ls-remote` failed: fatal: 'origin' does not appear to be a git repository",
             "`git push` failed: Permission to acme/app.git denied.",
