@@ -170,8 +170,25 @@ pub fn step(parts: &[Part], at: usize) -> Step {
     }
 }
 
-/// How an issue stands of which no part is in line.
-pub fn stands(parts: &[Part]) -> String {
+/// What can be done about an issue of which a part did not land, or needed no change.
+pub const ISSUE: [&str; 2] = [
+    "Edit it, then set the label again.",
+    "Close it if it is done, or edit it and set the label again.",
+];
+/// The same for an idea.
+pub const IDEA: [&str; 2] = [
+    "Drop it, or say it once more in other words.",
+    "Drop it if it is done, or say it once more in other words.",
+];
+
+/// Whether there are some and all of them have landed.
+pub fn landed(parts: &[Part]) -> bool {
+    let landed = |part: &Part| part.made.state == Some(State::Landed);
+    !parts.is_empty() && parts.iter().all(landed)
+}
+
+/// How an issue or an idea stands of which no part is in line, and what can be done then.
+pub fn stands(parts: &[Part], [failed, idle]: [&str; 2]) -> String {
     let (of, left) = (parts.len(), counted(parts));
     if let Some((at, part)) = parts
         .iter()
@@ -179,7 +196,7 @@ pub fn stands(parts: &[Part]) -> String {
         .find(|(_, part)| part.made.state.is_some() && !part.made.done())
     {
         return format!(
-            "No change landed for part {} of {of}, in {}. {left} Edit it, then set the label again.",
+            "No change landed for part {} of {of}, in {}. {left} {failed}",
             at + 1,
             part.area
         );
@@ -187,7 +204,7 @@ pub fn stands(parts: &[Part]) -> String {
     // Only a person closes it then. What an agent says is no proof.
     match parts.iter().find_map(|part| part.made.said.as_ref()) {
         Some(said) => format!(
-            "{left} An agent changed nothing for another one: {} Close it if it is done, or edit it and set the label again.",
+            "{left} An agent changed nothing for another one: {} {idle}",
             json!(said)
         ),
         None => "Landed on the branch.".into(),

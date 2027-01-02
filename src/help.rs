@@ -640,6 +640,7 @@ spool hands serve --worker maker --in .
 spool improve run improve.json --plan
 spool improve repairs improve.json
 spool improve status
+spool improve idea "Say amount in place of cents everywhere"
 spool improve idea parser "Read each file once"
 spool improve run improve.json --for-seconds 21600
 spool improve pause

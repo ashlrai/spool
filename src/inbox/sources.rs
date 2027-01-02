@@ -1614,9 +1614,56 @@ impl<'a> See<'a> {
         })
     }
 
+    /// Ideas of the person that no agent can begin with, or not with all of it.
+    fn ideas(&self, row: &Value) -> impl Iterator<Item = Entry> {
+        // More than a few names are a list that nobody reads on a phone.
+        const FEW: usize = 6;
+        let name = said(row, "id");
+        let areas = row["areas"].as_array().filter(|all| all.len() <= FEW);
+        let areas: Vec<_> = areas
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let all = row["ideas"].as_array().into_iter().flatten();
+        all.filter(|idea| idea["asks"] == true).map(move |idea| {
+            let (of, text, why) = (said(idea, "of"), said(idea, "text"), said(idea, "status"));
+            let run = ["improve", "idea", "--id", name, "--of", of];
+            let lost = idea["split"] != true;
+            let mut answers: Vec<_> = match lost {
+                true => areas
+                    .iter()
+                    .map(|area| Answer::new(area, area, &[&run[..], &[area]].concat()))
+                    .collect(),
+                false => vec![Answer::open(
+                    "",
+                    "improve",
+                    &["improve", "status", "--id", name],
+                )],
+            };
+            answers.push(Answer::new("drop", "", &[&run[..], &["--drop"]].concat()));
+            let ask = match lost {
+                true => format!("Where does your idea belong? “{text}”"),
+                false => format!("Not all of your idea could be done. “{text}”"),
+            };
+            Entry {
+                case: if lost { "idea" } else { "idea.part" },
+                since: idea["at"].as_u64(),
+                answers,
+                text: lost.then(|| Field {
+                    label: "",
+                    then: "",
+                    run: words(&run),
+                }),
+                ..Entry::new("idea", &format!("{name}-{of}"), ask, why)
+            }
+        })
+    }
+
     fn deliveries(&self) -> Vec<Entry> {
         let mut out = vec![];
         for row in &self.loops {
+            out.extend(self.ideas(row));
             out.extend(self.sessions(row));
             let (name, d) = (said(row, "id"), &row["delivery"]);
             let run = ["improve", "status", "--id", name];
