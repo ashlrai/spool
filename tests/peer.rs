@@ -406,6 +406,29 @@ fn an_unsafe_folder_comes_with_the_command_that_helps() {
 
 #[cfg(unix)]
 #[test]
+fn a_full_disk_there_is_called_so() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = fixture();
+    let root = tmp.path();
+    let said = r#"{"version":1,"status":"unsafe","installed_sha256":null,"backup_sha256":null,"why":"full","at":"~/spool-home"}"#;
+    let ssh = root.join("ssh");
+    fs::write(
+        &ssh,
+        format!("#!/bin/sh\n/bin/cat > /dev/null\necho '{said}'\n"),
+    )
+    .unwrap();
+    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
+    let check = peer(root, &["--check"]);
+    assert_eq!(check["why"], "full");
+    let help = check["help"].as_str().unwrap();
+    assert!(
+        help.contains("is full") && help.ends_with("run there: df -h ~"),
+        "{help}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn a_path_that_turns_unsafe_after_an_install_says_so() {
     let tmp = fixture();
     let root = tmp.path();

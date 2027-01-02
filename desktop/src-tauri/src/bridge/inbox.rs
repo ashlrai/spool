@@ -146,6 +146,21 @@ impl Bridge {
         Ok(told)
     }
 
+    /// What a person answered on the notification, and whether that worked. It can be what
+    /// opened the app, and then no factory is open yet.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn told(&self, ids: String, answer: String) -> bool {
+        if !matches!(self.present(), Ok(Some(_))) {
+            let _ = self.handle("", Request::Bootstrap {});
+        }
+        let (answer, text) = (Some(answer), None);
+        let request = Request::Answer { ids, answer, text };
+        self.selected()
+            .ok()
+            .flatten()
+            .is_some_and(|ws| self.handle(&ws.token, request).is_ok())
+    }
+
     /// Show what came, and take away what is settled.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn notify(&self, ws: &Workspace) {

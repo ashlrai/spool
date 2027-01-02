@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(not(target_os = "macos"))]
+mod alone;
 mod bridge;
 mod companion;
 mod dialog;
@@ -118,19 +120,36 @@ fn notified(app: &tauri::AppHandle, ids: String, answer: Option<String>) {
     let app = app.clone();
     std::thread::spawn(move || {
         let bridge = app.state::<Arc<Bridge>>();
-        let done = answer.is_some_and(|answer| {
-            let ws = bridge.selected().ok().flatten();
-            ws.is_some_and(|ws| {
-                let (answer, text) = (Some(answer), None);
-                let request = Request::Answer { ids, answer, text };
-                bridge.handle(&ws.token, request).is_ok()
-            })
-        });
+        let done = answer.is_some_and(|answer| bridge.told(ids, answer));
         // The list says why an answer did not work.
         if !done {
             menubar::open(&app, r#"{"page":"overview"}"#);
         }
     });
+}
+
+/// If Spool is open already, that one comes to the front, and this one ends.
+#[cfg(not(target_os = "macos"))]
+fn stay_alone(app: &tauri::AppHandle, data: &std::path::Path) {
+    use std::time::Duration;
+    match alone::only(data, Duration::from_secs(10)) {
+        Ok(Some(held)) => {
+            let (app, data) = (app.clone(), data.to_owned());
+            std::thread::spawn(move || {
+                // It is held until the app ends.
+                let _held = held;
+                loop {
+                    std::thread::sleep(Duration::from_millis(500));
+                    if alone::called(&data) {
+                        menubar::open(&app, "");
+                    }
+                }
+            });
+        }
+        Ok(None) => std::process::exit(0),
+        // Two are better than none.
+        Err(_) => {}
+    }
 }
 
 /// Whether a window still shows a page of this app.
@@ -191,12 +210,23 @@ fn main() {
         .setup(|app| {
             let paths = app.path();
             let data = paths.app_data_dir()?;
+            // A build from a terminal opens beside the one that is installed.
+            #[cfg(not(target_os = "macos"))]
+            if !cfg!(debug_assertions) {
+                stay_alone(app.handle(), &data);
+            }
             let default_pool = paths
                 .data_dir()?
                 .join("Spool")
                 .join("pool")
                 .join("pool.json");
-            let bridge = Arc::new(Bridge::new(engine::Engine::bundled()?, data, default_pool));
+            let engine = engine::Engine::bundled().unwrap_or_else(|why| {
+                // Nobody would hear of it otherwise, and a double-click would seem to do nothing.
+                let help = "Install Spool again. Your factories and your settings stay.";
+                dialog::tell("Spool cannot start", &format!("{why:#}. {help}"));
+                std::process::exit(1)
+            });
+            let bridge = Arc::new(Bridge::new(engine, data, default_pool));
             observe(&bridge, Monitor::Compute)?;
             observe(&bridge, Monitor::Maintenance)?;
             observe(&bridge, Monitor::Readings)?;

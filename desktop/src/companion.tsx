@@ -204,10 +204,15 @@ function Companion(){
     onPointerDown={e=>{
       if(e.button!==0){pressed.current=null;pulling.current='';return}
       const edge=edgeAt(e.clientX,e.clientY,innerWidth,innerHeight)
-      if(edge){pulling.current=edge;pressed.current=null;void wish('resize',{edge});return}
+      if(edge){
+        // Or nobody hears when the button goes up outside of this window.
+        e.currentTarget.setPointerCapture(e.pointerId)
+        pulling.current=edge;pressed.current=null;void wish('resize',{edge});return
+      }
       pulling.current='';pressed.current=[e.screenX,e.screenY]
     }}
     onPointerMove={e=>{
+      if(pulling.current&&e.isTrusted&&!e.buttons){pulling.current='';void wish('resize',{edge:''})}
       const edge=pulling.current||edgeAt(e.clientX,e.clientY,innerWidth,innerHeight)
       e.currentTarget.style.cursor=cursorOf(pulling.current||edge)
       if(pulling.current){void wish('resize',{edge:pulling.current});return}
