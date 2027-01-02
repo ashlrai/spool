@@ -449,8 +449,9 @@ fix what breaks and try again. `--project` lets them:
 It works with `claude`, `codex`, `grok` and [any other agent](#use-any-other-agent) on
 macOS and Linux. For each job the worker makes a private copy of that commit, puts the
 job's files on top and starts the agent inside it. What the agent leaves in the writable
-files comes back as an ordinary proposal, which Spool checks and judges as always. If the
-agent changed other files too, its summary names them.
+files comes back as an ordinary proposal, which Spool checks and judges as always. One that
+it deleted is gone in the change too. If the agent changed other files, its summary names
+them.
 
 - The copy shares the original's history but cannot change it, has no remote and
   is deleted afterwards.

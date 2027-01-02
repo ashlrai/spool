@@ -104,6 +104,53 @@ fn an_accepted_change_lands_on_its_own_branch_and_the_checkout_never_moves() {
     );
 }
 
+/// The area goes on with the files that are left.
+#[test]
+fn a_change_can_take_a_whole_file_out_of_the_project() {
+    let f = Factory::new();
+    fs::write(f.root().join("app/spare.py"), "SPARE = 1\n").unwrap();
+    f.commit("Something that nobody uses");
+    f.program(
+        json!({"areas":[{"id":"mean","files":["code_.py","spare.py"],"tests":["check.py"],
+        "test":[PYTHON,"-B","check.py"]}]}),
+    );
+    let test = "import importlib.util\nassert not importlib.util.find_spec('spare')\n";
+    let edits = json!({"check.py":format!("{TEST}{test}"),"spare.py":null});
+    let answer = json!({"brief":"Take out what nobody uses.","edits":edits});
+    fs::write(f.root().join("change"), answer.to_string()).unwrap();
+    let quote = "assert not importlib.util.find_spec('spare')";
+    let said = json!({"verdict":"land","reason":REASON,"quote":quote,"next":""});
+    let answer = json!({"brief":"Judged.","edits":{"verdict.json":said.to_string()}});
+    fs::write(f.root().join("verdict"), answer.to_string()).unwrap();
+
+    let done = f.round();
+    assert_eq!(
+        (&done["landed"], &done["refused"]),
+        (&json!(1), &json!(0)),
+        "{done}"
+    );
+    let files = f.git(&["ls-tree", "--name-only", "spool/improve"]);
+    assert_eq!(files, "check.py\nchecks.json\ncode_.py\nwhole.py");
+    let judge = f.asked(true).pop().unwrap();
+    let diff = judge["files"]["change.diff"].as_str().unwrap();
+    assert!(diff.contains("deleted file mode 100644"), "{diff}");
+
+    // A judge cannot answer by taking away the file for its answer.
+    let test = format!("{test}assert mean([]) == 0\n");
+    f.changes(FIXED, &test, "Return zero for an empty list.");
+    let none = json!({"brief":"Judged.","edits":{"verdict.json":null}});
+    fs::write(f.root().join("verdict"), none.to_string()).unwrap();
+    f.turns(2);
+    let asked = f.asked(false).pop().unwrap();
+    assert!(asked["files"].get("spare.py").is_none(), "{asked}");
+    let jobs = f.json(&["queue", "status"])["jobs"].take();
+    let judges = jobs.as_array().unwrap().iter();
+    let judges = judges.filter(|job| job["id"].as_str().unwrap().contains("judge"));
+    let mut ended: Vec<_> = judges.map(|job| &job["status"]).collect();
+    ended.sort_by_key(|status| status.to_string());
+    assert_eq!(ended, ["unanswered", "verified"], "{jobs}");
+}
+
 #[test]
 fn a_change_lands_also_where_a_checkout_has_other_line_ends() {
     let f = Factory::new();

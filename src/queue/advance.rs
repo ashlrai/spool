@@ -240,6 +240,9 @@ impl Suite {
         let mut mission = self.missions[target].clone();
         let root = std::mem::replace(&mut mission.root, "source".into());
         mission.budget = mission.budget.min(remaining.try_into()?);
+        // A step before this one can have taken a file away.
+        mission.files.retain(|name| files.contains_key(name));
+        mission.writable.retain(|name| files.contains_key(name));
         mission.verify_files = self.verifier.keys().map(PathBuf::from).collect();
         for i in passing {
             let m = self.missions.get(*i).context("unknown regression check")?;

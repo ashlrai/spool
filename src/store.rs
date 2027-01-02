@@ -1602,14 +1602,26 @@ impl Record {
 
     pub(crate) fn check_candidate(&self, dir: &Path) -> Result<()> {
         if self.candidate_sha256.is_some() {
-            holds(&dir.join("candidate"), self.checked()?)
-                .context("verified candidate has changed")?;
+            let candidate = dir.join("candidate");
+            let (mut there, mut gone) = (Map::new(), vec![]);
+            for (name, text) in self.checked()? {
+                match text {
+                    Some(text) => _ = there.insert(name.clone(), text.clone()),
+                    None => gone.push(name),
+                }
+            }
+            let back = |name: &&String| candidate.join(name).symlink_metadata().is_ok();
+            let all = holds(&candidate, &there).and_then(|()| match gone.into_iter().find(back) {
+                Some(name) => bail!("{name} is there again"),
+                None => Ok(()),
+            });
+            all.context("verified candidate has changed")?;
         }
         Ok(())
     }
 
-    /// The files that the answer wrote which the last check saw.
-    pub(crate) fn checked(&self) -> Result<&Map<String>> {
+    /// What the answer changed that the last check saw.
+    pub(crate) fn checked(&self) -> Result<&Map<Option<String>>> {
         let check = self.events.iter().rev().find(|e| e["event"] == "check");
         let step = check.context("missing check")?["detail"]["step"].as_u64();
         let prefix = format!("{}-writer-", step.context("missing attempt")?);

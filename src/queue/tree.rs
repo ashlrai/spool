@@ -773,20 +773,28 @@ impl Tree {
     /// where a change belongs. Otherwise it takes lines that look the same, which can be
     /// those of another function.
     pub(super) fn change(&self, before: &Map<String>, after: &Map<String>) -> Result<Vec<u8>> {
-        let (mut before, mut after) = (before.clone(), after.clone());
-        after.retain(|name, text| before.get(name) != Some(&*text));
-        before.retain(|name, _| after.contains_key(name));
-        for (name, was) in &mut before {
-            let now = after.get_mut(name).context("missing file")?;
-            let there = self.git(&["cat-file", "blob", &format!("HEAD:{name}")], &[]);
-            let there = there.map_or(vec![], |out| out.stdout);
-            (*was, *now) = as_kept(&there, was, now);
-            if there != was.as_bytes() {
-                let args = ["hash-object", "-w", "--no-filters", "--stdin"];
-                let kept = self.git(&args, was.as_bytes())?;
-                ensure!(kept.success, "cannot keep what {name} was before");
+        let (mut was, mut now) = (Map::new(), Map::new());
+        for (name, next) in edits_between(before, after) {
+            let there = self.git(&["cat-file", "blob", &format!("HEAD:{name}")], &[])?;
+            let there = there.success.then_some(there.stdout);
+            let (old, next) = kept_as(there.as_deref(), before.get(&name).cloned(), next);
+            // Somebody else has taken it away already.
+            if there.is_none() && next.is_none() {
+                continue;
+            }
+            if let Some(old) = old {
+                if there.as_deref() != Some(old.as_bytes()) {
+                    let args = ["hash-object", "-w", "--no-filters", "--stdin"];
+                    let kept = self.git(&args, old.as_bytes())?;
+                    ensure!(kept.success, "cannot keep what {name} was before");
+                }
+                was.insert(name.clone(), old);
+            }
+            if let Some(next) = next {
+                now.insert(name, next);
             }
         }
+        let (before, after) = (was, now);
         if before == after {
             return Ok(vec![]);
         }
@@ -1534,6 +1542,17 @@ pub(super) fn as_kept(there: &[u8], before: &str, after: &str) -> (String, Strin
         return (before.into(), after.into());
     }
     (before.replace("\r\n", "\n"), after.replace("\r\n", "\n"))
+}
+
+/// The same where one of the three can be missing.
+pub(super) fn kept_as(
+    there: Option<&[u8]>,
+    before: Option<String>,
+    after: Option<String>,
+) -> (Option<String>, Option<String>) {
+    let text = |text: &Option<String>| text.clone().unwrap_or_default();
+    let (was, now) = as_kept(there.unwrap_or_default(), &text(&before), &text(&after));
+    (before.map(|_| was), after.map(|_| now))
 }
 
 /// The commit of each change that fits, and why some were taken out.

@@ -43,6 +43,12 @@ fn spool(root: &Path, verb: &str) -> Output {
 }
 
 fn project() -> tempfile::TempDir {
+    let edits = json!({(NAME):NEW,"empty":"line\n"});
+    project_with(&edits, json!(["cmp", NAME, "expected"]))
+}
+
+/// The same, with this answer and this check.
+fn project_with(edits: &Value, mut verify: Value) -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     fs::create_dir_all(root.join("src/nested path")).unwrap();
@@ -50,7 +56,9 @@ fn project() -> tempfile::TempDir {
     fs::write(root.join("pinned.txt"), "unchanged").unwrap();
     fs::write(root.join("empty"), "").unwrap();
     fs::write(root.join("expected"), NEW).unwrap();
-    let reply = json!({"brief":"fix","edits":{(NAME):NEW,"empty":"line\n"}});
+    let expected = verify.as_array_mut().unwrap().last_mut().unwrap();
+    *expected = json!(root.join(expected.as_str().unwrap()));
+    let reply = json!({"brief":"fix","edits":edits});
     let pool = json!({
         "version":1,"default":"one",
         "groups":{"shared":{"slots":1,"limit":2,"billing":"local"}},
@@ -61,7 +69,7 @@ fn project() -> tempfile::TempDir {
     let mission = json!({
         "version":1,"family":"test","goal":"fix the text","root":".",
         "files":[NAME,"pinned.txt","empty"],"writable":[NAME,"empty"],
-        "verify":["cmp",NAME,root.join("expected")],"verify_files":["expected"],
+        "verify":verify,"verify_files":["expected"],
         "budget":1,"timeout_ms":3000
     });
     fs::write(root.join("mission.json"), mission.to_string()).unwrap();
@@ -115,6 +123,29 @@ fn git_applies_exact_verified_contents_from_a_clean_diff() {
     assert_eq!(fs::read_to_string(root.join(NAME)).unwrap(), NEW);
     assert_eq!(fs::read_to_string(root.join("empty")).unwrap(), "line\n");
     refused(root);
+}
+
+/// The check sees the folder without the file, and Git takes it out of the project.
+#[test]
+fn a_file_that_an_answer_takes_away_is_gone_for_the_check_and_in_the_patch() {
+    let check = format!("test ! -e empty && cmp '{NAME}' \"$0\"");
+    let tmp = project_with(
+        &json!({(NAME):NEW,"empty":null}),
+        json!(["sh", "-c", check, "expected"]),
+    );
+    let root = tmp.path();
+    let out = spool(root, "patch");
+    assert!(out.status.success(), "{out:?}");
+    let patch = String::from_utf8(out.stdout).unwrap();
+    let gone = "diff --git a/empty a/empty\ndeleted file mode 100644\n";
+    assert!(patch.starts_with(gone), "{patch}");
+    assert!(!patch.contains("pinned.txt"));
+    git(root, &["init", "-q"]);
+    fs::write(root.join("review.diff"), patch).unwrap();
+    git(root, &["apply", "review.diff"]);
+    assert_eq!(fs::read_to_string(root.join(NAME)).unwrap(), NEW);
+    assert!(!root.join("empty").exists());
+    assert!(root.join("pinned.txt").exists());
 }
 
 #[test]
