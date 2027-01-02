@@ -900,7 +900,7 @@ describe('site pages', { concurrency: 6 }, () => {
     // Regenerate from logos.svg with Inkscape at 512×512, quantize the RGBA sheet
     // to 256 colors without dithering, then encode the result as lossless WebP.
     // Keep the exact source and asset hashes and the content-addressed URL in sync.
-    assert.equal(digest(sheet), 'e603de830082ca3b39cc6d5808efdc8e60bee194ee3f8db150c2d03139e32707')
+    assert.equal(digest(sheet), 'e3f668196443961e4b0f584972afcd846634ad14bc14beb5b9503e36902eae3c')
     assert.equal(digest(raster), '67746f1c891b52fcbb2241b2107a569ba2118c11118685da964f8b8bcbcb6d5d')
     assert.ok(raster.length < 40000, 'keep the full-resolution sheet small on first load')
     assert.deepEqual([...sheet.toString().matchAll(/<view id="([\w-]+)"/g)].map(m => m[1]),
@@ -1784,8 +1784,9 @@ describe('site pages', { concurrency: 6 }, () => {
     const blob=readFileSync(at('story.js'),'utf8').match(/observedReceipt=observedWork\("([A-Za-z0-9+/=]+)"\)/)[1]
     const bytes=Buffer.from(blob,'base64');let i=0,p=0,l=0
     const v=()=>{let n=0,b,k=0;do{b=bytes[i++];n+=(b&127)*2**k;k+=7}while(b>127);return n}
-    const rows=[]
-    while(i<bytes.length){const h=v(),calls=[];p+=h>>1;l+=v();for(let j=0;j<1+(h&1);j++){const f=v(),end=p-v(),start=end-v();calls.push([Math.floor(f/3),f%3,start,end])}rows.push([p,l,calls])}
+    const headers=Array.from({length:362},v),lands=headers.map(v),families=Array.from({length:385},v),ends=families.map(v),durations=families.map(v)
+    let n=0;const rows=headers.map((h,k)=>{const calls=[];p+=h>>1;l+=lands[k];for(let j=0;j<1+(h&1);j++){const f=families[n],end=p-ends[n],start=end-durations[n++];calls.push([Math.floor(f/3),f%3,start,end])}return [p,l,calls]})
+    assert.equal(i,bytes.length);assert.equal(n,385)
     return rows
   })()
   test('The observed receipt preserves all exact call intervals and local outcomes',()=>{
@@ -1819,15 +1820,15 @@ describe('site pages', { concurrency: 6 }, () => {
     const proto=CanvasRenderingContext2D.prototype, frames=new WeakMap()
     window.authorFrame = el=>frames.get(el)
     const {clearRect,beginPath,moveTo,lineTo,bezierCurveTo,roundRect,arc,fill,fillText}=proto
-    proto.clearRect=function(...a){frames.set(this.canvas,{links:[],bars:[],dots:[],words:[]});return clearRect.apply(this,a)}
+    proto.clearRect=function(...a){frames.set(this.canvas,{links:[],bars:[],dots:[],words:[],labelColors:{}});return clearRect.apply(this,a)}
     proto.beginPath=function(...a){this.lastPoint=this.lastArc=this.lastLine=null;return beginPath.apply(this,a)}
     proto.moveTo=function(...a){this.lastPoint=a;return moveTo.apply(this,a)}
     proto.lineTo=function(...a){this.lastLine=this.lastPoint&&!this.lastLine?[...this.lastPoint,...a]:null;return lineTo.apply(this,a)}
     proto.roundRect=function(...a){frames.get(this.canvas)?.bars.push(a);return roundRect.apply(this,a)}
     proto.bezierCurveTo=function(...a){const f=frames.get(this.canvas);if(f&&this.lastPoint)f.links.push([this.lastPoint[0],this.lastPoint[1],a[4],a[5]]);return bezierCurveTo.apply(this,a)}
     proto.arc=function(...a){this.lastArc=a.slice(0,3);return arc.apply(this,a)}
-    proto.fill=function(...a){const f=frames.get(this.canvas);if(f&&this.lastArc)f.dots.push(this.lastArc);return fill.apply(this,a)}
-    proto.fillText=function(...a){frames.get(this.canvas)?.words.push(String(a[0]));return fillText.apply(this,a)}
+    proto.fill=function(...a){const f=frames.get(this.canvas);if(f&&this.lastArc)f.dots.push([...this.lastArc,this.globalAlpha]);return fill.apply(this,a)}
+    proto.fillText=function(...a){const f=frames.get(this.canvas);if(f){f.words.push(String(a[0]));f.labelColors[String(a[0])]=this.fillStyle}return fillText.apply(this,a)}
   `
   for (const width of [320,390,393,430]) test(`The portrait Spool graph follows actual writer intervals and local outcomes at ${width}px`,()=>withPage({
     viewport:{width,height:width===320?568:844},reducedMotion:'reduce',colorScheme:width===320?'light':'dark'
@@ -1851,6 +1852,8 @@ describe('site pages', { concurrency: 6 }, () => {
     const dots=frame.dots.filter(a=>a[1]>=97&&a[1]<=97+plot).map(a=>a[1]).sort((a,b)=>a-b)
     assert.equal(dots.length,marks.length);dots.forEach((n,i)=>assert.ok(Math.abs(n-marks[i])<.02))
     assert.ok(frame.words.includes('385 calls')&&frame.words.includes('Spool graph')&&frame.words.includes('Landed'))
+    const ink=await page.evaluate(()=>getComputedStyle(document.documentElement).getPropertyValue('--ink').trim())
+    for(const label of ['385 calls','Spool graph','Landed'])assert.equal(frame.labelColors[label],ink)
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
     const table=page.locator('details[aria-label="Spool graph"]');await table.locator('summary').press('Enter')
     await expect(table.locator('tbody tr')).toHaveCount(35)
@@ -1872,8 +1875,22 @@ describe('site pages', { concurrency: 6 }, () => {
     assert.ok(rail.travel>rail.extra&&rail.extra>0)
     const go=async u=>{await page.evaluate(y=>scrollTo({top:y,behavior:'instant'}),rail.start+u*rail.extra);await expect(page.locator('.stage-caption > h2')).toHaveText('A good night’s work');await page.waitForTimeout(80);return canvas.evaluate(el=>({frame:window.authorFrame(el),pixels:el.toDataURL(),scroll:scrollY}))}
     const full=await go(0);assert.equal(full.frame.links.length,747)
+    const otherMark=frame=>frame.dots.find(d=>d[1]>20&&d[1]<80&&d[2]>6)
+    assert.equal(otherMark(full.frame)?.[3],1,'the whole overview shows the real Other lane')
     const first=await go(.2),mid=await go(.51),last=await go(.82),reverse=await go(.51)
     assert.ok(first.frame.links.length<747&&mid.frame.links.length<747&&last.frame.links.length<747)
+    // The close-up follows the genuine continuous, dense 48-call hour without changing the clock.
+    const allCalls=observedRows.flatMap(j=>j[2]),span=41577/16
+    const hour=allCalls.filter(c=>c[3]>=5040&&c[2]<=8640)
+    assert.equal(hour.length,48);assert.deepEqual([...new Set(hour.map(c=>c[0]))].sort(),[0,1,2,3])
+    for(const [view,at] of [[first,5040],[mid,5040+(3600-span)/2],[last,8640-span]]){
+      const durations=allCalls.filter(c=>c[3]>=at&&c[2]<=at+span).map(c=>(c[3]-c[2])*rail.h/span).sort((a,b)=>a-b)
+      const rendered=view.frame.bars.map(b=>b[3]).sort((a,b)=>a-b)
+      assert.equal(rendered.length,durations.length)
+      rendered.forEach((v,i)=>assert.ok(Math.abs(v-durations[i])<.02,JSON.stringify([v,durations[i]])))
+      assert.ok(view.frame.words.includes(`${rendered.length} calls`))
+      assert.equal(otherMark(view.frame)?.[3],0,'the selected hour has no unidentified calls, so its empty lane is hidden')
+    }
     assert.notEqual(first.pixels,mid.pixels);assert.notEqual(mid.pixels,last.pixels)
     assert.equal(reverse.pixels,mid.pixels,'camera is reversible')
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
@@ -1885,19 +1902,22 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(page.locator('.stage canvas')).not.toBeVisible()
   },authorFrames))
 
-  test('The Spool graph keeps five logo headers apart when a phone turns or zooms in', () => withPage({
+  test('The Spool graph keeps five measured and two supporting logo headers apart when a phone turns or zooms in', () => withPage({
     viewport: { width: 320, height: 568 }, deviceScaleFactor: 2, reducedMotion: 'reduce',
   }, async page => {
     const graph = page.locator('.hole.night'), canvas = graph.locator('canvas')
     await graph.scrollIntoViewIfNeeded()
     for (const [width, height] of [[320, 568], [568, 320], [430, 390], [260, 480], [480, 260], [390, 844]]) {
       await page.setViewportSize({ width, height })
-      await expect.poll(() => canvas.evaluate(el => el.header?.width === el.clientWidth && el.header.marks.length)).toBe(5)
-      const { marks, words, width: room } = await canvas.evaluate(el => el.header)
+      await expect.poll(() => canvas.evaluate(el => el.header?.width === el.clientWidth && el.header.marks.length)).toBe(7)
+      const { marks, words, width: room, height: tall } = await canvas.evaluate(el => ({...el.header,height:el.clientHeight}))
+      const supporting=marks.filter(m=>Math.abs(m.y-16)<.02)
+      assert.equal(supporting.length,2,'two supporting title marks, not measured lanes')
+      assert.equal(marks.length-supporting.length,5,'five measured logo lanes in the whole graph')
       assert.ok(await canvas.evaluate(el => el.clientHeight <= innerHeight), 'the whole graph fits on screen')
       assert.equal(words.filter(s=>['CC','AG','DV','GB','CU','IN','AN','GLM','?'].includes(s)).length,0)
       for (const [i,m] of marks.entries()) {
-        assert.ok(m.x-m.r>=0&&m.x+m.r<=room,`logo ${i} fits in ${room}px`)
+        assert.ok(m.x-m.r>=0&&m.x+m.r<=room&&m.y-m.r>=0&&m.y+m.r<=tall,`logo ${i} fits in ${room} by ${tall}px`)
         for(const n of marks.slice(0,i))assert.ok(Math.hypot(m.x-n.x,m.y-n.y)>=m.r+n.r-1,'logo headers do not overlap')
       }
     }
