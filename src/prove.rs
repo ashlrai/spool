@@ -277,6 +277,15 @@ fn copy_from(
     Ok(())
 }
 
+/// Whether nobody can copy this: a socket is no file, and this user may not read everything.
+fn closed(at: &Path) -> bool {
+    let kind = at.symlink_metadata().map(|meta| meta.file_type());
+    !kind.is_ok_and(|kind| match kind.is_dir() {
+        true => fs::read_dir(at).is_ok(),
+        false => kind.is_symlink() || kind.is_file() && fs::File::open(at).is_ok(),
+    })
+}
+
 /// Take all out of this copy but what a build tool keeps for itself. Without that it would build
 /// everything once more.
 fn empty(top: &Path) -> Result<bool> {
@@ -472,6 +481,25 @@ fn few(top: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
         link.map_or("", String::as_str)
     );
     Ok(own.files)
+}
+
+/// The files from before the change that count. A job has a few of a whole project: then the
+/// same few do, and nothing else there is looked at, not even whether it can be read.
+fn former(opts: &Options, is: &Own) -> Result<Own> {
+    if !opts.part {
+        return gather(&opts.original);
+    }
+    let mut was = Own::default();
+    for name in is.files.keys() {
+        let at = opts.original.join(name);
+        if at.is_file() {
+            was.files.insert(name.clone(), fs::read(at)?);
+        }
+    }
+    let links = is.links.iter();
+    let links = links.filter(|name| opts.original.join(name).is_symlink());
+    was.links = links.cloned().collect();
+    Ok(was)
 }
 
 /// What Git leaves out of this folder.
@@ -949,8 +977,8 @@ fn refused(opts: &Options, here: &Path) -> Result<Option<&'static str>> {
     }
     if opts.failing && !changed {
         // Whoever says so has seen them fail on these files, and they may never end.
-        let was = tagged("prerequisites", gather(&opts.original))?;
         let is = tagged("prerequisites", gather(here))?;
+        let was = tagged("prerequisites", former(opts, &is))?;
         return Ok((was.files == is.files).then_some("tests-fail"));
     }
     if !changed {
@@ -963,17 +991,11 @@ fn refused(opts: &Options, here: &Path) -> Result<Option<&'static str>> {
 
 /// Whether nothing but the tests is another one than before.
 fn only_tests(opts: &Options, here: &Path) -> Result<bool> {
-    let [mut was, is] = [&*opts.original, here].map(|top| {
-        let mut own = tagged("prerequisites", gather(top))?;
+    let mut is = tagged("prerequisites", gather(here))?;
+    let mut was = tagged("prerequisites", former(opts, &is))?;
+    for own in [&mut was, &mut is] {
         own.files.retain(|name, _| !opts.test_file.contains(name));
-        Ok::<_, anyhow::Error>(own)
-    });
-    if let (true, Ok(was), Ok(is)) = (opts.part, &mut was, &is) {
-        // It has the whole project, of which only these few are looked at.
-        was.files.retain(|name, _| is.files.contains_key(name));
-        was.links.retain(|name| is.links.contains(name));
     }
-    let (was, is) = (was?, is?);
     // One can lead to another place now, or be a program.
     let like = |name: &String| {
         let [was, is] = [&*opts.original, here].map(|top| {
@@ -1063,6 +1085,9 @@ fn refusal(opts: &Options, old: &mut Vec<String>) -> Result<Option<&'static str>
             Err(why) => Some(why),
         });
     }
+    // A test can leave something behind that is no file.
+    let part = opts.part.then(|| gather(&here)).transpose();
+    let part = tagged("prerequisites", part)?;
     let took = match with(opts.seconds, &opts.command, &here, None, None)? {
         Ok(took) => took,
         Err(why) => return Ok(Some(why)),
@@ -1077,9 +1102,9 @@ fn refusal(opts: &Options, old: &mut Vec<String>) -> Result<Option<&'static str>
     // Everything as it was, except the tests.
     let without = tagged("setup", Folder::new())?;
     let original = &opts.original;
-    if opts.part {
+    if let Some(own) = &part {
         // Another test of the project may fail for reasons of its own.
-        for name in tagged("prerequisites", gather(&here))?.files.keys() {
+        for name in own.files.keys() {
             if original.join(name).is_file() {
                 tagged("prerequisites", lay(original, name, without.path()))?;
             }
@@ -1107,10 +1132,9 @@ fn refusal(opts: &Options, old: &mut Vec<String>) -> Result<Option<&'static str>
     }
     // They can also fail because of the folder: it was never set up, it lies elsewhere, or the
     // first run left something that is in the way. Then they fail there with the change as well.
-    let own = tagged("prerequisites", gather(&here))?;
-    let lacks = match opts.part {
-        true => vec![],
-        false => lacks(&own, &here, original),
+    let lacks = match &part {
+        Some(_) => vec![],
+        None => lacks(&tagged("prerequisites", gather(&here))?, &here, original),
     };
     let most = last_run(until, opts.seconds, took);
     if lacks.is_empty() && most.is_none() {
@@ -1121,7 +1145,9 @@ fn refusal(opts: &Options, old: &mut Vec<String>) -> Result<Option<&'static str>
     let left = |at: &Path| {
         let name = at.strip_prefix(&top).ok().and_then(Path::to_str);
         let name = name.map(|name| name.replace('\\', "/"));
-        filled(at) == Some(Filled::Cache) || name.is_some_and(|name| lacks.contains(&name))
+        filled(at) == Some(Filled::Cache)
+            || name.is_some_and(|name| lacks.contains(&name))
+            || opts.part && closed(at)
     };
     tagged("prerequisites", copy_but(&here, without.path(), &left))?;
     let seconds = opts.seconds.or(most.filter(|_| lacks.is_empty()));
@@ -1149,9 +1175,8 @@ fn before(opts: &Options, here: &Path, most: Option<u64>) -> Vec<String> {
         return vec![];
     };
     let tried = || {
-        let (mut was, own) = (gather(&opts.original)?.files, gather(here)?.files);
-        // Then it has the whole project, and what is not here was not taken out.
-        was.retain(|name, _| !opts.part || own.contains_key(name));
+        let own = gather(here)?;
+        let (was, own) = (former(opts, &own)?.files, own.files);
         let back = old::back(&was, &own, &opts.test_file);
         if back.is_empty() {
             return Ok(vec![]);
@@ -1189,7 +1214,8 @@ fn runs_here(opts: &Options, project: &Path, here: &Path) -> Result<()> {
         return Ok(());
     }
     let whole = tagged("setup", Folder::new())?;
-    tagged("prerequisites", copy(project, whole.path()))?;
+    // What nobody can copy is no reason to ask for more files, and none to stop.
+    tagged("prerequisites", copy_but(project, whole.path(), &closed))?;
     for name in own.files.keys() {
         tagged("prerequisites", lay(here, name, whole.path()))?;
     }

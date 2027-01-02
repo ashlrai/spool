@@ -179,6 +179,68 @@ fn a_new_test_beside_the_code_or_in_a_part_of_a_project_has_nothing_to_prove_alo
 }
 
 #[test]
+fn a_part_of_a_project_is_proven_whatever_else_lies_there() {
+    use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt, net::UnixListener};
+    let dir = tempfile::tempdir().unwrap();
+    let [original, changed] = ["original", "changed"].map(|name| dir.path().join(name));
+    let was = [("code", "one\n"), ("check", "grep -q one code\n")];
+    put(&original, &was);
+    put(&original, &[("settings", "on\n"), ("data/rows", "1\n")]);
+    let says = |now: &[(&str, &str)], more: &[&str], check: &[&str]| {
+        let _ = fs::remove_dir_all(&changed);
+        put(&changed, &was);
+        put(&changed, now);
+        let args = ["--original", "../original", "--part"];
+        let args = [&args, more, &["--test-file", "check", "--"], check].concat();
+        said(&prove(&changed, &args))
+    };
+    let mine = |mode| {
+        let mode = fs::Permissions::from_mode(mode);
+        fs::set_permissions(original.join("data"), mode).unwrap();
+    };
+    for odd in ["a socket", "a name", "a locked folder", "nothing"] {
+        let mut socket = None;
+        match odd {
+            "a socket" => socket = Some(UnixListener::bind(original.join("sock")).unwrap()),
+            // Not every disk takes one that is no UTF-8.
+            "a name" => {
+                let name = std::ffi::OsStr::from_bytes(b"caf\xe9");
+                let _ = fs::write(original.join(name), "");
+            }
+            "a locked folder" => mine(0),
+            _ => {}
+        }
+        let check = &["sh", "check"][..];
+        let more = ("check", "grep -q one code && grep -q two code\n");
+        let good = says(&[("code", "one two\n"), more], &[], check);
+        assert_eq!(good, json!({"version":1,"status":"proven"}), "{odd}");
+        let alone = says(&[("check", "true\n")], &[], check);
+        assert_eq!(alone["failed"], json!(["nothing-to-prove"]), "{odd}");
+        let less = [("code", "two\n"), ("check", "grep -q two code\n")];
+        let less = says(&less, &[], check);
+        assert_eq!(less["old_tests_that_fail"], json!(["check"]), "{odd}");
+        // Before the first answer, it still hears that a file is missing.
+        let lacks = says(&[], &[], &["grep", "-q", "on", "settings"]);
+        assert_eq!(lacks["stage"], "files", "{odd}");
+        let red = says(&[], &[], &["false"]);
+        assert_eq!(red["failed"], json!(["no-new-test"]), "{odd}");
+        // Whoever says that they fail has seen it, so nothing runs.
+        let same = says(&[], &["--failing"], &["sh", "-c", "touch ran"]);
+        assert_eq!(same["failed"], json!(["tests-fail"]), "{odd}");
+        assert!(!changed.join("ran").exists(), "{odd}");
+        // Its own tests can leave such things beside the files that it has.
+        let leaves =
+            "import os, socket; os.path.exists('own') or socket.socket(socket.AF_UNIX).bind('own')";
+        let leaves = format!("python3 -c \"{leaves}\" && grep -q two code\n");
+        let left = says(&[("code", "one two\n"), ("check", &leaves)], &[], check);
+        assert_eq!(left["status"], "proven", "{odd}");
+        drop(socket);
+        mine(0o755);
+        let _ = fs::remove_file(original.join("sock"));
+    }
+}
+
+#[test]
 fn less_code_leaves_the_tests_beside_it_alone() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
