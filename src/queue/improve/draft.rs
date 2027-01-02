@@ -32,6 +32,9 @@ const UNPAIRED: &str = "No source has the name of this test";
 const UNRUN: &str = "No check in checks.json runs its tests";
 const TOO_MANY: &str = "A program has at most 256 areas, and these were changed longest ago";
 
+/// So many names say enough about what was left out for one reason.
+const SHOWN: usize = 20;
+
 #[derive(clap::Args)]
 pub struct Options {
     /// The project: the top folder of a Git repository with a checks.json. The file is written
@@ -197,7 +200,7 @@ fn folder(path: &str) -> &str {
 
 /// Where a source has its test: in the name what stands before and behind that of the source, and
 /// what one folder is in place of the other, or the same one for all.
-#[derive(PartialEq)]
+#[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
 struct Place {
     name: [String; 2],
     folder: [String; 2],
@@ -264,20 +267,27 @@ fn expected(source: &str, every: &BTreeSet<String>) -> Option<String> {
 }
 
 /// The place that says of most of these pairs where the test is.
-fn usual<'a>(pairs: &[(&'a String, &'a String)]) -> Option<Place> {
+fn usual(pairs: &[(String, String)]) -> Option<Place> {
     let all = pairs
         .iter()
         .filter_map(|(source, test)| Place::of(source, test));
-    let mut best = None;
-    for place in all.flatten() {
-        let right =
-            |(source, test): &&(&String, &String)| place.test(source).as_ref() == Some(test);
+    let (mut best, mut seen) = (None, BTreeSet::new());
+    // Most of them say the same.
+    for place in all.flatten().filter(|place| seen.insert(place.clone())) {
+        let right = |(source, test): &&(String, String)| place.test(source).as_ref() == Some(test);
         let right = pairs.iter().filter(right).count();
         if best.as_ref().is_none_or(|(most, _)| right > *most) {
             best = Some((right, place));
         }
     }
     best.map(|(_, place)| place)
+}
+
+/// The folders that a file lies in, from its own one up to the top.
+fn above(path: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(folder(path)), |at| {
+        (!at.is_empty()).then(|| folder(at))
+    })
 }
 
 type Left = BTreeMap<&'static str, BTreeSet<String>>;
@@ -301,10 +311,15 @@ fn pair(
     let sources = code.into_iter();
     let sources = sources.filter(|path| !tests.contains_key(*path) && is_source(path));
     let sources: Vec<_> = sources.collect();
+    let mut named = BTreeMap::<_, Vec<&String>>::new();
+    for path in &sources {
+        let name = (called(path), language(path));
+        named.entry(name).or_default().push(path);
+    }
     let (mut found, mut alone) = (BTreeMap::<String, BTreeSet<String>>::new(), BTreeSet::new());
     for (test, subject) in tests {
-        let same = |path: &&String| called(path) == subject && language(path) == language(&test);
-        let mut same: Vec<_> = sources.iter().copied().filter(same).collect();
+        let same = named.get(&(subject, language(&test)));
+        let mut same = same.cloned().unwrap_or_default();
         if same.iter().any(|path| !header(path)) {
             same.retain(|path| !header(path));
         }
@@ -318,20 +333,26 @@ fn pair(
         !found.contains_key(*path) && !folders(path).any(apart)
     };
     let mut left: BTreeSet<_> = sources.into_iter().filter(needs).cloned().collect();
+    let mut headers = BTreeMap::<String, Vec<String>>::new();
+    for path in left.iter().filter(|path| header(path)) {
+        headers.entry(called(path)).or_default().push(path.clone());
+    }
     let mut areas = vec![];
     for (source, tests) in found {
         // What lies in a folder of that name belongs to it.
         let at = source.rsplit_once('.').map_or("", |(at, _)| at);
         let folder = at.strip_suffix("/mod").or(at.strip_suffix("/index"));
         let folder = format!("{}/", folder.unwrap_or(at));
-        let (mut files, rest): (BTreeSet<_>, _) = left.into_iter().partition(|path| {
-            let below = path.strip_prefix(&folder);
-            below.is_some_and(|name| !name.contains('/'))
-        });
-        left = rest;
+        let below = left.range(folder.clone()..);
+        let below = below.take_while(|path| path.starts_with(&folder));
+        let below = below.filter(|path| !path[folder.len()..].contains('/'));
+        let mut files: BTreeSet<_> = below.cloned().collect();
+        for path in &files {
+            left.remove(path);
+        }
         // Its header can lie in another folder.
-        let own = |path: &&String| header(path) && called(path) == called(&source);
-        let own: Vec<_> = left.iter().filter(own).collect();
+        let own = headers.get(&called(&source)).into_iter().flatten();
+        let own: Vec<_> = own.filter(|path| left.contains(*path)).collect();
         if let Some(own) = nearest(&source, &own).cloned() {
             left.remove(&own);
             files.insert(own);
@@ -362,6 +383,19 @@ fn pair(
     // In C somebody has to say that a new file is a test.
     let other = |path: &&String| language(path) != language("a.c");
     let bare = left.iter().filter(other);
+    // Those that have a test, by language and by each folder above.
+    let mut like = BTreeMap::<_, Vec<(String, String)>>::new();
+    for area in &areas {
+        let Some(test) = area.tests.first() else {
+            continue;
+        };
+        for at in above(&area.id) {
+            let name = (language(&area.id), at.to_owned());
+            let pair = (area.id.clone(), test.clone());
+            like.entry(name).or_default().push(pair);
+        }
+    }
+    let mut places = BTreeMap::new();
     for source in Vec::from_iter(bare.cloned()) {
         // In Rust they stand in the source.
         if source.ends_with(".rs") {
@@ -380,27 +414,21 @@ fn pair(
             continue;
         }
         // The sources around it say where, and one of their tests shows how.
-        let near = |area: &Area| {
-            let both = folders(&area.id).zip(folders(&source));
-            both.take_while(|(a, b)| a == b).count()
-        };
-        let like = areas.iter().filter(|area: &&Area| !area.bare);
-        let like: Vec<_> = like
-            .filter(|area| language(&area.id) == language(&source))
-            .collect();
-        let most = like.iter().map(|area| near(area)).max();
-        let like = like.into_iter().filter(|area| Some(near(area)) == most);
-        let pairs: Vec<_> = like
-            .filter_map(|area| Some((&area.id, area.tests.first()?)))
-            .collect();
+        let of = source.clone();
+        let mut near = above(&of).map(|at| (language(&source), at.to_owned()));
+        let near = near.find_map(|name| like.get_key_value(&name));
+        let pairs = near.map_or(&[][..], |(_, pairs)| pairs);
         let place = match tested.contains(language(&source).unwrap_or_default()) {
-            true => usual(&pairs).and_then(|place| place.test(&source)),
+            true => near.and_then(|(name, pairs)| {
+                let place = places.entry(name).or_insert_with(|| usual(pairs));
+                place.as_ref()?.test(&source)
+            }),
             false => expected(&source, every),
         };
         let Some(test) = place.filter(|test| !every.contains(test) && fits(&source)) else {
             continue;
         };
-        let read = pairs.first().map(|(_, test)| (*test).clone());
+        let read = pairs.first().map(|(_, test)| test.clone());
         let read = read.into_iter().collect();
         left.remove(&source);
         areas.push(Area {
@@ -602,9 +630,13 @@ pub(crate) fn write(opts: &Options, pool: &Path) -> Result<Value> {
     let none = BTreeSet::new();
     let (areas, mut left) = look(&repo, &every, &none, &none, super::MOST_AREAS)?;
     left.retain(|_, files| !files.is_empty());
-    let left = left
-        .iter()
-        .map(|(why, files)| json!({"why":why,"files":files}));
+    let left = left.iter().map(|(why, files)| {
+        let mut row = json!({"why":why,"files":Vec::from_iter(files.iter().take(SHOWN))});
+        if files.len() > SHOWN {
+            row["more"] = json!(files.len() - SHOWN);
+        }
+        row
+    });
     let mut out = json!({"version":1,"file":file,"left_out":left.collect::<Vec<_>>()});
     if areas.is_empty() {
         out["status"] = json!("nothing found");

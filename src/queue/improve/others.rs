@@ -2,7 +2,7 @@
 //! merged yet. The loop asks about them last, because whoever lands second mostly
 //! has to begin again.
 use super::*;
-use ship::{Hub, Ship};
+use ship::{Delivery, Hub, Ship, strange};
 
 /// Where their branches are kept, away from those that Git shows.
 const KEPT: &str = "refs/spool/others/";
@@ -19,13 +19,13 @@ pub struct Others {
 }
 
 impl Others {
-    pub fn look(&mut self, tree: &Tree, ship: &Ship) {
+    pub fn look(&mut self, tree: &Tree, ship: &Ship, (d, log): (&Delivery, &[Change])) {
         if self.next.is_some_and(|next| Instant::now() < next) {
             return;
         }
         self.next = Some(Instant::now() + MINUTE);
         // This is only about the order, so what cannot be read stops nothing.
-        if let Ok(branches) = self.read(tree, ship) {
+        if let Ok(branches) = self.read(tree, ship, d, log) {
             self.branches = branches;
         }
     }
@@ -35,14 +35,20 @@ impl Others {
         files.any(|file| self.branches.values().any(|theirs| theirs.contains(file)))
     }
 
-    fn read(&self, tree: &Tree, ship: &Ship) -> Result<BTreeMap<String, BTreeSet<String>>> {
+    fn read(
+        &self,
+        tree: &Tree,
+        ship: &Ship,
+        d: &Delivery,
+        log: &[Change],
+    ) -> Result<BTreeMap<String, BTreeSet<String>>> {
         let all = format!("+refs/heads/*:{KEPT}*");
         let fetch = ["git", "fetch", "--quiet", "--no-tags", "--prune"];
         let argv = [&fetch[..], &[&ship.remote, &all]].concat();
         ensure!(Hub::call(&tree.dir, &argv, &[])?.success, "cannot fetch");
         let (into, own) = (
             format!("{KEPT}{}", ship.into),
-            format!("{KEPT}{}", tree.branch),
+            format!("{KEPT}{}", d.branch(tree)),
         );
         let open = format!("--no-merged={into}");
         let format = "--format=%(objectname) %(committerdate:unix) %(refname)";
@@ -52,7 +58,11 @@ impl Others {
             let (Some(commit), Some(at), Some(name)) = (row.next(), row.next(), row.next()) else {
                 continue;
             };
-            if name == own || at.parse::<u64>()? + DAY < now() {
+            if at.parse::<u64>()? + DAY < now() {
+                continue;
+            }
+            // Another factory can have a branch of that name.
+            if name == own && (d.sent(&commit.to_owned()) || !strange(tree, log, &into, commit)?) {
                 continue;
             }
             let files = match self.branches.get(commit) {
@@ -124,7 +134,7 @@ mod tests {
         }))?;
         Tree::detached(repo, "HEAD", |tree| {
             let mut others = Others::default();
-            others.look(tree, &ship);
+            others.look(tree, &ship, (&Delivery::default(), &[]));
             let area = |file: &str| -> Result<Area> {
                 Ok(serde_json::from_value(json!({
                     "id": "code", "files": [file], "tests": ["tests/code.rs"],

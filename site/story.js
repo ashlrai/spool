@@ -826,10 +826,10 @@ function revealSections() {
       }
 
       if (target === tools) {
-        for (const mark of all('li img,li i', tools)) entering.observe(mark)
+        for (const mark of all('li img', tools)) entering.observe(mark)
         continue
       }
-      target.animate([{ opacity: .5, transform: 'translateY(10px) scale(.92)' }, { opacity: 1, transform: 'none' }],
+      target.animate(target.closest('picture') ? [{ opacity: .5 }, { opacity: 1 }] : [{ opacity: .5, transform: 'translateY(10px) scale(.92)' }, { opacity: 1, transform: 'none' }],
         { id: 'tool-in', duration: 460, delay: order++ % 6 * 55, easing, fill: 'backwards' })
     }
   })
