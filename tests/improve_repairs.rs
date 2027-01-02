@@ -461,13 +461,15 @@ fn a_request_only_gets_smaller_until_it_is_merged() {
         f.git(&["fetch", "-q", "origin", "main"]);
         f.git(&["show", &format!("origin/main:{file}.py")])
     };
-    let done = f.until("merged", json!(1));
+    // The first two passed on the way.
+    f.until("merged", json!(1));
+    let done = f.until("merged", json!(2));
     assert_eq!((&done["landed"], &done["broke"]), (&json!(4), &json!(1)));
     for (file, value) in [("a", 1), ("b", 1), ("c", 0), ("d", 1)] {
         assert!(there(file).contains(&format!("return {value}")), "{file}");
     }
     // What landed since is with the next one.
     assert!(!there("b").contains("ANY"));
-    f.until("merged", json!(2));
+    f.until("merged", json!(3));
     assert!(there("b").contains("ANY"));
 }

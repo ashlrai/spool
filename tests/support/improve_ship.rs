@@ -805,13 +805,14 @@ fn a_change_that_fails_only_on_github_is_found_there_and_left_out() {
     let report = serde_json::to_string_pretty(&report).unwrap();
     let report = format!("12:00:00.1Z ✗ ui 1.0 s\n{report}\n##[error]Exit code 1.");
     let not_ok = format!("not ok 2 - two | KeyError: 'nt'{}", " | ok".repeat(9));
-    for (culprit, log, tries, says) in [
-        ("c", long.as_str(), 2, "KeyError: 'nt'"),
-        ("a", named, 1, "File \"D:\\a\\app\\app\\a.py\", line 2"),
-        ("c", &report, 2, &not_ok),
+    for (culprit, log, tries, requests, says) in [
+        ("c", long.as_str(), 2, 2, "KeyError: 'nt'"),
+        ("a", named, 1, 1, "File \"D:\\a\\app\\app\\a.py\", line 2"),
+        ("c", &report, 2, 2, &not_ok),
     ] {
         let f = four_go_out(culprit, log);
-        let done = f.until("merged", json!(1));
+        // Without a name in the log, the first half is merged on the way.
+        let done = f.until("merged", json!(requests));
         assert_eq!((&done["landed"], &done["broke"]), (&json!(3), &json!(1)));
         for name in ["a", "b", "c", "d"] {
             let code = f.git(&["show", &format!("origin/main:{name}.py")]);
@@ -819,9 +820,9 @@ fn a_change_that_fails_only_on_github_is_found_there_and_left_out() {
         }
         // All four, what was tried, and the three that are left.
         assert_eq!(f.tried(), 1 + tries + 1, "{culprit}");
-        assert_eq!((f.called("rerun"), f.called("\"create\"")), (1, 1));
-        let request = f.request();
-        assert_eq!(request["body"].to_string().matches("### ").count(), 3);
+        assert_eq!((f.called("rerun"), f.called("\"create\"")), (1, requests));
+        let request = f.request()["body"].to_string();
+        assert_eq!(request.matches("### ").count(), 5 - 2 * requests);
 
         // Whoever improves this part next is told, and nobody has to repair it.
         let recent = done["recent"].as_array().unwrap();
@@ -1116,9 +1117,11 @@ fn whoever_wrote_the_line_that_a_log_names_is_left_out_at_once() {
 fn a_change_that_only_a_log_spoke_against_lands_with_the_next_request() {
     let log = "File \"D:\\a\\app\\app\\check_a.py\", line 3\nAssertionError: case_of_a";
     let f = four_go_out("c", log);
+    // One part is merged while the search goes on, and has nothing of what the log points at. That
+    // waits to land once more by then.
     let done = f.until("merged", json!(1));
-    assert_eq!(count(&done), [2, 1, 1]);
-    let done = f.until("merged", json!(2));
+    assert_eq!((count(&done), &done["delivery"]["stage"]), ([3, 1, 0], &json!("checking")));
+    let done = f.until("merged", json!(3));
     assert_eq!(count(&done), [3, 0, 1]);
     for name in ["a", "b", "c", "d"] {
         let code = f.git(&["show", &format!("origin/main:{name}.py")]);
@@ -1132,7 +1135,8 @@ fn what_was_left_out_stays_out_when_somebody_closes_the_request() {
     let f = four_go_out("c", "KeyError: 'nt'");
     let sent = || f.request()["body"].to_string().matches("### ").count();
     for _ in 0..12 {
-        if sent() == 3 {
+        // The first two are merged by then.
+        if sent() == 1 {
             break;
         }
         f.pass();
@@ -1141,12 +1145,12 @@ fn what_was_left_out_stays_out_when_somebody_closes_the_request() {
     request["state"] = json!("CLOSED");
     fs::write(f.root().join("request"), request.to_string()).unwrap();
     let done = f.until("stage", json!("closed"));
-    assert_eq!((sent(), count(&done)), (3, [3, 0, 1]));
+    assert_eq!((sent(), count(&done)), (1, [3, 0, 1]));
     let code = f.git(&["show", "spool/improve:c.py"]);
     assert_eq!(code, "def value():\n    return 0");
     // That stands until something new lands.
     f.pass();
-    assert_eq!(f.called("\"create\""), 1);
+    assert_eq!(f.called("\"create\""), 2);
 }
 
 #[cfg(unix)]
@@ -1260,18 +1264,18 @@ fn what_fails_on_github_and_here_too_is_found_here() {
     let log = "12:00:00.1Z ✗ slow 1.0 s\n12:00:00.2Z ✓ whole 0.1 s\nKeyError: 'nt'";
     let fails = "import c\nassert c.value() == 0\n";
     // All four and the three that are left, or what a search there tries too.
-    for (here, tried) in [(fails, 2), ("", 4)] {
+    for (here, tried, merged) in [(fails, 2, 1), ("", 4, 2)] {
         let f = four_are_ready("c.py", "return 1", log);
         f.slow(here);
         assert_eq!(f.pass()["landed"], 4);
         f.counted("tidied");
-        let done = f.until("merged", json!(1));
+        let done = f.until("merged", json!(merged));
         assert_eq!((&done["landed"], &done["broke"]), (&json!(3), &json!(1)));
         let code = f.git(&["show", "origin/main:c.py"]);
         assert_eq!(code, "def value():\n    return 0");
         assert_eq!(f.tried(), tried, "{here}");
-        // The three stay as they are. Only the one is taken back.
-        assert_eq!(f.counted("tidied"), 1);
+        // They stay as they are, in each of the requests. Only the one is taken back.
+        assert_eq!(f.counted("tidied"), merged);
         let recent = done["recent"].as_array().unwrap();
         let change = recent.iter().find(|c| c["state"] == "broke").unwrap();
         let why = change["why"].as_str().unwrap();
@@ -1699,6 +1703,71 @@ fn a_request_is_merged_while_a_landing_is_checked() {
             "{left}"
         );
     }
+}
+
+/// One bad change holds up what came after it, and not the others.
+#[cfg(unix)]
+#[test]
+fn what_passes_in_a_search_is_merged_while_it_goes_on() {
+    let no_merges = "Merge commits are not allowed on this repository.";
+    for (bad, good, tried, squash) in [
+        (&["d"][..], &["a", "b", "c"][..], 3, ""),
+        (&["d"], &["a", "b", "c"], 3, no_merges),
+        (&["b"], &["a", "c", "d"], 4, ""),
+        (&["b", "d"], &["a", "c"], 5, ""),
+        (&["b", "d"], &["a", "c"], 5, no_merges),
+    ] {
+        let f = four_are_ready("d.py", "return 1", "KeyError: 'nt'");
+        let fails = |file: &&str| {
+            json!({"name":format!("Windows {file}"),"with":[format!("{file}.py"), "return 1"],
+                "detailsUrl":"https://github.com/acme/app/actions/runs/1/job/22"})
+        };
+        f.checks(bad.iter().map(fails).collect());
+        if !squash.is_empty() {
+            fs::write(f.root().join("squash"), squash).unwrap();
+        }
+        let done = f.until("merged", json!(1));
+        assert_eq!((&done["landed"], &done["delivery"]["stage"]), (&json!(4), &json!("checking")));
+        let value = |file: &str| {
+            f.git(&["fetch", "-q", "origin", "main"]);
+            f.git(&["show", &format!("FETCH_HEAD:{file}.py")]).ends_with("return 1")
+        };
+        assert!(value("a") && !value("d"), "the first part is there, and the search goes on");
+
+        let done = f.until("merged", json!(2));
+        let done = if done["broke"] == bad.len() { done } else { f.pass() };
+        assert_eq!((&done["landed"], &done["broke"]), (&json!(good.len()), &json!(bad.len())), "{done}");
+        for file in ["a", "b", "c", "d"] {
+            assert_eq!(value(file), good.contains(&file), "{file} with {bad:?}");
+        }
+        assert_eq!(f.tried(), tried, "{bad:?} {squash}");
+        // Each of them came once.
+        for file in good {
+            let file = format!("{file}.py");
+            let came = f.git(&["log", "--no-merges", "--format=%h", "FETCH_HEAD", "--", &file]);
+            assert_eq!(came.lines().count(), 2, "{came}");
+        }
+        f.lands("later.py");
+        f.checks(json!([{"name":"Windows","conclusion":"SUCCESS"}]));
+        f.until("merged", json!(3));
+        assert_eq!(f.request()["body"].to_string().matches("### ").count(), 1);
+        assert!(good.iter().all(|file| value(file)));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn where_github_does_not_take_a_part_the_search_goes_on_without() {
+    let f = four_go_out("d", "KeyError: 'nt'");
+    let refused = f.root().join("refused");
+    let refuse = format!("[ \"$2\" = merge ] && [ ! -e {refused:?} ] && {{ touch {refused:?}; echo No. >&2; exit 1; }}");
+    f.before("gh", &refuse);
+    let done = f.until("merged", json!(1));
+    assert!(refused.exists());
+    let done = if done["broke"] == 1 { done } else { f.pass() };
+    assert_eq!((&done["landed"], &done["broke"]), (&json!(3), &json!(1)), "{done}");
+    // All of it, two halves and the rest without the last one.
+    assert_eq!(f.tried(), 4);
 }
 
 #[cfg(unix)]
