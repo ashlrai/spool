@@ -83,9 +83,9 @@ with `leftover`, because you ask it yourself. A share such as `80%` holds for it
 2. Whoever may have something left when its plan starts over. A plan that is [used up
    before that anyway](usage.md#what-will-be-left) goes after the others, also after
    one that nobody has a number for.
-3. Then whoever loses capacity first. A plan with only one call left for the week does
-   not hurry because its five hours are nearly over. Spool compares what a wait
-   would really lose, and shows it with `spool usage --refresh --pace`.
+3. Then whoever loses capacity first. A plan does not hurry because its five hours are
+   nearly over, if those that follow can use up its week as well. Spool compares what a
+   wait would really lose, and shows it with `spool usage --refresh --pace`.
 4. Then the default of the pool, then the cheaper way. Someone who costs the same and
    has more to use up in the next hour goes before them.
 

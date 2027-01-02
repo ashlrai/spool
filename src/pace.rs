@@ -145,6 +145,15 @@ impl Source<'_> {
         }
     }
 
+    /// Whether a shorter limit holds back the longest one of its plan, where that is known. A
+    /// call is one unit in both, which does not say how much of each it takes.
+    fn holds_back(self, id: &str) -> Option<bool> {
+        match self {
+            Self::Report(data) => data["windows"][id]["holds_back"].as_bool(),
+            Self::Live(l, _) => l.holds_back.get(id).copied(),
+        }
+    }
+
     fn units(self, pool: &Pool, id: &str, at: u64) -> (u64, Option<u64>) {
         let window = pool.windows[id];
         let kept = || self.kept(pool, id, at);
@@ -282,6 +291,7 @@ fn project(pool: &Pool, source: Source<'_>, at: u64, readers: &[String], writer:
     }
 
     let mut allowances = Map::new();
+    let (mut binding, mut holding) = (None, None);
     let mut resets = Vec::new();
     let mut expiries = Vec::new();
     for (id, units) in windows {
@@ -311,8 +321,18 @@ fn project(pool: &Pool, source: Source<'_>, at: u64, readers: &[String], writer:
             // An equally binding reset cannot release this grant early.
             resets.push((calls, expires_at));
         } else if let Some(end) = deadline {
+            match source.holds_back(&id) {
+                // It comes back before the longer one needs it.
+                Some(false) => {
+                    allowances.insert(id, calls);
+                    continue;
+                }
+                Some(true) => holding = holding.into_iter().chain([end]).min(),
+                None => {}
+            }
             resets.push((calls, end));
         }
+        binding = binding.into_iter().chain([calls]).min();
         allowances.insert(id, calls);
     }
     let funded = *accounts
@@ -326,12 +346,13 @@ fn project(pool: &Pool, source: Source<'_>, at: u64, readers: &[String], writer:
     // always caps the opportunity, including on a nonbinding grant.
     // No reset renews an account cap. When the cap is below every window,
     // its calls stay usable past the short resets, so pace to the last.
-    let binding = allowances.values().min().copied();
     let renewal = resets
         .iter()
         .filter(|(calls, _)| Some(*calls) == binding || binding > Some(funded))
         .map(|(_, end)| *end)
         .max();
+    // What a limit does not use is lost if it holds a longer one back.
+    let renewal = holding.or(renewal);
     let spend_by = hard
         .into_iter()
         .chain(renewal)
@@ -428,6 +449,42 @@ mod tests {
         assert_eq!(hourly(u64::MAX, u64::MAX), 3600);
         assert_eq!(hourly(2, 7200), 1);
         assert_eq!(hourly(2, 7199), 2);
+    }
+
+    #[test]
+    fn what_a_shorter_limit_has_left_is_lost_only_if_it_holds_the_longer_one_back() {
+        let observed = json!({"kind":"observed","limit":10_000,"max_age_seconds":300});
+        let p: Pool = serde_json::from_value(json!({
+            "version":1, "default":"run", "windows":{"short":observed,"week":observed},
+            "groups":{"plan":{"slots":1,"billing":"subscription","limit":99_999,"windows":["short","week"]}},
+            "resources":{"a":{"group":"plan","units":1,"command":["a"],"context_bytes":1}},
+            "actions":{"run":{"writer":"a"}}
+        }))
+        .unwrap();
+        let (short, week) = (100 + 3600, 100 + 6 * 86_400);
+        let pace = |left: u16, holds: Option<bool>| {
+            let mut ledger = Ledger::default();
+            for (id, left, end) in [("short", left, short), ("week", 8500, week)] {
+                let usage = &mut ledger.usage;
+                usage.observe(&p, id, left, end, 100, 100).unwrap();
+            }
+            ledger.holds_back = holds
+                .map(|holds| ("short".into(), holds))
+                .into_iter()
+                .collect();
+            let pace = writer(&p, &ledger, 100, "a");
+            (pace.spend_by, pace.funded)
+        };
+        // Its five hours come back often enough, however little of them is left now.
+        assert_eq!(pace(6000, Some(false)), (Some(week), 6000));
+        assert_eq!(pace(0, Some(false)), (None, 0));
+        // They let less through than the week has left, so they are used while they are there,
+        // also if all of them is.
+        assert_eq!(pace(10_000, Some(true)), (Some(short), 8500));
+        assert_eq!(pace(6000, Some(true)), (Some(short), 6000));
+        // As long as nobody knows, the one with fewer calls left decides.
+        assert_eq!(pace(10_000, None), (Some(week), 8500));
+        assert_eq!(pace(6000, None), (Some(short), 6000));
     }
 
     #[test]

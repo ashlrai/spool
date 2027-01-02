@@ -1,6 +1,6 @@
 //! More places for a plan while something of it would be lost. `slots` in the pool is
 //! what a person thought right for every day. Try one more place at a time, or up to
-//! four in the last hour when there may be no time to wait for calls to finish.
+//! four in the last hour of work when there may be no time to wait for calls to finish.
 use crate::{
     spec::{Map, Pool},
     store::{Ledger, change, now, went_by},
@@ -52,6 +52,10 @@ pub(crate) fn places(ledger: &Ledger, pool: &Pool, group: &str, at: u64) -> u32 
     })
 }
 
+/// How many calls at once use up what each account has left, when that expires, and when the
+/// work until then is over if no shift ever pauses.
+pub(crate) type Needed = BTreeMap<String, (f64, u64, u64)>;
+
 /// Beside what the pool says, for all accounts together.
 pub(crate) fn all(ledger: &Ledger, pool: &Pool, at: u64) -> usize {
     let places = |id: &String| places(ledger, pool, id, at) as usize;
@@ -59,20 +63,14 @@ pub(crate) fn all(ledger: &Ledger, pool: &Pool, at: u64) -> usize {
 }
 
 /// Gives more places to accounts that would lose something, and takes back what one has
-/// too many. `needed` says how many calls at once use up what an account has left, and when
-/// that expires. Within one place of that nothing changes, or it would go up and down.
-fn plan(
-    all: &Map<Extra>,
-    pool: &Pool,
-    needed: &BTreeMap<String, (f64, u64)>,
-    at: u64,
-) -> Map<Extra> {
+/// too many. Within one place of what it needs nothing changes, or it would go up and down.
+fn plan(all: &Map<Extra>, pool: &Pool, needed: &Needed, at: u64) -> Map<Extra> {
     let mut next = all.clone();
     let quiet = |extra: &Extra| {
         let then = extra.refused_at;
         then.is_some_and(|then| !went_by(then, HOUR, at))
     };
-    for (id, &(needs, ends_at)) in needed {
+    for (id, &(needs, ends_at, over_at)) in needed {
         // A key costs only what it is used for, and a computer has more tomorrow.
         let paid = |billing: &str| !matches!(billing, "api" | "local");
         let Some(group) = pool
@@ -99,7 +97,7 @@ fn plan(
             if needs <= (slots + extra.places - 1) as f64 {
                 extra.places = needs.ceil() as i64 - slots;
             }
-            if (1..=HOUR).contains(&ends_at.saturating_sub(at)) && lacks(extra.places) {
+            if (1..=HOUR).contains(&over_at.saturating_sub(at)) && lacks(extra.places) {
                 let last = (needs.min(1e6) as i64 - slots).min(slots.clamp(1, 4));
                 extra.places = extra.places.max(last);
             }
@@ -122,7 +120,7 @@ pub(crate) fn look(
     pool: &Pool,
     state: &Path,
     ledger: &mut Ledger,
-    needed: &BTreeMap<String, (f64, u64)>,
+    needed: &Needed,
 ) -> Result<bool> {
     let at = now();
     if plan(&ledger.extra, pool, needed, at) == ledger.extra {
@@ -233,9 +231,9 @@ mod tests {
     }
 
     /// So many calls at once would use up what every account has until then.
-    fn needs(calls: f64, end: u64) -> BTreeMap<String, (f64, u64)> {
+    fn needs(calls: f64, end: u64) -> Needed {
         ["plan", "key", "own"]
-            .map(|id| (id.to_owned(), (calls, end)))
+            .map(|id| (id.to_owned(), (calls, end, end)))
             .into()
     }
 
@@ -244,7 +242,7 @@ mod tests {
         let (pool, at) = (with_cloud(2), 1_000_000);
         let end = at + 24 * HOUR;
         let mut needed = needs(9.0, end);
-        needed.insert("cloud".into(), (9.0, end));
+        needed.insert("cloud".into(), (9.0, end, end));
         let extra = plan(&Map::new(), &pool, &needed, at);
         let ledger = Ledger {
             extra,
@@ -377,6 +375,12 @@ mod tests {
         // Not more than it takes.
         l.extra = plan(&Map::new(), &wide, &needs(12.2, end), at);
         assert_eq!(places(&l, &wide, "plan", at), 12);
+
+        // The last shift is over in half an hour, long before the plan starts over.
+        let mut night = needs(30.0, at + 9 * HOUR);
+        night.get_mut("plan").unwrap().2 = end;
+        l.extra = plan(&Map::new(), &wide, &night, at);
+        assert_eq!(places(&l, &wide, "plan", at), 14);
         Ok(())
     }
 

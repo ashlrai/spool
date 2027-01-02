@@ -1009,6 +1009,7 @@ impl Engine<'_> {
             let standing = crate::leftover::standing(self.pool, self.state, &ledger, at);
             (ledger.early, ledger.given) = (standing.early, standing.given);
             (ledger.last, ledger.unbegun) = (standing.last, standing.unbegun);
+            ledger.holds_back = standing.holds_back;
         }
         Ok(ledger)
     }
