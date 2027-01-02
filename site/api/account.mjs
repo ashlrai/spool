@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fail, json } from '../lib/cloud.mjs'
-import { checkQuota, currentSession, mayBuy, pricingOf, readEntitlement, subscribed, withinGrace } from '../lib/account.mjs'
+import { checkQuota, currentSession, graceSeconds, mayBuy, pricingOf, readEntitlement, subscribed, withinGrace } from '../lib/account.mjs'
 import { guard, runtime } from '../lib/runtime.mjs'
 import { leaseOf } from './cloud/state.mjs'
 
@@ -48,21 +48,23 @@ function includedOf(plan) {
 // Match adapters/cloud_onboarding_state.py. The API stores no repository installation, so that step is left out.
 const STARTED = new Set(['running', 'done', 'verified'])
 
-// The default grace a failed payment keeps before a factory is cut off, matching site/api/cloud/lease.mjs.
-const PAST_DUE_GRACE = 259200
 // A paid period ending inside this window is worth warning about.
 const PERIOD_ENDING = 72 * 3600
 
 /** Payment and renewal warnings from the stored entitlement. `at` is the moment that matters; Stripe ids stay out. */
-function billingNotices(row, now) {
+function billingNotices(row, now, env) {
   if (!row) return []
   const until = Number(row.until_at) || 0
   switch (row.status) {
     case 'past_due': {
-      const graceEnd = until > 0 ? until + PAST_DUE_GRACE : null
+      const graceEnd = until > 0 ? until + graceSeconds(env) : null
       const kind = graceEnd !== null && now >= graceEnd ? 'payment_grace_ended' : 'payment_failed'
       return [{ kind, action: 'payment_method', at: graceEnd }]
     }
+    case 'unpaid':
+      return [{ kind: 'payment_grace_ended', action: 'payment_method', at: null }]
+    case 'paused':
+      return [{ kind: 'subscription_paused', action: 'manage', at: null }]
     case 'incomplete':
       return [{ kind: 'payment_incomplete', action: 'manage', at: null }]
     case 'canceled':
@@ -177,7 +179,7 @@ export function handler(options = {}) {
       byo_compute_billed: billed,
       factories: factories.map(({ factory_id }) => ({ id: factory_id, name: factory_id })),
       quotas,
-      billing_notices: billingNotices(row, Math.floor(ctx.now() / 1000)),
+      billing_notices: billingNotices(row, Math.floor(ctx.now() / 1000), ctx.env),
       onboarding: await onboardingState(ctx.store, userId, entitlement, factories, hosted, row, ctx.env, open),
     })
   }

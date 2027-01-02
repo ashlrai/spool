@@ -73,6 +73,7 @@ const day = seconds => new Date(seconds * 1000).toLocaleString('en-US', { month:
 const NOTICES = {
   payment_failed: at => `Your last payment failed. Your hosted factory stops ${at ? `on ${day(at)}` : 'soon'}, unless you pay. Press Manage billing.`,
   payment_grace_ended: () => 'Your last payment failed, so your hosted factory has stopped. Press Manage billing to pay.',
+  subscription_paused: () => 'Your subscription is paused, so your hosted factory has stopped. Press Manage billing to add a way to pay.',
   payment_incomplete: () => 'Your payment is not complete yet. Press Manage billing to finish it.',
   subscription_ended: (at, sold) => `Your subscription has ended.${sold ? ' Choose a plan to go on.' : ''}`,
   period_ending: at => `This billing period ends on ${day(at)}.`,

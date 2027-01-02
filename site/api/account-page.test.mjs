@@ -402,6 +402,11 @@ test('a customer hears that a payment failed before the factory stops', async ()
   assert.match(notices[0], /^Your last payment failed\. Your hosted factory stops on \w+ \d+.*, unless you pay\. Press Manage billing\.$/)
   assert.match((await customer('pro', 'past_due', now() - week)).notices[0], /has stopped/)
   assert.match((await customer('pro', 'canceled', now() - week)).notices[0], /subscription has ended/)
+  // Whoever has a plan is not told to choose one.
+  for (const [status, said] of [
+    ['unpaid', 'Your last payment failed, so your hosted factory has stopped. Press Manage billing to pay.'],
+    ['paused', 'Your subscription is paused, so your hosted factory has stopped. Press Manage billing to add a way to pay.'],
+  ]) assert.deepEqual((await customer('pro', status, now() + week)).notices, [said])
   // With nothing to say about paying, the page names the next step. Nobody can create a hosted factory yet.
   assert.deepEqual((await customer('pro', 'active', now() + week)).notices, ['Link the factory on your computer. Run spool cloud login there, then spool cloud link in its folder.'])
 })

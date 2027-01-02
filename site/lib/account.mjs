@@ -38,12 +38,14 @@ export function seatsOf(plan, row) {
   return { seats: Math.max(plan.min_seats, paid), known: paid > 0 }
 }
 
-/** Whether a payment that failed is still forgiven. `until` is when it failed. */
-export function withinGrace(until, env = process.env) {
+/** How many seconds a payment that failed is forgiven. A setting that is no such number forgives nothing. */
+export function graceSeconds(env = process.env) {
   const grace = Number(env.SPOOL_PAST_DUE_GRACE_SECONDS ?? 259200)
-  if (!Number.isSafeInteger(grace) || grace < 0) return false
-  return Number(until) > 0 && Number(until) > Math.floor(Date.now() / 1000) - grace
+  return Number.isSafeInteger(grace) && grace > 0 ? grace : 0
 }
+
+/** Whether a payment that failed is still forgiven. `until` is when it failed. */
+export const withinGrace = (until, env) => Number(until) > 0 && Number(until) > Math.floor(Date.now() / 1000) - graceSeconds(env)
 
 export async function readEntitlement(store, userId, pricing) {
   const row = await store.entitlement(userId)
