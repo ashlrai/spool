@@ -72,7 +72,7 @@ enum Place {
     /// Open issues of one Jira project that have a label.
     Jira {
         /// Such as example.atlassian.net.
-        #[arg(long)]
+        #[arg(long, value_parser = host)]
         site: String,
         /// Key of the project, such as APP.
         #[arg(long)]
@@ -101,6 +101,15 @@ enum Place {
         #[arg(long, value_name = "FOLDER")]
         missions: PathBuf,
     },
+}
+
+/// The host of an address, as somebody copies it from a browser.
+fn host(address: &str) -> Result<String> {
+    let address = address.trim().to_lowercase();
+    let host = address
+        .split_once("://")
+        .map_or(&*address, |(_, rest)| rest);
+    Ok(host.split('/').next().unwrap_or_default().into())
 }
 
 #[derive(clap::Args)]
@@ -176,7 +185,7 @@ pub fn run(options: &Options, state: &Path) -> Result<Value> {
     let mut good = false;
     loop {
         let began = Instant::now();
-        let out = ask.once(state);
+        let out = ask.once(state).map_err(|error| options.from.refused(error));
         if let (Ok(report), Place::Github { repo, .. }) = (&out, &options.from)
             && let Some(why) = cut(report)
         {
@@ -257,6 +266,52 @@ impl Place {
                 files.iter().try_for_each(|m| of(m)).context(MISSIONS)
             }
         }
+    }
+
+    /// What the number of a refusal means here and what to do. Spool never repeats the words of
+    /// the other side, since the key can be in them.
+    fn refused(&self, error: anyhow::Error) -> anyhow::Error {
+        let (who, host, key, jira) = match self {
+            Self::Linear { key, .. } => ("Linear", "api.linear.app", key, None),
+            Self::Jira {
+                site, project, key, ..
+            } => ("Jira", &**site, key, Some(project)),
+            _ => return error,
+        };
+        let said = error.to_string();
+        let number = said.strip_prefix("fetch failed with HTTP ");
+        let new = format!("Make a new one and keep it with: spool vault set {key} --for {host}");
+        let why = match (number.and_then(|number| number.parse().ok()), jira) {
+            (None, _) if said == "fetch failed" => format!(
+                "{host} gives no answer. Look at the connection, and in a company at HTTPS_PROXY"
+            ),
+            (None, _) => return error,
+            (Some(400), Some(project)) => format!(
+                "Jira knows no project {project} that this account can see (HTTP 400). Look at \
+                 --project and --email. The key {key} can have ended, too. {new}"
+            ),
+            (Some(404), Some(_)) => format!(
+                "there is no Jira at {host} that Spool can read (HTTP 404). It reads Jira in the \
+                 cloud of Atlassian, at an address such as example.atlassian.net"
+            ),
+            (Some(number @ (400 | 401)), _) => format!(
+                "{who} does not accept the key {key} (HTTP {number}). It can have ended. {new}"
+            ),
+            (Some(403), _) => format!(
+                "{who} does not let the key {key} read this (HTTP 403). Give its account the \
+                 right to, or take the key of another one"
+            ),
+            (Some(429), _) => {
+                format!("{who} asks for a pause (HTTP 429). Look again in some minutes")
+            }
+            (Some(number @ 500..), _) => {
+                format!("{who} itself has trouble (HTTP {number}). Look again later")
+            }
+            (Some(number), _) => {
+                format!("{who} gave an answer that Spool does not know (HTTP {number})")
+            }
+        };
+        anyhow::anyhow!(why)
     }
 
     fn ask(&self, folder: &Path) -> Result<Ask> {

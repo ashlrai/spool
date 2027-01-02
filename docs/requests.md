@@ -115,6 +115,9 @@ the same name. `--key` names another one:
 spool vault set LINEAR_API_KEY --for api.linear.app
 ```
 
+If Linear or Jira refuses a look, Spool says what that means and what to do, such as to make a new key
+in place of one that has ended. Jira has to be the one in the cloud of Atlassian.
+
 ## Slack
 
 Whoever you name can write `@Spool fix the export forgets the last row` in one channel. The first

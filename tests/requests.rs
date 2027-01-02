@@ -26,11 +26,16 @@ const ISSUE: &str =
 
 /// It answers for Linear and Jira with the file of that host, and writes down what was asked.
 const PYTHON: &str = r#"
-import io, pathlib, sys, urllib.request
+import io, pathlib, sys, urllib.error, urllib.request
 root, at = pathlib.Path(sys.argv[1]), sys.argv.index("-c")
 def urlopen(asked, **_):
     with (root / "asked").open("a") as file:
         print(asked.full_url, (asked.data or b"").decode(), file=file)
+    if (root / "refuses").exists():
+        number = int((root / "refuses").read_text())
+        if not number:
+            raise OSError("PRIVATE")
+        raise urllib.error.HTTPError(asked.full_url, number, "PRIVATE", {}, io.BytesIO(b"PRIVATE"))
     return io.BytesIO((root / asked.host).read_bytes())
 urllib.request.urlopen = urlopen
 script, sys.argv = sys.argv[at + 1], sys.argv[at + 1:]
@@ -739,6 +744,51 @@ fn a_look_that_finds_nothing_says_what_is_there() {
     // One question each, whatever comes of it.
     let asked = fs::read_to_string(f.root().join("asked")).unwrap();
     assert_eq!(asked.lines().count(), 2, "{asked}");
+}
+
+#[test]
+fn a_tracker_that_refuses_says_what_is_wrong_and_what_to_do() {
+    let f = Factory::new();
+    f.linear(&[]);
+    let jira = |site: &str| {
+        let own = ["requests", "jira", "--project", "APP", "--site", site];
+        let own = [&own[..], &["--email", "you@example.com"], &LINEAR[4..]].concat();
+        let own: Vec<_> = own.into_iter().map(str::to_owned).collect();
+        own
+    };
+    let why = |args: &[String]| f.why(&args.iter().map(String::as_str).collect::<Vec<_>>());
+    let linear: Vec<_> = LINEAR.iter().map(|word| (*word).to_owned()).collect();
+    for (number, place, says) in [
+        (
+            401,
+            &linear,
+            "Linear does not accept the key BAD_KEY (HTTP 401). It can have ended. Make a new one and keep it with: spool vault set BAD_KEY --for api.linear.app",
+        ),
+        (403, &linear, "does not let the key"),
+        (429, &linear, "asks for a pause"),
+        (503, &linear, "Linear itself has trouble (HTTP 503)"),
+        (0, &linear, "api.linear.app gives no answer"),
+        (
+            400,
+            &jira("a.example"),
+            "Jira knows no project APP that this account can see",
+        ),
+        (
+            404,
+            &jira("a.example"),
+            "no Jira at a.example that Spool can read",
+        ),
+        (
+            401,
+            &jira("https://A.Example/jira/software"),
+            "--for a.example",
+        ),
+    ] {
+        f.write("refuses", &json!(number));
+        let why = why(place);
+        assert!(why.contains(says), "{number}: {why}");
+        assert!(!why.contains("PRIVATE"), "{why}");
+    }
 }
 
 #[test]
