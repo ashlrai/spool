@@ -202,7 +202,11 @@ def wants(event, cfg, ask=None):
         head = request.get("head") if isinstance(request.get("head"), dict) else {}
         other = head.get("repo") if isinstance(head.get("repo"), dict) else {}
         by = login(request.get("user"))
-        same = isinstance(other.get("full_name"), str) and other["full_name"].casefold() == repo.casefold()
+        # A project that was renamed is called by its new name here, on both sides.
+        base = request.get("base") if isinstance(request.get("base"), dict) else {}
+        own = base.get("repo") if isinstance(base.get("repo"), dict) else {}
+        own = own["full_name"] if isinstance(own.get("full_name"), str) else repo
+        same = isinstance(other.get("full_name"), str) and other["full_name"].casefold() == own.casefold()
         # A repository that is a fork itself has pull requests of its own too, so its flag says nothing.
         if not same:
             return "fork", dict(kind="pull_request", number=number, by=by)

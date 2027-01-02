@@ -454,6 +454,15 @@ class GitHubRequestsTests(unittest.TestCase):
         said = self.ask(GitHub(opened(13, "teammate", AT.format(n=1), 12, fork=True)), "--since", "2026-12-30")
         self.assertEqual(said["drafts"], ["pull_request-13-12.json"])
 
+    def test_a_project_that_was_renamed_is_no_fork_of_itself(self):
+        events = [opened(13, "teammate", AT.format(n=1), 12, head_repo="New/R"),
+                  opened(14, "stranger", AT.format(n=2), 13, head_repo="stranger/r")]
+        for event in events:
+            event["payload"]["pull_request"]["base"] = {"ref": "main", "repo": {"full_name": "new/r"}}
+        said = self.ask(GitHub(*events), "--since", "2026-12-30")
+        self.assertEqual(said["drafts"], ["pull_request-13-12.json"])
+        self.assertEqual([row["number"] for row in said["reported"]], [14])
+
     def test_a_bad_page_and_a_bad_config_stop_the_run(self):
         config = self.configure()
         with self.assertRaises(github_requests.Failed):
