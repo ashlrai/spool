@@ -1247,6 +1247,46 @@ fn the_tests_as_they_were_are_tried_on_the_new_code() {
     }
 }
 
+#[test]
+fn a_build_that_is_bound_to_its_folder_says_nothing_of_the_old_tests() {
+    // CMake notes where it builds, and refuses to go on in another folder.
+    let build = "#!/bin/sh\nmkdir -p build\n\
+        if [ -e build/CMakeCache.txt ] && [ \"$(cat build/CMakeCache.txt)\" != \"$PWD\" ]; then\n\
+        echo The current CMakeCache.txt directory is another one; exit 1; fi\n\
+        echo \"$PWD\" > build/CMakeCache.txt\nexec python3 -B -m unittest\n";
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let app = "def half(n): return n / 2\n";
+    let test = "import app, unittest\nclass T(unittest.TestCase):\n  def test_a(self): self.assertEqual(app.half(4), 2)\n";
+    let more = "  def test_b(self): self.assertIsNone(app.half(None))\n";
+    let (original, changed) = (root.join("original"), root.join("changed"));
+    for at in [&original, &changed] {
+        put(
+            at,
+            &[("app.py", app), ("test_app.py", test), ("build.sh", build)],
+        );
+    }
+    put(
+        &changed,
+        &[
+            (
+                "app.py",
+                "def half(n): return None if n is None else n / 2\n",
+            ),
+            ("test_app.py", &format!("{test}{more}")),
+        ],
+    );
+    let args = ["--original", "../original", "--test-file", "test_app.py"];
+    // The second one finds what the first one left.
+    for _ in 0..2 {
+        let out = prove(&changed, &[&args[..], &["--", "sh", "build.sh"]].concat());
+        let said = said(&out);
+        assert_eq!(said["status"], "proven", "{out:?}");
+        assert_eq!(said["old_tests_that_fail"], Value::Null, "{out:?}");
+        assert!(changed.join("build/CMakeCache.txt").exists());
+    }
+}
+
 /// What is said of the old tests, when a good change leaves these files. The test file is
 /// `test_app.py`, and it gets one more test.
 fn old_tests(was: &[(&str, &str)], is: &[(&str, &str)], more: &str) -> Value {

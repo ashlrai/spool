@@ -459,8 +459,13 @@ fn filled(at: &Path) -> Option<Filled> {
         ".git" | "__pycache__" => Some(Filled::Cache),
         "node_modules" => Some(Filled::Packages),
         _ if at.join("pyvenv.cfg").is_file() => Some(Filled::Packages),
-        _ => checks::built(at).then_some(Filled::Cache),
+        _ => (checks::built(at) || bound(at)).then_some(Filled::Cache),
     }
+}
+
+/// Whether CMake built here. It notes the folder, and refuses to go on with that in a copy.
+fn bound(at: &Path) -> bool {
+    at.join("CMakeCache.txt").is_file() && !at.join("CMakeLists.txt").exists()
 }
 
 /// The files of the project below a folder, by their path from there, and what is there
@@ -1324,7 +1329,8 @@ fn before(opts: &Options, here: &Path, most: impl Fn() -> Option<u64>) -> Vec<St
             return Ok(vec![]);
         }
         let folder = Folder::new()?;
-        copy(here, folder.path())?;
+        let made = |at: &Path| filled(at) == Some(Filled::Cache);
+        copy_but(here, folder.path(), &made)?;
         for (name, text) in &back {
             match text {
                 Some(text) => {
