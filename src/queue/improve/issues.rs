@@ -36,6 +36,8 @@ pub(crate) const RIGHTS: [&str; 3] = ["OWNER", "MEMBER", "COLLABORATOR"];
 pub const AREAS: &str = "areas.json";
 const AREA: &str = "area.json";
 const NONE: &str = "none";
+/// A wish has the nanosecond of its note for a name.
+pub const NANO: u64 = 1_000_000_000;
 /// Which areas have the names that an issue mentions.
 const NAMES: &str = "names.json";
 const TAKES: &str = "taking this";
@@ -78,6 +80,9 @@ pub struct Tracker {
     /// Why the issues cannot be read.
     why: Option<String>,
     issues: BTreeMap<u64, Issue>,
+    /// What a person wants who named no area, by the nanosecond in which it came.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    wishes: BTreeMap<u64, Wish>,
     /// Those that the loop itself opened for others.
     #[serde(default)]
     pub offers: offer::Offers,
@@ -113,6 +118,56 @@ struct Issue {
     status: Option<String>,
 }
 
+/// An idea of a person who named no area. It is gone once it has an area, or once all of its
+/// parts have landed.
+#[derive(Default, Serialize, Deserialize)]
+struct Wish {
+    text: String,
+    /// The job that looks for its area, and whether one already ended without a usable answer.
+    sorting: Option<String>,
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    unsure: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    parts: Vec<Part>,
+    /// Why nobody can begin with it. A person has to say where it belongs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    why: Option<String>,
+}
+
+impl Wish {
+    /// Whether nothing happens any more until the person says something.
+    fn asks(&self) -> bool {
+        let works = |part: &Part| part.made.works();
+        self.why.is_some()
+            || !self.parts.is_empty()
+                && parts::ready(&self.parts).is_empty()
+                && !self.parts.iter().any(works)
+    }
+
+    fn status(&self) -> String {
+        if let Some(why) = &self.why {
+            return why.clone();
+        }
+        if self.parts.is_empty() {
+            return SORTS.into();
+        }
+        let landed = parts::counted(&self.parts);
+        let next = parts::ready(&self.parts);
+        match next.first() {
+            _ if self.parts.iter().any(|part| part.made.works()) => format!("{WORKS} {landed}"),
+            Some(at) => format!("{LINES_UP}{}. {landed}", self.parts[*at].area),
+            None => parts::stands(&self.parts, parts::IDEA),
+        }
+    }
+}
+
+/// What a worker has to find the area for.
+#[derive(Clone, Copy)]
+pub enum Of {
+    Issue(u64),
+    Wish(u64),
+}
+
 impl Issue {
     fn all(&mut self) -> impl Iterator<Item = &mut Made> {
         let parts = self.parts.iter_mut().map(|part| &mut part.made);
@@ -138,22 +193,51 @@ fn put(track: &mut Track, idea: Idea) {
 impl Tracker {
     pub fn sorting(&self) -> bool {
         self.issues.values().any(|i| i.sorting.is_some())
+            || self.wishes.values().any(|w| w.sorting.is_some())
     }
 
-    /// This job makes the change for an issue, or for this part of it.
+    /// Takes in what a person wants who named no area.
+    pub fn wish(&mut self, at: u64, text: String) {
+        self.wishes.entry(at).or_insert(Wish {
+            text,
+            ..Wish::default()
+        });
+    }
+
+    /// The person says now where a wish belongs, or wants it no more.
+    pub fn settle(&mut self, at: u64) -> Option<String> {
+        self.wishes.remove(&at).map(|wish| wish.text)
+    }
+
+    pub fn wishes(&self) -> usize {
+        self.wishes.len()
+    }
+
+    /// This job makes the change for an issue, or for this part of it or of a wish.
     pub fn asked(&mut self, idea: &Idea, job: &str) {
-        if let Some(issue) = idea.issue.and_then(|n| self.issues.get_mut(&n)) {
-            let part = idea.step.as_ref().map(|step| step.number - 1);
-            let part = part.and_then(|at| issue.parts.get_mut(at));
-            part.map_or(&mut issue.made, |part| &mut part.made)
-                .by(job, None);
+        let part = idea.step.as_ref().map(|step| step.number - 1);
+        let wish = idea.wish.and_then(|at| self.wishes.get_mut(&at));
+        let issue = idea.issue.and_then(|n| self.issues.get_mut(&n));
+        let made = match (issue, wish) {
+            (Some(issue), _) => match part.and_then(|at| issue.parts.get_mut(at)) {
+                Some(part) => Some(&mut part.made),
+                None => Some(&mut issue.made),
+            },
+            (None, wish) => wish
+                .zip(part)
+                .and_then(|(wish, at)| wish.parts.get_mut(at))
+                .map(|part| &mut part.made),
+        };
+        if let Some(made) = made {
+            made.by(job, None);
         }
     }
 
     /// That job ended before anybody answered, so its issue is as ready as before.
-    pub fn again(&mut self, issue: Option<u64>, job: &str) {
-        let issue = issue.and_then(|n| self.issues.get_mut(&n));
-        let mut made = issue.into_iter().flat_map(Issue::all);
+    pub fn again(&mut self, job: &str) {
+        let wishes = self.wishes.values_mut().flat_map(|wish| &mut wish.parts);
+        let wishes = wishes.map(|part| &mut part.made);
+        let mut made = self.issues.values_mut().flat_map(Issue::all).chain(wishes);
         if let Some(made) = made.find(|made| made.is(job)) {
             made.again();
         }
@@ -201,6 +285,17 @@ impl Tracker {
         open.extend(self.offers.view());
         let why = self.why.clone().or_else(|| self.offers.trouble());
         (why.is_some() || !open.is_empty()).then(|| json!({"why":why, "open":open}))
+    }
+}
+
+impl Tracker {
+    /// The ideas without an area that are not done, and what each of them waits for.
+    pub fn open_wishes(&self) -> Vec<Value> {
+        let row = |(at, wish): (&u64, &Wish)| {
+            json!({"at":at / NANO, "of":at.to_string(), "text":line(&wish.text, 200),
+                "status":wish.status(), "asks":wish.asks(), "split":!wish.parts.is_empty()})
+        };
+        self.wishes.iter().map(row).collect()
     }
 }
 
@@ -630,14 +725,14 @@ fn withdraw(p: &mut Round, watch: &Watch) -> Result<()> {
         let change = p.progress.log[index].clone();
         // What is in a landing now is there before anybody can stop it.
         let lands = |flight: &Flight| flight.changes.iter().any(|(job, _)| *job == change.job);
-        let Some(issue) = gone(&change).filter(|_| change.state.open()) else {
+        if gone(&change).is_none() || !change.state.open() {
             continue;
-        };
+        }
         if p.flight.as_ref().is_some_and(lands) {
             continue;
         }
         // The same words can be approved again.
-        p.progress.tracker.again(Some(issue), &change.job);
+        p.progress.tracker.again(&change.job);
         let job = match change.state {
             State::Writing => Some(&change.job),
             State::Judging => change.judge.as_ref(),
@@ -690,13 +785,13 @@ fn next_parts(
         (None, Some(area)) => format!(
             "{landed} The next one is for {area}, and there is no such area any more. Edit it, then set the label again."
         ),
-        (None, None) => parts::stands(&issue.parts),
+        (None, None) => parts::stands(&issue.parts, parts::ISSUE),
     }
 }
 
 /// Make an idea of each issue that is ready, and note how all of them stand.
 /// Returns the first one without an area.
-pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
+pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<Of>> {
     // Unlimited teammates take free work before a metered worker does.
     if p.pool.teammates.values().any(|of| of.unlimited()) {
         let _ = teammates::feed(p.pool, p.q.state);
@@ -718,7 +813,9 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
         for idea in track.ideas.iter_mut().filter(|i| i.broke) {
             idea.issue = None;
         }
-        track.ideas.retain(|i| i.issue.is_none());
+        track
+            .ideas
+            .retain(|i| i.issue.is_none() && i.wish.is_none());
     }
     // Any worker may get it, quoted twice and with the files. A job that fits
     // none of them would wait for good.
@@ -842,7 +939,42 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
         issue.status = Some(status);
     }
     tracker.offers.theirs = theirs;
-    Ok(unsorted)
+    // What a person wants goes before every issue.
+    let wish = wishes(&p.program, tracker, areas, log);
+    Ok(wish.map(Of::Wish).or(unsorted.map(Of::Issue)))
+}
+
+/// The same for what a person wants who named no area. Returns the first one that needs one.
+fn wishes(
+    program: &Program,
+    tracker: &mut Tracker,
+    areas: &mut Map<Track>,
+    log: &[Change],
+) -> Option<u64> {
+    for wish in tracker.wishes.values_mut() {
+        for part in &mut wish.parts {
+            part.made.follow(log);
+        }
+    }
+    tracker.wishes.retain(|_, wish| !parts::landed(&wish.parts));
+    for (at, wish) in &tracker.wishes {
+        for index in parts::ready(&wish.parts) {
+            let area = &wish.parts[index].area;
+            if program.area(area).is_some() {
+                let idea = Idea {
+                    text: wish.text.clone(),
+                    at: Some(at / NANO),
+                    wish: Some(*at),
+                    step: Some(parts::step(&wish.parts, index)),
+                    ..Idea::default()
+                };
+                areas.entry(area.clone()).or_default().ideas.insert(0, idea);
+            }
+        }
+    }
+    let unsorted = |w: &Wish| w.parts.is_empty() && w.why.is_none() && w.sorting.is_none();
+    let mut all = tracker.wishes.iter();
+    all.find(|(_, wish)| unsorted(wish)).map(|(at, _)| *at)
 }
 
 /// Whoever takes an issue says so there, as `AGENTS.md` asks. Others can look
@@ -858,7 +990,7 @@ fn take(p: &mut Round) {
 }
 
 /// Ask one worker which area an issue belongs to, or how to split it if it needs several.
-fn sort(p: &mut Round, number: u64, text: &str) -> Result<()> {
+fn sort(p: &mut Round, of: Of, text: &str) -> Result<()> {
     let areas = || p.program.areas.iter().map(|a| (&a.id, &a.files));
     let named = parts::named(text, &p.tree.dir, areas());
     let areas = serde_json::to_string_pretty(&areas().collect::<BTreeMap<_, _>>())?;
@@ -880,8 +1012,17 @@ fn sort(p: &mut Round, number: u64, text: &str) -> Result<()> {
     let form = format!(
         "{AREA} needs either area, with one ID from {AREAS} or {NONE}, or parts. Each part needs an area from {AREAS} and what to do there, and comes after every part whose number is in its after."
     );
-    let job = p.id("sort", &number.to_string());
-    p.progress.tracker.issues.entry(number).or_default().sorting = Some(job.clone());
+    let name = match of {
+        Of::Issue(number) => number.to_string(),
+        Of::Wish(_) => "idea".into(),
+    };
+    let job = p.id("sort", &name);
+    let tracker = &mut p.progress.tracker;
+    let sorting = match of {
+        Of::Issue(number) => &mut tracker.issues.entry(number).or_default().sorting,
+        Of::Wish(at) => &mut tracker.wishes.entry(at).or_default().sorting,
+    };
+    *sorting = Some(job.clone());
     p.question(job, "sort", goal, files, (AREA, &form), vec![])
 }
 
@@ -924,9 +1065,12 @@ fn spoken(run: Record) -> bool {
 /// Take in its answer. A job that gave none that counts is repeated once. One whose call
 /// broke off goes on by itself.
 fn hear(p: &mut Round) -> Result<bool> {
-    let mut issues = p.progress.tracker.issues.iter();
-    let out = issues.find_map(|(n, i)| Some((*n, i.sorting.clone()?)));
-    let Some((number, job)) = out else {
+    let tracker = &p.progress.tracker;
+    let issues = tracker.issues.iter();
+    let issues = issues.filter_map(|(n, i)| Some((Of::Issue(*n), i.sorting.clone()?)));
+    let wishes = tracker.wishes.iter();
+    let mut wishes = wishes.filter_map(|(at, w)| Some((Of::Wish(*at), w.sorting.clone()?)));
+    let Some((of, job)) = wishes.next().or(issues.into_iter().next()) else {
         return Ok(false);
     };
     let Some(ended) = p.over(&job, true)? else {
@@ -939,6 +1083,8 @@ fn hear(p: &mut Round) -> Result<bool> {
     let fits = made
         .as_ref()
         .and_then(|(_, after, _)| fits(after[AREA].as_bytes(), &after[AREAS]));
+    let given_up =
+        matches!(ended, Err(None)) && p.q.get(&job).is_ok_and(|e| e.status == Status::Cancelled);
     // Nobody has looked at the issue if somebody took the job back, if it began with other
     // options or if all its calls broke off. Then another one asks again.
     let unseen = match ended {
@@ -948,18 +1094,37 @@ fn hear(p: &mut Round) -> Result<bool> {
             e.status != Status::Cancelled && (e.units == 0 || p.q.record(&e).is_some_and(spoken))
         }),
     };
-    let issue = p.progress.tracker.issues.entry(number).or_default();
-    issue.sorting = None;
-    let again = !unseen && fits.is_none() && !std::mem::replace(&mut issue.unsure, true);
-    match fits {
-        Some(Fits::Parts(parts)) => issue.parts = parts,
-        _ if unseen || again => {}
-        fits => {
-            let area = match fits {
-                Some(Fits::Area(area)) => area,
-                _ => String::new(),
-            };
-            issue.sorted.insert(issue.text.clone(), area);
+    match of {
+        Of::Issue(number) => {
+            let issue = p.progress.tracker.issues.entry(number).or_default();
+            issue.sorting = None;
+            match fits {
+                Some(Fits::Parts(parts)) => issue.parts = parts,
+                Some(Fits::Area(area)) => _ = issue.sorted.insert(issue.text.clone(), area),
+                None if unseen || !std::mem::replace(&mut issue.unsure, true) => {}
+                None => _ = issue.sorted.insert(issue.text.clone(), String::new()),
+            }
+        }
+        Of::Wish(at) => {
+            let Progress { tracker, areas, .. } = &mut p.progress;
+            let wish = tracker.wishes.entry(at).or_default();
+            wish.sorting = None;
+            match fits {
+                Some(Fits::Parts(parts)) => wish.parts = parts,
+                Some(Fits::Area(area)) if area != NONE => {
+                    let idea = Idea {
+                        text: tracker.settle(at).unwrap_or_default(),
+                        at: Some(at / NANO),
+                        ..Idea::default()
+                    };
+                    areas.entry(area).or_default().ideas.insert(0, idea);
+                }
+                Some(Fits::Area(_)) => wish.why = Some("It fits no area.".into()),
+                // Whoever cancels a job for an idea of their own wants it no more.
+                None if given_up => _ = tracker.settle(at),
+                None if unseen || !std::mem::replace(&mut wish.unsure, true) => {}
+                None => wish.why = Some("No agent could say where it belongs.".into()),
+            }
         }
     }
     Ok(true)
@@ -967,7 +1132,7 @@ fn hear(p: &mut Round) -> Result<bool> {
 
 /// Bring the ideas from issues up to date, with what GitHub says if it is time to ask. Returns
 /// the first one without an area.
-pub fn refresh(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
+pub fn refresh(p: &mut Round, watch: &mut Watch) -> Result<Option<Of>> {
     let last = watch.at;
     look(&mut p.progress.tracker, watch, || match &p.program.issues {
         Some(label) => {
@@ -994,12 +1159,16 @@ pub fn step(p: &mut Round, watch: &mut Watch, held: bool) -> Result<bool> {
         take(p);
     }
     // One at a time, and only with enough left for the change itself.
-    if let Some(number) = unsorted
+    if let Some(of) = unsorted
         && !held
         && !p.progress.tracker.sorting()
         && p.affords(u64::from(p.program.attempts) + 4)
     {
-        sort(p, number, &watch.found[&number].text)?;
+        let text = match of {
+            Of::Issue(number) => watch.found[&number].text.clone(),
+            Of::Wish(at) => p.progress.tracker.wishes[&at].text.clone(),
+        };
+        sort(p, of, &text)?;
         moved = true;
     }
     Ok(offer::step(p, watch, held)? || moved)

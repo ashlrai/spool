@@ -1,5 +1,5 @@
-/* Draws the finished pictures that a phone shows where the script does not run: the map and
-   the night, light and dark. It takes them from the page itself. Run it again when the tools
+/* Draws the finished pictures that a phone shows where the script does not run: the hero loop, map and
+   night, light and dark. It takes them from the page itself. Run it again when the tools
    or the night on the page change: node site/stills.mjs. It needs desktop/node_modules and cwebp. */
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -19,6 +19,10 @@ for (const colorScheme of ['light', 'dark']) {
     return route.fulfill({ path: join(out, pathname === '/' ? 'index.html' : pathname) })
   })
   await page.goto('/', { waitUntil: 'networkidle' })
+  const hero = page.locator('.story > .step .hole canvas')
+  await hero.waitFor({state:'visible'})
+  await hero.screenshot({path:join(out,'hero.png')})
+  execFileSync('cwebp', ['-quiet', '-q', '75', '-m', '6', join(out, 'hero.png'), '-o', at(`images/loop${colorScheme === 'dark' ? '-dark' : ''}.webp`)])
   for (const name of ['map', 'night']) {
     const picture = await page.evaluate(name => document.querySelector(`.${name} canvas`).toDataURL(), name)
     writeFileSync(join(out, 'still.png'), picture.split(',')[1], 'base64')
