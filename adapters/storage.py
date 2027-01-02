@@ -582,7 +582,9 @@ class Storage:
                                       or item.name == ENVIRONMENT and os.path.dirname(within) == path)
                     if not folder and (row.kind == "leftovers" or row.kind == "caches" and item.name != TAG):
                         row.used = max(row.used, s.st_atime)
-                    row.used = max(row.used, s.st_mtime, s.st_ctime)
+                    # A listing on Windows can tell an older time of a folder than the folder itself.
+                    changed = os.lstat(item.path) if folder and WINDOWS else s
+                    row.used = max(row.used, changed.st_mtime, changed.st_ctime)
                     row.active = row.active or key(s) in busy
                     if moved and (row.active or since is not None and row.used > since):
                         return

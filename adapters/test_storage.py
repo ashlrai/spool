@@ -877,6 +877,32 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(unlinked, [str(folder)])
         self.assertEqual(victim.read_bytes(), BLOCK)
 
+    def test_a_folder_tells_when_it_changed_where_a_listing_on_windows_does_not(self):
+        folder = self.target()
+        row, deps = storage.Row("caches", str(folder)), folder / "debug/deps"
+        time.sleep(0.05)
+        self.file(deps / "gone").unlink()
+        scandir = os.scandir
+
+        class Listed:
+            def __init__(self, item):
+                self.item = item
+
+            def __getattr__(self, name):
+                return getattr(self.item, name)
+
+            def stat(self, **how):
+                info = self.item.stat(**how)
+                old = dict(st_mtime=0, st_ctime=0) if self.item.is_dir(**how) else {}
+                fields = {name: getattr(info, name) for name in dir(info) if name.startswith("st_")}
+                return storage.argparse.Namespace(**{**fields, **old})
+
+        listed = lambda path: contextlib.nullcontext([Listed(item) for item in scandir(path)])
+        with patch.object(storage, "WINDOWS", True), patch.object(storage.os, "scandir", listed):
+            storage.Storage(60).measure(row, row.path, set())
+        info = os.lstat(deps)
+        self.assertEqual(row.used, max(info.st_mtime, info.st_ctime))
+
     def test_the_last_reading_of_a_leftover_counts_as_use(self):
         image = self.file(self.temp / "image.iso", BLOCK * 6)
         data = self.file(self.temp / "tmp.abc/data", BLOCK * 6)
