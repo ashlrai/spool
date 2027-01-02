@@ -833,3 +833,37 @@ fn a_job_that_is_sent_back_counts_for_all_that_have_not_begun() {
         assert_eq!(shop.saw("old")["money.txt"], money, "{at}");
     }
 }
+
+/// Nobody is at work when the last part of a split job has passed.
+#[test]
+fn a_shift_goes_on_with_what_waited_for_a_split_job() {
+    let shop = Shop::new();
+    let pad = "pad\n".repeat(10_000);
+    for name in ["money.txt", "stock.txt"] {
+        fs::write(shop.project().join(name), format!("cents\n{pad}")).unwrap();
+    }
+    for (name, [from, to], after) in [
+        ("first", ["cents", "units"], ""),
+        ("next", ["units", "parts"], "first"),
+    ] {
+        let goal = json!({"name":name,"file":"money.txt","from":from,"to":to,
+            "more":[["stock.txt", from, to]]});
+        let files = ["money.txt", "stock.txt"];
+        let verify = [PYTHON, "-c", HAS, files[0], to, files[1], to];
+        let mission = json!({"version":1,"family":"code","root":"project","goal":goal.to_string(),
+            "files":files,"writable":files,"verify":verify,"budget":6,"attempts":1});
+        shop.mark(&format!("{name}.json"), &mission.to_string());
+        shop.add(name, after);
+    }
+    let needs = ["money.txt", "parts"];
+    shop.mission(
+        "last",
+        &["bills.txt", "money.txt"],
+        ["cents", "units"],
+        &needs,
+    );
+    shop.add("last", "next");
+    let work = shop.work();
+    assert_eq!(work["counts"], json!({"verified":3}), "{work}");
+    assert_eq!(shop.calls(), ["first", "first", "last", "next", "next"]);
+}
