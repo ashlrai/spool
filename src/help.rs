@@ -458,6 +458,7 @@ spool doctor --all-in --live
 spool queue add mission.json --id first
 spool queue add mission.json --id first --workspace ../try
 spool queue add mission.json --id second --after first
+spool queue add plan.json --limits limits.json --id big
 spool queue add --group change.json
 spool queue work --all-in --live
 spool queue status
@@ -469,6 +470,7 @@ spool queue add mission.json --id urgent --priority 20
 spool queue first fix-1
 spool queue work --all-in --live --for-seconds 28800
 spool queue inspect mission.json
+spool queue inspect plan.json --limits limits.json
 spool queue advance plan.json --id bounds --enqueue
 spool queue discover profile.json --id checks --plan
 spool queue schedule schedules.json
