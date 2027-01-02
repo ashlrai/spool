@@ -293,15 +293,29 @@ const works = [
 ]
 // The app says which marks have one color. Those turn white in the dark.
 const mono = new Set([...read('desktop/src/brands/catalog.ts').matchAll(/^  '?([\w-]+)'?: 'mono',/gm)].map(([, mark]) => mark))
-const logo = mark => {
+const logo = (mark, grid = false) => {
+  if (['google-colab','prime-agent','trae-cn','zcode','nvidia','ante','codebuff','freebuff','mimo'].includes(mark)) {
+    const raster = id => write(`marks/${id}.png`, readFileSync(join(ROOT, `desktop/public/brands/${id}.png`)))
+    raster(mark)
+    if (mark === 'nvidia') {
+      raster('nvidia-dark')
+      return '<picture><source media="(prefers-color-scheme:dark)" srcset="/marks/nvidia-dark.png"><img src="/marks/nvidia.png" alt="" loading="lazy"></picture>'
+    }
+    return `<img src="/marks/${mark}.png" alt=""${grid ? '' : ' width="28" height="28"'} loading="lazy">`
+  }
   // The website uses the maker's exact current figure, not the old traced mark.
   const src = mark === 'instinct' ? '/images/instinct.webp' : `/marks/${mark}.svg`
   write(`marks/${mark}.svg`, read(`desktop/public/brands/${mark}.svg`))
-  return `<img${mono.has(mark) ? ' class="ink"' : ''} src="${src}" alt="" width="28" height="28" loading="lazy">`
+
+  if (mark === 'autohand') {
+    write('marks/autohand-dark.svg', read('desktop/public/brands/autohand-dark.svg'))
+    return '<picture><source media="(prefers-color-scheme:dark)" srcset="/marks/autohand-dark.svg"><img src="/marks/autohand.svg" alt="" loading="lazy"></picture>'
+  }
+  return `<img${mono.has(mark) ? ' class="ink"' : ''} src="${src}" alt=""${grid ? '' : ' width="28" height="28"'} loading="lazy">`
 }
 // The example vault diagram needs one mark outside the provider cards.
 write('marks/supabase.svg', read('desktop/public/brands/supabase.svg'))
-function worksRow({ name, mark, badge, file, how, page, anchor, grokFamily, former, documented }, kind) {
+function worksRow({ name, mark, file, how, page, anchor, grokFamily, former, documented }, kind) {
   // HTML can jump to a single catalog row. Markdown links to the setup instructions.
   const href = place(anchor ? page.split('#')[0] + '#' + anchor : page, '')
   const css = grokFamily ? ' class="grok-family"' : kind === 'persistent' ? ' class="persistent-agent"' : ''
@@ -309,7 +323,7 @@ function worksRow({ name, mark, badge, file, how, page, anchor, grokFamily, form
   const compact = documented || kind && kind !== 'persistent'
   const description = documented ? (name === 'Codebuff' || name === 'Freebuff' ? 'Workspace guide' : 'Interface guide') : compact ? how.replaceAll('`', '') : former
   const more = description ? ` aria-description="${safe(description)}"` : ''
-  const icon = badge ? `<i aria-hidden="true">${safe(badge)}</i>` : file ? `<img src="/images/workspaces/${file}" alt="" width="24" height="24" loading="lazy">` : logo(mark)
+  const icon = file ? `<img src="/images/workspaces/${file}" alt="" loading="lazy">` : logo(mark, true)
   const tip = compact ? '' : `<span class="work-tip">${safe(how).replace(/`([^`]+)`/g, '<code>$1</code>')}</span>`
   return `<li><a href="${href}"${css}${more}>${icon}${safe(name)}${tip}</a></li>`
 }

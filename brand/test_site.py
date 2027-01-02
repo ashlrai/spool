@@ -1085,15 +1085,17 @@ class Site(unittest.TestCase):
             self.assertEqual(said.replace("`", "") if compact else said, "\n".join(plain))
             for row in found:
                 one = expected[row["name"]]
-                if "badge" in one:
-                    path = None
-                elif group == 2 and "file" in one:
+                self.assertNotIn("badge", one, row["name"])
+                if group == 2 and "file" in one:
                     path = f'/images/workspaces/{one["file"]}'
                 else:
-                    path = "/images/instinct.webp" if one["mark"] == "instinct" else f'/marks/{one["mark"]}.svg'
+                    mark = one["mark"]
+                    path = "/images/instinct.webp" if mark == "instinct" else f'/marks/{mark}.{"png" if mark in {"google-colab", "prime-agent", "trae-cn", "zcode", "nvidia", "ante", "codebuff", "freebuff", "mimo"} else "svg"}'
                 self.assertEqual(row["src"], path, row["name"])
-                if path:
-                    self.assertTrue((OUT / path[1:]).is_file(), row["name"])
+                self.assertTrue((OUT / path[1:]).is_file(), row["name"])
+                if path.startswith("/marks/"):
+                    self.assertEqual((OUT / path[1:]).read_bytes(), (REPO / "desktop/public/brands" / path.split("/")[-1]).read_bytes(), row["name"])
+                self.assertEqual(path.startswith("/marks/guide-"), row["name"] == "Hosted agents", row["name"])
                 if group == 0 and not one.get("documented"):
                     if one.get("kind"):
                         how = ("Has finished jobs here." if one.get("tried") else "No completed job recorded here.") + f' `--connect {one["id"]} --project FOLDER`'
@@ -1118,7 +1120,7 @@ class Site(unittest.TestCase):
                     how = "Workspace guide" if row["name"] in ("Codebuff", "Freebuff") else "Interface guide"
                 self.assertEqual(row["how"], how.replace("`", "") if compact else how, row["name"])
                 self.assertEqual(row["href"], "/" + target.replace(".md", ""), row["name"])
-        self.assertEqual(len({row["src"] for row in WorkRows(parts[0][2]).rows if row["src"]}), len(programs), "two agents have the same mark")
+        self.assertEqual(len({row["src"] for row in WorkRows(parts[0][2]).rows if row["name"] in {one["name"] for one in coding}}), len(programs), "two registered agents have the same mark")
         self.assertIn('class="grok-family"', parts[0][2])
         self.assertEqual(parts[0][2].count('class="grok-family"'), 2)
         self.assertIn("Meta Muse", parts[1][2])
