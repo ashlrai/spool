@@ -1908,6 +1908,68 @@ fn an_agent_gets_the_same_answer_again_after_undo() {
 }
 
 #[test]
+fn an_answer_that_an_agent_has_is_settled_and_a_new_question_can_get_the_same() {
+    let asks = Asks::new();
+    let answer = |text: &str| {
+        let id = asks.entries()[0]["id"].as_str().unwrap().to_owned();
+        let out = asks.0.run(&["inbox", "answer", &id, text]);
+        (id, out)
+    };
+    asks.says("Waiting for push access.", 5 * MINUTE);
+    asks.work();
+    let before = asks.file(".spool/inbox.json");
+    let (id, out) = answer("You have it now");
+    out.unwrap();
+    // Spool was killed while Messages took it, so nobody wrote down how that went.
+    fs::write(asks.0.root().join(".spool/inbox.json"), &before).unwrap();
+    let talks = asks.file(".spool/talks.json");
+    let mut cut: Value = serde_json::from_str(&talks).unwrap();
+    assert_eq!(cut["dot"][0]["sent"].take(), true);
+    asks.put(".spool/talks.json", &cut);
+    // As long as somebody sends it, it can still be refused, and then the question stays.
+    let sends = fs::File::create(asks.0.root().join(".spool/talks.lock")).unwrap();
+    sends.lock().unwrap();
+    let tell = ["inbox", "tell", "--about", "everything"];
+    asks.0.run(&tell).unwrap();
+    assert_eq!(asks.entries().len(), 1);
+    let mut refused = cut.clone();
+    refused["dot"][0]["sent"] = json!(false);
+    asks.put(".spool/talks.json", &refused);
+    drop(sends);
+    assert_eq!(asks.entries().len(), 1);
+    asks.put(".spool/talks.json", &cut);
+    assert_eq!(asks.entries(), [Value::Null; 0]);
+    let again = |text: &str| asks.0.run(&["inbox", "answer", &id, text]);
+    again("You have it now").unwrap();
+    let why = again("Go on, it is there").unwrap_err();
+    assert!(why.contains("this is settled already"), "{why}");
+    assert_eq!(asks.sent(), 1);
+
+    // It kept nothing of that, and asks for the same again.
+    asks.says("Waiting for push access.", MINUTE);
+    asks.work();
+    let (new, out) = answer("You have it now");
+    out.unwrap();
+    assert_ne!(new, id);
+    assert_eq!((asks.sent(), asks.entries()), (2, vec![]));
+
+    // An older Spool did not write down which question it answered.
+    asks.says("Waiting for push access.", MINUTE / 2);
+    asks.work();
+    let before = asks.file(".spool/inbox.json");
+    answer("You have it now").1.unwrap();
+    fs::write(asks.0.root().join(".spool/inbox.json"), &before).unwrap();
+    let mut talks: Value = serde_json::from_str(&asks.file(".spool/talks.json")).unwrap();
+    for line in talks["dot"].as_array_mut().unwrap() {
+        line.as_object_mut().unwrap().remove("answers");
+    }
+    asks.put(".spool/talks.json", &talks);
+    assert_eq!(asks.entries().len(), 1);
+    answer("You have it now").1.unwrap();
+    assert_eq!((asks.sent(), asks.entries()), (3, vec![]));
+}
+
+#[test]
 fn a_person_writes_to_an_agent_once_and_no_agent_does() {
     let place = Place::new(
         json!({"dot":{"kind":"chatgpt-dot","project":"acme/app","messages":"+15550100000"},

@@ -663,9 +663,9 @@ impl Book {
             Self::default()
         };
         // A crash can come after its job has the answer and before it is in here.
-        for question in book.questions.values_mut() {
+        for (id, question) in &mut book.questions {
             if question.answer.is_none() {
-                question.answer = question.noted(state);
+                question.answer = question.noted(state, id);
             }
         }
         Ok(book)
@@ -724,7 +724,9 @@ impl Book {
             let go = matches!(said, Said::Answer(name) if name == "go");
             return (go && self.gone.contains_key(id)).then(|| "go".into());
         };
-        let (sent, text) = question.means(said)?;
+        let (Said::Answer(own) | Said::Words(own)) = said;
+        let own = || (own.trim().into(), own.trim().into());
+        let (sent, text) = question.means(said).unwrap_or_else(own);
         self.settled(id, Some(&text)).ok()?.then_some(sent)
     }
 
@@ -1629,7 +1631,7 @@ pub(crate) fn answered(state: &Path, path: &Path, id: &str, text: &str) -> Resul
         spool(path, &run, Some(note))?;
     }
     if let Some(mate) = &question.mate {
-        let run = ["teammates", "--write", mate, "--answer"];
+        let run = ["teammates", "--write", mate, "--answer", id];
         spool(path, &words(&run), Some(question.told(text)))?;
     }
     Book::edit(state, |book| {
@@ -1685,8 +1687,13 @@ pub(crate) fn reopen(state: &Path, path: &Path, id: &str) -> Result<()> {
     }
     if let Some(mate) = &question.mate {
         let note = Some(teammates::TAKEN_BACK.into());
-        let run = ["teammates", "--write", mate, "--answer"];
-        let _ = spool(path, &words(&run), note);
+        let run = ["teammates", "--write", mate, "--answer", id];
+        // Without a line in the talk the answer goes on to count.
+        if let Err(why) = spool(path, &words(&run), note)
+            && question.noted(state, id).is_some()
+        {
+            return Err(why);
+        }
     }
     Book::edit(state, |book| {
         if let Some(question) = book.questions.get_mut(id) {
@@ -1887,8 +1894,17 @@ impl Question {
         Some((answer.label.clone(), answer.says.clone()?))
     }
 
-    /// The answer that its job has as a note, since it asked this and since the last Undo.
-    fn noted(&self, state: &Path) -> Option<(u64, String)> {
+    /// The answer that its job has as a note, since it asked this and since the last Undo. A
+    /// persistent agent has it in the talk.
+    fn noted(&self, state: &Path, id: &str) -> Option<(u64, String)> {
+        if let Some(mate) = &self.mate {
+            let (at, text) = teammates::sent_to(state, mate, id)?;
+            let told = self.told("\0");
+            let (before, after) = told.split_once('\0')?;
+            let answer = text.strip_prefix(before);
+            let answer = answer.and_then(|rest| rest.strip_suffix(after));
+            return Some((at, answer.unwrap_or(&text).into()));
+        }
         let notes = notes::said(state, self.job.as_deref()?, self.at);
         let passed = self.passed.as_ref().map(|passed| &passed.ask);
         let asks = [Some(&self.text), passed].into_iter().flatten();

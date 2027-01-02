@@ -4,7 +4,7 @@
 mod seen;
 mod talk;
 use seen::{Seen, Sign, page, page_of};
-pub(crate) use talk::{MESSAGES, TAKEN_BACK, claims, stops};
+pub(crate) use talk::{MESSAGES, TAKEN_BACK, claims, sent_to, stops};
 
 use crate::{
     accounts::Whose,
@@ -652,9 +652,9 @@ pub struct Options {
     /// once, as it is.
     #[arg(long, value_name = "NAME", conflicts_with_all = ["hand", "talk", "refresh", "go_on", "resume"])]
     write: Option<String>,
-    /// These are Spool's own words.
-    #[arg(long, requires = "write", hide = true)]
-    answer: bool,
+    /// These are Spool's own words, as the answer to the question with this ID.
+    #[arg(long, requires = "write", hide = true, value_name = "ID", num_args = 0..=1, default_missing_value = "")]
+    answer: Option<String>,
 }
 pub use talk::text;
 
@@ -687,8 +687,9 @@ pub fn run(pool: &Pool, state: &Path, options: &Options) -> Result<Value> {
             std::env::var_os(crate::inbox::WORKER).is_none(),
             "an agent cannot write for a person"
         );
-        let by = if options.answer { "spool" } else { "you" };
-        return talk::write(pool, state, name, notes::stdin()?, by);
+        // An older Spool gives no ID.
+        let question = options.answer.as_deref();
+        return talk::write(pool, state, name, notes::stdin()?, question);
     }
     if !options.resume.is_empty() {
         return talk::resume(pool, state, &options.resume);

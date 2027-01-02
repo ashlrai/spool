@@ -600,7 +600,7 @@ impl<'a> See<'a> {
                 }
             }
         } else if let Some(mate) = &q.mate {
-            field.run = words(&["teammates", "--write", mate, "--answer"]);
+            field.run = words(&["teammates", "--write", mate, "--answer", id]);
             case = "question.mate";
             "It waits for this on its own computer. Spool sends it your answer in Messages."
         } else {

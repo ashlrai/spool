@@ -10,7 +10,7 @@ use crate::{
     },
     show,
     spec::{Map, Pool, read, source_path},
-    store::{lock, now, save},
+    store::{lock, lock_file, now, save, share},
     transport,
 };
 use anyhow::{Context, Error, Result, bail, ensure};
@@ -192,6 +192,9 @@ struct Line {
     /// How Messages knows an answer, so each stands here once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     guid: Option<String>,
+    /// The question in the inbox that it answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    answers: Option<String>,
 }
 
 impl Line {
@@ -207,6 +210,7 @@ impl Line {
             sent: None,
             why: None,
             guid: None,
+            answers: None,
         }
     }
 }
@@ -696,7 +700,11 @@ fn post_with(
     let text = line.text.clone();
     let lines = all.entry(name.into()).or_default();
     // What never went out makes room for the next try.
-    lines.pop_if(|last| last.sent == Some(false) && last.issue.is_some() == line.issue.is_some());
+    lines.pop_if(|last| {
+        last.sent == Some(false)
+            && last.issue.is_some() == line.issue.is_some()
+            && last.answers == line.answers
+    });
     lines.push(line);
     let old = lines.len().saturating_sub(KEPT);
     lines.drain(..old);
@@ -913,6 +921,7 @@ fn hear_messages(pool: &Pool, state: &Path, heard: &mut Heard) -> Result<bool> {
             sent: None,
             why: None,
             guid: Some(guid.into()),
+            answers: None,
         };
         let said = line_of(&answer.text);
         lines.insert(end, answer);
@@ -1075,6 +1084,7 @@ fn hear_page(
             sent: None,
             why: None,
             guid: None,
+            answers: None,
         });
         let old = lines.len().saturating_sub(KEPT);
         lines.drain(..old);
@@ -1296,14 +1306,34 @@ fn answer_confirmation(
 pub(crate) const TAKEN_BACK: &str =
     "This is Spool. The answer I sent you no longer holds. Wait for the next one.";
 
+/// What answers this question, also when nobody knows whether it arrived. After an Undo that
+/// is nothing.
+fn answer_to<'a>(lines: &'a [Line], question: &str) -> Option<&'a Line> {
+    let about = |l: &&Line| {
+        l.answers.as_deref() == Some(question) && (l.sent != Some(false) || l.text == TAKEN_BACK)
+    };
+    let last = lines.iter().rfind(about)?;
+    (last.text != TAKEN_BACK).then_some(last)
+}
+
+/// When this one was sent an answer to this question, and the words.
+pub(crate) fn sent_to(state: &Path, name: &str, question: &str) -> Option<(u64, String)> {
+    // One that is on its way now can still be refused. Without the lock nobody sends.
+    let lock = lock_file(&state.join("talks.lock")).ok();
+    let calm = lock.as_ref().is_some_and(|lock| share(lock).is_ok());
+    let all = talks(state).ok()?;
+    let line = answer_to(all.get(name)?, question)?;
+    (calm || line.sent.is_some()).then(|| (line.at, line.text.clone()))
+}
+
 /// Send these words once, as they are. They are about no issue, so nothing that Spool
-/// hands over depends on them.
+/// hands over depends on them. An answer of Spool has the ID of its question.
 pub(super) fn write(
     pool: &Pool,
     state: &Path,
     name: &String,
     text: String,
-    by: &str,
+    question: Option<&str>,
 ) -> Result<Value> {
     ensure!(
         !std::io::stdin().is_terminal(),
@@ -1329,12 +1359,27 @@ pub(super) fn write(
     let since = lines
         .iter()
         .rposition(|l| l.text == TAKEN_BACK && text != TAKEN_BACK);
-    ensure!(
-        !lines[since.unwrap_or(0)..].iter().any(same),
-        "{name} was sent just that within the last day"
-    );
+    let mut lately = lines[since.unwrap_or(0)..].iter().filter(|l| same(l));
+    let id = question.filter(|id| !id.is_empty());
+    if let Some(id) = id {
+        // An older Spool did not write down what it answered. The ID ends with the time.
+        let asked = id.rsplit('-').next().and_then(|at| at.parse().ok());
+        let old = |l: &&Line| l.answers.is_none() && asked.is_some_and(|asked: u64| l.at >= asked);
+        if text != TAKEN_BACK
+            && let Some(line) = answer_to(lines, id).or_else(|| lately.find(old))
+        {
+            ensure!(line.text == text, "this is settled already");
+            return Ok(json!({"to":name,"text":line.text,"sent":line.sent}));
+        }
+    } else {
+        ensure!(
+            lately.next().is_none(),
+            "{name} was sent just that within the last day"
+        );
+    }
     let line = Line {
-        by: by.into(),
+        by: question.map_or("you", |_| "spool").into(),
+        answers: id.map(Into::into),
         issue: None,
         project: None,
         ..Line::new(text, "", 0, Step::Done)
