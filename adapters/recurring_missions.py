@@ -20,7 +20,9 @@ A job counts for the day of its due time, also when it is added after midnight.
 Each run looks for the latest due time. Inside "grace_seconds" it runs the
 precheck without a shell; only exit 0 goes on to `spool queue inspect` and
 `spool queue add`, so the mission's own check still decides whether there is
-work. Prechecks run with the schedules file's folder as working directory.
+work. If the queue refuses the mission, each later look asks the queue first and
+runs the precheck only once it takes it. Prechecks run with the schedules file's
+folder as working directory.
 Due times and the last job live in a state file, so restarts, long sleeps and
 repeated missed times still give at most one job at a time.
 
@@ -459,6 +461,13 @@ def process(app, item, entry, now):
         if status != GONE and status not in FINISHED:
             say(app, item, "in_flight")
             return False
+        if entry["job"] == job:
+            # The queue refused this one at the last look. A precheck can take an hour, and
+            # the other schedules wait for it, so it starts only once the queue takes it.
+            _, code, _ = call(app, "inspect", item.mission)
+            if code:
+                say(app, item, "submission_failed", code)
+                return True
         del entry["job"]
     try:
         result = subprocess.run(
