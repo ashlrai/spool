@@ -891,6 +891,25 @@ fn a_merge_queue_gets_a_request_twice_before_somebody_has_to_do_something() {
     assert_eq!(f.read("queue"), json!([50]));
 }
 
+/// Many projects take only squash merges, or want a linear history.
+#[test]
+fn an_answer_is_squashed_where_no_merge_commits_are_taken() {
+    let f = Outside::new(json!({}));
+    f.write("squash", &json!(true));
+    f.pass();
+    f.hand_in(50, json!({}), good);
+    for _ in 0..2 {
+        f.pass();
+    }
+    assert_eq!(f.state(50), "MERGED", "{}", f.status(41));
+    let made = f.git("hub.git", &["log", "-1", "--format=%P", "main"]);
+    assert!(
+        !made.contains(' ') && made == f.git("hub.git", &["rev-parse", "main^"]),
+        "{made}"
+    );
+    assert_eq!(f.git("hub.git", &["show", "main:code_.py"]), FIXED.trim());
+}
+
 #[test]
 fn while_one_answer_waits_in_the_merge_queue_no_other_one_is_merged() {
     let f = Outside::new(json!({}));
