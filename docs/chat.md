@@ -73,6 +73,8 @@ The next agent on that job sees your note.
 | `unlink`, `help` | Leave this chat, or list the commands |
 | Anything else | A question to the leader. Needs `--leader` |
 
+Write in the chat itself. Spool reads no thread below a message, and cannot say so there.
+
 A command stands alone in the first line. "Should I cancel fix-auth?" is a question,
 and "Stop." is a command. The leader only suggests here. What it offers to do comes with
 numbers, and only your own message does it. A question uses a call of one of the workers in

@@ -1016,7 +1016,7 @@ impl Server {
         if message.at + FRESH < now() {
             line.send(
                 &message.chat,
-                "Spool was not running when you sent this, so nothing was done. Send it again if you still want it.",
+                "This came too late, so nothing was done. Send it again if you still want it.",
                 &message.id,
             );
             return;
@@ -1185,7 +1185,7 @@ impl Server {
         if self.options.start {
             text += "run: work until the queue is empty\nrun 4h: work for four hours\n";
         }
-        text + "pause, resume, stop\nnote JOB your message: steer a job\nretry JOB, cancel JOB\nmute, unmute: news about finished work and what waits for you\nunlink: disconnect this chat"
+        text + "pause, resume, stop\nnote JOB your message: steer a job\nretry JOB, cancel JOB\nmute, unmute: news about finished work and what waits for you\nunlink: disconnect this chat\n\nWrite here in the chat itself. No thread below a message is read."
     }
 
     fn state_now(&self) -> Result<Value> {

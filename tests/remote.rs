@@ -2920,6 +2920,10 @@ fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
         hello.contains("linked to") && hello.contains("run 4h"),
         "{hello}"
     );
+    assert!(
+        hello.ends_with("No thread below a message is read."),
+        "{hello}"
+    );
     let replies = chat.replies();
     assert_eq!(replies.len(), 2, "{replies:?}");
     assert_eq!(replies[0].0, "c666");
@@ -2984,7 +2988,8 @@ fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
     let before = chat.replies().len();
     chat.write("7", Chat::now() - 3600, "run");
     factory.until("late reply", || chat.replies().len() > before);
-    assert!(chat.replies()[before].1.contains("nothing was done"));
+    let late = "This came too late, so nothing was done. Send it again if you still want it.";
+    assert_eq!(chat.replies()[before].1, late);
     assert!(!factory.root().join("started").exists());
 
     // Longer than the operator allows, and then a real shift with its news.
