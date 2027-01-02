@@ -1544,6 +1544,11 @@ impl Record {
 
     pub fn event(&mut self, dir: &Path, kind: &str, detail: Value) -> Result<()> {
         self.note(kind, detail);
+        // Unchecked drafts are for a writer that can still take this run over.
+        // Keep them while it can go on, but not in a finished checkpoint.
+        if !self.open() {
+            self.unfinished.clear();
+        }
         save(&dir.join("record.json"), self)?;
         if !self.open() {
             crate::trace::remember_finished(dir, self);
@@ -1907,6 +1912,46 @@ mod tests {
             let all: Vec<_> = (0..n).collect();
             assert_eq!(spread(&all, |n| n + 1), (1..=n).collect::<Vec<_>>());
         }
+    }
+
+    #[test]
+    fn unchecked_drafts_wait_only_with_a_run_that_can_go_on() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("record.json");
+        let drafts = json!([{"code":"unfinished text"}, {"code":null}]);
+        let mut rec: Record = serde_json::from_value(json!({
+            "id":"fixture","input_sha256":"","pool_sha256":"","policy_sha256":"",
+            "action":"fixture","status":"running","units":3,"events":[],
+            "candidate_sha256":null,
+            "replies":{"1-reader-fixture":{"brief":"review","edits":{}}},
+            "unfinished":drafts
+        }))?;
+        for status in ["running", "paused", "uncertain", "held"] {
+            rec.status = status.into();
+            rec.event(dir.path(), status, json!({}))?;
+            let saved: Value = read(&path)?;
+            assert_eq!(saved["unfinished"], drafts, "{status}");
+            rec = serde_json::from_value(saved)?;
+        }
+        let pending = serde_json::to_value(rec)?;
+        for status in ["failed", "abandoned", "already_passing", "verified"] {
+            let mut finished: Record = serde_json::from_value(pending.clone())?;
+            finished.status = status.into();
+            finished.event(dir.path(), status, json!({}))?;
+            let saved: Value = read(&path)?;
+            assert!(saved.get("unfinished").is_none(), "{status}");
+            assert!(finished.unfinished.is_empty(), "{status}");
+            assert_eq!(saved["status"], status);
+            assert_eq!(saved["units"], pending["units"]);
+            assert_eq!(saved["replies"], pending["replies"]);
+            assert_eq!(saved["candidate_sha256"], pending["candidate_sha256"]);
+            let events = saved["events"].as_array().unwrap();
+            let previous = pending["events"].as_array().unwrap();
+            assert_eq!(&events[..previous.len()], previous.as_slice());
+            assert_eq!(events.len(), previous.len() + 1);
+            assert_eq!(events.last().unwrap()["event"], status);
+        }
+        Ok(())
     }
 
     #[test]

@@ -236,6 +236,27 @@ impl Place {
     }
 }
 
+/// Where its language expects the first test of a project.
+fn expected(source: &str, every: &BTreeSet<String>) -> Option<String> {
+    let (name, end) = (stem(source), source.rsplit_once('.')?.1);
+    // `unittest` goes into a folder only if that is a package.
+    let mut above = Path::new(source).ancestors().skip(1);
+    let package = |at: &Path| every.contains(&*at.join("__init__.py").to_string_lossy());
+    let packages = above.all(|at| at == Path::new("") || package(at));
+    let name = match end {
+        "go" => format!("{name}_test.go"),
+        "js" | "mjs" | "cjs" => format!("{name}.test.{end}"),
+        "py" if packages => format!("test_{name}.py"),
+        _ => return None,
+    };
+    let at = folder(source);
+    Some(if at.is_empty() {
+        name
+    } else {
+        format!("{at}/{name}")
+    })
+}
+
 /// The place that says of most of these pairs where the test is.
 fn usual<'a>(pairs: &[(&'a String, &'a String)]) -> Option<Place> {
     let all = pairs
@@ -270,6 +291,7 @@ fn pair(
     let code: Vec<_> = every.iter().filter(own).collect();
     let subject = |path: &&String| Some(((*path).clone(), subject(path, every)?));
     let tests: BTreeMap<_, _> = code.iter().filter_map(subject).collect();
+    let tested: BTreeSet<_> = tests.keys().filter_map(|test| language(test)).collect();
     let sources = code.into_iter();
     let sources = sources.filter(|path| !tests.contains_key(*path) && is_source(path));
     let sources: Vec<_> = sources.collect();
@@ -365,11 +387,15 @@ fn pair(
         let pairs: Vec<_> = like
             .filter_map(|area| Some((&area.id, area.tests.first()?)))
             .collect();
-        let place = usual(&pairs).and_then(|place| place.test(&source));
+        let place = match tested.contains(language(&source).unwrap_or_default()) {
+            true => usual(&pairs).and_then(|place| place.test(&source)),
+            false => expected(&source, every),
+        };
         let Some(test) = place.filter(|test| !every.contains(test) && fits(&source)) else {
             continue;
         };
-        let read = BTreeSet::from([pairs[0].1.clone()]);
+        let read = pairs.first().map(|(_, test)| (*test).clone());
+        let read = read.into_iter().collect();
         left.remove(&source);
         areas.push(Area {
             files: BTreeSet::from([source.clone()]),
