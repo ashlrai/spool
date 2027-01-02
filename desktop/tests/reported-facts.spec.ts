@@ -324,3 +324,35 @@ test('local reported balances stay distinct from usable limits and show date pre
   await expect(other).not.toContainText('98.765433')
   expect(await page.evaluate(()=>(window as unknown as Mock).reportedCalls.filter(op=>!['bootstrap','snapshot','outside','history','activity','compute','improve'].includes(op)))).toEqual([])
 })
+
+test('preview an explicit matched provider receipt without saving or changing the resource pool',async({page})=>{
+  const at=1893492000,observedAt=new Date(at*1000).toISOString()
+  const team={id:'sample-team',name:'Sample Team',kind:'Subscription',maker:'xAI',mark:'grok',groups:['sample-team'],workers:[],state:'unread',limits:[]}
+  await demo(page,{...calm,snapshot:{...calm.snapshot,accounts:[...calm.snapshot.accounts!,team]}},at)
+  await page.getByRole('button',{name:'Customize',exact:true}).click()
+  const section=page.getByRole('region',{name:'Reported account details',exact:true})
+  await section.getByLabel('Account',{exact:true}).selectOption({label:'Sample Team (Subscription)'})
+  const receipt={version:1,source:'grok-team',account:{id:'sample-team',name:'Sample Team',providerAccount:'Example login',workspace:'Example workspace'},readings:[
+    {id:'primary',surface:'team-billing',value:'92',observedAt,boundary:{kind:'reset',date:'2030-01-31',zone:'UTC'}},
+    {id:'other',surface:'team-billing',value:'0',observedAt,boundary:{kind:'reset',date:'2030-01-31',zone:'UTC'}},
+    {id:'bot',surface:'bot-usage',value:'1.234567',observedAt,boundary:{kind:'reset',date:'2030-01-07',zone:'unknown'}},
+    {id:'credit',surface:'team-billing',value:'250',observedAt,boundary:{kind:'expiry',date:'2030-02-01',zone:'UTC'}},
+    {id:'overage',surface:'team-billing',value:'disabled',observedAt,boundary:{kind:'unknown',date:'',zone:'unknown'}}]}
+  await section.getByLabel('Expected provider account').fill('Example login')
+  await section.getByLabel('Expected provider workspace').fill('Example workspace')
+  await section.getByLabel('Provider report JSON').fill(JSON.stringify(receipt))
+  await section.getByRole('button',{name:'Preview report'}).click()
+  const preview=section.getByRole('region',{name:'Provider report preview'})
+  await expect(preview).toContainText('98.765433% left')
+  await expect(preview).toContainText('Reset 2030-01-07 (date only)')
+  await expect(preview).toContainText('Additional usage: disabled')
+  expect(await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('spool.reported-facts.v3:')))).toEqual([])
+  await section.getByLabel('Account',{exact:true}).selectOption({label:'Grok subscription (Subscription)'})
+  await expect(preview).toHaveCount(0)
+  await section.getByLabel('Expected provider account').fill('Example login')
+  await section.getByLabel('Expected provider workspace').fill('Example workspace')
+  await section.getByLabel('Provider report JSON').fill(JSON.stringify(receipt))
+  await section.getByRole('button',{name:'Preview report'}).click()
+  await expect(section.getByText('Report rejected. Check source, exact account and workspace, meter names and values.')).toBeVisible()
+  await expect(preview).toHaveCount(0)
+})
