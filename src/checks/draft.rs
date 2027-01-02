@@ -875,13 +875,37 @@ impl<'a> Project<'a> {
             let mut words = path.split(|c: char| !c.is_ascii_alphanumeric());
             words.any(|word| one_of(word, "test tests spec specs"))
         };
+        // What runs the tests is known then. npm puts a line of its own there for none.
+        let known = self
+            .scripts
+            .iter()
+            .filter(|script| script.name.contains("test"));
+        let none = |run: &String| run.contains("no test specified");
+        if known
+            .into_iter()
+            .any(|script| !script.runs.iter().any(none))
+        {
+            return vec![];
+        }
+        // A few scripts in the project of another language are no project.
+        let of = |like: &str| {
+            let top = self
+                .files
+                .keys()
+                .filter(|path| !path.contains('/') && begins(path));
+            let all: Vec<_> = top.map(|path| language(path)).collect();
+            all.is_empty() || all.contains(&language(like))
+        };
         let mut lines = vec![];
         // It goes into a folder only if that is a package.
         let found = |path: &&str| {
             let mut ends = path.match_indices('/').map(|(end, _)| &path[..end]);
             code(path) && ends.all(|folder| self.has(&format!("{folder}/__init__.py")))
         };
-        if let Some(from) = all("py").find(found).filter(|_| !all("py").any(test)) {
+        if let Some(from) = all("py").find(found)
+            && !all("py").any(test)
+            && of("a.py")
+        {
             lines.push((format!("{SH}python3 -m unittest{NOT_YET}"), from));
         }
         let own = ["dependencies", "devDependencies"].iter().any(|key| {
@@ -892,6 +916,7 @@ impl<'a> Project<'a> {
         // It reads no other kind of script by itself.
         if let Some(from) = all("js mjs cjs").find(|path| !path.contains(".config."))
             && !own
+            && of("a.js")
             && !all("js mjs cjs jsx ts mts cts tsx").any(test)
             && all("ts mts cts tsx").next().is_none()
         {

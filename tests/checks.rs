@@ -2891,6 +2891,15 @@ fn a_project_without_a_test_gets_the_command_that_will_run_its_first_one() {
             &[("src/level.js", script), ("test/level.js", "throw 1\n")],
             None,
         ),
+        // A script beside something else.
+        (
+            &[("Gemfile", ""), ("level.py", code), ("level.js", script)],
+            None,
+        ),
+        (
+            &[("Makefile", "test:\n\tfalse\n"), ("level.py", code)],
+            None,
+        ),
     ] {
         let repo = Repo::plain(files);
         let node = "#!/bin/sh\ntest \"$1\" = --version || { find . -name '*.js' -path '*test*' | grep . && exit 1; echo '# tests 0'; }\n";
