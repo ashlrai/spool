@@ -845,6 +845,20 @@ fn repair_pin_outside_root_is_refused_before_checking() {
     assert!(!r.root().join(".spool").exists());
 }
 
+/// Only Windows parts folders that way. Elsewhere it is a sign like any other in a name, and no
+/// job can have such a file.
+#[cfg(unix)]
+#[test]
+fn a_backslash_in_a_name_takes_no_other_file() {
+    let r = Repo::new();
+    fs::create_dir(r.root().join("lib")).unwrap();
+    r.write("lib/mean.py", "another\n");
+    r.write("lib\\mean.py", "the one that was named\n");
+    let refused = r.repair(&["--write", "lib\\mean.py"], 2);
+    let why = refused["error"].as_str().unwrap();
+    assert!(why.contains("lib\\mean.py"), "{why}");
+}
+
 #[test]
 fn resolved_source_paths_fund_one_repair_of_a_file() {
     let r = Repo::new();
