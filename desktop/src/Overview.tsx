@@ -29,9 +29,12 @@ function matches(query:string,...items:(string|null|undefined)[]){
   return items.join(' ').toLowerCase().includes(query.trim().toLowerCase())
 }
 function rangeCount(n:number,single:string){return n+' '+single+(n===1?'':'s')}
-// Count and open the same receipts. The judge checks a change already counted.
+// The judge checks a change already counted. A piece of a split job only shows that it changed something, and the
+// whole job is the one that passes its check or fails it.
+const passed=(job:Job)=>job.status==='verified'&&!job.piece&&!isVerdict(job)
+// Count and open the same receipts.
 const result=(job:Job,changes:boolean,since:number)=>job.updated_at>=since&&
-  (changes?job.status==='verified'&&!isVerdict(job):job.status==='failed')
+  (changes?passed(job):job.status==='failed'&&!job.piece)
 /** What came out while nobody looked. `left` is 0 for a person who took no break. */
 function Summary({app,left}:{app:App;left:number}){
   const jobs=allWork(app.snapshot!),since=left||app.now-86400
@@ -205,9 +208,9 @@ function Timeline({s,now}:{s:Snapshot;now:number}){
   const end=Math.floor(now/1800),say=clock()
   const bins=useMemo(()=>{
     const bins=Array.from({length:48},(_,i)=>({at:(end-47+i)*1800,verified:0,failed:0}))
-    for(const {status,updated_at} of allWork(s)){
+    for(const {status,updated_at,piece} of allWork(s)){
       const bin=bins[Math.floor(updated_at/1800)-(end-47)]
-      if(bin&&(status==='verified'||status==='failed'))bin[status]++
+      if(bin&&!piece&&(status==='verified'||status==='failed'))bin[status]++
     }
     return bins
   },[s,end])
@@ -252,7 +255,7 @@ export function Work({app,changes=false}:{app:App;changes?:boolean}){
   const old=q.jobs.length-currentJobs(s).length
   // The full queue always includes a pending review, even from an earlier pool.
   const list=useMemo(()=>recent(allWork(s).filter(j=>(earlier||j.away||ofPool(s,j)||toReview(s,j))&&
-    (results?result(j,changes,results.since)&&j.updated_at<=results.through:!changes||j.status==='verified'&&!isVerdict(j)))),
+    (results?result(j,changes,results.since)&&j.updated_at<=results.through:!changes||passed(j)))),
     [s,earlier,changes,results])
   const parts:Record<string,Job[]>=useMemo(()=>{
     const All=list.filter(j=>matches(app.query,j.id,jobName(j.id),j.writer,...j.calling?.workers??[],j.action,j.status,j.reason,toReview(s,j)?'review':''))

@@ -1,4 +1,4 @@
-import {expect,test} from './app'
+import {expect,test,visit} from './app'
 import {calm,demo} from './demo'
 import type {Job} from '../src/types'
 
@@ -38,6 +38,29 @@ for(const [button,id,all] of [['Failed','recent-error','jobs'],['Verified','rece
     if(all==='jobs')await expect(page.getByRole('table',{name:'Needs your review'})).toContainText('failed-review')
   })
 }
+
+test('a job that was split is one change, and only its own check can pass or fail',async({page})=>{
+  const of=(whole:string):Partial<Job>=>({piece:{of:whole}})
+  const jobs=[
+    result('wide','verified',now-60),result('wide-s1','verified',now-90,of('wide')),result('wide-s2','verified',now-80,of('wide')),
+    result('deep','failed',now-50),result('deep-s1','verified',now-95,of('deep')),result('deep-s2','failed',now-55,of('deep')),
+  ]
+  await demo(page,{snapshot:{...s,queue:{...s.queue,jobs,away:[],counts:{verified:1,failed:1}}}})
+  const summary=page.locator('.summary'),rows=page.locator('table.jobs tbody tr button')
+  await expect(summary).toContainText('Verified1Failed1')
+  await summary.getByRole('button',{name:'Verified'}).click()
+  await expect(page.getByText('1 change passed')).toBeVisible()
+  await expect(rows).toHaveText([/wide/])
+  await page.getByRole('button',{name:'Show all changes',exact:true}).click()
+  await expect(rows).toHaveText([/wide/])
+  await visit(page,'Queue')
+  // Each piece has its own line there, since an agent worked on it.
+  await expect(rows).toHaveCount(6)
+  await expect(page.getByText('1 job verified, 1 failed')).toBeVisible()
+  // The list that a later start shows before the engine answers knows the pieces too.
+  await expect.poll(()=>page.evaluate(()=>JSON.parse(localStorage.getItem('spool.last')??'null')?.snapshot.queue.jobs
+    .filter((j:Job)=>j.piece).length)).toBe(4)
+})
 
 test('an empty Home count offers the wider list without suggesting that the queue is empty',async({page})=>{
   const jobs=[result('older-error','failed',now-86401)]
