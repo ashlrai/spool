@@ -1111,6 +1111,18 @@ fn a_plan_that_was_added_in_part_gets_the_rest_and_nothing_twice() {
     let shop = Shop::planned(&plan());
     shop.run(&ADD);
     assert_eq!(shop.run(&ADD)["added"], json!([]));
+    shop.run(&["queue", "cancel", "big-stock"]);
+    let again = shop.run(&ADD);
+    assert_eq!(again["added"], json!([]));
+    assert_eq!(
+        again["summary"],
+        "big was added already. big-stock was cancelled. `spool queue retry big-stock` puts that \
+         back in line. Once all have passed: `spool queue land big-old`"
+    );
+    shop.run(&["queue", "retry", "big-stock"]);
+    let again = shop.run(&ADD);
+    let says = again["summary"].as_str().unwrap();
+    assert!(says.starts_with("All of big is in the queue already. Once"));
     // Whoever added it was cut off before the last one.
     fs::remove_dir_all(shop.job("big-old")).unwrap();
     let _ = fs::remove_file(shop.root().join(".spool/queue/active/big-old"));

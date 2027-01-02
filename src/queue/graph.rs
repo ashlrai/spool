@@ -303,10 +303,14 @@ pub(super) fn add(q: &Queue, s: &Submission, limits: &Path, pool: &Pool) -> Resu
     }
     let jobs = crate::trace::many(added.len() as u64, "job");
     let land = format!("spool queue land {}", own(&last));
-    said["summary"] = json!(match added.is_empty() {
-        true => format!("All of {name} is in the queue already. Once it has passed: `{land}`"),
-        false => format!("Added {jobs}. {} Once all have passed: `{land}`", q.next()?),
-    });
+    let over = known.iter().filter_map(|id| after::over(q, id));
+    let over: String = over.map(|ended| format!(" {ended}")).collect();
+    let says = match (added.is_empty(), over.is_empty()) {
+        (false, _) => format!("Added {jobs}. {}", q.next()?),
+        (true, true) => format!("All of {name} is in the queue already."),
+        (true, false) => format!("{name} was added already."),
+    };
+    said["summary"] = json!(format!("{says}{over} Once all have passed: `{land}`"));
     (said["id"], said["added"], said["land"]) = (json!(name), json!(added), json!(land));
     Ok(said)
 }
