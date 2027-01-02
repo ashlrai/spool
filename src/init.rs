@@ -196,7 +196,7 @@ fn validate_model(name: &str, port: Option<u16>) -> Result<()> {
             |b| b.is_ascii_alphanumeric() || (port.is_some() && b == b'/' && name.len() > 1)
         ) && name
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._:/-+".contains(&b)),
+            .all(|b| b.is_ascii_alphanumeric() || b"._:/-+@".contains(&b)),
         "expected a model ID such as org/model:tag or an absolute path with --port"
     );
     ensure!(
@@ -2554,6 +2554,10 @@ mod tests {
             assert!(init(&dir, Some(invalid.into()), None, vec![]).is_err());
             assert!(!dir.exists());
         }
+        // As LM Studio names one of two sizes, here and on another computer.
+        let sized = "qwen3-8b@4bit".to_owned();
+        let peer = vec![format!("mini@1234={sized}")];
+        init(&tmp.path().join("sized"), Some(sized), Some(1234), peer)?;
         let result = init(&dir, Some("org/model:7b".into()), None, vec![])?;
         assert_eq!(result["enabled"], json!(["ollama"]));
         assert_eq!(
