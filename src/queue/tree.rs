@@ -923,7 +923,9 @@ impl Tree {
         let git =
             |args: &[&str], input| transport::project_git(&self.dir, args, input, Some(&copy));
         let fits = git(&index("--cached"), patch)?.success;
-        if fits || keep_both(&self.dir, &copy)? {
+        // `spool queue land` keeps both itself, because it first asks the job's own check whether
+        // another one has done the same in other words.
+        if fits || self.strict && keep_both(&self.dir, &copy)? {
             let files = git(&["write-tree"], &[])?;
             if files.success {
                 let files = String::from_utf8(files.stdout)?;
