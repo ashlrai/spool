@@ -753,6 +753,54 @@ fn a_count_of_spool_is_never_taken_for_what_a_plan_holds() {
 }
 
 #[test]
+fn the_limit_of_an_agent_in_the_cloud_is_not_the_one_of_its_account() {
+    let cloud = json!({"group":"devin-cloud","command":["python3","cloud.py","devin"],"units":1,
+        "context_bytes":4096,"probe":true,"target":{"kind":"hosted_session","provider":"devin"}});
+    let mut devin = json!({"billing":"subscription","windows":["devin-week"]});
+    let of = |devin: &Value, desk: &Value, spent: [u64; 2], left: Option<u16>| {
+        let p = pool(json!({
+            "windows":observed(&["devin-week"]),
+            "groups":{"devin":devin,
+                "devin-cloud":{"billing":"credit","limit":3,"windows":["devin-week"]}},
+            "resources":{"devin":desk,"devin-cloud":cloud}
+        }));
+        let mut l = Ledger::default();
+        for (group, n) in ["devin", "devin-cloud"].into_iter().zip(spent) {
+            l.spent.insert(group.into(), n);
+        }
+        if let Some(left) = left {
+            read(&mut l, &p, "devin-week", left, NOW + 4 * DAY, NOW);
+        }
+        one(&accounts(&p, &l, NOW), "Devin").clone()
+    };
+    let named = |account: &Value| {
+        let limits = account["limits"].as_array().unwrap().iter();
+        limits.map(|l| l["name"].clone()).collect::<Vec<_>>()
+    };
+    let desk = worker("devin", "devin");
+    // It has started its three sessions. The one on this computer goes on.
+    let account = of(&devin, &desk, [9, 3], Some(70));
+    assert_eq!(account["state"], "ready", "{account:#}");
+    assert_eq!(named(&account), ["Weekly"]);
+    assert_eq!(limit(&account, "Weekly")["tightest"], true);
+    // Also where nothing says what is left of the plan.
+    assert_eq!(named(&of(&devin, &desk, [9, 3], None)), ["Weekly"]);
+    // With a limit for both, the account has the one that still holds work back.
+    devin["limit"] = json!(10);
+    assert_eq!(named(&of(&devin, &desk, [9, 3], Some(70))), ["Weekly"]);
+    let account = of(&devin, &desk, [9, 3], None);
+    assert_eq!(limit(&account, "Your limit for Spool")["units_left"], 1);
+    // Nothing of it works any more once both are used up, or the other one is off.
+    let mut off = desk.clone();
+    off["disabled"] = json!(true);
+    for (desk, spent) in [(&desk, 10), (&off, 0)] {
+        let account = of(&devin, desk, [spent, 3], Some(70));
+        assert_eq!(account["state"], "used_up", "{account:#}");
+        assert_eq!(limit(&account, "Your limit for Spool")["tightest"], true);
+    }
+}
+
+#[test]
 fn an_account_nobody_can_use_says_why() {
     let mut off = worker("grok", "grok");
     off["disabled"] = json!(true);

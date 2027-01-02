@@ -524,15 +524,23 @@ impl View<'_> {
         let never = !local && !read && (on.is_empty() && !(dot && nobody) || !limits.is_empty());
         // A number that a person set for Spool. It stands beside the limit of the maker only when
         // it holds all work back, since two limits for one plan read like a mistake. The largest
-        // number a pool can hold stands for none.
-        let counts = groups
+        // number a pool can hold stands for none. An agent in the cloud has a number of its own,
+        // and the others of its account go on when that is used up.
+        let working = groups
             .iter()
-            .map(|id| &self.usage["groups"][id.as_str()])
-            .filter(|g| {
-                g["limit"].as_u64().is_some_and(|n| n < u32::MAX.into()) || g["expires_at"].is_u64()
-            });
-        if let Some(least) = counts.min_by_key(|g| g["remaining"].as_u64())
-            && !on.is_empty()
+            .filter(|id| on.iter().any(|(_, r)| r.group == ***id));
+        let counts: Option<Vec<_>> = working
+            .map(|id| {
+                let g = &self.usage["groups"][id.as_str()];
+                let set = g["limit"].as_u64().is_some_and(|n| n < u32::MAX.into());
+                (set || g["expires_at"].is_u64()).then_some(g)
+            })
+            .collect();
+        let least = counts.into_iter().flatten().min_by_key(|g| {
+            let left = g["remaining"].as_u64();
+            (left == Some(0), left)
+        });
+        if let Some(least) = least
             && (!local && !read || least["remaining"] == 0)
         {
             limits.push(own(least));
