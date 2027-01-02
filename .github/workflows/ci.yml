@@ -69,7 +69,7 @@ jobs:
             passed-${{ matrix.name }}-
       # Spool checks Spool. Its own build is kept until the checker changes.
       - id: checker
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/debug/spool
           key: checker-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'src/checks.rs', 'src/checks/**', 'src/spec.rs', 'src/store.rs', 'src/transport.rs') }}
@@ -79,6 +79,13 @@ jobs:
           cargo build --locked --target-dir "$built"
           mkdir -p target/debug
           cp "$built/debug/spool" target/debug/spool
+      - run: du -m --max-depth=5 "$RUNNER_TEMP/checks/built" ~/.npm ~/.cargo/registry | sort -rn | head -70
+      # At once, so that whoever begins while the checks run does not build the same again.
+      - if: steps.checker.outputs.cache-hit != 'true' && startsWith(matrix.part, '1/') && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/debug/spool
+          key: ${{ steps.checker.outputs.cache-primary-key }}
       - run: |
           set -o pipefail
           part="${{ github.event_name == 'merge_group' && '1/1' || github.event_name == 'schedule' && matrix.daily || matrix.part }}"
