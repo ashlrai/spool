@@ -564,6 +564,9 @@ class Storage:
                 for item in items:
                     s = item.stat(follow_symlinks=False)
                     folder = stat.S_ISDIR(s.st_mode)
+                    if folder and WINDOWS:
+                        # A listing there can tell an older time of a folder than the folder itself.
+                        s = os.lstat(item.path)
                     if s.st_uid != USER or s.st_dev != top.st_dev and not WINDOWS:
                         raise PermissionError(item.path)
                     if folder and item.path in row.apart:
