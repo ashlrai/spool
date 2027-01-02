@@ -266,6 +266,10 @@ impl<'a> See<'a> {
                 }
                 // Its question is an entry of its own.
                 ("held", "asked") if self.asks(id) => continue,
+                ("held", "asked") => Entry {
+                    case: "held.asked",
+                    ..entry(HELD, vec![retry, cancel])
+                },
                 ("held", _) if self.unfenced(id) => Entry {
                     case: "held.sandbox",
                     ..entry(HELD, vec![retry, cancel, Answer::open("", SANDBOX, &[])])

@@ -684,7 +684,7 @@ impl Book {
         let at = now();
         book.questions.retain(|_, q| match q.answer {
             Some((answered, _)) => at < answered + WEEK,
-            None => at < q.at + 4 * WEEK,
+            None => at < q.at + 4 * WEEK || q.holds(state),
         });
         book.gone.retain(|_, went| at < *went + 52 * WEEK);
         book.tries.retain(|_, (_, last)| at < *last + WEEK);
@@ -1833,6 +1833,14 @@ impl Question {
 
     pub(crate) fn text(&self) -> &str {
         &self.text
+    }
+
+    /// Whether its job does nothing before the answer.
+    fn holds(&self, state: &Path) -> bool {
+        let job = self.job.as_ref().filter(|_| self.waits);
+        let path = job.map(|job| state.join("queue/jobs").join(job).join("receipt.json"));
+        let row = path.and_then(|path| read::<Value>(&path).ok());
+        row.is_some_and(|row| (said(&row, "status"), said(&row, "reason")) == (HELD, "asked"))
     }
 
     /// Whether it said that it would take this one of its choices.

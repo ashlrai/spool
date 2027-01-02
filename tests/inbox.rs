@@ -487,6 +487,29 @@ fn asked_before(f: &Factory, seconds: u64) {
 }
 
 #[test]
+fn a_question_stays_for_as_long_as_its_job_waits_for_it() {
+    let f = Factory::new(&["a"]);
+    f.json(&["ask", "Is it Monday?"]);
+    f.add("name", json!({}));
+    f.says(&[json!({"brief":QUESTION,"edits":{}})]);
+    f.work();
+    asked_before(&f, 29 * 86_400);
+    f.json(&["inbox", "tell", "--about", "everything"]);
+    // Nothing waits for the other one, so that is over by now.
+    let entry = f.entry("question");
+    assert_eq!(entry["job"], "name");
+    // An older Spool took it away all the same. No check broke then.
+    let book = f.read(".spool/inbox.json");
+    f.change(".spool/inbox.json", |book| book["questions"] = json!({}));
+    let held = f.entry("held");
+    assert_eq!(held["ask"], "The question about “Name” is gone. Try again?");
+    assert_eq!(answers(&held), ["retry", "cancel"]);
+    f.write(".spool/inbox.json", &book);
+    f.answer(&entry, "silent");
+    assert_eq!(heard(&f, "name"), ["silent"]);
+}
+
+#[test]
 fn an_answer_that_its_job_has_is_not_asked_for_again_after_a_crash() {
     let f = Factory::new(&["a"]);
     f.add("name", json!({}));
