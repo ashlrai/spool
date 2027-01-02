@@ -879,7 +879,8 @@ fn missing(error: &anyhow::Error) -> bool {
     cause.is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
-/// What git or gh said first about a failure. An address can have a key in it.
+/// What git or gh said first about a failure, and the rules that GitHub names after that. An
+/// address can have a key in it.
 fn said(text: &str) -> Option<String> {
     let plain = |line: &str| line.trim().trim_start_matches("remote:").trim().to_owned();
     let idle = |line: &str| {
@@ -889,8 +890,26 @@ fn said(text: &str) -> Option<String> {
                 .iter()
                 .any(|w| line.starts_with(w))
     };
-    let first = text.lines().map(plain).find(|line| !idle(line))?;
-    let words = first.split(' ').map(|word| {
+    let mut lines = text.lines().map(plain).skip_while(|line| idle(line));
+    let first = lines.next()?;
+    // Such a first line only says that there is a rule, as in "GH013: Repository rule violations".
+    let refused = first.contains(": GH0");
+    let rules = lines.filter_map(|line| {
+        let rule = ["- ", "error: "].iter().find_map(|m| line.strip_prefix(m));
+        rule.filter(|rule| refused && !rule.starts_with("failed to push"))
+            .map(str::to_owned)
+    });
+    let keys = ["GH_TOKEN", "GITHUB_TOKEN"].into_iter();
+    let keys = keys.filter_map(|name| Some((name.to_owned(), std::env::var(name).ok()?)));
+    let keys: Vec<_> = keys.filter(|(_, key)| !key.is_empty()).collect();
+    let all = std::iter::once(first.clone()).chain(rules.take(3));
+    let all = all.filter_map(|said| crate::trace::shown(&line(&keyless(&said), 150), &keys));
+    let all = all.collect::<Vec<_>>().join(" ");
+    (!all.is_empty()).then_some(all)
+}
+
+fn keyless(line: &str) -> String {
+    let words = line.split(' ').map(|word| {
         if let Some((way, rest)) = word.split_once("://")
             && let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()))
             && let Some((_, host)) = host.rsplit_once('@')
@@ -901,11 +920,7 @@ fn said(text: &str) -> Option<String> {
         let key = keys.iter().any(|key| word.contains(key));
         if key { "[a key]" } else { word }.to_owned()
     });
-    let first = line(&words.collect::<Vec<_>>().join(" "), 150);
-    let keys = ["GH_TOKEN", "GITHUB_TOKEN"].into_iter();
-    let keys = keys.filter_map(|name| Some((name.to_owned(), std::env::var(name).ok()?)));
-    let keys: Vec<_> = keys.filter(|(_, key)| !key.is_empty()).collect();
-    crate::trace::shown(&first, &keys)
+    words.collect::<Vec<_>>().join(" ")
 }
 
 /// How many times a refused read is tried again.

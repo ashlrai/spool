@@ -427,10 +427,10 @@ on this computer is left to GitHub.
 2. Once all its checks there have passed, also those that wait for others, that exact
    commit is merged. A merge queue is fine: if it gives the request back, Spool takes in
    what landed before it, and the checks run once more on both together. The branch has
-   to allow merge commits and ask for no review. Name
-   what tests nothing under `ignore`, such as a preview or a service that only comments.
-   Nothing waits for it, and it does not count as a check. `spool improve status` says
-   so when a check has not ended after six hours.
+   to allow merge commits and ask for no review. Spool does not sign its commits, so a rule
+   that wants signed ones stops it. Name what tests nothing under `ignore`, such as a
+   preview or a service that only comments. Nothing waits for it, and it does not count as a
+   check. `spool improve status` says so when a check has not ended after six hours.
 3. If no check starts there within two minutes, or half an hour in a project with
    workflows, all of them run here before the merge, and what fails is left out. From
    then on they all run before a change lands, until GitHub has checks for it again.
@@ -517,9 +517,9 @@ that uses its own tools [can read what you can](providers.md#let-an-agent-use-it
 
 If nothing can go out, changes go on landing here, and Spool tries again every five
 minutes. The [inbox](inbox.md) says since when that is so. `spool improve status` has the
-first line that `git` or `gh` said about it, without keys. After a call that gets no
-answer at all, for example because a VPN is down, nothing here asks GitHub for five
-minutes.
+first line that `git` or `gh` said about it, without keys, and the rules that GitHub names
+there. After a call that gets no answer at all, for example because a VPN is down, nothing
+here asks GitHub for five minutes.
 
 ## Run the Spool that this loop improves
 

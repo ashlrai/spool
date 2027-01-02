@@ -360,6 +360,11 @@ fn what_does_not_go_out_says_why_and_since_when() {
     let there = "https://op:hunter2@github.com/acme/app/";
     let none = format!("fatal: unable to access '{there}': Could not resolve host: github.com");
     let denied = "Warning: Permanently added a host.\nremote: Permission to acme/app.git denied.";
+    // The first line names no rule.
+    let rules = "remote: error: GH013: Repository rule violations found for refs/heads/spool/improve.\n\
+                 remote: Review all repository rules at https://github.com/acme/app/rules\nremote: \n\
+                 remote: - Commits must have verified signatures.\nremote:   Found 1 violation:\n\
+                 error: failed to push some refs to 'origin'";
     for (tool, script, says) in [
         (
             "git",
@@ -371,6 +376,12 @@ fn what_does_not_go_out_says_why_and_since_when() {
             "git",
             refused("push", denied),
             "`git push` failed: Permission to acme/app.git denied.",
+        ),
+        (
+            "git",
+            refused("push", rules),
+            "`git push` failed: error: GH013: Repository rule violations found for \
+             refs/heads/spool/improve. Commits must have verified signatures.",
         ),
         (
             "gh",
