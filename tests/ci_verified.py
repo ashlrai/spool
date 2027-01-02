@@ -17,6 +17,8 @@ import urllib.error
 import urllib.request
 
 MARKER = "<!-- spool-verified -->"
+# The daily run also tries what no push does, so a green push says nothing about it.
+DAILY = "<!-- spool-daily -->"
 MAX_LINES = 15
 MAX_SNIPPET_CHARS = 1500
 MAX_COMMENT_CHARS = 60000
@@ -196,17 +198,23 @@ def upsert_pr_comment(repo: str, pr_number: str, body: str, token: str, opener=u
         return False
 
 
-def tell_main(repo: str, body: str, results: set[str], token: str, opener=urllib.request.urlopen) -> None:
-    """One open issue while `main` is red, for the next agent that looks for a job."""
+def tell_main(repo: str, body: str, results: set[str], token: str, daily: bool = False, opener=urllib.request.urlopen) -> None:
+    """One open issue while `main` is red, for the next agent that looks for a job. Another one
+    while the daily run is."""
     issues = f"https://api.github.com/repos/{repo}/issues"
     red = "failure" in results
     if not red and results - {"skipped"} != {"success"}:
         return  # Somebody stopped this run, so it says nothing.
     known = _request(f"{issues}?state=open&labels=agent%20ready&per_page=100", token, opener=opener)
-    number = next((i["number"] for i in known if MARKER in (i.get("body") or "")), None)
+    marker = DAILY if daily else MARKER
+    number = next((i["number"] for i in known if marker in (i.get("body") or "")), None)
     if red:
         ask = "`main` is red. Repair it, or take back the change that broke it. This issue closes by itself."
-        text = {"title": "Repair main", "body": f"{body}\n\n{ask}"}
+        title = "Repair main"
+        if daily:
+            ask = "No push runs all of this. Repair it. This issue closes by itself after a daily run that passes."
+            title = "Repair the daily check of main on a Mac"
+        text = {"title": title, "body": f"{body.replace(MARKER, marker)}\n\n{ask}"}
         if number:
             where, method = f"{issues}/{number}", "PATCH"
         else:
@@ -277,7 +285,8 @@ def main(argv: list[str] | None = None) -> int:
         upsert_pr_comment(repo, pr_number, body, token)
     elif token:
         try:
-            tell_main(repo, body, set(needs_results.values()), token)
+            daily = os.environ.get("GITHUB_EVENT_NAME") == "schedule"
+            tell_main(repo, body, set(needs_results.values()), token, daily)
         except (urllib.error.URLError, OSError, ValueError) as err:
             print(f"Warning: could not say how main is ({err}).", file=sys.stderr)
     return 0

@@ -310,6 +310,7 @@ jobs:
 
   # The one check that `main` asks for. If a request is red, one comment says what
   # failed. If `main` is, one issue does, and it is closed when `main` is green again.
+  # The daily run has an issue of its own, since no push tries all that it does.
   verified:
     name: Verified
     needs: [linux, interface, mac, mac_daily, windows, prove]
@@ -325,7 +326,7 @@ jobs:
     env:
       FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
     steps:
-      - if: env.FAILED == 'true' || github.event_name == 'push' || github.event_name == 'merge_group'
+      - if: env.FAILED == 'true' || github.event_name != 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -341,7 +342,7 @@ jobs:
         with:
           pattern: check-report-*
           path: ${{ runner.temp }}/check-reports
-      - if: env.FAILED == 'true' || github.event_name == 'push'
+      - if: env.FAILED == 'true' || github.event_name == 'push' || github.event_name == 'schedule'
         run: python3 -B tests/ci_verified.py "${{ runner.temp }}/check-reports"
         env:
           GITHUB_TOKEN: ${{ github.token }}
