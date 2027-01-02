@@ -46,7 +46,7 @@ async function world({ signedIn = true, broken = false, plans = pricing } = {}) 
     headers: { 'x-vercel-forwarded-for': '203.0.113.8', ...(rest.method ? { origin } : {}), ...(signedIn ? { cookie: 'spool_session=cookie' } : {}), ...headers },
     ...(rest.method ? { method: rest.method, body: rest.body } : {}),
   }))
-  return { store, post: async (path, body = {}) => (await call(path, { method: 'POST', body: JSON.stringify(body) })).json(), call }
+  return { store, post: async (path, body = {}) => (await call(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).json(), call }
 }
 
 /** The page as its script sees it. It has the elements of its file, and no others. */
