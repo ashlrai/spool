@@ -44,8 +44,12 @@ elif args[:2] == ["pr", "list"] and "open" in args:
              headRefOid=p.get("old") or head(p["number"]), baseRefName=p.get("base", "main"),
              isCrossRepository=p.get("fork", True), isDraft=p.get("draft", False))
         for p in state["pulls"] if not landed(p["number"]) and not p.get("closed")]))
-elif args[:2] == ["pr", "view"] and args[-1] == "state":
-    print(json.dumps(dict(state="MERGED" if landed(args[2]) else "CLOSED")))
+elif args[:2] == ["pr", "view"] and args[-1] == "state,baseRefName":
+    if state.get("gone"):
+        sys.exit("GitHub is not there")
+    pull = next(p for p in state["pulls"] if str(p["number"]) == args[2])
+    print(json.dumps(dict(state="MERGED" if landed(args[2]) else "CLOSED" if pull.get("closed") else "OPEN",
+                          baseRefName=pull.get("late", pull.get("base", "main")))))
 elif args[:2] == ["api", "graphql"] and "pullRequest(" in args[3]:
     number = args[-1].removeprefix("number=")
     pull = next(p for p in state["pulls"] if str(p["number"]) == number)
@@ -85,14 +89,16 @@ elif args[:2] == ["pr", "merge"]:
         sys.exit("this way is not allowed here")
     if state.get("stuck"):
         sys.exit(0)
-    tree = git("merge-tree", "--write-tree", "main", sure)
+    # Its author can turn it to another branch in the last moment.
+    branch = next(p for p in state["pulls"] if str(p["number"]) == number).get("late", "main")
+    tree = git("merge-tree", "--write-tree", branch, sure)
     env = ["-c", "user.name=GitHub", "-c", "user.email=github@example.invalid"]
-    parents, words = ["-p", "main"], git("log", "-1", "--format=%B", sure)
+    parents, words = ["-p", branch], git("log", "-1", "--format=%B", sure)
     if way == "merge":
         parents, words = parents + ["-p", sure], f"Merge pull request #{number}"
     if "--subject" in args:
         words = args[args.index("--subject") + 1] + "\n\n" + args[args.index("--body") + 1]
-    git("update-ref", "refs/heads/main", git(*env, "commit-tree", tree, *parents, "-m", words))
+    git("update-ref", f"refs/heads/{branch}", git(*env, "commit-tree", tree, *parents, "-m", words))
     with merged.open("a") as log:
         print(number, file=log)
 elif args[:2] == ["pr", "list"]:
@@ -978,6 +984,46 @@ fn what_its_author_changes_while_agents_read_starts_it_over() {
             assert_eq!(lab.one(&all)["stage"], "lands", "{key}");
             assert_eq!(lab.readers().len(), 4, "{key}");
         }
+    }
+}
+
+#[test]
+fn what_lands_in_another_branch_is_said_at_once() {
+    for gone in [false, true] {
+        let lab = Lab::new();
+        lab.git(&["branch", "release-1.0", "main"]);
+        lab.send(1, &[("docs/notes.md", &better())]);
+        let mut all = green(1);
+        all["pulls"][0]["late"] = json!("release-1.0");
+        all["gone"] = json!(gone);
+        let mut row = lab.one(&all);
+        if gone {
+            // GitHub does not say it in the same moment. Then the next round hears of it.
+            assert_eq!(row["stage"], "lands", "{row}");
+            all["gone"] = json!(false);
+            row = lab.one(&all);
+        }
+        assert_eq!(row["stage"], "astray", "{row}");
+        assert_eq!(lab.main("docs/notes.md"), PAGE);
+        let waiting = lab.waiting();
+        assert_eq!(waiting.len(), 1);
+        let (ask, why) = (&waiting[0]["ask"], waiting[0]["why"].as_str().unwrap());
+        assert_eq!(ask, "Take back “Say it better”, a change from outside.");
+        assert!(
+            why.starts_with("It landed in `release-1.0` and not in `main`"),
+            "{why}"
+        );
+        // It stays so, and nobody is thanked for it.
+        assert_eq!(lab.one(&all)["stage"], "astray");
+        assert!(lab.said().is_empty(), "{:?}", lab.said());
+
+        // The next one of the same person for this file waits for a person.
+        lab.send(2, &[("docs/notes.md", &better())]);
+        let second = green(2)["pulls"][0].clone();
+        all["pulls"].as_array_mut().unwrap().push(second);
+        let rows = lab.round(&all);
+        assert_eq!(rows[1]["stage"], "asks", "{rows:?}");
+        assert_eq!(lab.merges(), 1);
     }
 }
 

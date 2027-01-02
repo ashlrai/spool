@@ -1909,18 +1909,27 @@ impl<'a> See<'a> {
     fn strangers(&self) -> Vec<Entry> {
         let asks = receive::asking(self.state);
         let entry = |row: &Value| {
-            let (repo, head) = (said(row, "repo"), said(row, "head"));
-            let key = digest(format!("{repo}#{}@{head}", row["number"]).as_bytes());
+            let (repo, head, title) = (said(row, "repo"), said(row, "head"), said(row, "title"));
+            // Where it landed is news, also to somebody who answered before.
+            let (case, more, ask) = if row["stage"] == "astray" {
+                let ask = format!("Take back “{title}”, a change from outside.");
+                ("stranger.astray", " astray", ask)
+            } else {
+                let ask = format!("Look at “{title}”, a change from outside.");
+                ("stranger", "", ask)
+            };
+            let key = digest(format!("{repo}#{}@{head}{more}", row["number"]).as_bytes());
             let url = Some(said(row, "url")).filter(|url| url.starts_with("https://"))?;
             let run = ["receive", repo, "--list"];
             Some(Entry {
+                case,
                 since: row["at"].as_u64(),
                 from: Some(said(row, "by").into()).filter(|by: &String| !by.is_empty()),
                 answers: vec![Answer::open("Open it", url, &run), Answer::go("Leave it")],
                 ..Entry::new(
                     "stranger",
                     &key[..12],
-                    format!("Look at “{}”, a change from outside.", said(row, "title")),
+                    ask,
                     said(row, "why").replace('\n', " "),
                 )
             })
