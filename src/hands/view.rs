@@ -680,15 +680,19 @@ impl View {
 
     /// Whether a chat with this name is open: a heading, the title of a window or the row that is
     /// selected says so. A count of what is new can stand beside the name there, in brackets. Any
-    /// other number tells two chats apart.
-    pub fn in_chat(&self, name: &str) -> bool {
+    /// other number tells two chats apart. A window that is called like its app says nothing.
+    pub fn in_chat(&self, name: &str, app: &str) -> bool {
         let plain = |text: &str| {
             let words: Vec<_> = text.split_whitespace().collect();
             words.join(" ").to_lowercase()
         };
         let bare = |text: &str| text.trim_matches(|c: char| !c.is_alphanumeric()).to_owned();
+        let app = plain(app);
         let titles = self.lines.iter().map(|l| &l.part);
-        let titles = titles.filter(|p| matches!(p.role.as_str(), "Window" | "Heading"));
+        let titles = titles.filter(|p| match p.role.as_str() {
+            "Window" => bare(uncounted(&plain(&p.name))) != bare(&app),
+            role => role == "Heading",
+        });
         let titles = titles.map(|p| &p.name).chain(&self.chosen);
         let mut titles = titles.map(|title| plain(title)).filter(|t| !t.is_empty());
         let name = plain(name);

@@ -1003,6 +1003,18 @@ mod tests {
         }
     }
 
+    /// Each window of some apps is called like the app, whatever chat is open.
+    #[test]
+    fn the_name_of_the_app_is_not_the_name_of_a_chat() {
+        let mut room = Room::new(Room::chat());
+        room.hands.chat = Some(("Chat".into(), "Chat".into()));
+        let why = room.talk("Chat", "One.").unwrap_err().to_string();
+        assert_eq!(why, "Open the chat Chat in Chat.");
+        let heading = part("Heading", "Chat", &[]);
+        room.change(|app| app.windows[0].kids.push(heading));
+        assert_eq!(room.talk("Chat", "One.").unwrap()["reply"], "On it.");
+    }
+
     /// Send was pressed, and the words still stand in their field.
     #[test]
     fn what_the_app_did_not_take_was_not_sent() {
