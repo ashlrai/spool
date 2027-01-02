@@ -453,8 +453,7 @@ fn left(pool: &Pool, ledger: &Ledger, account: &str) -> Option<(f64, u64)> {
 /// The share of a job that begins now.
 pub(super) fn share(pool: &Pool, state: &Path, account: &str) -> Option<Share> {
     let (before, read) = left(pool, &Ledger::load(state).ok()?, account)?;
-    // A plan is mostly read right before a job. In the same second, that says nothing yet of
-    // what the job takes.
+    // This reading is not one from after the job, however short that is.
     let since = now().max(read.saturating_add(1).min(now() + 1));
     Some(Share { before, since })
 }
