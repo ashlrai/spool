@@ -2412,7 +2412,7 @@ impl Engine<'_> {
     }
 
     /// Why no file of this job can go, or nothing.
-    fn needs_all(&self) -> Option<&'static str> {
+    pub(crate) fn needs_all(&self) -> Option<&'static str> {
         let guards = self.mission.guards.iter().map(|guard| &guard.verify);
         let mut all = std::iter::once(&self.mission.verify).chain(guards);
         let own = |command: &&Vec<String>| crate::upkeep::ours(&command[0]);

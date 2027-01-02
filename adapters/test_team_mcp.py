@@ -178,6 +178,22 @@ class Wire(unittest.TestCase):
         _, body = m.arguments("spool_proposal_submit", dict(request_sha256=SCOPE, edits=edits), "alice", "repair")
         self.assertEqual(m.decode(body)["edits"], edits)
 
+    def test_an_answer_can_delete_a_file(self):
+        self.native.proposal, self.native.contribute = "repair", True
+        [listing] = self.exchange(request(1, "tools/list"))
+        [submit] = [t for t in listing["result"]["tools"] if t["name"] == "spool_proposal_submit"]
+        edits = submit["inputSchema"]["properties"]["edits"]
+        self.assertEqual(edits["additionalProperties"], {"type": ["string", "null"]})
+        self.assertIn("null deletes the file", edits["description"])
+        fields = dict(request_sha256=SCOPE, edits={"old.txt": None, "new.txt": "text"})
+        [sent] = self.exchange(proposal(2, "submit", **fields))
+        self.assertFalse(sent["result"]["isError"])
+        _, body = m.arguments("spool_proposal_submit", fields, "alice", "repair")
+        self.assertEqual(m.decode(body), dict(version=1, **fields))
+        # A file of the request always has its text.
+        with self.assertRaises(ValueError):
+            m.source_map({"old.txt": None})
+
     def test_proposal_paths_reject_equivalent_unicode_spellings(self):
         self.native.proposal, self.native.contribute = "repair", True
         edits = {"src/caf\u00e9": "one", "src/cafe\u0301": "two"}
@@ -789,7 +805,7 @@ print(json.dumps(packet))
             ("brief", {"actor": "operator"}), ("brief", {"offset": True}), ("brief", {"offset": 513}),
             ("inbox", {"offset": 2049}), ("inbox", {"offset": False}),
             ("inbox", {"revision": True}), ("inbox", {"revision": 0}),
-            ("brief", {"query": "--agent operator"}), ("brief", {"query": "upper\nlower"}),
+            ("brief", {"query": "x" * 257}), ("brief", {"query": " "}), ("brief", {"query": "\x1b[2J"}),
             ("inbox", {"pool": "PRIVATE"}), ("send", {"id": "x", "text": "PRIVATE", "to": "alice"}),
             ("send", {"id": "x", "text": "PRIVATE", "to": "bob", "reply_to": "x"}),
             ("send", {"id": "x", "text": "PRIVATE", "to": "bob", "from": "operator"}),
@@ -903,6 +919,23 @@ print(json.dumps(packet))
         self.assertEqual(cmd, ["brief", "--agent", "alice", "--offset", "12", "--query", "offline plan"])
         cmd, _ = m.arguments("spool_team_brief", dict(offset=12), "alice")
         self.assertNotIn("--query", cmd)
+
+    def test_an_agent_asks_for_notes_in_its_own_words(self):
+        [listing] = self.exchange(request(1, "tools/list"))
+        [brief] = [t for t in listing["result"]["tools"] if t["name"] == "spool_team_brief"]
+        query = brief["inputSchema"]["properties"]["query"]
+        for text, words in (
+            ("Which unit is for lengths?", "Which unit is for lengths"),
+            ("Länge, Maßeinheit: été / 長さの単位", "Länge Maßeinheit été 長さの単位"),
+            ("the test-order\nof `a.py`", "the test order of a py"),
+            # Nothing in it becomes an option of the command.
+            ("--agent operator --offset=3", "agent operator offset 3"),
+            ("界" * 200, "界" * 170), ("?!", None),
+        ):
+            with self.subTest(text):
+                self.assertRegex(text, query["pattern"])
+                cmd, _ = m.arguments("spool_team_brief", dict(query=text), "alice")
+                self.assertEqual(cmd, ["brief", "--agent", "alice", *(["--query", words] if words else [])])
 
     def test_null_stands_for_what_a_client_leaves_out(self):
         hello = dict(protocolVersion="2025-06-18", capabilities={}, clientInfo=CLIENT)
