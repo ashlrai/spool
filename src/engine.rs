@@ -616,10 +616,10 @@ fn nobody(
         on = excluded;
     }
     let mut text = "Nobody can take this job now.".to_owned();
-    // Whom the job may not ask says nothing about its size.
-    let may = |key: &String| m.permits(key, &pool.resources[key]);
+    // A worker that is not among those that the job names says nothing about its size.
+    let named = |key: &String| m.allow_resources.is_empty() || m.allow_resources.contains(key);
     let mut asked = on.clone();
-    asked.retain(|id, _| workers(&pool.actions[id]).all(may));
+    asked.retain(|id, _| workers(&pool.actions[id]).all(named));
     if let Some(note) = size_note(&asked, sizes) {
         text.push('\n');
         text.push_str(&note);
