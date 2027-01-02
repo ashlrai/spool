@@ -27,6 +27,12 @@ pub fn now() -> u64 {
         .as_secs()
 }
 
+/// Whether so many seconds went by since then. A time later than now was written while the
+/// clock was wrong, so nothing waits for it.
+pub(crate) fn went_by(since: u64, seconds: u64, at: u64) -> bool {
+    !(since..since.saturating_add(seconds)).contains(&at)
+}
+
 /// How long until `now` changes. Windows reset on whole seconds, so nothing
 /// that waits for one needs to look in between.
 pub(crate) fn next_second() -> Duration {
@@ -412,6 +418,9 @@ pub struct Ledger {
     pub grant_checks: Map<GrantCheck>,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub cooldowns: Map<u64>,
+    /// When each of them was written down.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub cooled: Map<u64>,
     // Kept here and not in the pool, whose hash binds queued jobs and trust.
     /// Workers the operator turned off. A call that already runs finishes.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
@@ -682,7 +691,7 @@ impl Ledger {
         self.cooldowns
             .get(group)
             .copied()
-            .filter(|end| *end > at)
+            .filter(|end| *end > at && !self.cooled.get(group).is_some_and(|said| *said > at))
             .max(claim)
     }
 
@@ -694,8 +703,9 @@ impl Ledger {
         let mut back = self.paused_until(&r.group, at).max(rest);
         for id in self.usage.windows(pool, key).ok()? {
             let (left, end) = self.usage.left_and_end(pool, id, at);
-            if left < u64::from(r.units) {
-                back = back.max(Some(end?));
+            if left < u64::from(r.units) + self.kept(pool, id, at) {
+                let again = !matches!(pool.windows[id], crate::quota::Window::Expires { .. });
+                back = back.max(Some(end.filter(|_| again)?));
             }
         }
         back
@@ -756,7 +766,12 @@ impl Ledger {
             .min();
         let until = named.or(until).unwrap_or(fallback);
         let pause = self.cooldowns.entry(group.clone()).or_default();
-        *pause = (*pause).max(until);
+        // One from a clock that was ahead says nothing.
+        let ahead = self.cooled.insert(group.clone(), at);
+        *pause = match ahead.is_some_and(|said| said > at) {
+            true => until,
+            false => (*pause).max(until),
+        };
     }
 
     pub fn block_window(&mut self, id: &str, failure: MeterFailure) {
@@ -992,6 +1007,11 @@ impl Ledger {
             let active = others.busy(&r.group, &pool.groups[&r.group]) + *count;
             let used = self.spent.get(&r.group).copied().unwrap_or(0);
             self.check_stage(pool, key, at, &others, (active, used), None)?;
+            if let Err(kept) = self.check_last(pool, key) {
+                // What is used up says so. Nothing of it is kept for anybody.
+                self.clone().charge(pool, key, at)?;
+                return Err(kept);
+            }
             self.charge(pool, key, at)?;
             *count += 1;
             self.spent
@@ -999,6 +1019,15 @@ impl Ledger {
             groups.push(r.group.clone());
         }
         Ok(groups)
+    }
+
+    fn check_last(&self, pool: &Pool, key: &str) -> Result<()> {
+        let group = &pool.resources[key].group;
+        ensure!(
+            !self.leaves_last || !self.last.contains(group),
+            "the last tenth of the plan of {group} is for judges and second tries"
+        );
+        Ok(())
     }
 
     fn check_stage(
@@ -1041,11 +1070,6 @@ impl Ledger {
         ensure!(
             !self.given.contains(&r.group),
             "the credit of {} gave its share for today",
-            r.group
-        );
-        ensure!(
-            !self.leaves_last || !self.last.contains(&r.group),
-            "the last tenth of the plan of {} is for judges and second tries",
             r.group
         );
         ensure!(
@@ -1130,6 +1154,7 @@ impl Staging {
             ledger.check_stage(pool, key, at, others, (active, *used), Some(&self.usage))?;
             self.usage.charge_from(&ledger.usage, pool, key, at)?;
             ledger.check_kept(&self.usage, pool, key, at)?;
+            ledger.check_last(pool, key)?;
             *count += 1;
             *used += u64::from(r.units);
         }
@@ -1239,6 +1264,7 @@ pub(crate) fn change_authorized(
     };
     crate::io_counts::locked();
     left(state, &mut ledger);
+    ledger.usage.by_clock(now());
     let known = ledger.usage.credited();
     f(&mut ledger)?;
     // A shift of 0.1.12 or older refuses the whole file for one new field, and ends.
@@ -1548,7 +1574,12 @@ impl Record {
         let mut held = self.holds();
         let last = held.next().filter(|_| self.status == "held")?;
         let waited = last["detail"]["waited"].as_u64().unwrap_or(0);
-        Some((last["at"].as_u64()? + crate::rests::pause(held.count())).saturating_sub(waited))
+        let at = last["at"].as_u64()?;
+        // It was held while the clock was ahead, and nobody knows for how long by now.
+        if at > now() {
+            return Some(now());
+        }
+        Some((at + crate::rests::pause(held.count())).saturating_sub(waited))
     }
 
     /// What became of it, given whether a Spool works on it.
@@ -2293,6 +2324,24 @@ mod tests {
         early.usage.observe(&p, "week", 10_000, 200, 100, 100)?;
         early.pause_group(&p, "primary", None, 100);
         assert_eq!(early.paused_until("account", 100), Some(200));
+        Ok(())
+    }
+
+    /// The clock was a month ahead for one refused call.
+    #[test]
+    fn a_pause_from_a_clock_that_was_ahead_is_over() -> Result<()> {
+        let p = two_window_pool();
+        let (at, ahead) = (1_000_000, 4_000_000);
+        let mut l = Ledger::default();
+        l.pause_group(&p, "alias", Some(ahead + 9000), ahead);
+        assert_eq!(l.paused_until("account", ahead + 1), Some(ahead + 9000));
+        let mut l: Ledger = serde_json::from_slice(&serde_json::to_vec(&l)?)?;
+        assert_eq!(l.paused_until("account", at), None);
+        // The next one counts by the clock of now, and a shorter one does not end it.
+        l.pause_group(&p, "alias", Some(at + 900), at);
+        assert_eq!(l.paused_until("account", at), Some(at + 900));
+        l.pause_group(&p, "alias", Some(at + 600), at + 1);
+        assert_eq!(l.paused_until("account", at + 1), Some(at + 900));
         Ok(())
     }
 

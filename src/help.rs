@@ -647,6 +647,7 @@ spool improve run improve.json --for-seconds 21600
 spool improve pause
 spool improve continue
 spool improve anew
+spool improve ended 41
 spool check
 spool check --write
 spool check --write --list
