@@ -41,6 +41,78 @@ fn the_loop_goes_on_as_soon_as_a_job_ends() {
     assert!(landed && stopped == [true, true], "{landed} {stopped:?}");
 }
 
+#[cfg(unix)]
+#[test]
+fn the_loop_asks_git_for_all_parts_and_commits_at_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = four_parts("");
+    edit(&f.root().join("improve.json"), |p| p["at_once"] = json!(1));
+    let first = f.root().join("app/a.py");
+    for line in 0..6 {
+        let text = fs::read_to_string(&first).unwrap() + &format!("# {line}\n");
+        fs::write(&first, text).unwrap();
+        f.commit("One more line");
+    }
+    f.fails("Nothing here helps.");
+    f.turns(4);
+    // As after a landing in each of them, so nobody knows whether their tests still pass.
+    f.remember(|kept| {
+        let areas = kept["areas"].as_object_mut().unwrap();
+        areas
+            .values_mut()
+            .for_each(|area| area["checked"] = json!(""));
+    });
+    let path = std::env::var_os("PATH").unwrap();
+    let mut git = std::env::split_paths(&path).map(|dir| dir.join("git"));
+    let git = git.find(|git| git.is_file()).unwrap();
+    let calls = f.root().join("calls");
+    let text = format!("#!/bin/sh\necho \"$*\" >> {calls:?}\nexec {git:?} \"$@\"\n");
+    let bin = f.root().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::write(bin.join("git"), text).unwrap();
+    fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+
+    let run = "improve run improve.json --for-seconds 90 --interval-seconds 1";
+    let mut running = f.spawn(&run.split(' ').collect::<Vec<_>>());
+    let until = |jobs: usize| {
+        let end = Instant::now() + Duration::from_secs(40);
+        loop {
+            let open = f.json(&["improve", "status", "--all"])["open"].clone();
+            let open = open.as_array().unwrap().clone();
+            if open.len() == jobs && open[0]["area"] == "a" || Instant::now() > end {
+                return open;
+            }
+            sleep(Duration::from_millis(100));
+        }
+    };
+    // The one place there is has an agent that takes long. The loop goes on looking, and two
+    // commits come in.
+    until(1);
+    fs::write(f.root().join("app/notes.md"), "Two parts.\n").unwrap();
+    f.commit("Say how many");
+    sleep(Duration::from_secs(4));
+    let broken = "def value():\n    return 2\n";
+    fs::write(f.root().join("app/d.py"), broken).unwrap();
+    f.commit("Return two");
+    let open = until(2);
+    running.kill().unwrap();
+    running.wait().unwrap();
+    assert_eq!((open.len(), &open[1]["area"]), (2, &json!("d")), "{open:?}");
+    let calls = fs::read_to_string(calls).unwrap();
+    let calls = calls
+        .lines()
+        .filter_map(|call| Some(call.split_once(" log ")?.1));
+    let calls: Vec<_> = calls.collect();
+    // What the commits said that wrote a part, once for each of the two requests.
+    let said = calls.iter().filter(|call| call.contains("%B"));
+    assert_eq!(said.count(), 2, "{calls:#?}");
+    // What others changed: for each part once, and then once after each commit.
+    let asked = calls
+        .iter()
+        .filter(|call| call.contains("Spool-Job") && call.contains("..HEAD"));
+    assert_eq!(asked.count(), 6, "{calls:#?}");
+}
+
 #[test]
 fn an_accepted_change_lands_on_its_own_branch_and_the_checkout_never_moves() {
     let f = Factory::new();
