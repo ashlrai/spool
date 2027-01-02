@@ -3161,6 +3161,7 @@ impl<'a> Hub<'a> {
     /// Forget a request that is not ours, so the next step opens one of our own.
     fn leave_foreign(&self, d: &mut Delivery) {
         d.stage = Stage::Idle;
+        d.newest = None;
         d.end_search();
         (d.number, d.url, d.red, d.why) = (None, None, None, None);
         (d.again, d.queued) = (false, false);
