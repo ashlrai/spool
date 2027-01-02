@@ -51,6 +51,9 @@ export function randomToken(bytes = 32) {
 export function sha256(text) {
   return createHash('sha256').update(text).digest('hex')
 }
+/** How the store knows the code of a sign-in. Both ways to sign in keep theirs in one table, so
+ *  each hashes its own name with it, and a yes to one never gives the key of the other. */
+export const codeHash = (way, code) => sha256(way + ':' + code)
 export function hmac(secret, text) {
   return createHmac('sha256', secret).update(text).digest('hex')
 }
