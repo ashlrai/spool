@@ -943,7 +943,7 @@ impl<'a> See<'a> {
                 )
             });
         }
-        let stuck = service::stuck(self.state).into_iter();
+        let stuck = service::stuck_schedules(self.state).into_iter();
         for (_, name, stuck) in stuck.filter(|(_, _, stuck)| stuck.asks()) {
             let why = show::plain(&stuck.why);
             out.push(Entry {

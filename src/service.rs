@@ -569,7 +569,7 @@ pub(crate) fn failing(state: &Path) -> Vec<(String, String, bool, Option<u64>)> 
 
 /// Schedules that are kept going and add no job until somebody does something: the command, the
 /// schedule and what is wrong.
-pub(crate) fn stuck(state: &Path) -> Vec<(String, String, queue::schedule::Stuck)> {
+pub(crate) fn stuck_schedules(state: &Path) -> Vec<(String, String, queue::schedule::Stuck)> {
     let file = |kept: &Kept| {
         let mut words = kept.order.args.iter().filter(|arg| !arg.starts_with('-'));
         let ours = words.next()? == "queue" && words.next()? == SCHEDULE;
@@ -847,7 +847,7 @@ fn status(entry: &Entry, state: &Path, pool: &Path) -> Value {
             lost.join(" and ")
         );
     }
-    for (name, one, stuck) in stuck(state) {
+    for (name, one, stuck) in stuck_schedules(state) {
         if let Some(row) = commands.get_mut(&name) {
             row["stuck"][&one] = json!(stuck.why);
         }
