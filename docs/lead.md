@@ -134,7 +134,7 @@ Say what you want, and it happens: *stop giving Antigravity work*, *put that job
 | `again` | Start a shift or a loop [that ended without being told to](queue.md#keep-it-running) |
 | `loop_pause`, `loop_continue` | Let the [improvement loop](improve.md) begin nothing new, or go on |
 | `note` | Send a text to a job, which all its later calls get |
-| `idea` | Put work first in line for an area of the [improvement loop](improve.md) |
+| `idea` | Put work first in line for the [improvement loop](improve.md), in an area or wherever it belongs |
 | `refresh` | Read all limits and check all agents again |
 | `answer` | Answer a question that an agent asked. The job gets it as a note |
 | `reopen` | Ask the person that question again, and tell the job that the answer no longer holds |

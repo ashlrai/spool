@@ -140,6 +140,40 @@ fn rolling_releases_per_second_and_survives_restart() -> Result<()> {
     Ok(())
 }
 
+/// Nobody can tell whether the clock is wrong now or was wrong before.
+#[test]
+fn a_limit_opens_again_with_its_next_period_after_a_clock_that_was_far_ahead() -> Result<()> {
+    const DAY: u64 = 86_400;
+    let monthly = json!({"kind":"monthly","limit":5});
+    let periodic = json!({"kind":"periodic","limit":5,"seconds":30 * DAY,"anchor":0});
+    let rolling = json!({"kind":"rolling","limit":5,"seconds":5 * 3600});
+    for window in [monthly, periodic, rolling] {
+        let p = pool(window.clone());
+        let left = |u: &Usage, at| u.remaining(&p, "cap", at).unwrap();
+        let (now, later) = (1000 * DAY + 10, 2000 * DAY + 10);
+        let mut u = Usage::default();
+        u.charge(&p, "a", later)?;
+        // What was used in this period before that is not known.
+        assert_eq!(left(&u, now), 0, "{window}");
+        assert!(u.charge(&p, "b", now).is_err(), "{window}");
+        u.by_clock(now);
+        let mut u: Usage = serde_json::from_slice(&serde_json::to_vec(&u)?)?;
+        let row = &u.report(&p, now + 60)["cap"];
+        assert_eq!(row["error"], Value::Null, "{window}");
+        assert!(row["reset_at"].as_u64().unwrap() <= now + 31 * DAY, "{row}");
+        assert_eq!(left(&u, now + 40 * DAY), 5, "{window}");
+        u.charge(&p, "b", now + 40 * DAY)?;
+        assert_eq!(left(&u, now + 40 * DAY), 4, "{window}");
+        // It was right then and is wrong now, and somebody puts it right.
+        assert_eq!(left(&u, later + 1), 3, "{window}");
+        u.charge(&p, "a", later + 1)?;
+        assert_eq!(left(&u, later + 2), 1, "{window}");
+        assert_eq!(left(&u, later + 40 * DAY), 5, "{window}");
+        assert!(!serde_json::to_string(&u)?.contains("ahead"));
+    }
+    Ok(())
+}
+
 #[test]
 fn observations_never_refund_a_reservation_or_revive_an_expired_period() -> Result<()> {
     let mut p = pool(json!({"kind":"observed","limit":11,"max_age_seconds":30}));

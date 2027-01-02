@@ -90,7 +90,6 @@ path.on{stroke:var(--bead);stroke-width:12.8;stroke-linecap:round;stroke-dasharr
 @media (min-width:901px){
   .story:not(.ready) .hole{display:block;position:absolute;left:110%;width:100%;height:70vh;max-width:none}
 }
-.play{align-self:start;border:1.5px solid var(--line);background:var(--paper);color:var(--dye)}
 .proven svg{display:inline-block;margin-right:10px;vertical-align:-.2em;fill:none;stroke:var(--dye);stroke-width:3.5;stroke-linecap:round;stroke-linejoin:round}
 .proven circle{fill:var(--dye);stroke:none}
 .key{display:flex;flex-wrap:wrap;gap:8px 22px;margin:0;padding:0;color:var(--soft);font-size:15px;list-style:none}
@@ -151,7 +150,7 @@ td:nth-child(n + 2){min-width:130px;color:var(--soft)}
   .words details[open] summary::before{content:"";position:fixed;inset:0 0 80vh;touch-action:none}
   html:has(.words details[open]){overflow:hidden}
   .wide{max-height:none;margin:0;overflow:visible;border:0;border-radius:0}
-  .step:has(.night ~ details[open]){z-index:9}
+  .step:has(details[open]){z-index:9}
   #night,#night tbody,#night tr,#night td{display:block}
   #night thead{display:none}
   #night tr{padding:12px 0;border-top:1px solid var(--line)}
@@ -165,6 +164,11 @@ td:nth-child(n + 2){min-width:130px;color:var(--soft)}
   .step .lede{font-size:17px;line-height:1.4}
   .story > .step .hole{max-height:25vh}
   .key{gap:4px 16px;font-size:13px}
+}
+@media (max-width:900px) and (orientation:portrait) and (prefers-reduced-motion:no-preference) and (scripting:enabled){
+  .story .words .hole{height:70svh;max-height:none}
+  .pin .step{position:relative;top:auto}
+  .pin::after{height:var(--tail,36svh)}
 }
 @media (max-width:900px) and (orientation: landscape){
   h1{font-size:60px}

@@ -146,7 +146,17 @@ Have an idea of your own? It goes first:
 spool improve idea mean "Skip rows that are empty instead of failing."
 ```
 
-It has room for 2,000 characters. Spool refuses a longer one, so nothing of it gets lost.
+Leave the area out if you do not know it, or if your idea needs several:
+
+```sh
+spool improve idea "Say amount in place of cents everywhere."
+```
+
+An agent finds the area then, or [splits your idea into parts](#take-work-from-issues) that are
+done one after the other. `ideas` in `spool improve status` says how far each one is. If yours
+fits nowhere, your [inbox](inbox.md) asks where it belongs.
+
+An idea has room for 2,000 characters. Spool refuses a longer one, so nothing of it gets lost.
 
 It goes out again if its change no longer fits what landed meanwhile, if the shift began
 again with other options, or if an error stopped the job or no agent gave an answer that
@@ -554,6 +564,14 @@ has landed on the branch stays there, but its request closes the issue no more.
 A label with the name of an area sends the issue there. For any other issue, one worker
 is asked which area fits, and once more if its answer is no use. The loop asks GitHub
 every ten minutes and waits for the next until its time is up.
+
+An issue can need more than one area, such as a new name that three of them use. That worker
+then splits it into up to 12 parts, each in one area, and says which ones have to be there
+first. It hears which areas have the names that the issue mentions. Each part is a change like
+any other, with a test of its own, and begins once those before it have landed. Parts that do
+not need each other are made at the same time. The pull request with the last one closes the
+issue. If a part comes to nothing, those that need it wait, and `spool improve status` says
+which one it was.
 
 When the change ships, the pull request says `Closes #12`. A judge reads the change
 together with the issue. What it leaves out is repaired then, but the issue stays

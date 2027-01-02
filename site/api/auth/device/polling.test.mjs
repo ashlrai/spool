@@ -1,7 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { memoryStore } from '../../../lib/store.mjs'
-import { sha256 } from '../../../lib/cloud.mjs'
 import { handler as deviceStart } from './start.mjs'
 import { handler as devicePoll } from './poll.mjs'
 
@@ -23,7 +22,7 @@ test('a pending device answers one poll per five-second window', async () => {
   const start = deviceStart(options), poll = devicePoll(options)
   const started = await start(req('/api/auth/device/start'))
   assert.equal(started.status, 200)
-  const { device_code } = await started.json()
+  const { device_code, user_code } = await started.json()
 
   const first = await poll(req('/api/auth/device/poll', { device_code }))
   assert.equal((await first.json()).error, 'authorization_pending')
@@ -36,7 +35,7 @@ test('a pending device answers one poll per five-second window', async () => {
   const third = await poll(req('/api/auth/device/poll', { device_code }))
   assert.equal((await third.json()).error, 'authorization_pending')
 
-  await store.approveDevice(sha256(device_code), 'usr_test')
+  await store.approveDevice((await store.deviceByUserCode(user_code, now)).device_hash, 'usr_test')
   const claimed = await poll(req('/api/auth/device/poll', { device_code }))
   assert.equal((await claimed.json()).token_type, 'Bearer')
   const again = await poll(req('/api/auth/device/poll', { device_code }))

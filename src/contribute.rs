@@ -1585,7 +1585,10 @@ impl<'a> Site<'a> {
         loop {
             let mut share = weekly::share(pool, state, &pool.resources[worker].group);
             let done = work(worker, end);
-            share.iter_mut().for_each(|share| share.since = now());
+            // All of it is over now. What was read before it began still says nothing of it.
+            share
+                .iter_mut()
+                .for_each(|share| share.since = share.since.max(now()));
             let Ok(Err(miss)) = &done else {
                 return (done, worker, share);
             };

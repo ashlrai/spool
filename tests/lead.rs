@@ -888,7 +888,7 @@ fn a_leader_offers_an_idea_only_to_a_loop_that_is_there() {
     assert!(!f.dir.path().join(".spool/improve/main/ideas").exists());
     assert!(!goal().contains("\n- idea"), "{}", goal());
     // It hears what fits instead, also for work that is too large for one job.
-    for way in ["spool queue add mission.json", "adapters/plan_graph.py"] {
+    for way in ["spool queue add mission.json", "spool queue add plan.json"] {
         assert!(goal().contains(way), "{}", goal());
     }
 
@@ -903,6 +903,32 @@ fn a_leader_offers_an_idea_only_to_a_loop_that_is_there() {
         "{}",
         goal()
     );
+}
+
+#[test]
+fn a_leader_hands_on_what_you_want_without_naming_an_area() {
+    let f = roomy();
+    let state = f.dir.path().join(".spool/improve/main");
+    fs::create_dir_all(&state).unwrap();
+    let progress = json!({"serial":0,"granted":0,"areas":{},"log":[]});
+    fs::write(state.join("progress.json"), progress.to_string()).unwrap();
+    let text = "Say amount in place of cents.";
+    let idea = json!([{"do":"idea","text":text,"why":"You asked for it."}]);
+    f.write("steps", &idea.to_string());
+    let result = f.cli(&acting("one"), TURN, 0);
+    let step = &result["steps"][0];
+    assert_eq!(
+        (&step["state"], &step["says"]),
+        (&json!("done"), &json!("Gave the loop an idea")),
+        "{result}"
+    );
+    let notes: Vec<_> = fs::read_dir(state.join("ideas"))
+        .unwrap()
+        .flatten()
+        .collect();
+    assert_eq!(notes.len(), 1);
+    let note: Value = serde_json::from_slice(&fs::read(notes[0].path()).unwrap()).unwrap();
+    assert_eq!(note, json!(["", text]));
 }
 
 /// The one step that everybody understands.
