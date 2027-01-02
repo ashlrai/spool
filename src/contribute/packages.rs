@@ -19,41 +19,39 @@ const CRATES: [&str; 2] = [
 
 pub(super) struct Packages {
     dir: tempfile::TempDir,
-    /// A file that the project leaves out, such as its lock file, and that its check wants.
-    file: Option<&'static str>,
     /// What tells its tool where they are, in the words of a shell.
     env: &'static str,
 }
 
+/// In the folder of these packages: what goes over each copy of the project.
+const OVER: &str = "over";
+
 impl Packages {
     /// What this check needs, if it needs something and all of it could be loaded.
     pub(super) fn get(clone: &Path, names: &[String], check: &[String]) -> Result<Option<Self>> {
-        let inside = Path::new(FOLDER);
-        if names.iter().any(|name| Path::new(name).starts_with(inside)) {
+        if names.iter().any(|name| Path::new(name).starts_with(FOLDER)) {
             return Ok(None);
         }
         let dir = tempfile::tempdir()?;
-        let found = match check.first().map(String::as_str) {
+        let env = match check.first().map(String::as_str) {
             Some("cargo") => cargo(dir.path(), clone, names)?,
             Some("go") => go(dir.path(), clone, names)?,
+            Some("npm" | "npx" | "node") => npm(dir.path(), clone, names)?,
             _ => None,
         };
-        Ok(found.map(|(file, env)| Self { dir, file, env }))
+        Ok(env.map(|env| Self { dir, env }))
     }
 
     /// Put them into a copy of the project. Returns the command that has the check use them.
     pub(super) fn put(&self, copy: &Path, check: &[String]) -> Result<Vec<String>> {
-        prove::copy(&self.dir.path().join(FOLDER), &copy.join(FOLDER))?;
-        if let Some(file) = self.file {
-            fs::copy(self.dir.path().join("project").join(file), copy.join(file))?;
-        }
+        prove::copy(&self.dir.path().join(OVER), copy)?;
         let script = format!("{}; exec \"$@\"", self.env);
         let start = ["sh", "-c", &script, "spool-packages"].map(str::to_owned);
         Ok(start.into_iter().chain(check.iter().cloned()).collect())
     }
 }
 
-type Found = Option<(Option<&'static str>, &'static str)>;
+type Found = Option<&'static str>;
 
 /// Each file of the project with such a name, and what is in it.
 fn texts(clone: &Path, names: &[String], file: &str) -> Result<Vec<String>> {
@@ -100,15 +98,23 @@ fn cargo(dir: &Path, clone: &Path, names: &[String]) -> Result<Found> {
     let manifest = manifest.to_str().context("Cargo needs a UTF-8 path")?;
     let mut run = vec!["cargo", "fetch", "--manifest-path", manifest];
     run.extend(lock.then_some("--locked"));
-    let home = dir.join(FOLDER).join("cargo");
+    let over = dir.join(OVER);
+    let home = over.join(FOLDER).join("cargo");
     let env = [("CARGO_HOME", home.as_path())];
     let env = env.map(|(name, value)| (name, value.as_os_str()));
     let got = load(dir, &run, &env)?;
-    let got = got && fs::read_to_string(project.join(LOCK)).is_ok_and(|lock| only_crates(&lock));
-    Ok(got.then_some((
-        (!lock).then_some(LOCK),
+    let made = project.join(LOCK);
+    if !got || !fs::read_to_string(&made).is_ok_and(|lock| only_crates(&lock)) {
+        return Ok(None);
+    }
+    if !lock {
+        // The check wants one, and many libraries leave theirs out.
+        fs::create_dir_all(&over)?;
+        fs::rename(made, over.join(LOCK))?;
+    }
+    Ok(Some(
         "export CARGO_HOME=\"$PWD/.spool-packages/cargo\" CARGO_NET_OFFLINE=true",
-    )))
+    ))
 }
 
 fn go(dir: &Path, clone: &Path, names: &[String]) -> Result<Found> {
@@ -124,7 +130,7 @@ fn go(dir: &Path, clone: &Path, names: &[String]) -> Result<Found> {
     let own: Vec<_> = names.iter().filter(own).cloned().collect();
     let project = dir.join("project");
     lay(clone, &own, &project)?;
-    let (kept, made) = (dir.join(FOLDER).join("go"), dir.join("built"));
+    let (kept, made) = (dir.join(OVER).join(FOLDER).join("go"), dir.join("built"));
     let env = [
         ("GOMODCACHE", kept.as_os_str()),
         ("GOCACHE", made.as_os_str()),
@@ -136,10 +142,62 @@ fn go(dir: &Path, clone: &Path, names: &[String]) -> Result<Found> {
         ("GOENV", "off".as_ref()),
     ];
     let got = load(&project, &["go", "mod", "download"], &env)?;
-    Ok(got.then_some((
-        None,
-        "export GOMODCACHE=\"$PWD/.spool-packages/go\" GOPROXY=off",
-    )))
+    Ok(got.then_some("export GOMODCACHE=\"$PWD/.spool-packages/go\" GOPROXY=off"))
+}
+
+/// Whether all that this lock file of npm names comes from its registry or from the project.
+fn only_npm(lock: &Value) -> bool {
+    let all = lock["packages"].as_object();
+    all.is_some_and(|all| {
+        all.iter().all(|(name, about)| {
+            let own = about["link"] == true || !name.contains("node_modules/");
+            match about["resolved"].as_str() {
+                _ if own => true,
+                Some(from) => from.starts_with("https://registry.npmjs.org/"),
+                // It came inside of another one.
+                None => about["inBundle"] == true,
+            }
+        })
+    })
+}
+
+fn npm(dir: &Path, clone: &Path, names: &[String]) -> Result<Found> {
+    let has = |file: &&str| names.iter().any(|name| name == file);
+    let Some(lock) = ["npm-shrinkwrap.json", "package-lock.json"]
+        .into_iter()
+        .find(has)
+    else {
+        return Ok(None);
+    };
+    let text: Value = spec::read(&clone.join(lock)).unwrap_or_default();
+    let mut needs = text["packages"].as_object().into_iter().flatten();
+    if !needs.any(|(name, _)| name.contains("node_modules/")) || !only_npm(&text) {
+        return Ok(None);
+    }
+    // The members of a workspace have one each. Nothing else of the project says how npm works.
+    let own = |name: &&String| {
+        let file = name.rsplit('/').next().unwrap_or(name);
+        *name == lock || file == "package.json" && !name.contains("node_modules/")
+    };
+    let own: Vec<_> = names.iter().filter(own).cloned().collect();
+    let over = dir.join(OVER);
+    lay(clone, &own, &over)?;
+    // npm takes no file for both of these.
+    let [user, all, cache] = ["user", "all", "npm"].map(|name| dir.join(name));
+    let env = [
+        ("npm_config_userconfig", user.as_os_str()),
+        ("npm_config_globalconfig", all.as_os_str()),
+        ("npm_config_cache", cache.as_os_str()),
+        ("npm_config_ignore_scripts", "true".as_ref()),
+        ("npm_config_update_notifier", "false".as_ref()),
+    ];
+    let run = ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"];
+    let got = load(&over, &run, &env)?;
+    // An agent may have changed these in the copy.
+    for name in own {
+        fs::remove_file(over.join(name))?;
+    }
+    Ok(got.then_some("export npm_config_offline=true"))
 }
 
 /// Run a package manager there. Whether it got everything.
@@ -172,5 +230,20 @@ mod tests {
         for other in ["git+https://x#1", "registry+https://x/index"] {
             assert!(!only_crates(&(lock(CRATES[0]) + &lock(other))), "{other}");
         }
+        let lock = |about: Value| {
+            json!({"packages":{"":{"name":"own"},"libs/a":{"version":"1.0.0"},
+                "node_modules/a":{"resolved":"libs/a","link":true},
+                "node_modules/b":{"resolved":"https://registry.npmjs.org/b/-/b-1.0.0.tgz"},
+                "node_modules/b/node_modules/c":about}})
+        };
+        assert!(only_npm(&lock(json!({"inBundle":true}))));
+        for other in [
+            json!({"resolved":"git+ssh://git@x/c.git#1"}),
+            json!({"resolved":"https://registry.npmjs.org.x/c.tgz"}),
+            json!({"version":"1.0.0"}),
+        ] {
+            assert!(!only_npm(&lock(other.clone())), "{other}");
+        }
+        assert!(!only_npm(&json!({"lockfileVersion":1,"dependencies":{}})));
     }
 }

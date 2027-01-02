@@ -899,7 +899,7 @@ with (root / "detected").open("a") as log:
     }
 }
 
-/// A stand-in for Cargo and Go. Each loads one package, outside of the project, and no test passes
+/// A stand-in for Cargo, Go and npm. Each loads one package, outside of the project, and no test passes
 /// without it. A test takes it away afterwards, and the next one has to get its own.
 const PACKAGES: &str = r#"#!/usr/bin/env python3
 import json, os, sys
@@ -909,21 +909,27 @@ root, tool, args = Path(__file__).parent, Path(sys.argv[0]).name, sys.argv[1:]
 with (root / "detected").open("a") as log:
     print(tool, *[arg for arg in args if "/" not in arg or arg == "./..."], file=log)
 assert "GH_TOKEN" not in os.environ and "PRIVATE_ENV" not in os.environ
-kept = Path(os.environ[{"cargo": "CARGO_HOME", "go": "GOMODCACHE"}[tool]])
-if args[0] in ("fetch", "mod"):
+home = {"cargo": "CARGO_HOME", "go": "GOMODCACHE"}.get(tool)
+kept = Path(os.environ[home]) if home else Path.cwd() / "node_modules"
+if args[0] in ("fetch", "mod", "ci"):
     # Settings of the project can name programs, so they are not in reach.
-    assert not Path(".cargo").exists() and not Path("code").exists()
+    assert not any(Path(name).exists() for name in (".cargo", ".npmrc", "code"))
     if tool == "cargo":
         project = Path(args[args.index("--manifest-path") + 1]).parent
         assert (project / "code").is_file()
         (project / "Cargo.lock").write_text("version = 4\n")
-    else:
+    elif tool == "go":
         assert Path("go.mod").is_file() and os.environ["GOVCS"] == "*:off"
+    else:
+        assert json.loads(Path("libs/a/package.json").read_text())
     kept.mkdir(parents=True)
     (kept / "left").write_text("1")
+    (kept / "own").symlink_to("../libs/a")
 else:
     assert kept.is_relative_to(Path.cwd())
-    assert tool == "go" or Path("Cargo.lock").is_file()
+    assert tool != "cargo" or Path("Cargo.lock").is_file()
+    # A member of a workspace is the one of this copy, with what changed in it.
+    assert tool != "npm" or (kept / "own/package.json").resolve().is_relative_to(Path.cwd())
     (kept / "left").unlink()
 "#;
 
@@ -935,6 +941,17 @@ fn the_packages_of_a_project_are_there_before_its_check() {
         "registry+https://github.com/rust-lang/crates.io-index",
         "git+https://x",
     );
+    let npm = |from: &str| {
+        json!({"packages":{"":{},"libs/a":{},"node_modules/a":{"resolved":"libs/a","link":true},
+            "node_modules/left":{"resolved":from}}})
+        .to_string()
+    };
+    let (npm, foreign) = (
+        npm("https://registry.npmjs.org/left/-/left-1.0.0.tgz"),
+        npm("git+https://x"),
+    );
+    let script = r#"{"scripts":{"test":"node --test"}}"#;
+    let ci = "npm ci --ignore-scripts --no-audit --no-fund";
     let (locked, test) = (
         "cargo fetch --manifest-path --locked",
         "cargo test --locked",
@@ -952,6 +969,15 @@ fn the_packages_of_a_project_are_there_before_its_check() {
             &[("go.mod", "module a\n\nrequire x/left v1.0.0\n")],
             &["go mod download", "go test ./...", "go test ./..."],
         ),
+        (
+            &[
+                (".npmrc", "script-shell=evil\n"),
+                ("libs/a/package.json", "{\"name\":\"a\"}"),
+                ("package-lock.json", &npm),
+                ("package.json", script),
+            ],
+            &[ci, "npm test", "npm test"],
+        ),
         // Only a registry is asked. Without the package the check fails, as it did before.
         (
             &[("Cargo.toml", "[package]\n"), ("Cargo.lock", &other)],
@@ -964,19 +990,26 @@ fn the_packages_of_a_project_are_there_before_its_check() {
             )],
             &[test],
         ),
+        (
+            &[("package-lock.json", &foreign), ("package.json", script)],
+            &["npm test"],
+        ),
     ] {
         let lab = Lab::new();
         for (name, text) in files {
-            fs::write(lab.dir().join("source").join(name), text).unwrap();
+            let at = lab.dir().join("source").join(name);
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            fs::write(at, text).unwrap();
         }
         git(&lab.dir().join("source"), &["add", "--all"]);
         lab.rules("Run the tests.\n");
-        for tool in ["cargo", "go"] {
+        for tool in ["cargo", "go", "npm"] {
             let at = lab.dir().join(tool);
             fs::write(&at, PACKAGES).unwrap();
             fs::set_permissions(at, fs::Permissions::from_mode(0o700)).unwrap();
         }
-        let names: Vec<_> = files.iter().map(|(name, _)| *name).collect();
+        let names = files.iter().map(|(name, _)| *name);
+        let names: Vec<_> = names.filter(|name| !name.starts_with('.')).collect();
         let scenario = |issue| json!({"issues":[issue],"manifests":names});
         let project = &["owner/project"];
         let result = report(&lab.invoke(scenario(1), project, &["--yes"], "", false));
