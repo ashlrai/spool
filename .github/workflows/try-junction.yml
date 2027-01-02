@@ -19,12 +19,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
-      - shell: bash
+      - run: python -B -m unittest discover -s adapters -p test_storage.py
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
-        run: |
-          for i in 1 2 3 4; do python -B try/junction.py > out$i 2>&1 & done
-          wait
-          tail -n 60 out1 out2 out3 out4
-      - run: python -B -m unittest discover -s adapters -p test_storage.py
