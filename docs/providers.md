@@ -468,6 +468,9 @@ them.
 - When the checks turn its work down, the next attempt gets a new copy with the original files.
   What each attempt before it changed is there on a branch, such as `attempt-1`, whoever
   wrote it. So the agent can take over what was right.
+- When its plan or its time runs out in the middle of the work, Spool keeps what it had changed
+  by then. Whoever goes on with the job, another agent or the same one after the reset, finds it
+  on the branch `unfinished-1`.
 - The agent's own sandbox keeps its writes inside the copy and `/tmp`. It can still
   **read** what your account can read, and its provider sees what it reads. Use an
   account or a computer that holds only what it may see.

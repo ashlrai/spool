@@ -337,6 +337,7 @@ mod tests {
             replies: Default::default(),
             hint_ids: Default::default(),
             looked: Default::default(),
+            unfinished: vec![],
         }
     }
 

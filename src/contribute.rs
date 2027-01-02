@@ -942,6 +942,7 @@ fn material(
             briefs: &[],
             feedback: "",
             attempts: &[],
+            unfinished: None,
             timeout_ms: CALL_MS,
         })
     };

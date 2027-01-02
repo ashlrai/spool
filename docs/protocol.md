@@ -198,7 +198,7 @@ optional. The request has to fit in the worker's `context_bytes`, and both sides
 in 2 MiB. Spool's own worker with [`--project`](providers.md#let-an-agent-use-its-own-tools)
 tells its agent only the names of the files, so what they hold does not count there for
 `context_bytes`. It alone also gets `attempts`, with the edits of each proposal that the
-checks turned down. After `timeout_ms` Spool ends the worker. Stop before that, end your
+checks turned down, and [`unfinished`](#when-there-is-no-answer). After `timeout_ms` Spool ends the worker. Stop before that, end your
 agent and say so.
 
 A writer that finds nothing to change returns `"edits": {}` too, and says why in its brief.
@@ -244,6 +244,11 @@ had used anything takes nothing of the `budget` of its job.
 - With 75, `resets_at` may say in Unix seconds when the limit starts over. The account then
   rests until that moment, and without it for five minutes. With `"of":"model"` only the model
   of this worker has reached a limit. Then only this worker rests.
+- If the request had the field `unfinished`, 75 and 68 may also say `"unfinished":{"src/a.rs":"…"}`,
+  with what each file that the worker changed looked like when it had to stop, and `null` for one
+  that it deleted. Then the object may be up to 2 MiB. Nobody takes this for an answer, and no
+  check runs on it. Spool keeps it until a writer answers, and the next one gets it in its own
+  `unfinished`, a list with the last one at the end.
 - With 68 and `signed_out` nobody worked on the job. So that call takes nothing of the
   `budget`, and the attempt goes on with the next agent. If nobody else can take over, the job
   is `paused` with the reason `signed_out` until somebody has signed in. Spool tries the worker

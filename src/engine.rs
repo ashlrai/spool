@@ -49,7 +49,12 @@ pub(crate) struct Receipt {
     /// Whether only its model is at that limit, and not its account.
     #[serde(default)]
     pub(crate) of: Option<Of>,
+    /// The files as its agent left them, if Spool asked for that.
+    #[serde(default, deserialize_with = "crate::spec::unique_map")]
+    unfinished: Edits,
 }
+
+type Edits = Map<Option<String>>;
 
 #[derive(Clone, Copy, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -313,11 +318,13 @@ fn accepts_decline(worker: &Resource, account: &Group) -> bool {
 }
 
 pub(crate) fn receipt(raw: &[u8], status: &str) -> Option<Receipt> {
-    let said: Receipt = crate::transport::object(raw).filter(|_| raw.len() <= 256)?;
+    let said: Receipt = crate::transport::object(raw)?;
+    let ended = matches!(status, "quota_paused" | "worker_stopped");
+    let short = raw.len() <= 256 || ended && !said.unfinished.is_empty();
     let known = said.stage.as_deref().is_none_or(valid_stage);
     let paused = status == "quota_paused";
     let known = known && (paused || said.resets_at.is_none() && said.of.is_none());
-    (said.version == 1 && said.status == status && known).then_some(said)
+    (said.version == 1 && said.status == status && known && short).then_some(said)
 }
 
 /// What the check of a mission said about some files.
@@ -795,31 +802,78 @@ impl Engine<'_> {
         Ok(request)
     }
 
-    /// Whoever opens the files itself also gets all that the attempts before changed, which
-    /// takes no room in its context. The oldest stay out if it is more than both sides can send.
+    /// Whoever opens the files itself also gets all that the attempts before changed, and what
+    /// was done when one was broken off, which takes no room in its context. The oldest stay out
+    /// if it is more than both sides can send.
     fn with_attempts(
         &self,
         writer: &str,
         mut request: Vec<u8>,
-        told: &feedback::Feedback,
+        attempts: &[Edits],
+        unfinished: &[Edits],
     ) -> Result<Vec<u8>> {
         if !self.pool.resources[writer].opens_files() {
             return Ok(request);
         }
-        let (mut all, mut room) = (vec![], MAX.saturating_sub(request.len() + 16));
-        for edits in told.attempts.iter().rev() {
-            let edits = serde_json::to_string(edits)?;
-            if edits.len() >= room {
-                break;
+        let mut room = MAX.saturating_sub(request.len() + 32);
+        let mut newest = |all: &[Edits]| -> Result<Vec<String>> {
+            let mut those = vec![];
+            for edits in all.iter().rev() {
+                let edits = serde_json::to_string(edits)?;
+                if edits.len() >= room {
+                    break;
+                }
+                room -= edits.len() + 1;
+                those.insert(0, edits);
             }
-            room -= edits.len() + 1;
-            all.insert(0, edits);
+            Ok(those)
+        };
+        let unfinished = newest(unfinished)?;
+        let attempts = newest(attempts)?;
+        // They are more fields of the object that `Request` made.
+        let mut tell = |field: &str, all: Vec<String>| {
+            let more = format!(",\"{field}\":[{}]}}", all.join(","));
+            if request.len() + more.len() <= MAX + 1 && request.pop() == Some(b'}') {
+                request.extend(more.bytes());
+            }
+        };
+        if !attempts.is_empty() {
+            tell("attempts", attempts);
         }
-        // It is one more field of the object that `Request` made.
-        if !all.is_empty() && request.pop() == Some(b'}') {
-            request.extend(format!(",\"attempts\":[{}]}}", all.join(",")).bytes());
+        // Even an empty one says that Spool takes what the worker has done when it has to stop.
+        // A leader's words are of no use to another before they are complete.
+        if !self.leads() {
+            tell("unfinished", unfinished);
         }
         Ok(request)
+    }
+
+    /// What a writer had done when its plan or its time ran out. That is no answer, so whatever
+    /// is wrong with it, it only goes missing.
+    fn unfinished(&self, id: &str, role: &str, out: &crate::transport::Output) -> Option<Edits> {
+        let r = &self.pool.resources[id];
+        if role != "writer" || !r.opens_files() || self.leads() {
+            return None;
+        }
+        let status = match out.code? {
+            75 => "quota_paused",
+            68 => "worker_stopped",
+            _ => return None,
+        };
+        let mut work = Reply {
+            brief: String::new(),
+            edits: receipt(&out.stdout, status)?.unfinished,
+            tokens: None,
+        };
+        let had = |path: &str, key: &str| self.files.get(path).is_some_and(|old| old.contains(key));
+        let fits = !work.edits.is_empty()
+            && work
+                .edits
+                .keys()
+                .all(|path| self.mission.writable.contains(path))
+            && crate::patch::room(&with_edits(&self.files, &work.edits))
+            && work.keep_keys(r, had).is_none();
+        fits.then_some(work.edits)
     }
 
     fn eligible(
@@ -1558,7 +1612,7 @@ impl Engine<'_> {
         request: (&[u8], u64),
         role: &str,
         ear: crate::trace::Ear,
-    ) -> Outcome {
+    ) -> (Outcome, Option<Edits>) {
         let mut r = self.pool.resources[id].clone();
         let ledger = Ledger::load(self.state).ok();
         if let Some(old) = ledger.and_then(|all| crate::rehearsal::fits(&all, self.pool, id)) {
@@ -1573,7 +1627,8 @@ impl Engine<'_> {
         let own = |code: i32| matches!(code, 0 | 2..=127);
         let over = r.computer() == Some(crate::fleet::LOCAL)
             || matches!(&out, Ok(out) if out.code.is_some_and(own));
-        match out.and_then(|out| self.outcome(id, role, &out)) {
+        let left = (out.as_ref().ok()).and_then(|out| self.unfinished(id, role, out));
+        let ended = match out.and_then(|out| self.outcome(id, role, &out)) {
             Ok(outcome) => outcome,
             Err(why) if why.is::<crate::transport::Silent>() => {
                 Outcome::Rejected("worker_stopped", Some(("stage", "silent".into())))
@@ -1583,7 +1638,8 @@ impl Engine<'_> {
             }
             Err(why) if over => Outcome::Rejected("worker_stopped", Some(("why", why.to_string()))),
             Err(why) => Outcome::Unknown(why, None),
-        }
+        };
+        (ended, left)
     }
 
     /// Keep what a worker says about its model, for its call and for the next look
@@ -1997,7 +2053,9 @@ impl Engine<'_> {
         let (mut told, mut unexplained, mut costs) = (vec![], vec![], vec![]);
         let mut heard = vec![];
         let ledger = Ledger::load(self.state)?;
-        for ((id, key), (result, elapsed_ms, said, first)) in ids.iter().zip(keys).zip(results) {
+        for ((id, key), ((result, left), elapsed_ms, said, first)) in
+            ids.iter().zip(keys).zip(results)
+        {
             told.extend(result.signed_in().map(|works| (key, works)));
             let cut = given_up && result.answered() == Some(false);
             if !dropped && !cut {
@@ -2012,6 +2070,11 @@ impl Engine<'_> {
             };
             // What one took that still works stays taken.
             let over = !matches!(result, Outcome::Unknown(..));
+            // The next event saves it.
+            if let Some(left) = left {
+                rec.unfinished.retain(|older| *older != left);
+                rec.unfinished.push(left);
+            }
             match result {
                 // As after a crash: it says nothing about the worker, and the job goes on.
                 Outcome::Rejected(..) if cut => {
@@ -2093,6 +2156,9 @@ impl Engine<'_> {
                     }
                     let detail = json!({"worker":key,"step":step,"role":role,"tokens":reply.tokens,"elapsed_ms":elapsed_ms,"brief_bytes":reply.brief.len(),"reply_sha256":hash(&reply)?});
                     rec.replies.insert(id.clone(), reply);
+                    if role == "writer" {
+                        rec.unfinished.clear();
+                    }
                     rec.event(dir, "reply", used(detail))?;
                 }
                 Outcome::Unknown(why, stage) => {
@@ -2562,6 +2628,7 @@ impl Engine<'_> {
             replies: Map::new(),
             hint_ids: Default::default(),
             looked: Default::default(),
+            unfinished: vec![],
         };
         let mut plan = json!({
             "action":record.action, "why":c.why, "learning":c.learning,
@@ -3100,6 +3167,40 @@ mod tests {
             assert!(confirmed_pause(code, bad.as_bytes()).is_none());
         }
         assert!(confirmed_pause(code, &[&[b' '; 256][..], good].concat()).is_none());
+    }
+
+    #[test]
+    fn only_a_receipt_with_unfinished_work_is_long() {
+        let long = "x".repeat(1000);
+        let said = |status: &str, more: &str| {
+            let raw = format!(r#"{{"version":1,"status":"{status}",{more}}}"#);
+            receipt(raw.as_bytes(), status).map(|said| said.unfinished)
+        };
+        let work = format!(r#""unfinished":{{"a":"{long}","b":null}}"#);
+        for status in ["quota_paused", "worker_stopped"] {
+            let edits = said(status, &work).unwrap();
+            assert_eq!(edits["a"].as_ref(), Some(&long));
+            assert_eq!(edits["b"], None);
+        }
+        for (status, more) in [
+            ("edit_rejected", work.as_str()),
+            ("uncertain", &work),
+            (
+                "quota_paused",
+                &format!(r#""unfinished":{{}}{}"#, " ".repeat(300)),
+            ),
+            (
+                "quota_paused",
+                &format!(r#""unfinished":{{"a":"{long}","a":"x"}}"#),
+            ),
+            (
+                "quota_paused",
+                &format!(r#""unfinished":{{"a":1,"b":"{long}"}}"#),
+            ),
+            ("worker_stopped", &format!(r#"{work},"edits":{{}}"#)),
+        ] {
+            assert!(said(status, more).is_none(), "{status} {more}");
+        }
     }
 
     #[test]

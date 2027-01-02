@@ -871,6 +871,38 @@ sys.exit()
         code, reply = self.work(do + wait, "claude", options=("--timeout", "3"))
         self.assertEqual((code, reply["stage"]), (68, "deadline"))
 
+    def test_what_is_done_when_the_plan_or_the_time_runs_out_comes_back(self):
+        do = "pathlib.Path('sum.py').write_text('half\\n'); pathlib.Path('tool.py').write_text('x')\n"
+        limit = dict(type="assistant", error="rate_limit", message=dict(content=[])), dict(type="result", subtype="success", is_error=True, result="", api_error_status=429)
+        ends = (75, "quota_paused", self.events(*limit) + "sys.exit(1)\n", ()), (68, "worker_stopped", "import time; time.sleep(60)\n", ("--timeout", "3")), \
+            (68, "worker_stopped", "sys.exit(3)\n", ())
+        for code, status, end, options in ends:
+            for more, left in ({}, None), (dict(unfinished=[]), {"sum.py": "half\n"}), (dict(unfinished=[], role="reader"), None):
+                with self.subTest(status, **more):
+                    got, said = self.work(do + end, "claude", options=options, **more)
+                    self.assertEqual((got, said["status"], said.get("unfinished")), (code, status, left))
+        # What cannot be handed on changes nothing about how the call ended.
+        for do in "pass", "pathlib.Path('sum.py').write_bytes(bytes([255]))", "os.remove('sum.py'); os.symlink('tool.py', 'sum.py')", "pathlib.Path('sum.py').write_text('x' * (2 << 20))":
+            with self.subTest(do):
+                got, said = self.work(do + "\n" + ends[0][2], "claude", unfinished=[])
+                self.assertEqual((got, said), (75, dict(version=1, status="quota_paused")))
+
+    def test_the_work_that_was_broken_off_before_is_a_branch_and_not_in_its_files(self):
+        show = lambda *words: f"git({', '.join(map(repr, words))})"
+        do = f"text = repr([{show('show', '--format=%s', 'unfinished-1')}, {show('status', '--short')}, {show('branch', '--format=%(refname:short)', '--list', '*-*')}, pathlib.Path('sum.py').read_text()])"
+        code, reply = self.work(do + "; pathlib.Path('sum.py').write_text('a + b')", feedback="Wrong.", attempts=[{"sum.py": "a * b\n"}], unfinished=[{"sum.py": "a +\n"}])
+        self.assertEqual((code, reply["edits"]), (0, {"sum.py": "a + b"}), reply)
+        first, status, branches, text = ast.literal_eval(reply["brief"])
+        self.assertTrue(first.startswith("Unfinished 1\n") and first.endswith("-a - b\n+a +"), first)
+        self.assertEqual((status, branches, text), ("", "attempt-1\nunfinished-1", "a - b\n"))
+        self.assertIn("`git show unfinished-1`", self.seen["said"])
+        self.assertIn("`git show attempt-1`", self.seen["said"])
+        # Most of the time there is none.
+        self.work("pass", unfinished=[])
+        self.assertNotIn("unfinished-", self.seen["said"])
+        self.assertNotEqual(self.start("pass", unfinished=[{"other.py": "x"}]).returncode, 0)
+        self.assertIsNone(self.seen)
+
     def test_what_claude_code_said_before_one_more_turn_is_not_lost(self):
         limit = dict(type="assistant", error="rate_limit", message=dict(content=[dict(type="text", text="PRIVATE")])), \
             dict(type="result", subtype="success", is_error=True, result="PRIVATE", api_error_status=429)

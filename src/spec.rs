@@ -1023,6 +1023,12 @@ pub struct Request<'a> {
     /// null for a file that it deleted. Only Spool's own worker with `--project` gets this.
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     pub attempts: &'a [Map<Option<String>>],
+    /// The files as they were each time that a worker on this task had to stop before it was
+    /// finished, the last one at the end. No check saw them. Whoever gets this, even if it is
+    /// empty, may send its own with `quota_paused` or `worker_stopped`. It also goes only to
+    /// Spool's own worker with `--project`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unfinished: Option<&'a [Map<Option<String>>]>,
     /// Spool ends the call then. A worker that stops earlier can still say how
     /// it went.
     #[schemars(range(min = 1, max = 3600000))]
@@ -1057,6 +1063,7 @@ impl<'a> Request<'a> {
             briefs,
             feedback,
             attempts: &[],
+            unfinished: None,
             timeout_ms: m.timeout_ms,
         }
     }
