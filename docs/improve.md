@@ -145,6 +145,11 @@ the workers that [use their own tools](providers.md#let-an-agent-use-its-own-too
 `"capabilities": ["tools"]` in the pool and that area `"requires": ["tools"]`.
 An area can have its own `aim`.
 
+A source that holds its own tests, as most do in Rust, stands in `files` and in `tests`. A
+change there needs a new test below `#[cfg(test)]` that fails without the rest of it, and one
+that only makes the code shorter has to leave the tests as they are. A `test` that runs them
+is for example `["cargo", "test", "parser::"]`.
+
 If the project has an `AGENTS.md` with a section `## What we want now`, every request and
 every judge gets that too, from the newest commit on the loop's branch. So agents that
 work there by themselves and those of the loop want the same, and one commit changes it.
@@ -564,6 +569,14 @@ has landed on the branch stays there, but its request closes the issue no more.
 A label with the name of an area sends the issue there. For any other issue, one worker
 is asked which area fits, and once more if its answer is no use. The loop asks GitHub
 every ten minutes and waits for the next until its time is up.
+
+An issue can need more than one area, such as a new name that three of them use. That worker
+then splits it into up to 12 parts, each in one area, and says which ones have to be there
+first. It hears which areas have the names that the issue mentions. Each part is a change like
+any other, with a test of its own, and begins once those before it have landed. Parts that do
+not need each other are made at the same time. The pull request with the last one closes the
+issue. If a part comes to nothing, those that need it wait, and `spool improve status` says
+which one it was.
 
 When the change ships, the pull request says `Closes #12`. A judge reads the change
 together with the issue. What it leaves out is repaired then, but the issue stays
