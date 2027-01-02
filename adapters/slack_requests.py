@@ -309,7 +309,8 @@ def mention(text, bot):
 
 
 def draft_name(channel, ts):
-    return channel + "-" + ts.replace(".", "-") + ".json"
+    # The job gets this name, and the queue takes no capital letters.
+    return channel.lower() + "-" + ts.replace(".", "-") + ".json"
 
 
 def draft(template, request):

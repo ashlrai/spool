@@ -71,7 +71,8 @@ class Requests(unittest.TestCase):
     def test_allowed_person_and_template_give_one_draft(self):
         report = sr.process([row(mention("the login link is old"))], self.cfg,
                             self.state, self.drafts)
-        name = "C0000000000-1700000000-000001.json"
+        # `spool queue add --id` takes this name as it is, and that has no capital letters.
+        name = "c0000000000-1700000000-000001.json"
         self.assertEqual(report["drafts"], [name])
         item = self.origin(name)
         self.assertEqual(item["kind"], "slack_request")
