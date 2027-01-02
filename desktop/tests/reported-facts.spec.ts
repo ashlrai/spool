@@ -278,3 +278,49 @@ test('barred recovery with a same-token revoked workspace does not rebind report
     expect(await page.evaluate(()=>Object.fromEntries(Object.keys(localStorage).filter(k=>k.startsWith('spool.reported-facts.v3:')).map(k=>[k,localStorage.getItem(k)])))).toEqual(before)
   }finally{await page.evaluate(()=>(window as unknown as {resumePool:()=>void}).resumePool())}
 })
+
+test('local reported balances stay distinct from usable limits and show date precision',async({page})=>{
+  page.setDefaultTimeout(5000)
+  const at=1893492000,now=new Date(at*1000).toISOString()
+  const team={id:'sample-team',name:'Sample Team',kind:'Subscription',mark:'grok',maker:'Example',
+    groups:['sample-team'],workers:[],state:'unread',limits:[{id:'sample-team-week',name:'Weekly',state:'unread' as const}]}
+  const accounts=[...calm.snapshot.accounts!,team]
+  await demo(page,{...calm,snapshot:{...calm.snapshot,accounts}},at)
+  await page.evaluate(()=>{
+    const shell=window as unknown as Mock,original=shell.demoFactory
+    shell.reportedCalls=[];shell.demoFactory=async frame=>{shell.reportedCalls.push(frame.request.op);return original(frame)}
+  })
+  await page.getByRole('button',{name:'Customize',exact:true}).click()
+  const section=page.getByRole('region',{name:'Reported account details',exact:true})
+  await section.getByLabel('Account',{exact:true}).selectOption({label:'Sample Team (Subscription)'})
+  const add=section.getByRole('button',{name:'Add reported balance',exact:true})
+  await add.click()
+  const first=section.getByRole('region',{name:'Reported balance 1',exact:true})
+  await first.getByLabel('Meter name').fill('Weekly')
+  await first.getByLabel('Quantity',{exact:true}).fill('1.234567')
+  await first.getByLabel('Observed at (UTC)').fill(now)
+  await first.getByLabel('Boundary',{exact:true}).selectOption('reset')
+  await first.getByLabel('Boundary date').fill('2030-01-07')
+  await add.click()
+  const second=section.getByRole('region',{name:'Reported balance 2',exact:true})
+  await second.getByLabel('Meter name').fill('Daily credit')
+  await second.getByLabel('Quantity type').selectOption('USD_left')
+  await second.getByLabel('Quantity',{exact:true}).fill('0')
+  await second.getByLabel('Observed at (UTC)').fill(new Date((at-301)*1000).toISOString())
+  await section.getByRole('button',{name:'Save reported details'}).click()
+  await expect(section.getByText('Saved on this computer.')).toBeVisible()
+  await page.getByRole('button',{name:'Close customize',exact:true}).click()
+  const row=page.locator('[data-account="sample-team"]')
+  await expect(row).toContainText('Reported: 98.765433% left')
+  await expect(row).toContainText('Weekly')
+  await expect(row).toContainText('Reset 2030-01-07 (date only)')
+  await expect(row).toContainText('Old report: USD 0 left')
+  await expect(row).toHaveAttribute('aria-label',/not a usable limit/)
+  await expect(row.locator('.strand i')).toHaveCount(0)
+  await row.hover()
+  await expect(page.locator('.accountTip')).toContainText('Reported: Weekly 98.765433% left')
+  await expect(page.locator('.accountTip')).toContainText('not a usable limit')
+  const other=page.locator('[data-account="claude"]')
+  await expect(other).not.toContainText('98.765433')
+  expect(await page.evaluate(()=>(window as unknown as Mock).reportedCalls.filter(op=>!['bootstrap','snapshot','outside','history','activity','compute','improve'].includes(op)))).toEqual([])
+})

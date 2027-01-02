@@ -2488,7 +2488,7 @@ fn what_a_worker_says_on_github_names_no_place_on_this_computer() {
         f.git(&["log", "-1", "--format=%B", "spool/improve"]),
     ] {
         assert!(
-            text.contains("tests/app/code_.py. The one in … divided"),
+            text.contains("tests/app/code_.py\n\nThe one in … divided"),
             "{text}"
         );
     }

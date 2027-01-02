@@ -178,10 +178,11 @@ function Row({app,a,mini,full,used,quiet,stop,onStop}:{app:App;a:ReturnType<type
   const own=a.kind==='Subscription'?outsideOf(app,a.id):null,context=part||own
   // With room for them, each limit has a line of its own, and the first line says how long all of it lasts.
   const lines=full?a.limits:[],out=Math.min(...a.limits.map(l=>!l.only_for&&l.runs_out_at||Infinity)),sign=full&&mate?.seen_at?(mate.seen??'Seen')+', '+roughly(now-mate.seen_at)+' ago':''
-  const facts=useReportedFacts(app,a.source)
-  const on=useTip(()=><AccountTip s={s} a={a} now={now} used={used} queueCurrent={!staleQueue(s,app.readError)} outside={own?.tip} facts={facts}/>,quiet)
+  const {details:facts,balances:reported}=useReportedFacts(app,a.source,used)
+  const balanceRows=full?reported:reported.slice(0,2)
+  const on=useTip(()=><AccountTip s={s} a={a} now={now} used={used} queueCurrent={!staleQueue(s,app.readError)} outside={own?.tip} facts={[...facts,...reported.map(b=>b.detail)]}/>,quiet)
   const open=()=>help?help[2](app,a.source):talks(a)?app.requireTrust()&&app.open({type:'talk',id:a.id}):mate?.url?app.copy(mate.url):/^(Organization|API credit)$/.test(a.kind)&&creditOf(a)?app.requireTrust()&&app.open({type:'credit',account:a.source}):a.limits.length?app.navigate('usage'):a.workers.length===1?app.open({type:'agent',id:a.workers[0]}):app.navigate('agents')
-  return <button className={'account'+(appearanceResting(a,now)?' resting':'')+(lines.length||sign?' full':threads.length?'':' plain')+(context&&!mini?' part':'')+(mate?' mate '+mate.state:allowance?' mate':'')} data-thread={a.mark??''} data-account={a.id} aria-label={spoken(a,now,used,allowance)+(models.length?', uses '+models.map(m=>m.words).join(' and '):'')+(part?', '+part:'')+(own?'. '+own.words+(own.agents?', '+count(own.agents,'agent'):''):'')+(messagesBlocked(a)?'. '+messagesBlockedWords:'')+(help?'. '+help[1]:talks(a)?'. Open the talk with it':mate?.url?'. Copy the link to that':'')}
+  return <button className={'account'+(appearanceResting(a,now)?' resting':'')+(lines.length||sign||reported.length?' full':threads.length?'':' plain')+(context&&!mini?' part':'')+(mate?' mate '+mate.state:allowance?' mate':'')} data-thread={a.mark??''} data-account={a.id} aria-label={spoken(a,now,used,allowance)+(models.length?', uses '+models.map(m=>m.words).join(' and '):'')+(part?', '+part:'')+(own?'. '+own.words+(own.agents?', '+count(own.agents,'agent'):''):'')+(messagesBlocked(a)?'. '+messagesBlockedWords:'')+(reported.length?'. '+reported.map(b=>b.detail).join(' '):'')+(help?'. '+help[1]:talks(a)?'. Open the talk with it':mate?.url?'. Copy the link to that':'')}
     aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" tabIndex={stop?0:-1} onClick={open} {...on} onFocus={onStop}>
     {mini?<Ring a={a}/>:<>{messagesBlocked(a)?<span className="messagesCheckMark"><AccountMark a={a}/><em aria-hidden="true">!</em></span>:<AccountMark a={a}/>}<b className={known?undefined:'wide'}>{here?.name??short(a)}</b>
       {lines.length&&!mate?(wait||out<Infinity)&&<em className={wait?'help':'warn'}>{wait?.[0]??'out in '+roughly(out-now)}</em>:<>
@@ -189,7 +190,9 @@ function Row({app,a,mini,full,used,quiet,stop,onStop}:{app:App;a:ReturnType<type
         {word||here&&!number?<em className={wait?'help':undefined}>{word||here!.word}</em>:<><span className={'share'+(l?.runs_out_at?' warn':'')} aria-hidden={number==='∞'||undefined}>{number}</span>{!mate&&!allowance&&<time>{time}</time>}</>}</>}
       {context&&<small className="may">{part&&<span>{part}</span>}{own&&<span>{own.words}{own.agents>0&&' '+own.agents}</span>}</small>}
       {lines.length>0?lines.map(l=><Line key={l.id} l={l} now={now} used={used}/>):threads.length>0&&<span className="threads">{threads.map(l=><Strand key={l.id} l={l}/>)}</span>}
-      {sign&&<span className="sign">{sign}</span>}</>}
+      {sign&&<span className="sign">{sign}</span>}
+      {balanceRows.flatMap(b=>[<span key={b.meter+'-amount'} className="sign" title={b.detail}>{b.short}</span>,<span key={b.meter+'-date'} className="sign" title={b.detail}>{b.meter}</span>,<span key={b.meter+'-boundary'} className="sign" title={b.detail}>{b.boundary}</span>])}
+      {reported.length>balanceRows.length&&<span className="sign" title="Open the account tooltip for every reported balance">{reported.length-balanceRows.length} more reported</span>}</>}
   </button>
 }
 

@@ -2,7 +2,7 @@
 //! are checked together. What does not go with the others is left out, and the
 //! answer says why.
 use super::{
-    improve::{line, title, unlinked},
+    improve::{below, title, unlinked},
     tree::{Landing, Tree, Trial, as_kept, kept_as},
     *,
 };
@@ -277,9 +277,10 @@ impl Job {
 
     fn message(&self) -> Result<String> {
         let (id, writer) = (&self.entry.id, self.entry.writer.as_deref());
-        let said = match line(&self.brief, 1200) {
-            brief if brief.is_empty() => format!("Land {id}"),
-            brief => unlinked(&format!("{}\n\n{brief}", title(&self.brief))),
+        let title = title(&self.brief);
+        let said = match below(&title, &self.brief) {
+            _ if title.is_empty() => format!("Land {id}"),
+            more => unlinked(format!("{title}\n\n{more}").trim_end()),
         };
         let (writer, mark) = (writer.unwrap_or("unknown"), self.mark()?);
         Ok(format!(
