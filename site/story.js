@@ -9,8 +9,8 @@ CanvasRenderingContext2D.prototype.roundRect ??= function (...box) { this.rect(.
 /* The story of the front page. One picture, four shapes: a tangle, a map, a night and a
    loop. Every tool keeps its bead and its piece of thread from one shape to the next.
    On a wide window the picture stays and the words pass beside it. On a phone each part has
-   a picture of its own above its words. That comes up as the one before, and the thumb puts
-   it in order. */
+   a window on the same sequence above its words. Each begins where the last ends;
+   the thumb drives the transitions in both directions. */
 function story(canvas) {
   const root = one('.story'), steps = all('.step'), holes = all('.hole'), marks = all('[data-mark]')
   const still = matchMedia('(prefers-reduced-motion: reduce)'), dark = matchMedia('(prefers-color-scheme: dark)'), small = matchMedia('(max-width: 900px)')
@@ -18,7 +18,7 @@ function story(canvas) {
   const sprite = new Image(), logo = new Image(), beads = document.createElement('canvas')
   // Each film is a canvas with its size and the shapes it goes through. There is one, or one for each part.
   let films = [], fresh = [], ctx = canvas.getContext('2d'), W, H, wide, whole, color, tools, groups, spots = [], hot = -1, asked = 0, seed
-  let calm = still.matches, last = 0, moved = 0, mapVisible = false
+  let calm = still.matches, mapVisible = false
   const seen = new Set()
 
   const random = () => (seed = seed * 16807 % 2147483647) / 2147483647
@@ -85,7 +85,7 @@ function story(canvas) {
       const box = {x: 16, y: 8, w: W - 32, h: H - 16}
       tell(box)
       return {el: one('canvas', hole) ?? document.createElement('canvas'), hole, W, H, tools,
-        shapes: k === 1 ? [tangle(), map(box)] : k === 2 ? [map(box), night(box)] : [k ? night(box) : tangle(), loop(box)]}
+        shapes: k === 1 ? [loop(box), map(box)] : k === 2 ? [map(box), night(box)] : [k ? night(box) : tangle(), loop(box)]}
     })
     placePictures()
     fresh = [...films]
@@ -103,6 +103,8 @@ function story(canvas) {
     }
   }
   const mapAt = film => film.travel > 0 ? clamp((scrollY - film.top) / film.travel) : 1
+  const progressAt = film => film === films[0] ? 1 : film === films[1] ? mapAt(film) :
+    clamp((scrollY + innerHeight - film.top) / (innerHeight * .75))
 
   /* Paint the current frame before attaching the canvas, including after a jump down the page. */
   function fit(film) {
@@ -112,7 +114,8 @@ function story(canvas) {
     el.height = H * dpr
     el.getContext('2d').setTransform(dpr, 0, 0, dpr, 0, 0)
     if (!hole) return
-    show(film, mapAt(film), 0, 1)
+    const progress = calm ? 1 : progressAt(film)
+    show(film, progress, 0, film === films[2] ? progress : 1)
     if (el.isConnected) return
     hole.append(el)
     hole.classList.add('live')
@@ -390,29 +393,14 @@ function story(canvas) {
       alive = show(films[0], s, calm ? 0 : now / 1000, clamp((s - 1.55) / .42)) && !calm && seen.has(canvas)
       if (!root.classList.contains('ready')) root.classList.add('ready')
     } else if (!calm) {
-      const rests = now - moved > 160
       for (const film of films) {
-        if (fresh.includes(film)) continue
-        if (!seen.has(film.el)) {
-          film.at = film.began = undefined
-          continue
-        }
-        // The map follows the thumb in both directions. Only the later pictures finish on their own.
-        if (film === films[1]) {
-          const progress = mapAt(film)
-          // Keep the correct frame at either edge without animating a sliver of the picture.
-          if (mapVisible || progress !== film.at) show(film, progress, now / 1000, 1)
-          film.at = progress
-          alive ||= mapVisible
-          continue
-        }
-        const up = film === films[0] ? 1 : clamp((scrollY + innerHeight - film.top) / innerHeight / .7), before = film.at ?? up, aim = rests ? 1 : max(up, before)
-        film.at = mix(aim, before, Math.exp((last - now) / (rests ? 300 : 90)))
-        if (film.at > .9) film.began ??= now // From then on the night goes by, in six seconds.
-        const play = clamp((now - film.began) / 6000 || 0)
-        alive = show(film, film.at, now / 1000, play) || play < 1 || alive
+        if (fresh.includes(film) || !seen.has(film.el)) continue
+        const progress = progressAt(film)
+        const play = film === films[2] ? progress : 1
+        if (progress !== film.at || (film === films[1] ? mapVisible : progress === 1))
+          alive = show(film, progress, now / 1000, play) || alive
+        film.at = progress
       }
-      last = now
     }
     if (alive) ask()
   }
@@ -702,7 +690,7 @@ function story(canvas) {
     const size = new ResizeObserver(measure)
     for (const el of [canvas, ...holes, ...all('.step > :not(details)')]) size.observe(el)
     watch.observe(canvas)
-    addEventListener('scroll', () => { moved = performance.now(); wind(); ask() }, {passive: true})
+    addEventListener('scroll', () => { wind(); ask() }, {passive: true})
     root.addEventListener('pointermove', point)
     // After a history-cache restore, detached bitmaps may no longer contain what was painted.
     // Start a new round; any painting that was suspended in the previous round stops.

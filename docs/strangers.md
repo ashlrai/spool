@@ -70,7 +70,8 @@ A change lands only if all of this is true, in this order:
 Then it comes into your project as one commit, with a text by Spool. Whoever adds something
 meanwhile, or changes the text or the branch, starts over. If your project has a merge queue or
 does not allow squash merges, GitHub keeps each commit as it is. Then only a request with one
-commit lands by itself, so allow squash merges if you can.
+commit lands by itself, so allow squash merges if you can. The agents read what that commit
+says, and one with a line that only Spool writes, such as `Spool-Job:`, waits for you.
 
 ## What waits for you
 

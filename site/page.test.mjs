@@ -940,7 +940,7 @@ describe('site pages', { concurrency: 6 }, () => {
     assert.equal(await labels(), 0)
     await go(-height * .1)
     await expect(map).toBeInViewport({ ratio: 1 })
-    assert.ok(await map.evaluate(el => el.frame.tilted > 10 && el.frame.labels === 0))
+    assert.ok(await loopDrawn(map))
     await go(height * .34)
     await expect.poll(labels).toBeGreaterThan(0)
     const midway = await labels()
@@ -961,6 +961,37 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(page.locator('.step:has(.night) p a')).toBeFocused()
   }, providerFrames))
 
+  for (const [width, height] of [[320, 568], [390, 844], [430, 932]]) test(`The mobile night and loop follow the same reversible scroll at ${width}px`, () => withPage({
+    viewport: { width, height }, reducedMotion: 'no-preference', hasTouch: true,
+  }, async page => {
+    await expect(page.locator('.hole.live')).toHaveCount(4)
+    const [graph, loop] = await page.locator('.words canvas').all().then(all => all.slice(1))
+    const go = async (el, progress) => {
+      const top = await el.evaluate(node => node.getBoundingClientRect().top + scrollY)
+      await page.evaluate(y => scrollTo({ top:y, behavior:'instant' }), top - height + height * .75 * progress)
+    }
+    const alpha = el => el.evaluate(node => node.frame.graph)
+    await go(graph, .55)
+    await expect.poll(async () => { const value = await alpha(graph); return value > 0 && value < 1 }).toBe(true)
+    const middle = await alpha(graph)
+    assert.ok(middle < 1)
+    await page.waitForTimeout(700)
+    assert.equal(await alpha(graph), middle)
+    await go(graph, 1)
+    await expect.poll(() => alpha(graph)).toBe(1)
+    await go(graph, .55)
+    await expect.poll(() => alpha(graph)).toBe(middle)
+    await go(loop, .55)
+    await expect.poll(async () => { const value = await alpha(loop); return value > 0 && value < 1 }).toBe(true)
+    const winding = await alpha(loop)
+    assert.ok(winding < 1)
+    await go(loop, 1)
+    await expect.poll(() => loopDrawn(loop)).toBe(true)
+    await go(loop, .55)
+    await expect.poll(() => alpha(loop)).toBe(winding)
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1))
+  }, providerFrames))
+
   test('A phone scrolls straight from the map to the night and back to the loop', () => withPage({
     viewport: { width: 390, height: 844 }, reducedMotion: 'no-preference', hasTouch: true,
   }, async page => {
@@ -978,7 +1009,7 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(page.locator('#change')).not.toBeInViewport()
   }, providerFrames))
 
-  test('A late script starts with loose providers when the map is already visible', () => withPage({
+  test('A late script starts with the previous loop when the map is already visible', () => withPage({
     viewport: { width: 390, height: 844 }, reducedMotion: 'no-preference',
   }, async page => {
     let story
@@ -996,7 +1027,7 @@ describe('site pages', { concurrency: 6 }, () => {
     await story.fallback()
     const canvas = map.locator('canvas')
     await expect(canvas).toBeInViewport({ ratio: 1 })
-    assert.ok(await canvas.evaluate(el => el.firstFrame.tilted > 10 && el.firstFrame.labels === 0))
+    assert.ok(await canvas.evaluate(el => el.firstFrame.marks > 20 && !el.firstFrame.tilted && !el.firstFrame.labels && !el.firstFrame.graph))
     assert.ok(Math.abs(await proof() - before) <= 1, 'reserve the scroll distance before the script arrives')
   }, providerFrames))
 
@@ -1018,8 +1049,8 @@ describe('site pages', { concurrency: 6 }, () => {
     ['a phone with the letters at 150 %', { viewport: { width: 260, height: 480 } }],
     ['a phone that does not get the marks', { viewport: { width: 390, height: 844 }, missing: /logos|mark/ }],
     ['a phone from before round corners', { viewport: { width: 390, height: 844 } }, 'delete CanvasRenderingContext2D.prototype.roundRect'],
-  ]) test(`The story moves wherever the thumb rests, on ${what}`, () => withPage(options, async page => {
-    assert.deepEqual(await moving(page), [true, true, true, true])
+  ]) test(`The loop and map can move but the night follows scrolling, on ${what}`, () => withPage(options, async page => {
+    assert.deepEqual(await moving(page), [true, true, false, true])
   }, first))
 
   for (const [width, colorScheme] of [[320, 'light'], [390, 'dark'], [1280, 'light'], [1280, 'dark']]) test(`Persistent agents share one neutral group at ${width}px in ${colorScheme}`, () => withPage({ viewport: { width, height: 844 }, colorScheme }, async page => {
@@ -1080,7 +1111,7 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(page.locator('html')).toHaveCSS('scroll-behavior', 'auto')
     assert.deepEqual(await moving(page), [false, false, false, false])
     await page.getByRole('button', { name: 'Show it moving' }).click()
-    assert.deepEqual(await moving(page), [true, true, true, true])
+    assert.deepEqual(await moving(page), [true, true, false, true])
   }))
 
   test('A phone can say what it does with the page', () => withPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' }, async page => {

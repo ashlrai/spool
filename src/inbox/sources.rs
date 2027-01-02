@@ -15,7 +15,7 @@ use crate::{
     sign_ins,
     store::Ledger,
     team, teammates, topology,
-    trace::long,
+    trace::{long, many},
     upkeep,
 };
 use std::{cell::OnceCell, collections::BTreeMap, time::UNIX_EPOCH};
@@ -66,6 +66,7 @@ pub(super) fn all(pool: &Pool, state: &Path, book: &Book, data: &Value) -> Vec<E
         See::computers,
         See::sign_ins,
         See::outgrown_tools,
+        See::strays,
         See::credits,
         See::page,
         See::endings,
@@ -139,7 +140,7 @@ fn sign_in(tool: &str, host: &str, done: String) -> Answer {
             &["access", "--refresh", "--host", host],
         );
     }
-    let run = ["access", "--sign-in", tool, "--host", host];
+    let run = ["access", "--sign-in", sign_ins::word(tool), "--host", host];
     let doing = "Sign in in the window that opened. Spool goes on when you are done.";
     let press = Answer::new(SIGN_IN, "Sign in", &run).slow(doing, done);
     if sign_ins::by_code(tool) {
@@ -605,13 +606,28 @@ impl<'a> See<'a> {
                 "" => format!("It is {} and has the label that you chose.", draft.place),
                 by => format!("{by} asked for it in {}.", draft.place),
             };
-            if title != whole {
-                write!(why, " All of it: “{}”", excerpt(&whole, 1000)).expect("a string");
+            let linked = draft.link.starts_with("https://");
+            // A yes is for all of the words, so whatever is not shown here is named.
+            let rest = match (linked, draft.more > 0) {
+                (true, _) => "Read all of it there first.",
+                (false, true) => "Read the request for the rest.",
+                (false, false) => "The job has the rest.",
+            };
+            let shown = excerpt(&whole, 1000);
+            if shown != whole {
+                let words = many(whole.split(' ').count() as u64, "word");
+                write!(why, " The beginning of {words}: “{shown}” {rest}").expect("a string");
+            } else if title != whole {
+                write!(why, " All of it: “{whole}”").expect("a string");
+            }
+            if draft.more > 0 {
+                let words = many(draft.more as u64, "word");
+                write!(why, " It also has {words} of text. {rest}").expect("a string");
             }
             let mission = draft.mission.to_str()?;
             let add = ["queue", "add", mission, "--id", &draft.id];
             let mut answers = vec![Answer::new("yes", "", &add), Answer::go("")];
-            if draft.link.starts_with("https://") {
+            if linked {
                 answers.push(Answer::open("", &draft.link, &[]));
             }
             Some(Entry {
@@ -1173,6 +1189,29 @@ impl<'a> See<'a> {
         };
         let places: BTreeSet<_> = places.collect();
         places.into_iter().filter_map(entry).collect()
+    }
+
+    /// A choice for an account or a worker that has another name now. It was made to keep
+    /// something from Spool, so whoever made it has to hear that it does so no longer.
+    fn strays(&self) -> Vec<Entry> {
+        let ledger = Ledger::load(self.state).unwrap_or_default();
+        let entry = |strays: String| Entry {
+            answers: vec![
+                Answer::open("Choose again", "factory", &["pool"]),
+                Answer::go("That is fine"),
+            ],
+            ..Entry::new(
+                "strays",
+                &crate::spec::digest(strays.as_bytes())[..12],
+                "What you chose counts for nobody now.",
+                format!(
+                    "You chose this for names that are no longer in the pool: {strays}. \
+                     Choose it again for the names they have now."
+                ),
+            )
+        };
+        let strays = ledger.strays(self.pool, self.at);
+        strays.into_iter().map(entry).collect()
     }
 
     /// A monthly credit that is over asks for the next one, once a day.

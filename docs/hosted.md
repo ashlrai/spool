@@ -85,6 +85,10 @@ number of the issue. Spool merges it when all of this is true:
 3. Its new test passes, and fails without the rest of the change. This runs here, in [a
    sandbox](sandbox.md) if your pool has one.
 
+Several are tried at the same time, as many as your computer has room for. Each is tried on your
+main branch with those that go in before it, so two that only work without each other never both
+land. If one of those before it turns out to be wrong, the others are tried again without it.
+
 If not, Spool says there what is missing and looks again after the next commit. A check that
 fails on your main branch too is not up to them, so Spool waits until that is repaired. While
 the loop runs, everybody gets a word within an hour. What people write in issues and pull
