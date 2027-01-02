@@ -405,6 +405,29 @@ fn what_a_check_says_about_one_test_and_about_its_packages_goes_along() {
 }
 
 #[test]
+fn a_check_for_each_of_many_packages_runs_just_the_tests_of_an_area() {
+    let files = [
+        "libs/core/pyproject.toml",
+        "libs/core/src/core/mean.py",
+        "libs/core/tests/test_mean.py",
+        "libs/testkit/pyproject.toml",
+        "libs/testkit/src/testkit/rows.py",
+        "libs/testkit/tests/test_rows.py",
+    ];
+    let each = json!({"each":"libs/{name}/pyproject.toml","needs":["libs/{name}/**"],
+        "run":"python3 -m pytest -c libs/{name}/pyproject.toml libs/{name}"});
+    assert_eq!(
+        Factory::with(&files, json!([each])).areas(),
+        [
+            "mean: libs/core/src/core/mean.py | libs/core/tests/test_mean.py | \
+             python3 -m pytest -c libs/core/pyproject.toml libs/core/tests/test_mean.py",
+            "rows: libs/testkit/src/testkit/rows.py | libs/testkit/tests/test_rows.py | \
+             python3 -m pytest -c libs/testkit/pyproject.toml libs/testkit/tests/test_rows.py",
+        ]
+    );
+}
+
+#[test]
 fn a_check_of_other_tests_or_of_another_folder_is_passed_over() {
     let f = Factory::with(
         &[

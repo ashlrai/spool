@@ -201,7 +201,8 @@ struct Group {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     naming: Option<String>,
     /// Files the check can use. `*` matches inside a folder, `**` through
-    /// folders, and a leading `!` leaves files out again.
+    /// folders, and a leading `!` leaves files out again. With `each`, only the check of that
+    /// name gets what has `{name}` in it, such as `packages/{name}/**`.
     needs: Vec<String>,
     /// Systems the group is for. The default is all of them.
     #[serde(
@@ -270,7 +271,8 @@ fn fits(pattern: &[u8], path: &[u8], into: bool) -> bool {
                 || (0..path.len()).any(|i| path[i] == b'/' && fits(rest, &path[i + 1..], into))
         }
         [b'*', b'*', rest @ ..] => (0..=path.len()).any(|i| fits(rest, &path[i..], into)),
-        [b'*', rest @ ..] => {
+        // Where nobody asks for one of them, any will do.
+        [b'{', b'n', b'a', b'm', b'e', b'}', rest @ ..] | [b'*', rest @ ..] => {
             let end = path.iter().position(|c| *c == b'/').unwrap_or(path.len());
             (0..=end).any(|i| fits(rest, &path[i..], into))
         }
@@ -331,13 +333,54 @@ impl Group {
             && self.keep == other.keep
             && self.needs == other.needs
     }
+    /// Whether each of its checks has files of its own in `needs`, such as a package.
+    fn apart(&self) -> bool {
+        self.needs.iter().any(|p| p.contains(NAME))
+    }
     /// The files that all its checks get.
     fn common(&self, files: &Files) -> Files {
-        let mut all = select(files, &self.needs);
+        let all = self.needs.iter().filter(|p| !p.contains(NAME)).cloned();
+        let mut all = select(files, &all.collect::<Vec<_>>());
         if let Some(each) = &self.each {
             all.retain(|path, _| varying(each, path).is_none());
         }
         all
+    }
+    /// What one of its checks gets, where `needs` has files of its own for each of them.
+    fn own(&self, name: &str, files: &Files, common: &Files) -> Files {
+        let needs: Vec<_> = self.needs.iter().map(|p| p.replace(NAME, name)).collect();
+        let mut all = common.clone();
+        for (own, _) in needs
+            .iter()
+            .zip(&self.needs)
+            .filter(|(_, p)| p.contains(NAME))
+        {
+            // To go through all files for each package takes long where there are many.
+            let own = own.strip_prefix('!').unwrap_or(own);
+            let start = own.split('*').next().unwrap_or_default();
+            let near = files.range(start.to_owned()..);
+            let near = near.take_while(|(path, _)| path.starts_with(start));
+            let near: Files = near.map(|(path, id)| (path.clone(), id.clone())).collect();
+            all.retain(|path, _| !near.contains_key(path));
+            all.extend(select(&near, &needs));
+        }
+        all
+    }
+    /// The one of its checks that has this file as its own, as a group by itself.
+    fn of(&self, path: &str) -> Option<Self> {
+        let name = self.needs.iter().find_map(|p| {
+            let (before, _) = p.trim_start_matches('!').split_once(NAME)?;
+            path.strip_prefix(before)?.split_once('/')
+        });
+        let (name, _) = name?;
+        let it = |all: &[String]| all.iter().map(|a| a.replace(NAME, name)).collect();
+        Some(Self {
+            id: format!("{}/{name}", self.id),
+            run: it(&self.run),
+            needs: it(&self.needs),
+            each: None,
+            ..self.clone()
+        })
     }
     /// Those of its files that name the one it asks for, or those that do not.
     fn naming<'a>(
@@ -445,6 +488,11 @@ impl Plan {
             ensure!(
                 g.naming.is_none() || g.each.is_some(),
                 "group {} chooses files with `naming`, so it needs `each`",
+                g.id
+            );
+            ensure!(
+                !g.apart() || g.each.is_some() && (g.first.is_empty() || !g.first_needs.is_empty()),
+                "group {} has {NAME} in `needs`, so it needs `each`, and `first_needs` with a build",
                 g.id
             );
             ensure!(
@@ -2461,10 +2509,9 @@ fn plan_checks<'a>(
             idle(&mut checks, "no file matches `each`");
             continue;
         }
-        // With a build, each of them gets all that is shared anyway.
-        let ids = shared
-            .values()
-            .filter(|id| !group.built() && id.1 != MODULE);
+        // With a build, each of them gets all that is shared anyway, and a package all of its own.
+        let whole = group.built() || group.apart();
+        let ids = shared.values().filter(|id| !whole && id.1 != MODULE);
         let ids = ids.chain(names.iter().map(|(p, _)| &files[*p]));
         let ids: BTreeSet<&str> = ids.map(|id| id.0.as_str()).collect();
         let new = ids.iter().copied();
@@ -2479,6 +2526,24 @@ fn plan_checks<'a>(
             Some(naming) => group.naming(naming, names, files, &text)?,
             None => names,
         };
+        if group.apart() {
+            // One that `needs` leaves out has no check.
+            let own = |(path, name): (&String, _)| {
+                let own = group.own(name, files, &shared);
+                own.contains_key(path).then_some((name, own))
+            };
+            let own: Vec<_> = names.into_iter().filter_map(own).collect();
+            let none = own.is_empty();
+            for (name, own) in own {
+                let run = group.run.iter().map(|a| a.replace(NAME, name)).collect();
+                add(format!("{}/{name}", group.id), run, own, None)?;
+            }
+            if none {
+                add(group.id.clone(), group.run.clone(), Files::new(), None)?;
+                idle(&mut checks, "`needs` leaves out each file that fits `each`");
+            }
+            continue;
+        }
         let mut every = shared.clone();
         every.extend(names.iter().map(|(p, _)| ((*p).clone(), files[*p].clone())));
         let links = links(&every, &text);
@@ -3459,6 +3524,8 @@ pub(crate) fn of_tests(plan: &[u8], tests: &BTreeSet<String>) -> Vec<String> {
     let mut ids = BTreeSet::new();
     for test in tests {
         let file = Files::from([(test.clone(), Default::default())]);
+        let own = |g: &Group| g.of(test).unwrap_or_else(|| g.clone());
+        let groups: Vec<_> = groups.iter().map(own).collect();
         let alone = groups.iter().filter_map(|g| match &g.each {
             Some(each) => Some(format!("{}/{}", g.id, varying(each, test)?)),
             None => (!named(&g.run.join(" "), &file).is_empty()).then(|| g.id.clone()),

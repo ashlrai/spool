@@ -334,10 +334,12 @@ fn script(
 pub(crate) fn alone(plan: &Plan, tests: &[&str], repo: &Path) -> Option<Vec<Vec<String>>> {
     let named = |test: &&str| ((*test).to_owned(), (String::new(), String::new()));
     let files: Files = tests.iter().map(named).collect();
-    let groups = plan
-        .groups
+    // Of the checks for each package only that of the package with these tests.
+    let own = |g: &Group| g.of(tests[0]).unwrap_or_else(|| g.clone());
+    let groups: Vec<_> = plan.groups.iter().filter(|g| g.here()).map(own).collect();
+    let groups = groups
         .iter()
-        .filter(|g| g.here() && select(&files, &g.needs).len() == files.len());
+        .filter(|g| select(&files, &g.needs).len() == files.len());
     let groups: Vec<_> = groups.collect();
     let found = groups
         .iter()
