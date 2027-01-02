@@ -465,6 +465,15 @@ pub(crate) fn aside(folder: &str) -> bool {
     folder.split('/').any(|part| one_of(part, other))
 }
 
+/// What tells these to work in a folder.
+pub(crate) fn in_folder(program: &str) -> &'static str {
+    match program {
+        "npm" => "--prefix",
+        "pnpm" => "--dir",
+        _ => "--cwd",
+    }
+}
+
 /// The folder below the top that a command works in, if it names one.
 pub(crate) fn inside(run: &[String]) -> Option<&str> {
     let at = run.windows(2).find_map(|w| match w[0].as_str() {
@@ -712,15 +721,10 @@ impl<'a> Project<'a> {
         {
             return Err("It only starts other checks".into());
         }
-        let at = match program {
-            "npm" => "--prefix",
-            "pnpm" => "--dir",
-            _ => "--cwd",
-        };
         let run = match folder {
             _ if make => vec![program, name],
             "" => vec![program, "run", name],
-            _ => vec![program, at, folder, "run", name],
+            _ => vec![program, in_folder(program), folder, "run", name],
         };
         let last = folder.rsplit('/').next().unwrap_or_default();
         let title = format!("{program} {last} {name}");
