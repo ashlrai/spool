@@ -284,6 +284,26 @@ fn a_check_of_other_tests_or_of_another_folder_is_passed_over() {
 }
 
 #[test]
+fn of_too_many_sources_those_that_changed_last_are_taken() {
+    let names: Vec<_> = (0..257)
+        .flat_map(|n| [format!("s{n}.py"), format!("test_s{n}.py")])
+        .collect();
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    let f = Factory::with(&names, json!(["python3 -m unittest"]));
+    for name in names.iter().filter(|name| **name != "s7.py") {
+        fs::write(f.root().join("app").join(name), "new = 1\n").unwrap();
+    }
+    f.commit("All but one");
+    let (said, program) = f.drafted();
+    assert_eq!(program["areas"].as_array().unwrap().len(), 256);
+    assert_eq!(
+        said["left_out"],
+        json!([{"files":["s7.py"],
+        "why":"A program has at most 256 areas, and these were changed longest ago"}])
+    );
+}
+
+#[test]
 fn a_first_program_can_be_run_and_is_never_written_over() {
     let f = Factory::with(
         &[

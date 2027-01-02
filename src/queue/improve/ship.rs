@@ -574,11 +574,11 @@ fn withdraw(q: &Queue, red: &mut Red, granted: &mut u64) -> Result<bool> {
         let Ok(entry) = q.get(job) else {
             return Ok(false);
         };
-        if !entry.waits() || entry.counted() > 0 {
+        if !entry.unbegun() {
             return Ok(false);
         }
         let budget = q.stored_snapshot(&entry)?.mission.budget;
-        if q.control(job, false).is_err() {
+        if !q.take_back(job).unwrap_or(false) {
             return Ok(false);
         }
         *granted = granted.saturating_sub(budget.into());
@@ -1970,11 +1970,16 @@ impl<'a> Hub<'a> {
         Ok((base, bad))
     }
 
-    /// The names of the checks that failed on this commit, one in each line.
+    /// The names of the checks that failed on this commit, one in each line. Some say so as a
+    /// status of the commit.
     pub(super) fn fails_on(&self, commit: &str) -> Result<String> {
-        let path = format!("repos/{{owner}}/{{repo}}/commits/{commit}/check-runs?per_page=100");
-        let red = ".check_runs[] | select(.conclusion == \"failure\") | .name";
-        self.text(&["gh", "api", &path, "--paginate", "--jq", red], &[])
+        let failed = |what: &str, red: &str| {
+            let path = format!("repos/{{owner}}/{{repo}}/commits/{commit}/{what}?per_page=100");
+            self.text(&["gh", "api", &path, "--paginate", "--jq", red], &[])
+        };
+        let runs = ".check_runs[] | select(.conclusion == \"failure\") | .name";
+        let said = ".statuses[] | select(.state == \"failure\" or .state == \"error\") | .context";
+        Ok(failed("check-runs", runs)? + "\n" + &failed("status", said)?)
     }
 
     /// Whether the open request failed for so long that one repair of all of it is due.
@@ -2245,6 +2250,11 @@ impl<'a> Hub<'a> {
 
     /// What the checks say about the branch that requests go to. None while they say nothing.
     pub(super) fn checked_there(&self) -> Result<Option<There>> {
+        Ok(self.answers_there()?.0)
+    }
+
+    /// The same, and the checks that run there now and never ended on one of these commits.
+    pub(super) fn answers_there(&self) -> Result<(Option<There>, BTreeSet<String>)> {
         let range = ["rev-list", "--first-parent", "--max-count=10"];
         let made = self.tree.text(&[&range[..], &[&self.there()]].concat())?;
         let made: Vec<_> = made.lines().collect();
@@ -2287,19 +2297,22 @@ impl<'a> Hub<'a> {
                 break;
             }
         }
+        let mut open = waits.clone();
+        open.retain(|name| !last.contains_key(name));
         if last.is_empty() {
-            return Ok(None);
+            return Ok((None, open));
         }
         last.retain(|_, (_, run)| failed(run));
         let Some(head) = last.values().map(|(at, _)| *at).min() else {
-            return Ok(Some(There::Passes));
+            return Ok((Some(There::Passes), open));
         };
-        Ok(Some(There::Fails {
+        let fails = There::Fails {
             head: made[head].into(),
             base: made[base].into(),
             waits: last.keys().any(|name| waits.contains(name)),
             bad: last.into_values().map(|(_, run)| run).collect(),
-        }))
+        };
+        Ok((Some(fails), open))
     }
 
     /// Look whether what they have there fails its checks. Often a part repairs that, or a
@@ -2911,7 +2924,9 @@ fn ended(d: &mut Delivery, dir: &Path, watch: &mut Watch) {
         d.then = d.then.take().filter(|next| *next != commit);
         d.released = Some(commit.clone());
         d.last = Some((commit, store::now()));
-        d.why = None;
+        // A step of the delivery can have failed meanwhile, and that stands.
+        let failed = d.failed.as_ref().filter(|_| d.stuck);
+        d.why = failed.map(|(_, said)| said.clone());
         d.fails = false;
     } else {
         let log = dir.join("shipped.log");
@@ -3060,8 +3075,12 @@ pub fn anew(
 /// Look again right when an agent is due for it, and not up to five minutes later.
 fn sooner(next: &mut Option<Instant>, red: Option<&Red>) {
     let red = red.filter(|red| red.repair.is_none());
-    let left = red.map(|red| (red.since + STUCK_THERE_TOO + 1).saturating_sub(store::now()));
-    if let Some(left) = left.filter(|left| *left > 0) {
+    let left = |red: &Red| {
+        let due = [STUCK_THERE_TOO, STUCK_AFTER].map(|after| red.since + after + 1);
+        let now = store::now();
+        due.into_iter().find(|due| *due > now).map(|due| due - now)
+    };
+    if let Some(left) = red.and_then(left) {
         let due = Instant::now() + Duration::from_secs(left);
         *next = next.map(|next| next.min(due));
     }
@@ -3283,6 +3302,20 @@ mod tests {
     }
 
     #[test]
+    fn a_release_that_ends_well_keeps_what_a_failed_step_said() {
+        let mut watch = Watch::default();
+        let mut d = Delivery::default();
+        for stuck in [true, false] {
+            d.failed(&anyhow::anyhow!("GitHub gives no answer"));
+            d.stuck = stuck;
+            let run = thread::spawn(|| Ok(true));
+            watch.then = Some(("commit".into(), run));
+            ended(&mut d, Path::new("."), &mut watch);
+            assert_eq!(d.why.is_some(), stuck);
+        }
+    }
+
+    #[test]
     fn a_failure_is_looked_at_again_right_when_an_agent_is_due_for_it() {
         let next = |ago: u64, asked: bool| {
             let mut next = Some(Instant::now() + RETRY);
@@ -3297,6 +3330,8 @@ mod tests {
         };
         assert!(next(590, false) <= 11);
         assert!(next(400, false) >= 199);
+        // Without the same failure there, it is due after an hour.
+        assert!(next(3590, false) <= 11);
         // It is too early, over already, or somebody is asked.
         for (ago, asked) in [(10, false), (700, false), (590, true)] {
             assert!(next(ago, asked) >= RETRY.as_secs() - 1);

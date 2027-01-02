@@ -819,7 +819,7 @@ fn proposal(
             let at = |commit| tree.git(&["rev-parse", &format!("{commit}:{file}")], &[]);
             ensure!(
                 at(base)?.stdout == at(tip)?.stdout,
-                "`{file}` changed on GitHub while this was tested. The next look tests it again"
+                "`{file}` changed on GitHub since the commit that was tested. The loop takes that in and tests it again. By hand, pull it first and then run this again"
             );
         }
     }

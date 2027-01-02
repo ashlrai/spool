@@ -468,6 +468,66 @@ fn a_source_that_holds_its_own_tests_is_an_area_by_itself() {
     );
 }
 
+/// Sources with a test of their own name need no word in the program.
+#[test]
+fn a_loop_finds_its_areas_and_takes_new_ones_as_the_project_grows() {
+    let f = Factory::new();
+    let app = f.root().join("app");
+    let write = |name: &str| {
+        let test = format!(
+            "import unittest, {name}\nclass T(unittest.TestCase):\n    def test(self):\n        self.assertEqual({name}.one, 1)\n"
+        );
+        fs::write(app.join(format!("{name}.py")), "one = 1\n").unwrap();
+        fs::write(app.join(format!("test_{name}.py")), test).unwrap();
+    };
+    write("rows");
+    write("more");
+    fs::write(app.join("alone.py"), "one = 1\n").unwrap();
+    let checks = json!({"version":1,"groups":[
+        {"id":"units","run":[PYTHON,"-B","-m","unittest"],"needs":["*.py"]}]});
+    fs::write(app.join("checks.json"), checks.to_string()).unwrap();
+    f.commit("More parts");
+    let parts = || -> Vec<String> {
+        let plan = f.json(&["improve", "run", "improve.json", "--plan"]);
+        let next = plan["next"].as_array().unwrap().iter();
+        let mut next: Vec<_> = next
+            .map(|n| n["area"].as_str().unwrap().to_owned())
+            .collect();
+        next.sort();
+        next
+    };
+    let listed = json!([{"id":"rows","files":["code_.py"],"tests":["check.py"],"test":[PYTHON,"-B","check.py"]},
+        {"id":"own","files":["more.py"],"tests":["test_more.py"],"test":[PYTHON,"-B","test_more.py"]}]);
+    f.program(json!({"areas":listed,"at_once":8}));
+    assert_eq!(parts(), ["own", "rows"]);
+    // The listed ones keep their names and their files.
+    f.program(json!({"areas":listed,"at_once":8,"find_areas":true}));
+    assert_eq!(parts(), ["own", "rows", "rows-2"]);
+
+    let none = json!({"version":1,"repo":"app","budget":90,"at_once":8,"timeout_ms":30000});
+    fs::write(f.root().join("improve.json"), none.to_string()).unwrap();
+    let out = f.run(&["improve", "run", "improve.json", "--plan"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("1–256 areas"));
+    let mut all = none;
+    all["find_areas"] = json!(true);
+    fs::write(f.root().join("improve.json"), all.to_string()).unwrap();
+    assert_eq!(parts(), ["more", "rows"]);
+    f.pass();
+    let idea = |area: &str| f.run(&["improve", "idea", area, "Say two in place of one."]);
+    assert!(!idea("late").status.success());
+    write("late");
+    f.commit("One more part");
+    f.pass();
+    assert!(idea("late").status.success());
+    let waits = f.pass();
+    let late = waits["open"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["area"] == "late");
+    assert!(late, "{waits:#}");
+}
+
 #[test]
 fn a_change_that_only_looks_simpler_is_not_even_judged() {
     for code in [
@@ -1174,6 +1234,22 @@ fn an_agent_that_changes_nothing_is_no_failure() {
 }
 
 #[test]
+fn whoever_looks_last_and_changes_nothing_has_the_last_word() {
+    let f = Factory::new();
+    f.program(json!({"attempts":2}));
+    f.fails("Nothing here helps.");
+    // The second try finds that the first one had nothing to repair.
+    let nothing = json!({"brief": NOTHING, "edits": {}});
+    fs::write(f.root().join("then"), nothing.to_string()).unwrap();
+    f.turns(1);
+    assert!(!f.root().join("then").exists());
+    let told = f.pass();
+    let first = told["recent"].as_array().unwrap().last().unwrap();
+    assert_eq!(first["why"], "Its agent changed nothing.", "{told}");
+    assert_eq!(first["said"], NOTHING, "{told}");
+}
+
+#[test]
 fn what_broke_the_tests_of_a_part_becomes_its_next_job() {
     let f = Factory::new();
     // They pass, so somebody is asked about something else.
@@ -1452,6 +1528,30 @@ fn nobody_repairs_what_nobody_broke() {
     let done = f.pass();
     assert!(done["areas"][0]["failing"].is_string(), "{done}");
     assert_eq!(done["open"], json!([]), "{done}");
+}
+
+#[test]
+fn tests_that_took_too_long_before_they_failed_are_repaired_too() {
+    let f = Factory::new();
+    f.fails("Nothing here helps.");
+    f.turns(1);
+    let was = f.asked(false).len();
+    let limit = |ms: u64| {
+        edit(&f.root().join("improve.json"), |p| {
+            p["timeout_ms"] = json!(ms)
+        })
+    };
+    limit(1000);
+    let code = f.root().join("app/code_.py");
+    fs::write(&code, format!("import time\ntime.sleep(9)\n{CODE}")).unwrap();
+    f.commit("Wait before the first sum");
+    assert_eq!(f.pass()["open"], json!([]));
+    limit(30_000);
+    f.breaks();
+    f.mends();
+    let done = f.round();
+    assert_eq!(done["recent"][0]["state"], "landed", "{done}");
+    assert_eq!(f.asked(false).len(), was + 1);
 }
 
 #[test]

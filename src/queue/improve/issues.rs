@@ -101,6 +101,9 @@ struct Issue {
     /// Whether one job already ended without a usable answer to that.
     #[serde(default, skip_serializing_if = "crate::spec::is_false")]
     unsure: bool,
+    /// The repair that was under way for the text before this one. It may not close the issue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before: Option<String>,
     #[serde(flatten)]
     made: Made,
     /// What it was split into, if it needs more than one area. Then each of these is a change.
@@ -831,15 +834,20 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<Of>> {
         let text = digest(found.text.as_bytes());
         if issue.text != text {
             // A change for the old text must not close the issue with the new one.
+            let mut before = issue.before.take();
             for made in issue.all() {
                 if let Some(old) = log.iter_mut().find(|c| made.is(&c.job)) {
                     old.issue = None;
+                    if old.broke {
+                        before = Some(old.job.clone());
+                    }
                 }
             }
             *issue = Issue {
                 text,
                 sorted: std::mem::take(&mut issue.sorted),
                 taken: issue.taken.take(),
+                before,
                 ..Issue::default()
             };
         }
@@ -898,8 +906,13 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<Of>> {
                 let track = areas.entry(area.clone()).or_default();
                 let repair = found.title == REPAIR;
                 // The loop saw it first and is at work on it.
+                let before = issue.before.clone();
                 let mends = |c: &&mut Change| {
-                    c.broke && c.area == *area && c.state.open() && c.issue.is_none()
+                    c.broke
+                        && c.area == *area
+                        && c.state.open()
+                        && c.issue.is_none()
+                        && Some(&c.job) != before.as_ref()
                 };
                 if repair && let Some(change) = log.iter_mut().find(mends) {
                     change.issue = Some(number);

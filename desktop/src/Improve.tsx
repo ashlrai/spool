@@ -18,7 +18,7 @@ type Worker={id:string;landed:number;closed:number}
 type Delivery={stage?:string;commit?:string;number?:number;url?:string;why?:string;merged?:number;then?:string;due?:string[];released?:string;waits?:string[];last?:{titles:string[];at:number;released?:boolean}}
 type Issues={why?:string|null;open:Issue[]}
 type ContextBlock={job:string;area:string;why:string;guidance:string;observed_at:number}
-type Program={repo:string;aim:string;areas:number;budget:number;why?:string|null}
+type Program={repo:string;aim:string;areas:number;find_areas:boolean;budget:number;why?:string|null}
 type Drafted={status:string;note?:string;left_out:{why:string;files:string[]}[]}
 type Loop=Report&{
   as_of:number;paused:boolean;running:boolean;waiting:number;noted?:string|null;branch?:string|null
@@ -154,7 +154,7 @@ function Begin({row,app,acting,mutate}:{row:Loop;app:App;acting:boolean;mutate:(
   </form>
   const left=Math.max(0,program.budget-row.granted_units), name=program.repo.split(/[\\/]/).filter(Boolean).pop()
   return <form className="imForm" aria-label="Start improving" onSubmit={event=>{event.preventDefault();void mutate({op:'improveStart',seconds:time==='keep'?0:Number(time),keep:time==='keep'})}}>
-    <p className="caption">Agents may change {count(program.areas,'part')} of <b title={program.repo}>{name}</b>, which improve.json lists, and spend {count(left,'more call')}. What passes waits on a branch of its own.
+    <p className="caption">Agents may change {program.find_areas?'every part with a test of its own':count(program.areas,'part')} of <b title={program.repo}>{name}</b>, as improve.json says, and spend {count(left,'more call')}. What passes waits on a branch of its own.
       {untested>0&&' '+count(untested,'file')+' stayed out, most of them because they have no test of their own.'}</p>
     {program.why?<p className="caption warnText">It cannot start yet: {program.why}</p>:<>
       <label className="imField"><span>How long</span><select value={time} onChange={event=>setTime(event.target.value)}>

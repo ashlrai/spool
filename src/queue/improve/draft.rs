@@ -18,8 +18,6 @@ use std::{
 };
 
 const FILE: &str = "improve.json";
-/// A program can have no more.
-const MOST: usize = 256;
 /// A project with so few sources can be one area, if no name says more.
 const SMALL: usize = 12;
 /// Folders that hold tests, whatever a file in them is called.
@@ -274,13 +272,121 @@ fn joined(mut runs: Vec<Vec<String>>) -> Vec<String> {
     vec!["sh".into(), "-c".into(), all.join(" && ")]
 }
 
+/// The areas of this folder, as its files and its checks say. At most so many, and the rest
+/// comes back with a reason. What is in `taken` belongs to another area already, and the ones
+/// named in `busy` stay, however old their files are.
+fn look(
+    repo: &Path,
+    every: &BTreeSet<String>,
+    taken: &BTreeSet<&String>,
+    busy: &BTreeSet<&String>,
+    most: usize,
+) -> Result<(Vec<Area>, Left)> {
+    let plan = checks::Plan::parse(&fs::read(repo.join(checks::FILE))?)?;
+    let project = repo.file_name().unwrap_or_default().to_string_lossy();
+    let inside = |path: &str| {
+        let text = || fs::read_to_string(repo.join(path)).unwrap_or_default();
+        path.ends_with(".rs") && text().contains(INSIDE)
+    };
+    let (mut found, mut left) = pair(every, &project, inside);
+    found.retain(|area| {
+        !area
+            .files
+            .iter()
+            .chain(&area.tests)
+            .any(|path| taken.contains(path))
+    });
+    if found.len() > most {
+        let log = [
+            "log",
+            "-n",
+            "5000",
+            "-z",
+            "--name-only",
+            "--format=",
+            "HEAD",
+        ];
+        let log = names(repo, &log)?.unwrap_or_default();
+        let last: BTreeMap<_, _> = log.iter().zip(0..).collect();
+        let last = |path: &String| last.get(path).copied();
+        found.sort_by_key(|area| {
+            let files = area.files.iter();
+            (
+                !busy.contains(&area.id),
+                files.filter_map(last).min().unwrap_or(usize::MAX),
+            )
+        });
+    }
+    let mut areas = vec![];
+    for mut area in found {
+        let tests: Vec<_> = area.tests.iter().map(String::as_str).collect();
+        let why = match checks::alone(&plan, &tests, repo) {
+            Some(_) if areas.len() == most => TOO_MANY,
+            Some(runs) => {
+                area.test = joined(runs);
+                areas.push(area);
+                continue;
+            }
+            None => UNRUN,
+        };
+        left.entry(why).or_default().extend(area.files);
+    }
+    Ok((areas, left))
+}
+
+/// What is committed there. Only that counts for the loop.
+fn committed(repo: &Path) -> Result<BTreeSet<String>> {
+    let every = names(repo, &["ls-tree", "-r", "-z", "--name-only", "HEAD"])?;
+    Ok(BTreeSet::from_iter(
+        every.context("the project has no commit yet")?,
+    ))
+}
+
+/// The areas beside those that a program lists.
+pub(super) fn more(
+    repo: &Path,
+    listed: &[super::Area],
+    busy: &BTreeSet<&String>,
+) -> Result<Vec<super::Area>> {
+    let every = committed(repo)?;
+    if !every.contains(checks::FILE) {
+        return Ok(vec![]);
+    }
+    let taken = listed.iter().flat_map(super::Area::own).collect();
+    let most = super::MOST_AREAS.saturating_sub(listed.len());
+    let (found, _) = look(repo, &every, &taken, busy, most)?;
+    let named = |id: &String| listed.iter().any(|area| area.id == *id);
+    let found = found.into_iter().map(|area| {
+        // The name of a listed one is taken, whatever files that has.
+        let more = (2..).map(|n| format!("{}-{n}", area.id));
+        let id = std::iter::once(area.id.clone())
+            .chain(more)
+            .find(|id| !named(id));
+        super::Area {
+            id: id.unwrap_or_default(),
+            aim: String::new(),
+            files: area.files.into_iter().collect(),
+            tests: area.tests.into_iter().collect(),
+            read: vec![],
+            test: area.test,
+            parallel_proof_seconds: None,
+            requires: vec![],
+            all_runs: false,
+            owns: vec![],
+            judge: None,
+        }
+    });
+    Ok(found.collect())
+}
+
 /// What the program beside this pool says, and why it cannot begin, if it cannot.
 pub(super) fn known(at: &Path, pool: &Pool) -> Option<Value> {
     let file = at.join(FILE);
     let program: super::Program = read(&file).ok()?;
     let repo = at.join(&program.repo);
     let mut said = json!({"file":file, "repo":repo.canonicalize().unwrap_or(repo),
-        "aim":program.aim, "areas":program.areas.len(), "budget":program.budget});
+        "aim":program.aim, "areas":program.areas.len(), "find_areas":program.find_areas,
+        "budget":program.budget});
     if let Err(why) = super::Program::load(&file, pool) {
         said["why"] = json!(format!("{why:#}"));
     }
@@ -302,56 +408,15 @@ pub(crate) fn write(opts: &Options, pool: &Path) -> Result<Value> {
         "{} must be the top folder of a Git repository",
         opts.repo.display()
     );
-    let every = names(&opts.repo, &["ls-tree", "-r", "-z", "--name-only", "HEAD"])?;
-    let every = BTreeSet::from_iter(every.context("the project has no commit yet")?);
+    let every = committed(&opts.repo)?;
     ensure!(
         every.contains(checks::FILE),
         "the loop needs the checks of the project. In it, run `spool check --write` and commit {}",
         checks::FILE
     );
-    let plan = fs::read(opts.repo.join(checks::FILE))?;
     let repo = opts.repo.canonicalize()?;
-    let project = repo.file_name().unwrap_or_default().to_string_lossy();
-    let inside = |path: &str| {
-        let text = || fs::read_to_string(repo.join(path)).unwrap_or_default();
-        path.ends_with(".rs") && text().contains(INSIDE)
-    };
-    let (mut found, mut left) = pair(&every, &project, inside);
-    if found.len() > MOST {
-        let log = [
-            "log",
-            "-n",
-            "5000",
-            "-z",
-            "--name-only",
-            "--format=",
-            "HEAD",
-        ];
-        let log = names(&repo, &log)?.unwrap_or_default();
-        let last: BTreeMap<_, _> = log.iter().zip(0..).collect();
-        let last = |path: &String| last.get(path).copied();
-        found.sort_by_key(|area| {
-            area.files
-                .iter()
-                .filter_map(last)
-                .min()
-                .unwrap_or(usize::MAX)
-        });
-    }
-    let mut areas = vec![];
-    for mut area in found {
-        let tests: Vec<_> = area.tests.iter().map(String::as_str).collect();
-        let why = match checks::alone(&plan, &tests, &repo)? {
-            Some(_) if areas.len() == MOST => TOO_MANY,
-            Some(runs) => {
-                area.test = joined(runs);
-                areas.push(area);
-                continue;
-            }
-            None => UNRUN,
-        };
-        left.entry(why).or_default().extend(area.files);
-    }
+    let none = BTreeSet::new();
+    let (areas, mut left) = look(&repo, &every, &none, &none, super::MOST_AREAS)?;
     left.retain(|_, files| !files.is_empty());
     let left = left
         .iter()
@@ -379,4 +444,26 @@ pub(crate) fn write(opts: &Options, pool: &Path) -> Result<Value> {
     out["areas"] = draft.areas.iter().map(row).collect();
     out["next"] = json!("spool improve run improve.json --plan");
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_area_that_somebody_works_on_stays_when_there_are_too_many() {
+        let dir = tempfile::tempdir().unwrap();
+        let checks = json!({"version":1,"groups":[
+            {"id":"all","run":["python3","-m","unittest"],"needs":["*.py"]}]});
+        fs::write(dir.path().join(checks::FILE), checks.to_string()).unwrap();
+        let every = ["a.py", "test_a.py", "b.py", "test_b.py"].map(str::to_owned);
+        let every = BTreeSet::from(every);
+        let areas = |busy: &[&String]| {
+            let busy = busy.iter().copied().collect();
+            let (areas, left) = look(dir.path(), &every, &BTreeSet::new(), &busy, 1).unwrap();
+            (areas[0].id.clone(), left[TOO_MANY].len())
+        };
+        assert_eq!(areas(&[]), ("a".into(), 1));
+        assert_eq!(areas(&["b".into()].each_ref()), ("b".into(), 1));
+    }
 }

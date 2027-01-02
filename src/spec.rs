@@ -406,6 +406,10 @@ pub struct Mission {
     /// The job that it is a smaller piece of. What counts is the result of that one.
     #[serde(skip)]
     pub(crate) piece_of: Option<String>,
+    /// The files that it began with, if those have changes of other jobs that are not in the
+    /// project yet.
+    #[serde(skip)]
+    pub(crate) began: Option<Map<String>>,
     /// What the operator sent an earlier change back with. Kept out for the same
     /// reason, and because it is private.
     #[serde(skip)]
@@ -902,14 +906,14 @@ impl Mission {
 
 /// Whether its owner can start this file as a program.
 #[cfg(unix)]
-fn starts(meta: &fs::Metadata) -> bool {
+pub(crate) fn starts(meta: &fs::Metadata) -> bool {
     use std::os::unix::fs::PermissionsExt;
     meta.permissions().mode() & 0o100 != 0
 }
 
 /// Windows goes by the name alone, and that is kept anyway.
 #[cfg(not(unix))]
-fn starts(_: &fs::Metadata) -> bool {
+pub(crate) fn starts(_: &fs::Metadata) -> bool {
     false
 }
 
