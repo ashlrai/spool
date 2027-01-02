@@ -1,105 +1,105 @@
 [
   {
     "name": "Ante",
-    "badge": "A",
+    "mark": "ante",
     "how": "ACP guide.",
     "page": "docs/providers.md#tools-outside-the-catalog",
     "documented": true
   },
   {
     "name": "Autohand Code",
-    "badge": "AH",
+    "mark": "autohand",
     "how": "ACP guide.",
     "page": "docs/providers.md#tools-outside-the-catalog",
     "documented": true
   },
   {
     "name": "Codebuff",
-    "badge": "CB",
+    "mark": "codebuff",
     "how": "See Freebuff.",
     "page": "docs/providers.md#tools-outside-the-catalog",
     "documented": true
   },
   {
     "name": "Command Code",
-    "badge": "CC",
+    "mark": "command-code",
     "how": "ACP guide.",
     "page": "docs/providers.md#tools-outside-the-catalog",
     "documented": true
   },
   {
     "name": "DeepSeek Harness",
-    "badge": "DS",
+    "mark": "deepseek",
     "how": "ACP guide.",
     "page": "docs/providers.md#tools-outside-the-catalog",
     "documented": true
   },
   {
     "name": "Freebuff",
-    "badge": "FB",
+    "mark": "freebuff",
     "how": "Interactive CLI; Git handoff.",
     "page": "docs/providers.md#tools-outside-the-catalog",
     "documented": true
   },
   {
     "name": "MiMo Code",
-    "badge": "Mi",
+    "mark": "mimo",
     "how": "ACP guide.",
     "page": "docs/providers.md#tools-outside-the-catalog",
     "documented": true
   },
   {
     "name": "MiniMax Code",
-    "badge": "MM",
+    "mark": "minimax",
     "how": "ACP guide.",
     "page": "docs/providers.md#tools-outside-the-catalog",
     "documented": true
   },
   {
     "name": "oh-my-pi",
-    "badge": "π",
+    "mark": "oh-my-pi",
     "how": "Task CLI guide.",
     "page": "docs/providers.md#tools-outside-the-catalog",
     "documented": true
   },
   {
     "name": "OpenClaude",
-    "badge": "OC",
+    "mark": "openclaude",
     "how": "Task CLI guide.",
     "page": "docs/providers.md#tools-outside-the-catalog",
     "documented": true
   },
   {
     "name": "Prime Agent",
-    "badge": "PA",
+    "mark": "prime-agent",
     "how": "Task CLI guide.",
     "page": "docs/providers.md#tools-outside-the-catalog",
     "documented": true
   },
   {
     "name": "Reasonix",
-    "badge": "R",
+    "mark": "reasonix",
     "how": "ACP guide; fixes have stopped.",
     "page": "docs/providers.md#tools-outside-the-catalog",
     "documented": true
   },
   {
     "name": "Rovo Dev",
-    "badge": "RD",
+    "mark": "rovo-dev",
     "how": "Task CLI guide.",
     "page": "docs/providers.md#tools-outside-the-catalog",
     "documented": true
   },
   {
     "name": "TRAE CN",
-    "badge": "T",
+    "mark": "trae-cn",
     "how": "ACP guide.",
     "page": "docs/providers.md#tools-outside-the-catalog",
     "documented": true
   },
   {
     "name": "ZCode",
-    "badge": "Z",
+    "mark": "zcode",
     "how": "Task CLI guide.",
     "page": "docs/providers.md#tools-outside-the-catalog",
     "documented": true
