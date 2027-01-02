@@ -546,7 +546,7 @@ fn ignored(repo: &Path) -> Result<Option<PathBuf>> {
 
 /// This one folder, where Git reads a list of them. In its name can stand what parts such a list,
 /// as in `Shop:2026`, which the Finder shows as `Shop/2026`.
-fn alone(folder: &Path) -> std::ffi::OsString {
+fn in_list(folder: &Path) -> std::ffi::OsString {
     let folder = transport::for_git(folder);
     let parts = if cfg!(windows) { ';' } else { ':' };
     match folder.to_str() {
@@ -602,7 +602,7 @@ impl Source<'_> {
                 "GIT_OBJECT_DIRECTORY",
                 transport::for_git(&self.memory.join("objects")),
             );
-            cmd.env("GIT_ALTERNATE_OBJECT_DIRECTORIES", alone(&self.objects));
+            cmd.env("GIT_ALTERNATE_OBJECT_DIRECTORIES", in_list(&self.objects));
             Ok::<_, anyhow::Error>(cmd)
         };
         let out = transport::run(command()?, input, 300_000, limit)?;
