@@ -34,6 +34,7 @@ const LATE: u64 = 50 * 60;
 const FIELDS: &str = "number,title,url,author,headRefName,headRefOid,isCrossRepository,isDraft,closingIssuesReferences,state,statusCheckRollup";
 const MERGES: &str = "Spool merges it.";
 const FAILS: &str = "These checks fail on GitHub:";
+const THEIRS: &str = "These checks fail on";
 /// So begins the status of one whose test is being tried, or was and waits to be merged.
 const TEST: &str = "Its new test";
 const MISSING: &str = "This is missing:";
@@ -359,8 +360,9 @@ struct Desk<'r, 'a> {
     /// The jobs for which GitHub has a request to merge, and which one. Until that is
     /// over, no other one is merged for them.
     merging: BTreeMap<u64, u64>,
-    /// The checks that fail on the branch it all goes to, once somebody asked.
-    fails: Option<std::result::Result<BTreeSet<String>, String>>,
+    /// The checks that fail on the branch it all goes to, and those that never ended there so
+    /// far, once somebody asked.
+    fails: Option<std::result::Result<[BTreeSet<String>; 2], String>>,
     /// The jobs and requests whose test has to be tried.
     wants: Vec<(u64, u64)>,
     /// Whether something was merged in this look, and whether GitHub took no other one after it.
@@ -592,19 +594,29 @@ impl Desk<'_, '_> {
         if over && !bad.is_empty() {
             let into = code(self.hub.target());
             let said = |names: &[&str]| list(names.iter().map(|name| code(name)).collect());
-            let theirs = self.fails_there()?;
+            let [theirs, open] = self.fails_there()?;
             let own = |name: &&str| !theirs.contains(*name);
-            let (own, both): (Vec<_>, Vec<_>) = bad.iter().copied().partition(own);
+            let (mut own, both): (Vec<_>, Vec<_>) = bad.iter().copied().partition(own);
             pull.inherited
                 .extend(both.iter().map(|&name| name.to_owned()));
+            let unsure = own.iter().find(|name| open.contains(**name));
+            if let Some(name) = unsure.filter(|_| fit.lacks.is_empty()) {
+                let name = code(name);
+                return Ok(Wait(format!(
+                    "The check {name} fails with it, and still runs on {into}. Once that ends, Spool knows whether it fails there too."
+                )));
+            }
+            own.retain(|name| !open.contains(*name));
             if own.is_empty() && fit.lacks.is_empty() {
                 // Nobody can tell yet what this change does to them.
                 let text = format!(
-                    "These checks fail on {into} too: {}. That is not up to you. Spool looks again once somebody has repaired it.",
+                    "{THEIRS} {into} too: {}. That is not up to you. Spool looks again once somebody has repaired it.",
                     said(&both)
                 );
-                // Before that branch had an answer, its author was told to repair it.
-                let told = pull.said.as_ref().is_some_and(|said| said.contains(FAILS));
+                // Before that branch had an answer, its author was told to repair it, or that
+                // a check still runs.
+                let told = pull.said.as_ref();
+                let told = told.is_some_and(|said| !said.starts_with(THEIRS));
                 return Ok(if told { Say(text) } else { Wait(text) });
             }
             let mut before = pull.inherited.clone();
@@ -794,16 +806,22 @@ impl Desk<'_, '_> {
         Ok(made.success.then_some(files))
     }
 
-    /// The checks that fail on the branch it all goes to.
-    fn fails_there(&mut self) -> Result<BTreeSet<String>> {
-        let hub = self.hub;
-        let fails = self.fails.get_or_insert_with(|| {
-            let there = hub.checked_there().map_err(|error| format!("{error:#}"))?;
-            Ok(match there {
-                Some(There::Fails { bad, .. }) => bad.iter().map(|c| named(c).into()).collect(),
-                _ => BTreeSet::new(),
-            })
-        });
+    /// The checks that fail on the branch it all goes to, and those that run there and have no
+    /// answer yet.
+    fn fails_there(&mut self) -> Result<[BTreeSet<String>; 2]> {
+        let (hub, tree) = (self.hub, &self.p.tree);
+        let look = || {
+            let (there, open) = hub.answers_there()?;
+            let newest = tree.text(&["rev-parse", "--verify", &hub.there()])?;
+            let mut fails = BTreeSet::from_iter(hub.fails_on(&newest)?.lines().map(str::to_owned));
+            if let Some(There::Fails { bad, .. }) = there {
+                fails.extend(bad.iter().map(|c| named(c).to_owned()));
+            }
+            Ok::<_, anyhow::Error>([fails, open])
+        };
+        let fails = self
+            .fails
+            .get_or_insert_with(|| look().map_err(|error| format!("{error:#}")));
         fails.clone().map_err(|why| anyhow!(why))
     }
 

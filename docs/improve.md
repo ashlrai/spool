@@ -51,8 +51,9 @@ you change the command. Three things do not wait:
 - An issue called "Repair main".
 - An idea of yours that names the failing test.
 
-Such a repair needs no new test, because one fails without it already. Whoever judges it
-looks for a test that says less than before. One at a time begins even when as many jobs are
+The repair of the loop and of such an issue needs no new test, because one fails without it
+already. Whoever judges it looks for a test that says less than before. What your own idea
+asks for brings a test, like any other change. One at a time begins even when as many jobs are
 out as may be, or when another job has that part.
 
 With [`ship`](#give-it-full-authority), parts whose files somebody else changes on a pushed

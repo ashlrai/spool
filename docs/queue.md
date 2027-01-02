@@ -315,21 +315,25 @@ Here two agents work on `stock` and `orders` at once as soon as `new` has passed
 last. A job can wait for up to 32 others, which are in the queue already or have ended. It starts
 from the files as they were when you added it, with the changes of all jobs before it, also of
 those that they waited for. Its folder has to be theirs, or one inside or around it. Nothing is
-written into your project.
+written into your project. If its check is `spool prove`, what it began with is no part of its
+change, so it has to bring a test of its own. In a [sandbox](sandbox.md) that cannot be told apart,
+and such a job is refused.
 
 If two of the changes meet in one file, both stay as long as they change other lines, or only add
 some at the same place. If they do not go together, no agent is asked, and `spool queue status
 old` names the two. Send one of them back.
 
 If a job fails, those behind it wait. Once [another try](#send-a-patch-back) of it has passed, they
-start from that, without a word from you. One that was cancelled goes on after
-`spool queue retry`. [Your inbox](inbox.md) says how many wait behind a job that failed.
-`spool queue cancel` names those that still wait for the job, as `behind`, and leaves them in the
-queue. `spool queue first old` brings all that it waits for along.
+start from that, without a word from you. If you send back one that passed, all that have not begun
+wait for the new one too. One that was cancelled goes on after `spool queue retry`.
+[Your inbox](inbox.md) says how many wait behind a job that failed. `spool queue cancel` names those
+that still wait for the job, as `behind`, and leaves them in the queue. `spool queue first old`
+brings all that it waits for along.
 
 `spool queue land old` takes the jobs before it along, each as a commit of its own, since its
-patch alone would not fit. A shift of an older Spool leaves a job that waits alone, so let the
-queue run with this one.
+patch alone would not fit. If one of those is left out, `old` lands only if its own check passes
+without it. A shift of an older Spool leaves a job that waits alone, so let the queue run with this
+one.
 
 To add many such jobs at once, or let an agent write them, put them into one file. Read [a big
 task as jobs that depend on each other](advance.md#a-big-task-as-jobs-that-depend-on-each-other).
@@ -415,7 +419,7 @@ it. If you want that one, merge the branch and land it after that.
 | --- | --- | --- |
 | **Landed** | It is a commit on the branch | Read it, then merge the branch |
 | **Already there** | It landed before, or the same change came another way | Nothing |
-| **Left out by checks** | These checks fail with it and did not before. **With** names the job whose own check it was, or that its own check does not go with | See why with `spool check --commit TRIED` in your project |
+| **Left out by checks** | These checks fail with it and did not before. **With** names the job whose own check it was, or that its own check does not go with or needs | See why with `spool check --commit TRIED` in your project |
 | **Left out by conflict** | It does not fit after the job under **With**, or after your own commits if there is none | Try another order on another `--branch`, or merge first and add it again with a new ID |
 | **Left out** | It could not be tried, or your newest commits pushed it out | Read the reason |
 | **Failing** | These checks failed before and still do | Land a job that repairs them |

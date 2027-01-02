@@ -40,6 +40,9 @@ ANY = ("acp", "command")
 CLI = ("agy", "codex", "claude", "glm", "grok", "devin", *ANY)
 # The newest models get subagents whatever the features say. Only this setting takes them away.
 CODEX_SWITCH = "agents.enabled=false"
+# Codex before 0.145 reads it as an agent of this name, and says so before its first event. After
+# any other end a second try without the switch could start subagents.
+OLD_CODEX = re.compile(rb"agents\.enabled|Error loading config")
 CODEX_NO_SUBAGENTS = ("-c", CODEX_SWITCH, "--disable", "multi_agent", "--disable", "multi_agent_v2")
 WINDOWS = os.name == "nt"
 KEYS = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|_PASS|_PWD|_AUTH|_PAT)$", re.IGNORECASE)
@@ -2267,8 +2270,8 @@ def run_cli(args, argv, prompt, cwd, env, tmp, errors=subprocess.DEVNULL):
         old = Path(key("HOME"), ".local/share/claude/versions", args.release)
         argv = [str(old), *argv[1:]] if os.access(old, os.X_OK) else argv
     # Stay in Spool's process group so the supervisor can terminate descendants.
-    with tempfile.TemporaryFile(dir=tmp) as output:
-        how = dict(stdout=output, stderr=errors, cwd=cwd, env=env)
+    with tempfile.TemporaryFile(dir=tmp) as output, tempfile.TemporaryFile(dir=tmp) as why:
+        how = dict(stdout=output, stderr=why if CODEX_SWITCH in argv else errors, cwd=cwd, env=env)
 
         def run():
             if args.project:
@@ -2279,8 +2282,9 @@ def run_cli(args, argv, prompt, cwd, env, tmp, errors=subprocess.DEVNULL):
 
         with args.steps.follow(output, cwd):
             code = run()
-            if code == 1 and CODEX_SWITCH in argv and not os.fstat(output.fileno()).st_size:
-                # Codex before 0.145 reads it as an agent of this name, and ends before its first event.
+            why.seek(0)
+            if (code == 1 and CODEX_SWITCH in argv and not os.fstat(output.fileno()).st_size
+                    and OLD_CODEX.search(why.read(LIMIT))):
                 at = argv.index(CODEX_SWITCH)
                 argv = argv[:at - 1] + argv[at + 1:]
                 code = run()

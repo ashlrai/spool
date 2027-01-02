@@ -140,7 +140,7 @@ fn sign_in(tool: &str, host: &str, done: String) -> Answer {
             &["access", "--refresh", "--host", host],
         );
     }
-    let run = ["access", "--sign-in", sign_ins::word(tool), "--host", host];
+    let run = ["access", "--sign-in", tool, "--host", host];
     let doing = "Sign in in the window that opened. Spool goes on when you are done.";
     let press = Answer::new(SIGN_IN, "Sign in", &run).slow(doing, done);
     if sign_ins::by_code(tool) {

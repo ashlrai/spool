@@ -1619,6 +1619,12 @@ for event in {events!r}:
         # One before 0.145 takes that for the name of an agent, and ends before it asks a model.
         self.fake_cli("codex", "import sys\nif 'agents.enabled=false' in sys.argv: sys.exit('Error loading config.toml')\n" + FAKE_CLI)
         self.expect_ok(self.invoke("codex", "--allow-remote"))
+        # One that ends for another reason gets no second try, because that could start subagents.
+        runs = self.home / "runs"
+        self.fake_cli("codex", f"import sys\nwith open({str(runs)!r}, 'a') as out: out.write('run')\n"
+                      "if 'agents.enabled=false' in sys.argv: sys.exit('error: no answer from the server')\n" + FAKE_CLI)
+        self.assertNotEqual(self.invoke("codex", "--allow-remote").returncode, 0)
+        self.assertEqual(runs.read_text(), "run")
 
     def test_codex_stops_name_the_fixed_stream_or_terminal_stage(self):
         def stream(*events, code=0):

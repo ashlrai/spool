@@ -52,8 +52,8 @@ cannot write to the project. It says that nobody has read the change yet. Read i
 because your name is on it. If nothing comes of a job, the comment goes away again, also when
 you end it with Ctrl-C. If GitHub does not answer then, or the computer loses its power, the next
 run takes it back first and gives that issue one more try. A change that is ready and that GitHub
-does not take is not done again: for a day, each run tries to send it, and no other issue of that
-project gets an agent before.
+does not take is not done again: for a day, each run for that project tries to send it, and no
+other issue of that project gets an agent before.
 
 Below that stand the agent, its model and effort, the minutes, the tokens, the tries and the
 check. They help everybody to pick the right agent for a job. There is no path, no command and
@@ -91,8 +91,9 @@ What you write there yourself counts as your answer to all that was said before.
 what you answered or what landed. `--results` looks at once.
 
 If somebody there says no to a request, or two in a row are closed and none of them landed, that
-project gets nothing more until you decide. Your inbox has their words and asks once, and
-`--results` says it too:
+project gets nothing more until you decide. A comment on a line, or one that also asks for a
+change, stops only its own request. Your inbox has their words and asks once, and `--results`
+says it too:
 
 ```sh
 spool contribute OWNER/REPO --go-on
@@ -137,7 +138,7 @@ allows it in modest numbers, and you answer for what goes out in your name.
 Whoever can edit an issue decides what your agent reads. So it has no tools: it answers with
 text and cannot open a file, run a command or reach the network. A worker with
 [tools of its own](providers.md#let-an-agent-use-its-own-tools) is not asked. A change may touch
-only files that are there already or a new file in a folder that already holds a writable file, unless a check would run or load that name by itself, such as `conftest.py` or `pytest.py`, or the project's `.gitignore` covers it. Hidden names and rules for agents such as `AGENTS.md` stay closed.
+only files that are there already or a new file in a folder that already holds a writable file, unless a check would run or load that name by itself, such as `conftest.py`, `pytest.py` or, outside a package, a name of Python itself as `secrets.py`, or the project's `.gitignore` covers it. Hidden names and rules for agents such as `AGENTS.md` stay closed.
 The project's code runs only in your sandbox, on a copy. The usual sandboxes stop the network
 and writing, but do not hide your files.
 
@@ -156,7 +157,7 @@ is another one now.
 An issue that is closed, without its label or says something else by then gets no request.
 
 `status` says how it ended and `why` says it in a sentence. A project that says in `AGENTS.md`
-or `CONTRIBUTING`, whatever its ending, that it wants no agents gets nothing. An issue that was
+or a text called `CONTRIBUTING` that it wants no agents gets nothing. An issue that was
 tried waits until its text changes, and a project without jobs is looked at again after an hour.
 One that Spool cannot copy is looked at once a day, and one where something broke after an hour.
 `--results` says so, with the reason.

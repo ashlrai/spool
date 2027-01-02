@@ -2292,7 +2292,7 @@ impl Engine<'_> {
     ) -> Result<Option<cores::Turn>, (String, crate::checks::Said)> {
         let hosts = crate::fleet::checkers(self.pool);
         let alone = hosts.is_empty() || self.pool.check_inside.is_some();
-        if alone || !self.proves(files, command).1 {
+        if alone || self.mission.began.is_some() || !self.proves(files, command).1 {
             return Ok(self.turn(files, command));
         }
         crate::checks::elsewhere(hosts, command, files).map(Some)
@@ -2336,6 +2336,19 @@ impl Engine<'_> {
         // The Spool in a sandbox can be an older one.
         if proves && self.pool.check_inside.is_none() {
             own.insert(2, format!("--within={}", timeout_ms / 1000));
+        }
+        // Without it, what an earlier job made would count as proof of this one.
+        let began = self.mission.began.as_ref().filter(|_| proves);
+        let began = began.map(|files| {
+            let dir = crate::storage::Folder::new()?;
+            self.mission.place(dir.path(), files)?;
+            Ok::<_, anyhow::Error>(dir)
+        });
+        let began = began.transpose()?;
+        if let Some(dir) = &began {
+            own.insert(2, "--began".into());
+            let dir = dir.path().to_str().context("expected a UTF-8 path")?;
+            own.insert(3, dir.into());
         }
         if proves
             && !own

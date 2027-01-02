@@ -779,6 +779,7 @@ pub fn step(p: &mut Round, watch: &mut issues::Watch, held: bool) -> Result<bool
     if watch.offers.next.is_none_or(|t| Instant::now() >= t) {
         watch.offers.next = Some(Instant::now() + LOOK);
         let there = hub.fetch_target();
+        let there = there.and_then(|()| super::look::missing(&tree, &mut p.progress.log, true));
         let there = there.and_then(|()| pulls::look(p, &mut watch.offers.proofs, &hub, held));
         if matches!(there, Ok(true)) {
             watch.offers.next = Some(Instant::now() + SOON);

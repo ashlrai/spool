@@ -270,12 +270,15 @@ pub(super) fn add(q: &Queue, s: &Submission, limits: &Path, pool: &Pool) -> Resu
             [] => s.after.clone(),
             after => after.iter().map(|part| own(part)).collect(),
         };
-        after::wait_for(q, id, &after, &mut r.snapshot)
+        after::wait_for(q, id, &after, &mut r.snapshot, pool)
     };
-    // If one of the names is taken, nothing is added at all.
+    // If one of the names is taken, or one of the checks cannot do its work, nothing is added.
     let mut known = BTreeSet::new();
     for r in &mut ready {
         let id = own(&r.part.id);
+        if !r.part.after.is_empty() {
+            after::tells_apart(&id, &r.snapshot, pool)?;
+        }
         if q.has_job(&id)? {
             wait(r, &id)
                 .and_then(|()| q.duplicate(&id, &r.snapshot.identity, s.priority))
