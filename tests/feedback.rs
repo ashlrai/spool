@@ -561,6 +561,41 @@ fn an_earlier_long_failure_names_the_files_it_changed() {
     assert!(feedback.len() <= 4096);
 }
 
+/// It works in a copy of the project, so nothing of this takes room in its context.
+#[test]
+fn an_agent_that_opens_the_files_itself_gets_all_of_the_attempts_before() {
+    for own in [true, false] {
+        let mut p = Project::new();
+        p.mission["attempts"] = json!(3);
+        p.mission["budget"] = json!(6);
+        p.pool["groups"]["machine"]["limit"] = json!(6);
+        if own {
+            let command = p.pool["resources"]["writer"]["command"].as_array_mut();
+            command.unwrap().extend([json!("--project"), json!(".")]);
+        }
+        let worker = WORKER.replace(
+            r#""intermediate""#,
+            r#"{2: "x" * 50000, 4: "y" * 60000, 6: "fixed"}[len((root / "requests").read_text().splitlines())]"#,
+        );
+        p.write("worker.py", &worker);
+        assert_eq!(p.call(RUN, 0)["status"], "verified");
+        let requests = p.requests();
+        for (n, request) in requests.iter().enumerate() {
+            let first = json!({"code":"x".repeat(50_000)});
+            let second = json!({"code":"y".repeat(60_000)});
+            let before = match n {
+                3 if own => json!([first]),
+                5 if own => json!([first, second]),
+                _ => Value::Null,
+            };
+            assert!(request["attempts"] == before, "{n}");
+            let words = request["feedback"].as_str().unwrap();
+            let named = words.contains("previous_edits_omitted");
+            assert_eq!(named, !own && matches!(n, 3 | 5), "{words}");
+        }
+    }
+}
+
 #[test]
 fn a_tight_context_drops_previous_edits_without_hints_too() {
     let mut p = Project::new();

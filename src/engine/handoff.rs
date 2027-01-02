@@ -568,6 +568,7 @@ impl Engine<'_> {
                 Err(_) if flexible => continue,
                 Err(error) => return Err(error),
             };
+            let request = self.with_attempts(key, request, &feedback)?;
             // A later explicit solo action using the same writer can fit even
             // when its team action could not. Dispatch each writer at most once.
             seen.insert(key);
