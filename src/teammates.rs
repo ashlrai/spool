@@ -4,7 +4,7 @@
 mod seen;
 mod talk;
 use seen::{Seen, Sign, page, page_of};
-pub(crate) use talk::{MESSAGES, TAKEN_BACK, claims, sent_to, stops};
+pub(crate) use talk::{MESSAGES, TAKEN_BACK, claims, sent_to, stops, written_since};
 
 use crate::{
     accounts::Whose,
@@ -476,7 +476,7 @@ pub(crate) struct Asking {
 }
 
 /// Who waits for an answer now, of those that Spool keeps supplied. Nobody else gets a
-/// message by itself.
+/// message by itself. Spool says yes to who only wants to begin.
 pub(crate) fn asking(pool: &Pool, state: &Path) -> Vec<Asking> {
     if pool.teammates.values().all(|of| of.work().is_none()) {
         return vec![];
@@ -489,6 +489,9 @@ pub(crate) fn asking(pool: &Pool, state: &Path) -> Vec<Asking> {
             return None;
         }
         let sign = seen.last?;
+        if talk::gets_a_yes(state, &name) || written_since(state, &name, sign.at) {
+            return None;
+        }
         Some(Asking {
             title: of.title(&name),
             name,

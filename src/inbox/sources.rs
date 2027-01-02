@@ -2036,6 +2036,7 @@ impl<'a> See<'a> {
         let (refused, silent): (Vec<_>, Vec<_>) = teammates::stops(self.pool, self.state)
             .into_iter()
             .partition(|stop| stop.why.is_some());
+        let stopped: Vec<_> = refused.iter().map(|stop| stop.name.clone()).collect();
         let mut out = vec![];
         // It is one Messages, whoever it is for. In an app or on a page each has a chat of its own.
         let mut places = BTreeMap::<_, Vec<_>>::new();
@@ -2110,9 +2111,12 @@ impl<'a> See<'a> {
             let ("waits", Some(at)) = (said(row, "state"), row["seen_at"].as_u64()) else {
                 continue;
             };
-            // With all-in the leader hears it first.
+            // With all-in the leader hears it first. What did not go out is asked about above.
             let key = format!("{name}-{at}");
-            if self.book.questions.contains_key(&format!("mate-{key}")) {
+            if self.book.questions.contains_key(&format!("mate-{key}"))
+                || stopped.contains(name)
+                || teammates::written_since(self.state, name, at)
+            {
                 continue;
             }
             let open = url.map(|url| Answer::open("Answer it on GitHub", url, &["teammates"]));

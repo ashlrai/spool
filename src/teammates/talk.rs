@@ -1167,7 +1167,9 @@ pub fn go_on(pool: &Pool, state: &Path) -> Result<()> {
     for name in names {
         let of = &pool.teammates[&name];
         // It stands in the talk, and one of them keeps nobody else waiting.
-        let _ = answer_confirmation(pool, state, &mut all, &name, of);
+        if !rests(all.get(&name)) {
+            let _ = answer_confirmation(pool, state, &mut all, &name, of);
+        }
         // What nobody could look at a moment ago says nothing.
         let seen = seen
             .get(&name)
@@ -1261,7 +1263,38 @@ fn only_begins(text: &str, issue: u64) -> bool {
 }
 
 /// Some ask once more whether they may begin what Spool gave them. A person said yes to
-/// that when they let Spool hand it over. Whatever else one of them asks is for a person.
+/// that when they let Spool hand it over, so Spool says it for this issue. Whatever else one
+/// of them asks is for a person.
+fn begins(lines: &[Line], name: &str) -> Option<u64> {
+    // What did not go out answered nothing.
+    let went = lines.iter().filter(|line| line.sent != Some(false));
+    let mut said = went.rev().take_while(|line| line.by == name).peekable();
+    if !said.peek().is_some_and(|last| asks_leave(&last.text)) {
+        return None;
+    }
+    // Also what it said just before that, because the last line can be about it.
+    let said: Vec<_> = said.collect();
+    let means = |issue: &u64| said.iter().all(|line| only_begins(&line.text, *issue));
+    held(lines).into_iter().rev().find(means)
+}
+
+/// Whether a person or the yes of Spool went to this one since it asked. An answer to
+/// another question of it, or to take one back, is none.
+pub(crate) fn written_since(state: &Path, name: &str, asked: u64) -> bool {
+    let all = talks(state).unwrap_or_default();
+    let told = |l: &Line| l.issue.is_none() && l.guid.is_none() && l.sent == Some(true);
+    let free = |l: &Line| l.answers.is_none() && l.text != TAKEN_BACK;
+    let mut lines = all.get(name).into_iter().flatten();
+    lines.any(|l| l.at > asked && told(l) && free(l))
+}
+
+/// Whether Spool says yes to what this one asked last.
+pub(super) fn gets_a_yes(state: &Path, name: &str) -> bool {
+    let all = talks(state).unwrap_or_default();
+    all.get(name)
+        .is_some_and(|lines| begins(lines, name).is_some())
+}
+
 fn answer_confirmation(
     pool: &Pool,
     state: &Path,
@@ -1270,17 +1303,7 @@ fn answer_confirmation(
     of: &Teammate,
 ) -> Result<()> {
     let lines = all.get(name).map(Vec::as_slice).unwrap_or_default();
-    if !lines.last().is_some_and(|last| asks_leave(&last.text)) {
-        return Ok(());
-    }
-    // Also what it said just before that, because the last line can be about it.
-    let said: Vec<_> = lines
-        .iter()
-        .rev()
-        .take_while(|line| line.by == name)
-        .collect();
-    let means = |issue: &u64| said.iter().all(|line| only_begins(&line.text, *issue));
-    let Some(issue) = held(lines).into_iter().rev().find(means) else {
+    let Some(issue) = begins(lines, name) else {
         return Ok(());
     };
     let line = Line {
@@ -1414,16 +1437,18 @@ pub(crate) fn stops(pool: &Pool, state: &Path) -> Vec<Stop> {
     }
     let mut all = talks(state).unwrap_or_default();
     let stop = |(name, of): (&String, &Teammate)| {
-        let last = all.get_mut(name)?.pop()?;
-        // Whoever wrote it heard that it did not go out.
-        last.issue?;
+        let lines = all.get_mut(name)?;
+        let yes = begins(lines, name);
+        let last = lines.pop()?;
+        // Whoever wrote one about no issue heard that it did not go out, but for Spool's yes.
+        let issue = last.issue.or(yes)?;
         // Another computer can do nothing about Messages or an app on a Mac.
         let elsewhere = |why: &str| [NO_MAC, hands::NO_MAC].contains(&why);
         let refused = last.sent == Some(false) && !last.why.as_deref().is_some_and(elsewhere);
         let silent = last.step == Step::Back && (of.work().is_some() || of.feed().is_some());
         (of.reach().is_some() && (refused || silent)).then(|| Stop {
             name: name.clone(),
-            issue: last.issue,
+            issue: Some(issue),
             at: last.at,
             // What its app did not take went to its page after that.
             place: match of.writes() {
@@ -1462,6 +1487,11 @@ pub fn resume(pool: &Pool, state: &Path, names: &[String]) -> Result<Value> {
         let count = lines.len();
         let last = lines.last().context("line")?;
         let refused = last.sent == Some(false);
+        if refused && last.issue.is_none() {
+            answer_confirmation(pool, state, &mut all, name, of)?;
+            sent.push(name);
+            continue;
+        }
         if last.step == Step::Back {
             lines.push(Line {
                 by: "you".into(),

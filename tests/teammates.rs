@@ -2965,6 +2965,86 @@ fn a_confirmation_request_is_answered_without_waiting_for_a_person() {
     assert!(scripts.contains("You may take the work"), "{scripts}");
 }
 
+/// An agent that Spool keeps supplied has issue 12, and asks in Messages whether it may begin.
+fn may_begin() -> Asks {
+    let mut asks = Asks::new();
+    asks.0.pool["teammates"]["dot"]["answers"] = json!(true);
+    let none = json!({"nodes":[]});
+    asks.put(
+        "ready",
+        &json!({"issues":{"nodes":[labeled(12, "Yes.")]},"refs":none}),
+    );
+    asks.put(
+        "answer",
+        &json!({"pullRequests":none,"issues":none,"b0":none}),
+    );
+    asks.0.run(&["teammates", "--go-on"]).unwrap();
+    // It was handed over an hour ago.
+    rewind(&asks.0, 3600);
+    let ask = "Please confirm that I may begin the issue";
+    messages(&asks.0, &[("+15550100000", ask, 600)]);
+    asks
+}
+
+#[test]
+fn whoever_only_wants_to_begin_gets_one_answer_and_no_leader_is_asked() {
+    let asks = may_begin();
+    asks.put("leads", &json!({"text":"Yes."}));
+    asks.0.run(&["teammates", "--refresh"]).unwrap();
+    asks.work();
+    assert_eq!(asks.file("heard"), "");
+    asks.0.run(&["teammates", "--go-on"]).unwrap();
+    asks.work();
+    let sent = asks.file("scripts");
+    assert_eq!(sent.matches("You may take the work in #12").count(), 1);
+    // The issue and the yes.
+    assert_eq!(asks.sent(), 2, "{sent}");
+    assert_eq!(asks.file("heard"), "");
+    let kinds = || {
+        let all = asks.0.run(&["inbox"]).unwrap()["entries"].take();
+        let all = all.as_array().unwrap().iter();
+        let all = all.filter(|e| e["kind"] == "mate" || e["kind"] == "question");
+        all.map(|e| e["ask"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(kinds(), [""; 0]);
+}
+
+#[test]
+fn a_yes_of_spool_that_messages_refused_goes_out_later() {
+    let asks = may_begin();
+    let yes = || {
+        let sent = asks.file("scripts");
+        sent.matches("You may take the work in #12").count()
+    };
+    let look = || asks.0.run(&["teammates", "--go-on"]).unwrap();
+    fs::write(asks.0.root().join("says"), "-1743").unwrap();
+    look();
+    fs::write(asks.0.root().join("says"), "sent").unwrap();
+    assert_eq!(yes(), 1);
+    // It says so, with the way to send it now.
+    let waiting = waits(&asks.0);
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    assert_eq!(
+        waiting[0]["ask"],
+        "Let Spool write to OpenAI Dot in Messages."
+    );
+    assert_eq!(waiting[0]["answers"][0]["label"], "Send it now");
+    // An hour later Spool tries it again by itself.
+    look();
+    assert_eq!(yes(), 1);
+    let talks = asks.file(".spool/talks.json");
+    rewind(&asks.0, 3601);
+    look();
+    look();
+    assert_eq!((yes(), waits(&asks.0)), (2, vec![]));
+    // Whoever presses the button does not wait for that.
+    fs::write(asks.0.root().join(".spool/talks.json"), talks).unwrap();
+    let id = waiting[0]["id"].as_str().unwrap();
+    asks.0.run(&["inbox", "answer", id, "resume"]).unwrap();
+    assert_eq!((yes(), waits(&asks.0)), (3, vec![]));
+}
+
 #[test]
 fn what_an_agent_wants_beyond_its_issue_waits_for_a_person() {
     let place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app",
