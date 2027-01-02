@@ -123,11 +123,21 @@ pub(crate) fn with_runtime(script: &str) -> String {
     out
 }
 
-/// An adapter without its comments. Windows takes 32,767 letters for a whole command line, and
-/// the paths and options need some of them.
+/// An adapter without its comments, and with one space for each step inside. Windows takes
+/// 32,767 letters for a whole command line, and the paths and options need some of them.
 pub(crate) fn uncommented(script: &str) -> String {
-    let code = |line: &&str| !line.trim_start().starts_with('#');
-    script.lines().filter(code).collect::<Vec<_>>().join("\n")
+    let mut out = String::with_capacity(script.len());
+    for line in script.lines() {
+        let code = line.trim_start_matches(' ');
+        if code.is_empty() || code.starts_with('#') {
+            continue;
+        }
+        let inside = line.len() - code.len();
+        out.extend(std::iter::repeat_n(' ', inside / 4 + inside % 4));
+        out.push_str(code);
+        out.push('\n');
+    }
+    out
 }
 
 pub(crate) fn with_runtime_bytes(script: &[u8]) -> Vec<u8> {
@@ -1414,6 +1424,22 @@ mod tests {
     /// No program here needs a second. A check on a full computer can wait far longer
     /// for its turn, and then a change would fail that has nothing to do with it.
     const PATIENT: u64 = 60_000;
+
+    #[test]
+    fn a_shorter_adapter_does_the_same() {
+        let script = "# About it.\ndef add(rows):\n    total = 0\n\n    for row in rows:\n        \
+            # Only these.\n        if row > 1:\n            total += (row +\n                      \
+            0)\n    return total\n\nprint(add([1, 2, 3]), '#  kept    ')\n";
+        let short = uncommented(script);
+        assert!(short.len() * 4 < script.len() * 3, "{short}");
+        let said = |script: &str| {
+            let out = isolated_python(script).unwrap().output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert_eq!(said(&short).trim_end(), "5 #  kept");
+        assert_eq!(said(&short), said(script));
+    }
 
     #[test]
     fn a_start_waits_for_a_place_and_every_other_error_is_told_at_once() {

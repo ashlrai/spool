@@ -1,6 +1,7 @@
 import ast
 import contextlib
 import datetime
+import errno
 from fractions import Fraction
 import io
 import json
@@ -135,6 +136,13 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(result["windows"]["win_0"]["remaining_bps"], 7680)
         self.assertEqual(calls, [])
 
+    def test_claude_meter_rejects_leading_zero_percentages(self):
+        self.assertEqual(D["claude_meter"]("0% used"), 10000)
+        self.assertEqual(D["claude_meter"]("0.5% used"), 9950)
+        for value in ("00% used", "01% used", "007.5% used"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                D["claude_meter"](value)
+
     def test_claude_meter_keeps_fraction_subtraction_expression(self):
         tree = ast.parse(Path(__file__).with_name("dashboard.py").read_text())
         fn = next(
@@ -177,6 +185,11 @@ class Dashboard(unittest.TestCase):
         for used in ("$0.01 / $12 USD used", "$0.01 / $1,000 USD used", "0.001% used", "100% used"):
             with self.subTest(used=used), self.assertRaises(ValueError):
                 read(used)
+
+    def test_claude_weekly_meter_without_a_reset_is_malformed(self):
+        rows = [["This week", "0% used", ""]]
+        with self.assertRaises(ValueError):
+            D["normalize"]("claude", rows, ZONE, NOW, ["This week=main"])
 
     def test_claude_daily_reset_crossing_fall_back_is_not_rejected(self):
         start = int(datetime.datetime(2030, 11, 2, 9, 9, tzinfo=ZONE).timestamp())
@@ -333,6 +346,10 @@ class Dashboard(unittest.TestCase):
             run(path, run_name="__main__")
         self.assertIn("page reader raised an error before returning readings", raised.exception.code)
         self.assertNotIn("page secret", raised.exception.code)
+        error = raised.exception
+        while error is not None:
+            self.assertNotIn("page secret", str(error))
+            error = error.__context__ or error.__cause__
 
     def test_page_reader_import_noise_never_reaches_the_observation_stream(self):
         rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]
@@ -401,6 +418,28 @@ class Dashboard(unittest.TestCase):
             D["main"]()
         result = json.loads(output.getvalue())
         self.assertEqual(errors.getvalue(), "")
+        self.assertEqual(result["windows"]["main"]["remaining_bps"], 0)
+
+    def test_unencodable_page_reader_noise_never_fails_the_capture(self):
+        rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]
+
+        def capture(browser, source, account):
+            # Half of an emoji, as left behind by text cut in the middle.
+            print("page noise \ud83d")
+            print("page secret \ud83d", file=D["sys"].stderr)
+            return rows
+
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        output = io.StringIO()
+        with mock.patch.object(D["runpy"], "run_path", return_value={"capture_dashboard": capture}), \
+                mock.patch.object(D["time"], "time", lambda: NOW), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                contextlib.redirect_stdout(output):
+            D["main"]()
+        result = json.loads(output.getvalue())
         self.assertEqual(result["windows"]["main"]["remaining_bps"], 0)
 
     def test_page_reader_file_descriptor_noise_never_reaches_output_or_log(self):
@@ -570,6 +609,28 @@ class Dashboard(unittest.TestCase):
                 D["grants"](source, table, ZONE, NOW, "Promo")
             self.assertNotIsInstance(raised.exception, D["NoEligibleGrant"])
 
+    def test_grants_calculates_basis_points_only_for_the_selected_grant(self):
+        calculations = 0
+        real_dollars = D["dollars"]
+
+        class Cents(int):
+            def __mul__(self, factor):
+                nonlocal calculations
+                calculations += 1
+                return super().__mul__(factor)
+
+        def counted(value):
+            return Cents(real_dollars(value))
+
+        rows = [
+            ["Dec 1, 2029", "Active", f"${i} / $40", f"Jan {i + 2}, 2030"]
+            for i in range(20, -1, -1)
+        ]
+        with mock.patch.dict(D["grants"].__globals__, {"dollars": counted}):
+            result = D["grants"]("openai", rows, ZONE, NOW, None)
+        self.assertEqual(result, (250, NOW + 86400 + 43200))
+        self.assertEqual(calculations, 1)
+
     def test_grant_table_rows_are_scanned_once_each(self):
         scans = 0
 
@@ -673,6 +734,35 @@ class Dashboard(unittest.TestCase):
         with self.assertRaises(ValueError):
             D["grants"]("openai", [[[], "Inactive", "$0.00 / $120.00", "-"]], ZONE, NOW, None)
 
+    def test_command_says_when_the_grant_table_is_empty(self):
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        for source, options, message in (
+            (
+                "openai",
+                ["--account", "Example"],
+                "every matching grant is spent, inactive or expired",
+            ),
+            (
+                "anthropic",
+                ["--account", "Example", "--grant", "Promo"],
+                "no API grant named 'Promo' is visible",
+            ),
+        ):
+            argv = [
+                "dashboard.py", source, "--browser", "safari", *options,
+                "--timezone", "America/New_York", "--map", "credit=grant",
+            ]
+            visible = {"capture_dashboard": lambda *args: []}
+            with self.subTest(source=source), \
+                    mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                    mock.patch.object(D["time"], "time", lambda: NOW), \
+                    mock.patch.object(D["sys"], "argv", argv), \
+                    self.assertRaises(SystemExit) as raised:
+                run(path, run_name="__main__")
+            self.assertIn(message, raised.exception.code)
+            self.assertNotIn("rows do not match", raised.exception.code)
+
     def test_command_says_when_a_readable_table_has_no_usable_grant(self):
         closed = ["Nov 1, 2029", "Inactive", "$0.00 / $120.00", "-"]
         argv = [
@@ -683,7 +773,11 @@ class Dashboard(unittest.TestCase):
         path = str(Path(__file__).with_name("dashboard.py"))
         for row, message in (
             (closed, "every matching grant is spent, inactive or expired"),
+            (["Dec 1, 2029", "Active", "$0.01 / $120", "Jan 5, 2030"], "less than 0.01%"),
             (["?", *closed[1:]], "Check the focused page"),
+            (["Dec 1, 2029, 2:23 PM GMT+24", *closed[1:]], "rows do not match"),
+            (["Dec 1, 2029, 2:23 PM UTC-3:60", *closed[1:]], "rows do not match"),
+            (["Dec 1, 2029, 2:23 PM GMT+5:30", *closed[1:]], "Correct --timezone"),
         ):
             visible = {"capture_dashboard": lambda *args: [row]}
             output = io.StringIO()
@@ -756,6 +850,46 @@ class Dashboard(unittest.TestCase):
                 for other in ("GMT+3", "GMT-1", "GMT+5", "GMT+10", "GMT+", "EST"):
                     with self.assertRaises(ValueError):
                         D["date_time"](label + other, ZoneInfo(name))
+
+    def test_padded_numeric_offsets_match_the_same_iana_zone(self):
+        stamp = int(datetime.datetime(2030, 2, 4, 14, 23, tzinfo=ZoneInfo("UTC")).timestamp())
+        zone = ZoneInfo("Europe/Berlin")
+        for shown in ("GMT+01", "GMT+1:00", "GMT+01:00", "UTC+1", "UTC+01:00"):
+            with self.subTest(shown=shown):
+                self.assertEqual(D["date_time"](f"Feb 4, 2030, 3:23 PM {shown}", zone), stamp)
+
+    def test_shared_numeric_time_zone_suffixes_are_canonicalized_once(self):
+        scans = 0
+        real_fullmatch = D["re"].fullmatch
+
+        def counted(pattern, value):
+            nonlocal scans
+            if pattern.startswith("(?:GMT|UTC)([+-])"):
+                scans += 1
+            return real_fullmatch(pattern, value)
+
+        class Regex:
+            @staticmethod
+            def fullmatch(pattern, value):
+                return counted(pattern, value)
+
+        rows = [
+            [
+                "Dec 1, 2029",
+                "Active",
+                "$40 / $40",
+                f"Jan 5, 2030, 2:{minute:02d} PM UTC-5",
+            ]
+            for minute in range(20)
+        ]
+        getattr(D["offset_key"], "cache_clear", lambda: None)()
+        with mock.patch.dict(D["grants"].__globals__, {"re": Regex}):
+            result = D["grants"]("openai", rows, ZONE, NOW, None)
+        self.assertEqual(
+            result,
+            (10000, int(datetime.datetime(2030, 1, 5, 19, tzinfo=ZoneInfo("UTC")).timestamp())),
+        )
+        self.assertEqual(scans, 1)
 
     def test_command_says_when_the_displayed_time_zone_does_not_match(self):
         row = ["Dec 1, 2029", "Active", "$40 / $40", "Jan 5, 2030, 2:23 PM GMT"]
@@ -919,6 +1053,10 @@ class Dashboard(unittest.TestCase):
     def test_stdout_write_failure_is_reported_before_success(self):
         rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]
 
+        class ShortWrite(io.StringIO):
+            def write(self, text):
+                return super().write(text[:1])
+
         class Closing:
             def write(self, text):
                 return len(text)
@@ -935,12 +1073,13 @@ class Dashboard(unittest.TestCase):
         visible = {"capture_dashboard": lambda *args: rows}
         with mock.patch.object(D["runpy"], "run_path", return_value=visible), \
                 mock.patch.object(D["time"], "time", lambda: NOW), \
-                mock.patch.object(D["sys"], "argv", argv), \
-                mock.patch.object(D["sys"], "stdout", Closing()), \
-                self.assertRaises(SystemExit) as raised:
-            run(path, run_name="__main__")
-        self.assertIn("could not be written to standard output", raised.exception.code)
-        self.assertNotIn("Check the focused page", raised.exception.code)
+                mock.patch.object(D["sys"], "argv", argv):
+            for output in (Closing(), ShortWrite()):
+                with self.subTest(output=output), contextlib.redirect_stdout(output):
+                    with self.assertRaises(SystemExit) as raised:
+                        run(path, run_name="__main__")
+                    self.assertIn("could not be written to standard output", raised.exception.code)
+                    self.assertNotIn("Check the focused page", raised.exception.code)
 
     def test_closed_stdout_is_never_reported_as_success(self):
         rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]
@@ -958,6 +1097,23 @@ class Dashboard(unittest.TestCase):
                 self.assertRaises(SystemExit) as raised:
             run(path, run_name="__main__")
         self.assertIn("could not be written to standard output", raised.exception.code)
+
+    def test_stdout_write_failure_says_what_to_do_next(self):
+        rows = [["This week", "100% used", "Resets Thursday 6:00 PM"]]
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        visible = {"capture_dashboard": lambda *args: rows}
+        with mock.patch.object(D["runpy"], "run_path", return_value=visible), \
+                mock.patch.object(D["time"], "time", lambda: NOW), \
+                mock.patch.object(D["sys"], "argv", argv), \
+                mock.patch.object(D["sys"], "stdout", None), \
+                self.assertRaises(SystemExit) as raised:
+            run(path, run_name="__main__")
+        self.assertIn("Check the output destination or pipe, then run again.", raised.exception.code)
 
     def test_command_says_when_the_page_reader_cannot_be_loaded(self):
         run = runpy.run_path
@@ -1098,6 +1254,45 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(set(result["windows"]), {"main", "duet", "day"})
         self.assertEqual(scans, 1)
 
+    def test_claude_normalize_indexes_each_mapped_meter_once(self):
+        hashes = 0
+
+        class Label(str):
+            def __hash__(self):
+                nonlocal hashes
+                hashes += 1
+                return super().__hash__()
+
+        rows = [
+            [Label(f"Meter {i}"), "0% used", "Resets Thursday 6:00 PM"]
+            for i in range(20)
+        ]
+        mappings = [f"Meter {i}=win_{i}" for i in range(20)]
+        result = D["normalize"]("claude", rows, ZONE, NOW, mappings)
+        self.assertEqual(len(result["windows"]), 20)
+        self.assertEqual(hashes, 40)
+
+    def test_claude_normalize_reads_each_mapped_meter_once(self):
+        hashes = 0
+
+        class Key(str):
+            def __hash__(self):
+                nonlocal hashes
+                hashes += 1
+                return super().__hash__()
+
+        rows = [
+            [f"Meter {i}", "0% used", "Resets Thursday 6:00 PM"]
+            for i in range(20)
+        ]
+        mapped = {Key(f"Meter {i}"): f"win_{i}" for i in range(20)}
+        hashes = 0
+        result = D["normalize"](
+            "claude", rows, ZONE, NOW, [], mapped=mapped
+        )
+        self.assertEqual(len(result["windows"]), 20)
+        self.assertEqual(hashes, 20)
+
     def test_claude_normalize_resolves_a_shared_reset_once(self):
         class CountedZone(datetime.tzinfo):
             def __init__(self, inner):
@@ -1128,6 +1323,24 @@ class Dashboard(unittest.TestCase):
         result = D["normalize"]("claude", rows, zone, NOW, mappings)
         self.assertEqual(len(result["windows"]), 20)
         self.assertLessEqual(zone.conversions, 4)
+
+    def test_claude_normalize_indexes_each_reset_once(self):
+        hashes = 0
+
+        class Reset(str):
+            def __hash__(self):
+                nonlocal hashes
+                hashes += 1
+                return super().__hash__()
+
+        rows = [
+            [f"Meter {i}", "0% used", Reset(f"Resets Thursday 1:{i:02d} PM")]
+            for i in range(20)
+        ]
+        mappings = [f"Meter {i}=win_{i}" for i in range(20)]
+        result = D["normalize"]("claude", rows, ZONE, NOW, mappings)
+        self.assertEqual(len(result["windows"]), 20)
+        self.assertEqual(hashes, 20)
 
     def test_claude_normalize_computes_local_today_once_across_resets(self):
         class CountedZone(datetime.tzinfo):
@@ -1160,6 +1373,19 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(len(result["windows"]), 20)
         self.assertEqual(zone.conversions, 1)
 
+    def test_claude_same_day_resets_convert_only_the_observation_time(self):
+        rows = [
+            [f"Meter {i}", "0% used", f"Resets at 1:{i:02d} PM"]
+            for i in range(20)
+        ]
+        mappings = [f"Meter {i}=win_{i}" for i in range(20)]
+        clock = mock.Mock(wraps=datetime.datetime)
+        with mock.patch.dict(D["normalize"].__globals__, {"datetime": clock}):
+            result = D["normalize"]("claude", rows, ZONE, NOW, mappings)
+        clock.fromtimestamp.assert_called_once_with(NOW, ZONE)
+        for i in range(20):
+            self.assertEqual(result["windows"][f"win_{i}"]["reset_at"], NOW + 3600 + i * 60)
+
     def test_claude_normalize_reads_shared_meter_values_once(self):
         calls = []
         real_meter = D["claude_meter"]
@@ -1178,6 +1404,26 @@ class Dashboard(unittest.TestCase):
         self.assertEqual(len(result["windows"]), 20)
         self.assertEqual(calls, ["0% used"])
 
+    def test_claude_normalize_parses_shared_meter_amounts_once(self):
+        calls = []
+        real_dollars = D["dollars"]
+
+        def counted(value):
+            calls.append(value)
+            return real_dollars(value)
+
+        rows = [
+            [f"Meter {i}", f"${i} / $25 USD used", "Resets Thursday 6:00 PM"]
+            for i in range(1, 21)
+        ]
+        mappings = [f"Meter {i}=win_{i}" for i in range(1, 21)]
+        with mock.patch.dict(D["normalize"].__globals__, {"dollars": counted}):
+            result = D["normalize"]("claude", rows, ZONE, NOW, mappings)
+        self.assertEqual(len(result["windows"]), 20)
+        self.assertEqual(result["windows"]["win_1"]["remaining_bps"], 9600)
+        self.assertEqual(len(calls), 21)
+        self.assertEqual(calls.count("$25"), 1)
+
     def test_invalid_command_names_the_failing_option(self):
         run = runpy.run_path
         path = str(Path(__file__).with_name("dashboard.py"))
@@ -1185,6 +1431,14 @@ class Dashboard(unittest.TestCase):
         for source, options, expected in (
             ("claude", ["--timezone", "America/Nowhere", "--map", "This week=main"], "--timezone 'America/Nowhere'"),
             ("claude", [*zone, "--map", "This week"], "--map must use unique LABEL=WINDOW pairs"),
+            (
+                "claude", [*zone, "--map", "This week=main", "--map", "This week=other"],
+                "--map repeats LABEL 'This week'. Map each label only once",
+            ),
+            (
+                "claude", [*zone, "--map", "This week=main", "--map", "24-hour limit=main"],
+                "--map repeats WINDOW 'main'. Give each label a different window",
+            ),
             ("claude", [*zone], "required: --map"),
             ("claude", [*zone, "--map", "This week=main", "--unknown"], "unrecognized arguments: --unknown"),
             ("openai", [*zone, "--map", "credit=grant"], "--account is required"),
@@ -1235,6 +1489,25 @@ class Dashboard(unittest.TestCase):
         self.assertLessEqual(comparisons, 5)
         with self.assertRaises(ValueError):
             D["destinations"]("claude", ["Meter 1=same", "Meter 2=same"])
+
+    def test_destinations_indexes_each_window_once(self):
+        hashes = 0
+
+        class Window(str):
+            def __hash__(self):
+                nonlocal hashes
+                hashes += 1
+                return super().__hash__()
+
+        class Mapping(str):
+            def split(self, sep=None, maxsplit=-1):
+                key, dest = super().split(sep, maxsplit)
+                return [key, Window(dest)]
+
+        mappings = [Mapping(f"Meter {i}=win_{i}") for i in range(20)]
+        result = D["destinations"]("claude", mappings)
+        self.assertEqual(len(result), 20)
+        self.assertEqual(hashes, 20)
 
     def test_claude_malformed_rows_raise_value_error(self):
         valid = ["This week", "0% used", "Resets Thursday 6:00 PM"]
@@ -1305,6 +1578,13 @@ class Dashboard(unittest.TestCase):
                 tracemalloc.stop()
         self.assertEqual(result["windows"]["main"]["remaining_bps"], 10000)
         self.assertLess(peak - before, 10000)
+
+    def test_claude_meter_labels_may_contain_equals_signs(self):
+        rows = [["input=output", "0% used", "Resets Thursday 6:00 PM"]]
+        result = D["normalize"](
+            "claude", rows, ZONE, NOW, ["input=output=main"]
+        )
+        self.assertEqual(result["windows"]["main"]["remaining_bps"], 10000)
 
     def test_destinations_malformed_mappings_raise_value_error(self):
         for mappings in (123, "This week=main", [None], ["This week=main", 1]):
@@ -1445,6 +1725,91 @@ class Dashboard(unittest.TestCase):
                     print("y" * 10000, file=D["sys"].stderr)
         self.assertEqual(buffers, [])
 
+    def test_discard_output_redirects_original_streams_without_file_descriptors(self):
+        for name in ("__stdout__", "__stderr__"):
+            stream = io.StringIO()
+            with self.subTest(name=name), mock.patch.object(D["sys"], name, stream):
+                with self.assertRaises(RuntimeError), D["discard_output"]():
+                    getattr(D["sys"], name).write("page secret")
+                    raise RuntimeError()
+                self.assertIs(getattr(D["sys"], name), stream)
+                self.assertEqual(stream.getvalue(), "")
+
+    def test_discard_output_drops_text_buffered_in_the_original_streams(self):
+        for fd, name in ((1, "__stdout__"), (2, "__stderr__"), (1, "stdout"), (2, "stderr")):
+            saved = os.dup(fd)
+            try:
+                with self.subTest(name=name), tempfile.TemporaryFile() as target:
+                    os.dup2(target.fileno(), fd)
+                    with open(fd, "w", closefd=False) as stream, \
+                            mock.patch.object(D["sys"], name, stream):
+                        with D["discard_output"]():
+                            D["sys"].__dict__[name].write("page secret")
+                            stream.write("saved stream secret")
+                    target.seek(0)
+                    self.assertEqual(target.read(), b"")
+            finally:
+                os.dup2(saved, fd)
+                os.close(saved)
+
+    def test_discard_output_preserves_text_buffered_before_entering(self):
+        for fd, current, original in ((1, "stdout", "__stdout__"), (2, "stderr", "__stderr__")):
+            saved = os.dup(fd)
+            try:
+                with self.subTest(stream=current), tempfile.TemporaryFile() as target:
+                    os.dup2(target.fileno(), fd)
+                    with open(fd, "w", closefd=False) as stream, \
+                            mock.patch.object(D["sys"], current, stream), \
+                            mock.patch.object(D["sys"], original, stream):
+                        getattr(D["sys"], current).write("before ")
+                        with D["discard_output"]():
+                            getattr(D["sys"], current).write("during ")
+                            getattr(D["sys"], original).write("secret ")
+                        getattr(D["sys"], current).write("after")
+                    target.seek(0)
+                    self.assertEqual(target.read(), b"before after")
+            finally:
+                os.dup2(saved, fd)
+                os.close(saved)
+
+    def test_discard_output_stops_if_saving_an_open_descriptor_fails(self):
+        error = OSError(errno.EPERM, "cannot duplicate output descriptor")
+        with mock.patch.object(D["fcntl"], "fcntl", side_effect=error), \
+                self.assertRaises(OSError) as raised:
+            with D["discard_output"]():
+                self.fail("page reader ran with unredirected output")
+        self.assertIs(raised.exception, error)
+
+    def test_output_redirection_failure_is_not_blamed_on_the_reader(self):
+        argv = [
+            "dashboard.py", "claude", "--browser", "safari",
+            "--timezone", "America/New_York", "--map", "This week=main",
+        ]
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        error = OSError(errno.EMFILE, "too many open files")
+        with mock.patch.object(D["fcntl"], "fcntl", side_effect=error):
+            with mock.patch.object(D["sys"], "argv", argv):
+                with self.assertRaises(SystemExit) as raised:
+                    run(path, run_name="__main__")
+        self.assertIn("output redirection failed", raised.exception.code)
+        self.assertIn("Close unused files or programs", raised.exception.code)
+        self.assertNotIn("visible.py could not be loaded", raised.exception.code)
+        self.assertNotIn("Check the focused page", raised.exception.code)
+
+    def test_discard_output_recloses_standard_descriptors_reused_by_the_reader(self):
+        saved = os.dup(2)
+        try:
+            os.close(2)
+            with D["discard_output"]():
+                reused = os.open(os.devnull, os.O_WRONLY)
+                self.assertEqual(reused, 2)
+            with self.assertRaises(OSError):
+                os.fstat(2)
+        finally:
+            os.dup2(saved, 2)
+            os.close(saved)
+
     def test_discard_output_handles_closed_standard_descriptors(self):
         saved = {fd: os.dup(fd) for fd in (1, 2)}
         try:
@@ -1460,20 +1825,29 @@ class Dashboard(unittest.TestCase):
                 os.dup2(copy, fd)
                 os.close(copy)
 
+    def test_redirect_fd_sets_close_on_exec_in_place(self):
+        with tempfile.TemporaryFile() as target:
+            fd = target.fileno()
+            os.set_inheritable(fd, True)
+            D["redirect_fd"](fd, fd, inheritable=False)
+            self.assertFalse(os.get_inheritable(fd))
+
     def test_discard_output_preserves_open_and_closed_standard_descriptors(self):
         saved = {fd: os.dup(fd) for fd in (1, 2)}
         try:
             for open_fd, closed_fd in ((1, 2), (2, 1)):
                 with self.subTest(open_fd=open_fd, closed_fd=closed_fd), \
                         tempfile.TemporaryFile() as target:
-                    os.dup2(target.fileno(), open_fd)
+                    D["redirect_fd"](target.fileno(), open_fd, inheritable=False)
                     os.close(closed_fd)
                     with D["discard_output"]():
+                        self.assertFalse(os.get_inheritable(open_fd))
                         os.write(open_fd, b"noise")
                         with self.assertRaises(OSError):
                             os.write(closed_fd, b"leak")
                     with self.assertRaises(OSError):
                         os.fstat(closed_fd)
+                    self.assertFalse(os.get_inheritable(open_fd))
                     os.write(open_fd, b"ok")
                     target.seek(0)
                     self.assertEqual(target.read(), b"ok")
@@ -1556,3 +1930,118 @@ class Dashboard(unittest.TestCase):
         row = ["This week", "0% used", "Resets Thursday 6:00 PM"]
         with self.assertRaises(D["DuplicateMeter"]):
             D["normalize"]("claude", [row, row, None], ZONE, NOW, ["This week=main"])
+
+    def test_spring_forward_check_does_not_binary_search_offsets(self):
+        class CountedZone(datetime.tzinfo):
+            def __init__(self, inner):
+                self.inner = inner
+                self.offsets = 0
+
+            def utcoffset(self, dt):
+                self.offsets += 1
+                return self.inner.utcoffset(dt)
+
+            def dst(self, dt):
+                return self.inner.dst(dt)
+
+            def tzname(self, dt):
+                return self.inner.tzname(dt)
+
+            def fromutc(self, dt):
+                return self.inner.fromutc(dt.replace(tzinfo=self.inner)).replace(
+                    tzinfo=self
+                )
+
+        expected = int(datetime.datetime(2030, 3, 11, 2, 30, tzinfo=ZONE).timestamp())
+        for hour, minute, limit in ((3, 0, 10), (3, 15, 10), (12, 0, 8)):
+            zone = CountedZone(ZONE)
+            now = int(datetime.datetime(2030, 3, 10, hour, minute, tzinfo=ZONE).timestamp())
+            with self.subTest(hour=hour, minute=minute):
+                self.assertEqual(D["next_reset"]("Resets at 2:30 AM", zone, now), expected)
+                self.assertLessEqual(zone.offsets, limit)
+
+    def test_invalid_command_says_when_a_map_label_is_unusable(self):
+        run = runpy.run_path
+        path = str(Path(__file__).with_name("dashboard.py"))
+        for label in ("This  week", "This week\n", "a" * 129):
+            argv = [
+                "dashboard.py", "claude", "--browser", "safari",
+                "--timezone", "America/New_York", "--map", f"{label}=main",
+            ]
+            with self.subTest(label=label), \
+                    mock.patch.object(D["sys"], "argv", argv), \
+                    self.assertRaises(SystemExit) as raised:
+                run(path, run_name="__main__")
+            self.assertIn(
+                "--map LABEL must be 1-128 printable characters with single spaces",
+                raised.exception.code,
+            )
+
+    def test_named_time_zone_suffixes_skip_offset_formatting(self):
+        formats = 0
+
+        class CountedDatetime(datetime.datetime):
+            def strftime(self, fmt):
+                nonlocal formats
+                formats += 1
+                return super().strftime(fmt)
+
+        rows = [
+            [
+                "Dec 1, 2029",
+                "Active",
+                "$40 / $40",
+                f"Jan 5, 2030, 2:{minute:02d} PM EST",
+            ]
+            for minute in range(20)
+        ]
+        with mock.patch.dict(D["date_time"].__globals__, {"datetime": CountedDatetime}):
+            result = D["grants"]("openai", rows, ZONE, NOW, None)
+        self.assertEqual(
+            result,
+            (10000, int(datetime.datetime(2030, 1, 5, 19, tzinfo=ZoneInfo("UTC")).timestamp())),
+        )
+        self.assertEqual(formats, 0)
+
+    def test_claude_daily_reset_within_24_hours_skips_local_conversion(self):
+        rows = [["24-hour limit", "0% used", "Resets at 9:08 AM"]]
+        clock = mock.Mock(wraps=datetime.datetime)
+        with mock.patch.dict(D["normalize"].__globals__, {"datetime": clock}):
+            result = D["normalize"]("claude", rows, ZONE, NOW, ["24-hour limit=day"])
+        self.assertEqual(result["windows"]["day"]["reset_at"], NOW + (21 * 60 + 8) * 60)
+        clock.fromtimestamp.assert_called_once_with(NOW, ZONE)
+
+    def test_date_only_grants_skip_round_trip_for_unambiguous_dates(self):
+        rows = [
+            ["Dec 1, 2029", "Active", "$40 / $40", f"Jan {day}, 2030"]
+            for day in range(2, 22)
+        ]
+        clock = mock.Mock(wraps=datetime.datetime)
+        with mock.patch.dict(D["date_time"].__globals__, {"datetime": clock}):
+            result = D["grants"]("openai", rows, ZONE, NOW, None)
+        self.assertEqual(
+            result,
+            (10000, int(datetime.datetime(2030, 1, 2, tzinfo=ZONE).timestamp())),
+        )
+        self.assertEqual(clock.fromtimestamp.call_count, 0)
+
+    def test_date_only_grants_reject_a_skipped_date_with_no_zone(self):
+        apia = ZoneInfo("Pacific/Apia")
+
+        class LocalApia(datetime.datetime):
+            def timestamp(self):
+                if self.tzinfo is None:
+                    return self.replace(tzinfo=apia).timestamp()
+                return super().timestamp()
+
+            @classmethod
+            def fromtimestamp(cls, ts, tz=None):
+                return datetime.datetime.fromtimestamp(ts, apia if tz is None else tz)
+
+        with mock.patch.dict(D["date_time"].__globals__, {"datetime": LocalApia}):
+            with self.assertRaises(ValueError):
+                D["date_time"]("Dec 30, 2011", None)
+            self.assertEqual(
+                D["date_time"]("Dec 31, 2011", None),
+                int(datetime.datetime(2011, 12, 31, tzinfo=apia).timestamp()),
+            )

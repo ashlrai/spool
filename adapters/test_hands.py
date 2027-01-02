@@ -16,7 +16,8 @@ from unittest.mock import patch
 import storage
 from test_fence import FENCE, LOCAL, MAC, NO_FENCE
 import together
-from worker import COUNTS, QuotaPaused, Refusal, Steps, acp_reply, claude_result, filled, shows_only, total
+from worker import (COUNTS, QuotaPaused, Refusal, Steps, acp_allows, acp_reply, claude_result, filled,
+                    shows_only, total)
 
 WORKER = Path(__file__).with_name("worker.py")
 
@@ -348,10 +349,19 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertEqual((done.returncode, done.stderr), (1, "using apps needs --project\n"))
 
     def test_a_reader_reports_and_changes_nothing(self):
+        git, log = self.bin / "git", self.home / "git.log"
+        git.write_text(f"""#!/bin/sh
+echo "$@" >> '{log}'
+exec {shutil.which("git")} "$@"
+""")
+        git.chmod(0o755)
         code, reply = self.work("pathlib.Path('sum.py').write_text('mine')", role="reader")
         self.assertEqual((code, reply["edits"], reply["brief"]), (0, {}, "Fixed the sum. Ran the tests."))
         self.assertIn("Change nothing", self.seen["said"])
         self.assertNotIn("edit files in place", self.seen["said"].lower())
+        self.assertEqual(log.read_text().count(" --others "), 0)
+        self.assertEqual(self.work("pathlib.Path('tool.py').write_text('mine')")[0], 65)
+        self.assertEqual(log.read_text().count(" --others "), 1)
 
     def test_reads_are_traced_without_keeping_them_as_edits(self):
         with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
@@ -416,6 +426,27 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertEqual(spent.scans, 1)
         self.assertEqual(steps.used(), [dict(model="m[1m]", input=100, fast=True)])
 
+    def test_the_final_report_checks_fast_mode_in_the_trace_totals(self):
+        class Rows(dict):
+            visits = 0
+
+            def values(self):
+                for row in super().values():
+                    Rows.visits += 1
+                    yield row
+
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+            steps = Steps()
+        for n in range(100):
+            steps.record(n, dict(model="m", input=1, fast=True))
+            steps.record(100 + n, dict(model="other", input=1))
+        steps.used()
+        steps.spent, steps.sums = Rows(steps.spent), Rows(steps.sums)
+        models = {"m[1m]": dict(input_tokens=120), "other": dict(input_tokens=80)}
+        steps.spend(dict(type="result", modelUsage=models))
+        self.assertEqual(Rows.visits, 2)
+        self.assertEqual(steps.used(), [dict(model="m[1m]", input=120, fast=True), dict(model="other", input=80)])
+
     def test_the_trace_stops_sizing_usage_at_the_first_row_that_does_not_fit(self):
         with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
             steps = Steps()
@@ -475,6 +506,26 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         report(0, input_tokens=2, speed="fast")
         self.assertEqual(steps.used(), [dict(model="m", input=99), dict(model="m", input=2, fast=True)])
 
+    def test_the_trace_does_not_copy_the_reply_so_far_for_each_chunk(self):
+        class Chunk(str):
+            copied = 0
+
+            def __radd__(self, earlier):
+                Chunk.copied += len(earlier)
+                return earlier + str(self)
+
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+            steps = Steps()
+        lines = []
+        steps.on, steps.talks, steps.write = True, True, lines.append
+        for _ in range(100):
+            steps.say("text", Chunk("ab"))
+        steps.say("thought", "wait")
+        steps.say("text", "done")
+        steps.flush()
+        self.assertEqual(Chunk.copied, 0)
+        self.assertEqual(lines, [dict(text="ab" * 80), dict(text="ab" * 20), dict(thought="wait"), dict(text="done")])
+
     def test_a_streamed_reply_only_adds_up_new_token_counts(self):
         with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
             steps = Steps()
@@ -493,6 +544,20 @@ pathlib.Path("new.py").write_text(subprocess.run([apps, "type", "Demo", "@k3f9a"
         self.assertEqual([line["used"] for line in lines if "used" in line], [[dict(input=5)], [dict(input=5, output=2)]])
         self.assertEqual("".join(line.get("text", "") for line in lines).strip(), "x" * 100)
 
+    def test_acp_resolves_each_path_once_per_permission_request(self):
+        call = dict(locations=[dict(path="sum.py")] * 50, content=[dict(path="sum.py")] * 50)
+        with patch("worker.os.path.realpath", wraps=os.path.realpath) as resolved:
+            self.assertTrue(acp_allows(call, self.repo))
+        self.assertEqual(resolved.call_count, 1)
+        # A link can change between requests.
+        link = self.repo / "link"
+        link.symlink_to("sum.py")
+        call["content"].append(dict(path="link"))
+        self.assertTrue(acp_allows(call, self.repo))
+        link.unlink()
+        link.symlink_to(self.home)
+        self.assertFalse(acp_allows(call, self.repo))
+
     @unittest.skipIf(MAC and not LOCAL, "no fence starts inside another")
     def test_acp_counts_tokens_with_and_without_a_trace(self):
         agent = """
@@ -501,8 +566,14 @@ for result in (dict(protocolVersion=1), dict(sessionId="s"), dict(stopReason="en
     request = json.loads(input())
     if request["method"] == "session/prompt":
         pathlib.Path("new.py").write_text("x")
-        update = dict(sessionUpdate="usage_update", usage=dict(inputTokens=5, outputTokens=2))
-        print(json.dumps(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId="s", update=update))))
+        for update in (
+            dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text="Fixed it.")),
+            dict(sessionUpdate="tool_call", toolCallId="a", title="Read", kind="read", status="completed"),
+            dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text="  ")),
+            dict(sessionUpdate="tool_call", toolCallId="b", title="Read", kind="read", status="completed"),
+            dict(sessionUpdate="usage_update", usage=dict(inputTokens=5, outputTokens=2)),
+        ):
+            print(json.dumps(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId="s", update=update))))
     print(json.dumps(dict(jsonrpc="2.0", id=request["id"], result=result)), flush=True)
 """
         for trace in ("0", "1"):
@@ -511,6 +582,7 @@ for result in (dict(protocolVersion=1), dict(sessionId="s"), dict(stopReason="en
                     options = ("--", sys.executable, "-c", agent.replace("end_turn", stop))
                     code, reply = self.work("pass", "acp", options=options, env={"LC_SPOOL_TRACE": trace})
                     self.assertEqual((code, reply.get("edits"), reply.get("tokens")), (0, {"new.py": "x"}, 7), reply)
+                    self.assertEqual(reply["brief"].splitlines()[0], "Fixed it.")
                     if stop == "max_tokens":
                         self.assertIn("cut off", reply["brief"])
 
@@ -776,7 +848,27 @@ print()
 print("  " + json.dumps(messages))
 sys.exit()
 """
-        self.assertEqual(self.work(do, role="reader"), (0, dict(brief="Last", edits={})))
+        for prefix in ("", "sys.stdout.write(chr(0xfeff))"):
+            with self.subTest(prefix):
+                self.assertEqual(self.work(prefix + do, role="reader"), (0, dict(brief="Last", edits={})))
+
+    def test_a_message_list_without_an_answer_does_not_repeat_the_prompt(self):
+        do = "print(json.dumps([dict(role='user', content=said), dict(role='assistant', content=[])])); sys.exit()"
+        reply = dict(brief="The agent said nothing about its changes.", edits={"new.py": "x"})
+        self.assertEqual(self.work("pathlib.Path('new.py').write_text('x'); " + do), (0, reply))
+        done = self.start(do, role="reader")
+        self.assertEqual((done.returncode, done.stderr), (68, "the agent said nothing\n"))
+
+    def test_codex_can_finish_without_a_text_field(self):
+        do = """
+pathlib.Path('new.py').write_text('x')
+print(json.dumps(dict(type="item.completed", item=dict(type="agent_message"))))
+print(json.dumps(dict(type="turn.completed", usage=dict(input_tokens=5, output_tokens=2))))
+sys.exit()
+"""
+        reply = dict(brief="The agent said nothing about its changes.", edits={"new.py": "x"}, tokens=7)
+        self.assertEqual(self.work(do, "codex"), (0, reply))
+        self.assertEqual(self.work(do.replace("turn.completed", "turn.failed"), "codex")[0], 68)
 
     def test_claude_can_finish_without_a_result_field(self):
         def finish(failed):
@@ -858,6 +950,17 @@ sys.exit()
         rows = [row if isinstance(row, dict) else
                 dict(type="result", subtype="success", is_error=False, result=row, usage=dict(input_tokens=5, output_tokens=2)) for row in rows]
         return f"print({chr(10).join(map(json.dumps, rows))!r}, flush=True)\n"
+
+    def test_a_deadline_keeps_a_complete_codex_turn_without_a_final_newline(self):
+        do = """
+import time
+pathlib.Path('new.py').write_text('x')
+print(json.dumps(dict(type="item.completed", item=dict(type="agent_message", text="Done"))))
+print(json.dumps(dict(type="turn.completed", usage=dict(input_tokens=5, output_tokens=2))), end="", flush=True)
+time.sleep(60)
+"""
+        code, reply = self.work(do, "codex", options=("--timeout", "3"))
+        self.assertEqual((code, reply), (0, dict(brief="Done", edits={"new.py": "x"}, tokens=7)))
 
     def test_finished_work_counts_although_a_server_still_runs(self):
         # Claude Code waits for a command that it left in the background, long after its answer.
@@ -1075,6 +1178,7 @@ pathlib.Path('new.py').write_text('x')
     def test_setup_gets_no_keys_and_the_agent_no_more_than_before(self):
         given = {"NPM_TOKEN": "hunter2", "npm_config_password": "hunter2", "MYSQL_PWD": "hunter2",
                  "RABBITMQ_DEFAULT_PASS": "hunter2", "db_pass": "hunter2",
+                 "GPG_PASSPHRASE": "hunter2", "signing_passphrase": "hunter2",
                  "AZURE_DEVOPS_EXT_PAT": "hunter2", "github_pat": "hunter2",
                  "REDISCLI_AUTH": "hunter2", "npm_config__auth": "hunter2", "SPOOL_KEYS": "2"}
         given["SSLKEYLOGFILE"] = str(self.home / "keys")
@@ -1148,7 +1252,7 @@ pathlib.Path('new.py').write_text('x')
                 self.refused("setup changed a file of the request", "--setup", setup)
 
     def test_only_a_name_inside_the_project_is_carried(self):
-        for name in (str(self.repo / ".env"), "/etc/hosts", "../x", "a/../../x", "", ".", ".git/config"):
+        for name in (str(self.repo / ".env"), "/etc/hosts", "../x", "a/../../x", "", ".", ".git/config", ".GIT/config", "sub/.Git/config"):
             with self.subTest(name):
                 done = self.start("pass", options=("--carry", name))
                 self.assertEqual((done.returncode, done.stderr), (1, "--carry needs a name inside the project\n"))
@@ -1172,12 +1276,14 @@ pathlib.Path('new.py').write_text('x')
         cases = {"file": missing, "up": missing, "folder": missing, "folder/file": missing, "lost": missing, "none": missing,
                  "way/new": missing, "back": leaves, "deep": leaves}
         # Git has the first, the request holds the second and the last is named twice.
-        cases.update({name: "the copy already has a carried name" for name in ("tool.py", "new.py")})
+        already = "--carry entry {} already exists in the copy. Omit that --carry option"
+        cases.update({name: already.format(1) for name in ("tool.py", "new.py")})
         for name, reason in cases.items():
             with self.subTest(name):
                 self.refused(reason, "--carry", name)
         (self.repo / ".env").write_text("PORT=1")
-        self.refused("the copy already has a carried name", "--carry", ".env", "--carry", ".env")
+        self.refused(already.format(2), "--carry", ".env", "--carry", "tool.py")
+        self.refused(already.format(2), "--carry", ".env", "--carry", ".env")
         self.assertEqual([(p.name, p.read_text()) for p in outside.iterdir()], [("file", "private")])
 
     def test_a_project_names_the_option_it_cannot_use(self):
@@ -1203,6 +1309,14 @@ pathlib.Path('new.py').write_text('x')
             done = subprocess.run([sys.executable, "-I", WORKER, agent, "--allow-remote", "--shell", *project],
                                   input="{}", env=dict(HOME=str(self.home), PATH=str(self.bin)), capture_output=True, text=True)
             self.assertEqual((done.returncode, done.stderr), (1, "--shell needs --project with Claude Code or Codex\n"))
+
+    def test_a_custom_agent_needs_the_model_as_a_separate_argument(self):
+        why = "--model needs {model} as a separate argument after --\n"
+        for agent in ("acp", "command"):
+            with self.subTest(agent):
+                done = self.start("pass", agent, options=("--model", "m", "--", "agent", "--model={model}"))
+                self.assertEqual((done.returncode, done.stderr), (1, why))
+                self.assertIsNone(self.seen)
 
     def test_an_empty_argument_keeps_the_option_before_it(self):
         program = ["agent", "--prefix", "", "--model", "{model}", "--effort", "{effort}"]
@@ -1283,6 +1397,26 @@ pathlib.Path('new.py').write_text('x')
     def test_project_accepts_a_path_under_home(self):
         code, reply = self.work("pathlib.Path('sum.py').write_text('a + b\\n')", options=("--project", "~/repo"))
         self.assertEqual((code, reply["edits"]), (0, {"sum.py": "a + b\n"}))
+        done = self.start("pass", "claude", options=("--project", "~spool-no-such-user/repo"))
+        self.assertEqual((done.returncode, done.stderr), (1, "--project needs an absolute path\n"))
+        self.assertIsNone(self.seen)
+
+    def test_request_files_cannot_write_into_git_metadata(self):
+        env = dict(HOME=str(self.home), PATH=f"{self.bin}:{os.environ['PATH']}")
+        for name in (".git/hooks/trap", "sub/.git/config", ".GIT/config", "sub/.Git/hooks/trap", ".", ""):
+            with self.subTest(name):
+                seen = self.home / "seen.json"
+                seen.unlink(missing_ok=True)
+                request = dict(
+                    version=1, role="writer", goal="Fix it. DO:pathlib.Path('sum.py').write_text('x')END",
+                    files={"sum.py": "a - b\n", name: "x\n"}, briefs=[], writable=["sum.py"], feedback="",
+                )
+                done = subprocess.run(
+                    [sys.executable, "-I", WORKER, "grok", "--allow-remote", "--project", self.repo],
+                    input=json.dumps(request), env=env, capture_output=True, text=True, timeout=60,
+                )
+                self.assertEqual((done.returncode, done.stderr), (68, "invalid file name\n"))
+                self.assertFalse(seen.exists())
 
 
 def load_tests(loader, tests, pattern):

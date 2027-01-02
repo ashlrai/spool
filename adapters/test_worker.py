@@ -399,10 +399,13 @@ pathlib.Path(os.environ["HOME"], "folders").write_text(json.dumps(seen))
         silent = 'sys.exit("PRIVATE Error: Agent error: The model ended its turn without a response. Send a message to continue.")'
         answer = f"print({json.dumps(ANSWER)!r})"
         for first, second, listed, turns, stage in (
-            (silent, answer, True, 2, None),
-            (silent, silent, True, 2, "no_answer"),
-            (silent, answer, False, 1, "no_answer"),
-            (silent.replace("without a response", ""), answer, True, 1, "transport"),
+            (silent, answer, ["calm-river"], 2, None),
+            (silent, silent, ["calm-river"], 2, "no_answer"),
+            (silent, answer, [], 1, "no_answer"),
+            (silent, answer, ["calm-river", "PRIVATE"], 1, "no_answer"),
+            (silent, answer, [None], 1, "no_answer"),
+            (silent, answer, [" "], 1, "no_answer"),
+            (silent.replace("without a response", ""), answer, ["calm-river"], 1, "transport"),
         ):
             with self.subTest(second=second, listed=listed, stage=stage):
                 self.fake_cli("devin", f"""
@@ -414,8 +417,9 @@ if args == ["--help"]:
 elif args[0] == "list":
     assert args == ["list", "--format", "json", *near] and pathlib.Path.cwd().name == "trusted"
     title = (home / "turns").read_text().split("\\n")[0][:80]
-    mine = [dict(id="calm-river", title=title)] if {listed} else []
-    print(json.dumps([dict(id="loud-otter", title=None), dict(id="old-tree", title="Request 1"), *mine]))
+    mine = [dict(id=key, title=title) for key in {listed!r}]
+    print(json.dumps([dict(id="no-title"), dict(id="loud-otter", title=None),
+                      dict(id="old-tree", title="Request 1"), *mine, None]))
 else:
     value = lambda name: args[args.index(name) + 1]
     said = pathlib.Path(value("--prompt-file")).read_text()
@@ -434,9 +438,12 @@ else:
                 end = self.invoke("devin", "--allow-remote", "--model", "test", "--devin-workspace", str(self.home / "trusted"))
                 self.expect_stopped(end, stage) if stage else self.expect_ok(end)
                 self.assertEqual((self.home / "turns").read_text().count("\0"), turns)
+                if stage == "no_answer" and turns == 1:
+                    self.assertIn(b"could not identify a single session to resume", end.stderr)
+                    self.assertIn(b"'devin list --format json' in the same workspace", end.stderr)
 
     def test_a_second_message_to_devin_gets_only_the_time_that_is_left(self):
-        args, seen = SimpleNamespace(timeout=100, devin_included=False, reading=worker.Reading()), []
+        seen = []
 
         def run_cli(args, argv, prompt, cwd, env, tmp, errors):
             seen.append(args.timeout)
@@ -445,15 +452,26 @@ else:
                 raise subprocess.CalledProcessError(1, argv)
             return "said", 0, None
 
-        def listed(*_, **__):
+        def listed(*_, timeout, **__):
+            self.assertEqual(timeout, 60)
             title = (self.home / "input.txt").read_text()
             return SimpleNamespace(stdout=json.dumps([dict(id="calm-river", title=title)]))
 
-        (self.home / "input.txt").write_text("task")
-        with patch.object(worker, "run_cli", run_cli), patch.object(worker, "cli_argv", list), \
-                patch("subprocess.run", listed), patch("time.monotonic", side_effect=[10, 70]):
-            said = worker.devin_answer(args, ["devin"], self.home / "input.txt", self.home, {}, self.home)
-        self.assertEqual((said, seen), (("said", None), [100, 40]))
+        def answer(*times):
+            seen.clear()
+            args = SimpleNamespace(timeout=100, devin_included=False, reading=worker.Reading())
+            path = self.home / "input.txt"
+            path.write_text("task")
+            with patch.object(worker, "run_cli", run_cli), patch.object(worker, "cli_argv", list), \
+                    patch("subprocess.run", listed), patch("time.monotonic", side_effect=times):
+                return worker.devin_answer(args, ["devin"], path, self.home, {}, self.home)
+
+        self.assertEqual(answer(10, 50, 70), ("said", None))
+        self.assertEqual(seen, [100, 40])
+        for times in ((10, 110), (10, 50, 111)):
+            with self.subTest(times=times), self.assertRaises(TimeoutError):
+                answer(*times)
+            self.assertEqual(seen, [100])
 
     def test_only_macos_claude_uses_the_effective_os_username(self):
         self.env.update(
@@ -571,14 +589,21 @@ Path.home().joinpath("asked").write_text(sys.argv[sys.argv.index("--model") + 1]
         def step(kind, **extra):
             return dict(event="step_update", step_update=dict(
                 state="DONE", step_type=kind, conversation_id="c", **extra))
-        def parse(events):
+        def parse(events, steps=None):
             stream = io.BytesIO(b"".join((json.dumps(e) + "\n").encode() for e in events))
-            return worker.agy_result(stream, "c")
+            return worker.agy_result(stream, "c", steps=steps)
         user, done = step("user_input"), step("agent_response")
         data = dict(status="SUCCESS", conversation_id="c", num_turns=1,
                     response=json.dumps(ANSWER), usage=dict(total_tokens=123))
         final = dict(event="result", result=data)
         self.assertEqual(parse([user, done, final]), (data["response"], 123))
+        events = [user, *[step("thinking")] * 100, done, final]
+        for on, calls in ((False, 0), (True, len(events))):
+            with self.subTest(on=on):
+                steps = Mock(on=on)
+                self.assertEqual(parse(events, steps), (data["response"], 123))
+                self.assertEqual(steps.feed.call_count, calls)
+                self.assertEqual(steps.flush.call_count, calls)
         # Its total leaves out what came from the cache.
         usage = dict(input_tokens=100, output_tokens=23, cache_read_tokens=877, total_tokens=123)
         self.assertEqual(parse([user, done, dict(event="result", result=dict(data, usage=usage))])[1], 1000)
@@ -591,6 +616,7 @@ Path.home().joinpath("asked").write_text(sys.argv[sys.argv.index("--model") + 1]
             [user, step("tool"), done, final], [user, step("thinking", tool_name="x"), done, final], [user, step("agent_response", tool_info={}), final],
             [user, step("agent_response", subagent_info={}), final],
             [user, dict(event="error"), done, final],
+            [user, done, final, display, done], [user, done, final, dict(display, error="PRIVATE")],
         ):
             with self.assertRaises(worker.Refusal):
                 parse(bad)
@@ -613,6 +639,7 @@ for kind in ["user_input", "agent_response"]:
 print(json.dumps(dict(event="result", result=dict(
     conversation_id="c", status="SUCCESS", num_turns=1,
     response=%r, usage=dict(total_tokens=11)))))
+print(json.dumps(dict(event="redraw")))
 """ % json.dumps(REPLACEMENT))
         self.expect_ok(
             self.invoke("agy", "--allow-remote", "--model", "gemini-4-test", "--replace"),
@@ -640,9 +667,14 @@ print(json.dumps(dict(event="result", result=dict(
             {"writable": "x.py"},
             {"briefs": [{}]},
             {"feedback": ["x"]},
-            {"timeout_ms": "soon"},
         ):
             self.expect_stopped(self.invoke("claude", "--allow-remote", request=dict(REQUEST, **change)))
+        for timeout in (0, -1, True, False, 1.5, "soon", None):
+            with self.subTest(timeout=timeout):
+                request = dict(REQUEST, timeout_ms=timeout)
+                result = self.invoke("claude", "--allow-remote", request=request)
+                self.expect_stopped(result)
+                self.assertIn(b"timeout_ms must be a positive integer", result.stderr)
         # Never with 1. From another computer that says nothing, and the job would wait.
         for request in (b"", b"{", b"\xff", b"[]", b"{}", b'{"version":1,"version":1}', b" " * worker.LIMIT + b"{}"):
             result = self.invoke("claude", "--allow-remote", request=request)
@@ -680,6 +712,10 @@ print(json.dumps(dict(event="result", result=dict(
             self.assertEqual(result["edits"], {})
             self.assertTrue(result["brief"].endswith("☃\n\n" + ask), result["brief"][-60:])
             self.assertLessEqual(len(result["brief"].encode()), 4096)
+        for changes in (None, False, 0, "", {}):
+            reply = dict(brief=ask, replacements=changes)
+            with self.subTest(changes=changes), self.assertRaises(worker.Refusal):
+                worker.proposal(REQUEST, json.dumps(reply), None, replace=True)
 
     def test_an_agent_that_needs_nothing_asks_nothing(self):
         def asks(text):
@@ -784,6 +820,20 @@ print(json.dumps(dict(event="result", result=dict(
             result = self.invoke("codex", "--allow-remote", "--replace", request=large)
             check(result)
         self.assertIn(b"reply too large", result.stderr)
+
+    def test_a_bad_match_says_which_replacement_to_fix_and_how(self):
+        request = dict(REQUEST, files={"x.py": "ababa x = -1"})
+        first = REPLACEMENT["replacements"][0]
+        for ops, hint in (
+            ([first, dict(first, before=first["after"], after="x = 2")],
+             "replacement 2 has no match. Copy 'before' exactly from the original file"),
+            ([dict(first, before="aba")],
+             "replacement 1 matches more than once. Add the same context to 'before' and 'after'"),
+        ):
+            with self.subTest(ops=ops):
+                with self.assertRaises(worker.EditRejected) as caught:
+                    worker.expand_replacements(request, ops)
+                self.assertEqual(str(caught.exception), hint)
 
     def test_complete_writer_replacements_can_report_literal_rejection(self):
         first = REPLACEMENT["replacements"][0]
@@ -985,6 +1035,21 @@ sys.exit({code})
         for code, stage in ((1, "terminal"), (66, "transport"), (75, "transport")):
             stopped(stage, [init, reply, result], code)
         together.cases(self, jobs)
+
+    def test_a_reply_totals_tokens_once_across_models(self):
+        init, reply, result = claude_completed("done")
+        result["modelUsage"] = {f"model-{n}": dict(inputTokens=3, outputTokens=4) for n in range(100)}
+        for failed in (False, True):
+            end = dict(result, is_error=failed, stop_reason="max_tokens" if failed else "end_turn")
+            stream = io.BytesIO("\n".join(map(json.dumps, (init, reply, end))).encode())
+            with self.subTest(failed=failed), patch.object(worker, "total", wraps=worker.total) as total:
+                if failed:
+                    with self.assertRaises(worker.Unfinished) as caught:
+                        worker.stream_reply("claude", stream, code=1)
+                    self.assertEqual((caught.exception.stage, caught.exception.tokens), ("reply_size", 700))
+                else:
+                    self.assertEqual(worker.stream_reply("claude", stream), ("done", 700))
+                total.assert_called_once()
 
     def test_odd_details_beside_a_complete_answer_do_not_count(self):
         init, reply, result = claude_completed("done")
@@ -1196,11 +1261,13 @@ sys.exit({code})
 
     def test_a_block_of_code_around_an_answer_does_not_count(self):
         whole = json.dumps(ANSWER)
-        for text in (f"```json\n{whole}\n```", f"Here is the change.\n\n```\n{whole}\n```\n\nIt is short.",
+        block = f"```json\n{whole}\n```"
+        crlf = f"```json\r\n{whole}\r\n```\r\n"
+        for text in (block, crlf, f"Here is the change.\n\n```\n{whole}\n```\n\nIt is short.",
                      "```json\n" + json.dumps(ANSWER, indent=2) + "\n```\n"):
             self.expect_ok(self.invoke_claude_stream(claude_completed(text), code=0), tokens=21)
         # Nobody can tell which of two is meant.
-        for text in (f"```json\n{whole}\n```\n```json\n{whole}\n```", f"```json\n{whole}"):
+        for text in (f"{block}\n{block}", f"{block}\n{crlf}", f"```json\n{whole}"):
             self.expect_no_proposal(self.invoke_claude_stream(claude_completed(text), code=0))
 
     def ends(self, name, *events):
@@ -2148,6 +2215,12 @@ ThreadingHTTPServer((host, int(port)), Handler).serve_forever()
         port, _ = self.serve({"models": []})
         self.assertFalse(worker.holds_model(int(port)))
 
+    def test_a_malformed_model_list_does_not_mean_ollama_is_idle(self):
+        for models in (None, False, 0, "", {}):
+            with self.subTest(models=models):
+                port, _ = self.serve({"models": models})
+                self.assertTrue(worker.holds_model(int(port)))
+
     def test_a_server_of_its_own_needs_ollama_and_another_port(self):
         with patch.object(worker, "answers", return_value=False), \
                 patch.object(worker, "ollama_program", return_value=None):
@@ -2269,6 +2342,9 @@ ThreadingHTTPServer((host, int(port)), Handler).serve_forever()
         for role in ("reader", "writer"):
             req = dict(REQUEST, role=role, feedback=json.dumps(feedback))
             task = json.loads(worker.task_text(req))
+            for prefix in (" \t\r\n", "\ufeff", "\ufeff \t\r\n", " \t\ufeff\n"):
+                padded = dict(req, feedback=prefix + req["feedback"])
+                self.assertEqual(json.loads(worker.task_text(padded)), task)
             self.assertEqual(task["files"], REQUEST["files"])
             self.assertNotIn("DO_NOT_FORWARD", json.dumps(task))
             self.assertEqual(task["feedback"]["verifier_hints"], ["Handle zero."])
@@ -2295,7 +2371,7 @@ ThreadingHTTPServer((host, int(port)), Handler).serve_forever()
         ):
             with self.assertRaises(worker.Refusal):
                 worker.task_text(dict(REQUEST, feedback=json.dumps(dict(feedback, **bad))))
-        old = dict(REQUEST, feedback="Previous proposal failed.")
+        old = dict(REQUEST, feedback="\ufeff Previous proposal failed.")
         self.assertEqual(json.loads(worker.task_text(old))["feedback"], old["feedback"])
 
     def test_task_validation_without_rendering(self):
@@ -2809,6 +2885,8 @@ sys.exit(int((home / "code").read_text()))
         cut, refused = (PROPOSAL_RECEIPT[:-1] + b',"stage":"%s"}' % stage for stage in (b"reply_size", b"refused"))
         for provider, body, receipt in (
             ("openai", chat("length"), cut), ("openai", chat("content_filter"), refused),
+            ("openai", dict(choices=[dict(finish_reason="length")]), cut),
+            ("openrouter", dict(choices=[dict(finish_reason="content_filter", message=None)]), refused),
             ("openai", chat("stop", refusal="PRIVATE"), refused), ("openrouter", chat("length"), cut),
             ("anthropic", dict(stop_reason="max_tokens", content=[]), cut), ("anthropic", dict(stop_reason="refusal", content=[]), refused),
             ("ollama", dict(done=True, done_reason="length", message=dict(content="{")), cut),
@@ -2828,16 +2906,25 @@ sys.exit(int((home / "code").read_text()))
         self.expect_end(self.invoke_mock_http("local", 200, whole), 66, cut)
         # Nobody knows how these ended, or whether the count of a gateway is right.
         for provider, body in (
+            ("openai", dict(choices=[dict(finish_reason="stop")])),
             ("openai", chat("tool_calls")), ("openai", chat(None)), ("anthropic", dict(stop_reason="pause_turn", content=[])),
             ("ollama", dict(done=False, done_reason="length", message=dict(content="{"))), ("ollama", dict(done=True, done_reason="load")),
             ("openrouter", dict(chat("length"), usage=dict(total_tokens=-1))), ("openrouter", dict(choices=[dict(chat("length")["choices"][0], error="x")])),
         ):
             with self.subTest(provider, body=body):
                 self.expect_stopped(self.invoke_mock_http(provider, 200, body), "transport")
-        init, reply, result = claude_completed('{"brief":"PRIVATE')
-        for end, receipt in ("max_tokens", cut), ("refusal", refused):
-            with self.subTest("claude", end=end):
-                self.expect_end(self.invoke_claude_stream([init, reply, dict(result, stop_reason=end)], code=0), 66, receipt)
+        self.env["ZAI_CODING_PLAN_KEY"] = "KEY_STUB"
+        for provider, quota, text in (
+            ("claude", True, '{"brief":"PRIVATE'),
+            ("claude", False, json.dumps(ANSWER)),
+            ("glm", False, json.dumps(ANSWER)),
+        ):
+            init, reply, result = claude_completed(text)
+            for end, receipt in ("max_tokens", cut), ("refusal", refused):
+                with self.subTest(provider, end=end, quota=quota):
+                    self.expect_end(self.invoke_claude_stream(
+                        [init, reply, dict(result, stop_reason=end)], code=0, provider=provider, quota=quota
+                    ), 66, receipt)
 
     def test_half_a_letter_in_the_report_costs_no_work(self):
         def said(text, edits):
@@ -3019,6 +3106,7 @@ def load_tests(loader, tests, pattern):
         alone=(
             "test_what_cannot_be_ended_holds_a_call_for_seconds_only",
             "test_a_second_message_to_devin_gets_only_the_time_that_is_left",
+            "test_a_reply_totals_tokens_once_across_models",
             "test_only_macos_claude_uses_the_effective_os_username",
             "test_invalid_macos_username_is_private_and_stops_before_dispatch",
             "test_api_probe_reports_presence_only",

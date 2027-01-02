@@ -140,9 +140,14 @@ def decode(raw, *, allow_empty_error=False):
 
 
 def bounded(path):
-    require(not path.is_symlink() and path.is_file())
+    try:
+        checked = path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        raise Refusal("identity_mismatch") from None
+    require(stat.S_ISREG(checked.st_mode))
     with path.open("rb") as file:
-        require(os.fstat(file.fileno()).st_size <= LIMIT)
+        opened = os.fstat(file.fileno())
+        require(os.path.samestat(checked, opened) and opened.st_size <= LIMIT)
         data = file.read(LIMIT + 1)
     require(len(data) <= LIMIT)
     return data
@@ -200,6 +205,7 @@ def command(argv, cwd, *, env=None, timeout=8, mutate=False, include_errors=Fals
         paths.append(Path(system) / "System32")
     else:
         paths.extend(Path(p) for p in ("/usr/bin", "/bin", "/usr/sbin", "/sbin"))
+    require(all(os.pathsep not in str(path) for path in paths), "unrecognized_path")
     child_env = dict(
         HOME=str(cwd),
         PATH=os.pathsep.join(map(str, paths)),
@@ -361,9 +367,18 @@ def mac_app(tool):
     if token:
         for prefix in BREW_ROOTS:
             folder = prefix / "Caskroom" / token
-            if folder.is_dir():
+            try:
+                mode = folder.lstat().st_mode
+            except FileNotFoundError:
+                continue
+            require(not stat.S_ISLNK(mode), "manager_version_mismatch")
+            if stat.S_ISDIR(mode):
                 require(folder.resolve(strict=True) == folder, "manager_version_mismatch")
-                markers = (p for p in folder.iterdir() if not p.name.startswith(".") and p.is_dir())
+                # Let cask_receipt reject links even when their targets are gone.
+                markers = (
+                    p for p in folder.iterdir()
+                    if not p.name.startswith(".") and (p.is_symlink() or p.is_dir())
+                )
                 receipt = cask_receipt(tool, markers, current)
                 if receipt:
                     return Install(tool, current, "homebrew-cask", path, prefix, receipt)
@@ -387,10 +402,9 @@ def downloaded(install):
         raw = bounded(order)
         said = decode(raw) if raw.lstrip().startswith(b"{") else plistlib.loads(raw)
         require(isinstance(said, dict))
-        require(
-            all(isinstance(said.get(key), str) for key in ("updateBundleURL", "targetBundleURL"))
-        )
-        urls = [urlsplit(said[key]) for key in ("updateBundleURL", "targetBundleURL")]
+        values = said.get("updateBundleURL"), said.get("targetBundleURL")
+        require(all(isinstance(value, str) for value in values))
+        urls = list(map(urlsplit, values))
         require(all(url.scheme == "file" and url.netloc.lower() in ("", "localhost") for url in urls))
         app, goal = (Path(unquote(url.path)) for url in urls)
         if (
@@ -448,7 +462,8 @@ def https_feed(url, suffix=""):
         path = path.rstrip("/") + suffix
     if parts.query:
         path += "?" + parts.query
-    return parts.hostname, path
+    # http.client encodes the path and query as ASCII.
+    return (parts.hostname, path) if path.isascii() else None
 
 
 def yml_fields(raw):
@@ -458,10 +473,9 @@ def yml_fields(raw):
     except UnicodeDecodeError:
         return fields
     for line in text.splitlines():
-        if ":" not in line or line.lstrip().startswith("#"):
-            continue
-        key, _, value = line.partition(":")
-        fields[key.strip()] = value.strip().strip("'\"")
+        key, sep, value = line.partition(":")
+        if sep and not line.lstrip().startswith("#"):
+            fields[key.strip()] = value.strip().strip("'\"")
     return fields
 
 
@@ -619,7 +633,9 @@ def hid_idle(cwd):
     """
     try:
         raw = command(["/usr/sbin/ioreg", "-c", "IOHIDSystem", "-d", "4"], cwd)
-        found = re.search(rb'"?HIDIdleTime"?\s*=\s*(\d+)', raw)
+        found = re.search(
+            rb'^[ \t|]*(?:"HIDIdleTime"|HIDIdleTime)[ \t]*=[ \t]*(\d+)[ \t]*$', raw, re.MULTILINE
+        )
         require(found, "idle_unknown")
         return int(found.group(1)) / 1_000_000_000
     except Exception:
@@ -659,7 +675,10 @@ def quiet(install, cwd, now):
         return not days and not hours and minutes < PROCESS_AGE_MINUTES
 
     for line in command(["/bin/ps", "-ww", "-axo", "pid=,ppid=,etime=,comm="], cwd).splitlines():
-        pid, parent, age, image = line.decode("utf-8", "replace").split(None, 3)
+        fields = line.decode("utf-8", "replace").split(None, 3)
+        require(len(fields) == 4, "process_state_unavailable")
+        pid, parent, age, image = fields
+        require(pid.isdecimal() and parent.isdecimal(), "process_state_unavailable")
         young, own = is_young(age), in_app(image)
         pid_num, parent_num = int(pid), int(parent)
         require(pid_num not in rows, "process_state_unavailable")
@@ -750,7 +769,11 @@ def restart(install, target, now):
                 "restart_brought_nothing",
             )
             verify(observed, cwd)
-            require(observed == install or observed.current == target, "update_unconfirmed")
+            require(
+                observed == install
+                or (observed.current == target and observed.manager == install.manager),
+                "update_unconfirmed",
+            )
             command(["/usr/bin/open", "-g", install.path], cwd)
             require(observed != install, "restart_brought_nothing")
             return report("updated", "verified", observed, target)
@@ -783,16 +806,21 @@ def npm_answers(tool, node, prefix, cwd, timeout=8):
     try:
         argv = [node, npm_modules(prefix) / package / script, "--version"]
         return probe_version(tool, command(argv, cwd, timeout=timeout))
-    except Refusal:
-        return None
+    except Refusal as exc:
+        if str(exc) == "command_failed":
+            return None
+        raise
 
 
 def npm_broken(install, cwd):
     """What npm put here does not start. A slow start, or no Node.js to try it with, proves nothing."""
     try:
         node, _ = npm_programs(install.prefix)
+    except (OSError, Refusal):
+        return False
+    try:
         observed = npm_answers(install.tool, node, install.prefix, cwd)
-    except (OSError, Refusal, FutureTimeout, subprocess.TimeoutExpired):
+    except (OSError, FutureTimeout, subprocess.TimeoutExpired):
         return False
     require(observed in (None, install.current))
     return observed is None
@@ -1006,12 +1034,9 @@ def release(install, channel, cwd):
         meta = decode(public("registry.npmjs.org", "/" + name.replace("/", "%2f") + "/latest"))
         require(meta.get("name") == name and meta.get("bin", {}).get(tool) == suffix)
         return version(tool, meta.get("version"))
-    token = install.package
-    if token is None:
+    if install.package is None:
         # Devin and Cursor have no catalog entry. Only a feed the app names.
-        if install.app and PLATFORM == "macos":
-            return feed_release(install)
-        return None
+        return feed_release(install) if install.app and PLATFORM == "macos" else None
     meta = catalog(install)
     if install.manager == "homebrew-formula":
         return version(tool, meta["versions"]["stable"])
@@ -1110,7 +1135,7 @@ def process_images(cwd):
         return images
     raw = command(["/bin/ps", "-ww", "-axo", "pid=,comm="], cwd)
     rows = [line.split(None, 1) for line in raw.decode("utf-8", "replace").splitlines()]
-    require(all(len(row) == 2 for row in rows), "process_state_unavailable")
+    require(all(len(row) == 2 and row[0].isdecimal() for row in rows), "process_state_unavailable")
     images = [image for _, image in rows]
     nodes = [pid for pid, image in rows if is_node(image.strip())]
     if nodes:
@@ -1121,17 +1146,25 @@ def process_images(cwd):
         # ps can omit processes that ended between scans, or fail if all ended.
         missing = set(nodes)
         for line in raw.decode("utf-8", "replace").splitlines():
-            words = line.split()
-            if len(words) >= 2 and words[0] in missing:
-                missing.remove(words[0])
-                images.extend(node_script(words[2:], resolve))
+            # A long prompt can follow the script. Split only the words we need.
+            words = (match[0] for match in re.finditer(r"\S+", line))
+            pid = next(words, None)
+            if pid in missing and next(words, None) is not None:  # Skip Node itself.
+                missing.remove(pid)
+                images.extend(node_script(words, resolve))
         require(not any(alive(int(pid)) for pid in missing), "process_state_unavailable")
     return images
 
 
 def process_keys(cwd):
     unique = dict.fromkeys(image.strip() for image in process_images(cwd))
-    return tuple(dict.fromkeys(path_key(image) for image in unique))
+    keys = {}
+    for image in unique:
+        norm = path_key(image)
+        if norm not in keys:
+            # Keep the whole path for ShipIt and split relative names once for all tools.
+            keys[norm] = None if os.path.isabs(norm) else norm.rsplit(os.sep, 1)[-1]
+    return keys
 
 
 def shared_scan():
@@ -1187,13 +1220,13 @@ def ensure_stopped(install, cwd, scan=None):
     aliases = {path_key(alias) for alias in aliases}
     images = (scan or process_keys)(cwd)
     require(images, "process_state_unavailable")
-    for norm in images:
+    for norm, title in images.items():
         # When only a process title is available, err on the side of waiting.
         # A complete path outside these roots belongs to a separate install.
-        if os.path.isabs(norm):
+        if title is None:
             busy = norm in exact or norm.startswith(prefixes)
         else:
-            busy = norm.rsplit(sep, 1)[-1] in aliases
+            busy = title in aliases
         if shipit and shipit in norm and shipit in norm.split(sep):
             busy = True
         require(not busy, "process_running")
@@ -1223,7 +1256,7 @@ def npm_ready(install):
     require(meta.get("name") == "npm" and meta.get("bin", {}).get("npm") == "bin/npm-cli.js")
     # Since npm 11 the plan includes absolute paths for every change. A summary
     # containing just counters cannot establish that global siblings survive.
-    require(number(version("npm", meta["version"]))[0] >= 11, "npm_too_old")
+    require(number(version("npm", meta.get("version")))[0] >= 11, "npm_too_old")
     # npm moves the old version aside, and writes the new one and its launcher in its place.
     base = npm_modules(install.prefix) / package
     folders = (base, base.parent, install.path.parent)
@@ -1334,14 +1367,9 @@ def validate_cask(install, cask, target):
     require(isinstance(checksum, str) and re.fullmatch("[a-f0-9]{64}", checksum), "unpinned_package")
     require(set(cask.get("depends_on", {})) <= {"arch", "macos"}, "unexpected_package")
     found = 0
+    allowed = {"app", "binary", "target", "zap", "uninstall"}
     for item in cask["artifacts"]:
-        require(
-            set(item) <= {
-                "app", "binary", "target", "zap",
-                "uninstall",
-            },
-            "unsupported_plan",
-        )
+        require(set(item) <= allowed, "unsupported_plan")
         if "uninstall" in item:
             require(install.app, "unsupported_plan")
             bundle = APPS[install.tool][1]
@@ -1353,7 +1381,7 @@ def validate_cask(install, cask, target):
         if "app" in item:
             require(install.app and item.get("target") == str(install.path), "unexpected_package")
             found += 1
-        if "binary" in item or "command_wrapper" in item:
+        if "binary" in item:
             require(
                 not install.app
                 and item.get("target")
@@ -1555,7 +1583,11 @@ def extract_cursor(archive, staged):
         def directory(path):
             if path not in folders:
                 path.mkdir(parents=True, exist_ok=True)
-                folders.update((path, *path.parents))
+                folders.add(path)
+                for parent in path.parents:
+                    if parent in folders:
+                        break  # Its parents are already recorded too.
+                    folders.add(parent)
 
         # tarfile keeps headers even in stream mode. We read by item and reject links.
         for count, item in enumerate(iter(bundle.next, None)):
@@ -1604,7 +1636,7 @@ def mac_policy(install, cwd, *, allow_disabled=False):
             "managed_installation",
         )
         require(
-            not any((p / "Caskroom" / install.package).exists() for p in BREW_ROOTS),
+            not any(os.path.lexists(p / "Caskroom" / install.package) for p in BREW_ROOTS),
             "manager_version_mismatch",
         )
     else:
@@ -1619,12 +1651,18 @@ def validate_zip(archive, expected):
     # target first and reject an archive that writes through one of its links.
     links = set()
     names = set()
+    folder_key = cache(macos_key)
     total = 0
     with zipfile.ZipFile(archive) as z:
         for item in z.infolist():
             name = item.filename.rstrip("/")
             # macOS volumes usually ignore case and Unicode composition in names.
-            key = macos_key(name)
+            if name.isascii():
+                key = macos_key(name)
+            else:
+                # Unicode normalization cannot cross a slash.
+                folder, slash, leaf = name.rpartition("/")
+                key = folder_key(folder) + slash + macos_key(leaf)
             parts = name.split("/")
             total += item.file_size
             require(
@@ -1699,7 +1737,7 @@ def stage_app(install, archive, stage, cwd):
             ]
             require(volumes == [str(mount)] and mount.is_mount(), "unexpected_volume")
             source = mount / name
-            require(source.is_dir() and not source.is_symlink())
+            require(not source.is_symlink() and source.is_dir())
             command(["/usr/bin/ditto", source, result], cwd, timeout=55, package_files=True)
         finally:
             if mount.is_mount():
@@ -1719,7 +1757,9 @@ def check_bundle(path, tool, target, cwd):
         "invalid_metadata",
     )
     executable = path / "Contents/MacOS" / program
+    require(not executable.parent.is_symlink(), "unrecognized_path")
     current_user(executable)
+    require(os.access(executable, os.X_OK), "permissions_mismatch")
     signed(path, *APPS[tool][1:3], cwd)
     command(["/usr/bin/codesign", "--verify", "--deep", "--strict", path], cwd, timeout=25)
     # A first Gatekeeper assessment of a universal app can take over 25s
@@ -2125,7 +2165,15 @@ def parse(argv):
     parser.add_argument(
         "--tool", choices=NAMES, action="append", help="Select a tool. Repeat to check several."
     )
-    parser.add_argument("--apply", action="store_true", help="Update one named installation")
+    parser.add_argument(
+        "--apply",
+        action="store_true",
+        help=(
+            "Update one named installation. For insufficient_space, free up space on the volume "
+            "that holds the app or launcher. Retry when it has more than "
+            f"{(MAX_INSTALL + MAX_ARCHIVE) // (1024 * 1024)} MiB free."
+        ),
+    )
     parser.add_argument(
         "--now",
         action="store_true",
@@ -2141,6 +2189,8 @@ def parse(argv):
             f"Retry when all have run for at least {PROCESS_AGE_MINUTES} minutes. "
             "If upkeep cannot read idle time (idle_unknown) or see the app (desktop_unseen) "
             "over SSH, retry from a terminal on the Mac's desktop. "
+            "For app_stays_open, the app did not quit in time. Save your work and quit the app normally. "
+            "Run --check without --apply before retrying. "
             "Even with --now, upkeep will not quit the app that launched it. "
             "For asked_from_inside, retry from a terminal outside the app."
         ),

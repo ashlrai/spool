@@ -105,7 +105,8 @@ class ComputeTests(unittest.TestCase):
         self.files.stop()
         self.addCleanup(self.files.start)
         for files, left, pressure in ((6_000_000, 9_999, "critical"), (6_000_000, 10_000, "normal"),
-                                      (65_536, 600, "critical"), (0, 0, "normal")):
+                                      (65_536, 600, "critical"), (101, 1, "critical"), (100, 1, "normal"),
+                                      (64, 0, "critical"), (64, 1, "normal"), (0, 0, "normal")):
             disk = Mock(f_files=files, f_favail=left)
             with self.subTest(files=files, left=left), patch.object(m.sys, "platform", "linux"), \
                     patch.object(m.os, "statvfs", return_value=disk, create=True):
@@ -197,6 +198,23 @@ class ComputeTests(unittest.TestCase):
         available.assert_called_once_with(Path("/Users/example"))
         self.assertEqual(disk["disk_available_bytes"], 300 * m.GIB)
 
+    def test_mac_disk_ignores_a_failed_number_conversion(self):
+        usage = m.shutil.disk_usage("/")._replace(free=4 * m.GIB)
+        lib, ref = Mock(), Mock(return_value=c.c_void_p(22))
+        lib.CFURLCopyResourcePropertyForKey.return_value = True
+
+        def convert(_number, _kind, value):
+            value._obj.value = 300 * m.GIB
+            return ok
+
+        lib.CFNumberGetValue.side_effect = convert
+        with patch.object(m, "core_foundation", return_value=(lib, ref)), \
+                patch.object(m.shutil, "disk_usage", return_value=usage):
+            for ok, room, pressure in ((False, 4, "critical"), (True, 300, "normal")):
+                disk = m.disk_fields(m.Mac)
+                self.assertEqual(disk["disk_available_bytes"], room * m.GIB)
+                self.assertEqual(disk["disk_pressure"], pressure)
+
     def test_mac_available_stops_if_corefoundation_returns_no_url(self):
         class CoreFoundation:
             @staticmethod
@@ -217,6 +235,37 @@ class ComputeTests(unittest.TestCase):
 
         with patch.object(m.c, "CDLL", return_value=CoreFoundation()):
             self.assertIsNone(m.mac_available("/Users/example"))
+
+    def test_mac_available_releases_corefoundation_objects_on_error(self):
+        released = []
+
+        class Ref(c.c_void_p):
+            @staticmethod
+            def in_dll(_lib, _name):
+                return 33
+
+        class CoreFoundation:
+            @staticmethod
+            def CFURLCreateFromFileSystemRepresentation(*_args):
+                return 11
+
+            @staticmethod
+            def CFURLCopyResourcePropertyForKey(_url, _key, number, _error):
+                number._obj.value = 22
+                return True
+
+            @staticmethod
+            def CFNumberGetValue(*_args):
+                raise OSError("conversion failed")
+
+            @staticmethod
+            def CFRelease(reference):
+                released.append(reference.value if isinstance(reference, c.c_void_p) else reference)
+
+        with patch.object(m, "core_foundation", return_value=(CoreFoundation(), Ref)):
+            with self.assertRaises(OSError):
+                m.mac_available("/Users/example")
+        self.assertEqual(released, [22, 11])
 
     @unittest.skipUnless(sys.platform == "darwin", "CoreFoundation")
     def test_the_real_reading_of_a_mac_is_at_least_what_is_free(self):
@@ -296,8 +345,13 @@ class ComputeTests(unittest.TestCase):
             (m.GIB, 1.5, "ollama serve --key private"), (3 * m.GIB, 2, "ollama runner"),
             (m.GIB - 1, 9, "vllm serve"), (9 * m.GIB, 9, "cc")])
         self.assertEqual(row["model_servers"], [dict(name="Ollama", memory_bytes=4 * m.GIB, cpu_ms=3500)])
-        row = sample(Fixture(), programs=subprocess.TimeoutExpired("ps", 5))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            row = sample(Fixture(), programs=subprocess.TimeoutExpired("ps", 5))
         self.assertEqual(row["model_servers"], [])
+        self.assertEqual(err.getvalue(), "Compute sampling could not inspect running processes. "
+                                         "Model servers are missing from the report. "
+                                         "Check that the system process list is readable and try again.\n")
 
     def test_ollama_runner_processes_count_toward_ollama_memory(self):
         rows = [(2 * m.GIB, 1, "/tmp/ollama/ollama_llama_server --model a.gguf")]
@@ -323,9 +377,11 @@ class ComputeTests(unittest.TestCase):
         text += b"1024 00:00:03 grep ollama\n" * 20
         text += b"1048576 00:00:04 vllm serve\n"
         with patch.object(m.subprocess, "Popen", return_value=listing(text)), \
-                patch.object(m, "SERVER", wraps=m.SERVER) as server:
+                patch.object(m, "SERVER", wraps=m.SERVER) as server, \
+                patch.object(m, "float", wraps=float, create=True) as number:
             rows = list(m.running())
         self.assertEqual(server.match.call_count, 3)
+        self.assertEqual(number.call_count, 9)  # Three fields for each distinct server time.
         expected = [(m.GIB // 2, 1.0, "ollama serve"), (m.GIB, 2.0, "ollama serve")] * 10
         self.assertEqual(rows, expected + [(m.GIB, 4.0, "vllm serve")])
 
@@ -344,6 +400,17 @@ class ComputeTests(unittest.TestCase):
             rows = list(m.running())
         self.assertEqual(len(calls), 2)
         self.assertEqual(rows, [(1024**2, 1.0, "omlx-server")])
+
+    def test_running_and_server_summary_match_alternating_commands_once(self):
+        text = (b"524288 00:00:01 ollama serve\n"
+                b"1048576 00:00:02 vllm serve\n") * 20
+        with patch.object(m.subprocess, "Popen", return_value=listing(text)), \
+                patch.object(m, "SERVER", wraps=m.SERVER) as server:
+            rows = list(m.running())
+            result = m.model_servers(rows)
+        self.assertEqual(server.match.call_count, 4)
+        self.assertEqual(result, [dict(name="Ollama", memory_bytes=10 * m.GIB, cpu_ms=20000),
+                                  dict(name="vLLM", memory_bytes=20 * m.GIB, cpu_ms=40000)])
 
     def test_running_reuses_repeated_cpu_times_for_each_process(self):
         text = b"524288 00:00:01 ollama serve\n1048576 00:00:01 vllm serve\n" * 20
@@ -634,6 +701,56 @@ class ComputeTests(unittest.TestCase):
         self.assertEqual(events.count(("release", 22)), 1)
         self.assertEqual(events.count(("release", 11)), 1)
         self.assertEqual(events.count(("object", 44)), 1)
+
+    def test_mac_idle_releases_key_if_iokit_lookup_fails(self):
+        released = []
+
+        class CoreFoundation:
+            @staticmethod
+            def CFStringCreateWithCString(*_args):
+                return 11
+
+            @staticmethod
+            def CFNumberGetValue(*_args):
+                raise AssertionError("must not convert without a service")
+
+            @staticmethod
+            def CFRelease(reference):
+                released.append(reference)
+
+        class IOKit:
+            @staticmethod
+            def IOServiceMatching(_name):
+                return None
+
+            @staticmethod
+            def IOServiceGetMatchingService(*_args):
+                raise AssertionError("must not look up a null matching dict")
+
+            @staticmethod
+            def IORegistryEntryCreateCFProperty(*_args):
+                raise AssertionError("must not read without a service")
+
+            @staticmethod
+            def IOObjectRelease(*_args):
+                raise AssertionError("must not release a null service")
+
+        libraries = {
+            "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation": CoreFoundation(),
+            "/System/Library/Frameworks/IOKit.framework/IOKit": IOKit(),
+        }
+        with patch.object(m.c, "CDLL", side_effect=lambda path: libraries[path]):
+            with self.assertRaises(ValueError):
+                m.mac_idle()
+        self.assertEqual(released, [11])
+
+        released.clear()
+        IOKit.IOServiceMatching = staticmethod(lambda _name: 33)
+        IOKit.IOServiceGetMatchingService = staticmethod(lambda *_args: (_ for _ in ()).throw(OSError("lookup failed")))
+        with patch.object(m.c, "CDLL", side_effect=lambda path: libraries[path]):
+            with self.assertRaises(OSError):
+                m.mac_idle()
+        self.assertEqual(released, [11])
 
     def test_gaps_regressions_and_suspend_never_invent_an_idle_sample(self):
         for last in (None, (99, 150), (150, 50), (100, 100)):
@@ -1417,6 +1534,20 @@ class ComputeTests(unittest.TestCase):
             with patch.object(m.Path, "home", return_value=Path(home)):
                 self.assertIsNone(m.optional(m.spool))
 
+    def test_a_symlinked_spool_update_record_is_not_followed(self):
+        record = {"places": {"cli": {"kind": "cli", "version": "0.2.0"}}}
+        with tempfile.TemporaryDirectory() as root:
+            target = Path(root, "other.json")
+            target.write_text(json.dumps(record))
+            folder = Path(root, "home/.local/share/spool/updates")
+            folder.mkdir(parents=True)
+            try:
+                (folder / "auto.json").symlink_to(target)
+            except OSError:
+                self.skipTest("symlinks unavailable")
+            with patch.object(m.Path, "home", return_value=Path(root, "home")):
+                self.assertIsNone(m.optional(m.spool))
+
     def test_malformed_sibling_place_does_not_hide_the_spool_cli_version(self):
         record = {"places": {"broken": None, "partial": {}, "cli": {"kind": "cli", "version": "0.2.0"}}}
         with tempfile.TemporaryDirectory() as home:
@@ -1494,6 +1625,17 @@ class ComputeTests(unittest.TestCase):
             self.assertEqual(err.getvalue(), "Compute sampling could not write its report "
                                              "because the output is not writable. "
                                              "Redirect stdout to a writable file or pipe and try again.\n")
+
+    def test_detached_stdout_skips_sampling_and_explains_how_to_retry(self):
+        out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        out.detach().close()
+        for argv in ([], ["--disk-only"]):
+            err = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                    patch.object(m, "collect") as collect:
+                self.assertEqual(m.main(argv), 1)
+            collect.assert_not_called()
+            self.assertIn("Redirect stdout to a writable file or pipe and try again.", err.getvalue())
 
     def test_read_only_stdout_skips_sampling_and_explains_how_to_retry(self):
         out = Mock(closed=False)
@@ -1577,6 +1719,18 @@ class ComputeTests(unittest.TestCase):
             self.assertEqual(m.main(["--disk-only"]), 1)
         self.assertIn("Redirect stdout to a volume with free space and try again.", err.getvalue())
         self.assertNotIn("private", err.getvalue())
+
+    @unittest.skipUnless(hasattr(errno, "EDQUOT"), "disk quotas")
+    def test_an_exhausted_disk_quota_explains_how_to_retry(self):
+        for method in ("write", "flush"):
+            out, err = Mock(closed=False), io.StringIO()
+            getattr(out, method).side_effect = OSError(errno.EDQUOT, "private path")
+            with patch.object(m, "collect", return_value={"disk_pressure": "normal"}), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                self.assertEqual(m.main(["--disk-only"]), 1)
+            self.assertEqual(err.getvalue(), "Compute sampling could not write its report "
+                                             "because the disk quota is exhausted. "
+                                             "Redirect stdout to another volume or a pipe and try again.\n")
 
     def test_an_unsupported_system_says_where_sampling_works(self):
         for platform in ("freebsd14", "cygwin"):
@@ -1866,6 +2020,16 @@ class ComputeTests(unittest.TestCase):
             self.assertIsNone(m.label(text), text)
         self.assertEqual(m.label("API Keyboard"), "API Keyboard")
 
+    def test_label_drops_token_assignments(self):
+        for text in ("Token: private", "Model X (TOKEN = private)", "GITHUB_TOKEN=private"):
+            self.assertIsNone(m.label(text), text)
+        self.assertEqual(m.label("Security Token Reader"), "Security Token Reader")
+
+    def test_label_drops_secret_assignments(self):
+        for text in ("Secret: private", "Model X (SECRET = private)", "CLIENT_SECRET=private"):
+            self.assertIsNone(m.label(text), text)
+        self.assertEqual(m.label("Secret Lab Chair"), "Secret Lab Chair")
+
     def test_label_drops_email_addresses(self):
         for text in ("alex@example.org", "Model X (Alex+work@lab.example.COM)"):
             self.assertIsNone(m.label(text), text)
@@ -1895,6 +2059,11 @@ class ComputeTests(unittest.TestCase):
     def test_label_drops_host_names_with_or_without_a_separator(self):
         for key in ("Hostname", "Host Name", "host_name", "host-name"):
             self.assertIsNone(m.label(f"Model X ({key}: build-mac)"), key)
+
+    def test_label_drops_host_assignments(self):
+        for text in ("Host: build-mac", "Model X (HOST = build-mac)", "BUILD_HOST=build-mac"):
+            self.assertIsNone(m.label(text), text)
+        self.assertEqual(m.label("USB Host Controller"), "USB Host Controller")
 
     def test_label_drops_device_and_machine_names(self):
         for key in ("Device Name", "device_name", "MachineName", "machine-name"):

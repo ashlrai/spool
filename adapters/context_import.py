@@ -29,12 +29,11 @@ NOTE_LIMIT = 4096
 TOPIC = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
-JSON_TOKEN = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*"|([\[{])|([\]}])', re.DOTALL)
+JSON_TOKEN = re.compile(rb'(?:"[^"\\]*(?:\\.[^"\\]*)*"|[^"\[\]{}]+(?![^"\[\]{}]))*(?:([\[{])|([\]}]))', re.DOTALL)
 # Joined emoji and Persian need the first two, and a soft hyphen says where a word may break.
 JOINERS = re.compile("[\u200c\u200d\u00ad\u180b-\u180d\u180f\ufe00-\ufe0f\U000e0100-\U000e01ef]")
 # What is no letter counts as a word of one.
 WORD = re.compile(r"[A-Z]?[a-z]+|[A-Z]+|.")
-ASCII_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 # Conservative guard for common accidentally pasted secrets. Never print
 # a match or offer to bypass the guard. A human must still inspect the note.
 SENSITIVE = re.compile(
@@ -44,8 +43,8 @@ SENSITIVE = re.compile(
     r"|\bbearer\s+[a-z0-9._~+/-]{6,}|\bbasic\s+[a-z0-9+/]{16,}={0,2}"
     r"|\beyJ[a-z0-9_-]{6,}\.[a-z0-9_-]{5,}\.[a-z0-9_-]{5,}"
     r"|//[^\s/]*:[^\s/]+@"
-    r"|(?:authorization|set.cookie|cookie|password|passwd|passphrase|pass[ _-]?code|credentials?|private[ _-]?key|"
-    r"api[ _-]?key|access[ _-]?key(?:_id)?|secret(?:[ _-]?key)?|token|session[ _-]?id|"
+    r"|(?:authorization|set.cookie|cookie|password|passwd|pass[ _-]?(?:phrase|code)|credentials?|private[ _-]?key|"
+    r"api[ _-]?key|access[ _-]?key(?:[ _-]?id)?|secret(?:[ _-]?key)?|token|session[ _-]?id|"
     r"signing[ _-]?key|client[ _-]?secret|recovery[ _-]?codes?|seed[ _-]?phrase)"
     r"""[\s"'*_\x60]*(?:[:=]|\bis\b)"""
     r"|(?:^|\s)ssh-(?:rsa|ed25519)\s+[a-z0-9+/]+"
@@ -88,13 +87,17 @@ def digest(raw):
 
 
 def decode(raw):
-    depth = 0
-    for match in JSON_TOKEN.finditer(raw):
+    depth, pos = 0, 0
+    while True:
+        match = JSON_TOKEN.match(raw, pos)
+        if match is None:
+            break
         if match.lastindex == 1:
             depth += 1
             require(depth <= JSON_DEPTH, "unsupported_format")
-        elif match.lastindex == 2 and depth:
+        elif depth:
             depth -= 1
+        pos = match.end()
 
     def unique(items):
         result = dict(items)
@@ -106,6 +109,10 @@ def decode(raw):
                           parse_constant=lambda _: require(False))
     except (UnicodeDecodeError, ValueError):
         raise Refused("unsupported_format")
+
+
+def high_entropy(value):
+    return len(value) >= 36 and re.search(r"[0-9]", value) is not None and len(set(value)) >= 16
 
 
 def path_like(value):
@@ -137,28 +144,32 @@ def several_turns(text):
 def safe_text(text):
     # Every character needs at least one byte, so refuse a long note before scanning it.
     require(len(text) <= NOTE_LIMIT, "select_shorter_note")
-    ascii_only = text.isascii()
     size = len(text)
-    if ascii_only:
-        require(not ASCII_CONTROL.search(text), "control_characters")
-    else:
-        seen = {}
-        # Skip printable ASCII and allowed whitespace in mixed notes.
-        for run in re.finditer(r"[^\t\n\r\x20-\x7e]+", text):
-            for c in run[0]:
-                extra = seen.get(c)
-                if extra is None:
-                    require(unicodedata.category(c) not in ("Cc", "Cf", "Cs") or JOINERS.match(c),
-                            "control_characters")
-                    code = ord(c)
-                    extra = 1 if code < 2048 else 2 if code < 65536 else 3
-                    seen[c] = extra
-                size += extra
-    require((text if ascii_only else JOINERS.sub("", text)).strip(), "select_nonempty_note")
+    ascii_only = True
+    joined = False
+    seen = {}
+    # Skip printable ASCII and allowed whitespace.
+    for run in re.finditer(r"[^\t\n\r\x20-\x7e]+", text):
+        ascii_only = False
+        if not joined:
+            joined = JOINERS.search(run[0]) is not None
+        for c in run[0]:
+            extra = seen.get(c)
+            if extra is None:
+                require(unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Co") or JOINERS.match(c),
+                        "control_characters")
+                code = ord(c)
+                require(not (0xfdd0 <= code <= 0xfdef or (code & 0xffff) in (0xfffe, 0xffff)),
+                        "control_characters")
+                extra = 1 if code < 2048 else 2 if code < 65536 else 3
+                seen[c] = extra
+            size += extra
+    unjoined = JOINERS.sub("", text) if joined else text
+    require(unjoined.strip(), "select_nonempty_note")
     require(size <= NOTE_LIMIT, "select_shorter_note")
     normalized = text if ascii_only else unicodedata.normalize("NFKC", text)
     require(not SENSITIVE.search(normalized), "sensitive_content")
-    if not ascii_only and JOINERS.search(normalized):
+    if len(unjoined) != len(text):
         # Nobody sees them, so they must not hide a key either.
         normalized = JOINERS.sub("", normalized)
         require(not SENSITIVE.search(normalized), "sensitive_content")
@@ -166,9 +177,10 @@ def safe_text(text):
     if "\n" in normalized:
         require(not several_turns(normalized), "select_one_note")
     for match in re.finditer(r"[A-Za-z0-9+/_=-]{36,}", normalized):
-        for value in match[0].split("/") if path_like(match[0]) else [match[0]]:
-            require(not (len(value) >= 36 and re.search(r"[0-9]", value) and len(set(value)) >= 16),
-                    "sensitive_content")
+        value = match[0]
+        # Splitting cannot add length, digits or distinct characters.
+        if high_entropy(value):
+            require(path_like(value) and not any(map(high_entropy, value.split("/"))), "sensitive_content")
 
 
 def resolve_exact(path, reason):
@@ -202,12 +214,22 @@ def source_file(path, limit, member=None):
     return raw
 
 
+def read_up_to(stream, limit):
+    chunks = []
+    while limit > 0:
+        chunk = stream.read(limit)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        limit -= len(chunk)
+    return b"".join(chunks)
+
+
 def archive_entries(stream):
     size = stream.seek(0, os.SEEK_END)
     width = min(size, 65535 + 22)
     base = stream.seek(size - width)
-    tail = stream.read(width)
-    start, span = 0, size
+    tail = read_up_to(stream, width)
     entries = None
     end = len(tail)
     while end:
@@ -216,7 +238,9 @@ def archive_entries(stream):
             break
         if pos + 22 <= len(tail):
             directory, offset, comment = struct.unpack_from("<IIH", tail, pos + 12)
-            if pos + 22 + comment == len(tail) and offset + directory == base + pos:
+            if offset + directory == base + pos:
+                # zipfile accepts truncated comments and ignores trailing bytes.
+                require(pos + 22 + comment == len(tail))
                 # The current disk and the disk where the directory starts must both be zero.
                 require(tail[pos + 4:pos + 8] == b"\x00" * 4)
                 disk_entries, entries = struct.unpack_from("<HH", tail, pos + 8)
@@ -227,26 +251,22 @@ def archive_entries(stream):
                 start, span = offset, base - offset
                 break
         end = pos
+    require(entries is not None)
     seen, carry = 0, b""
     stream.seek(start)
     while span:
-        chunk = stream.read(min(65536, span))
+        chunk = stream.read(min(1024 * 1024, span))
         if not chunk:
             break
         span -= len(chunk)
         data = carry + chunk
-        if entries is not None and not span:
+        if not span:
             # A directory signature can straddle the last chunk and the saved tail.
             data += tail[:pos]
         seen += data.count(b"PK\x01\x02")
         require(seen <= 4096, "archive_size")
         carry = data[-3:]
     return entries
-
-
-def valid_member(name):
-    require(name and len(name) <= 512 and all(p not in ("", ".", "..") for p in name.split("/"))
-            and "\\" not in name and ":" not in name and name.isprintable(), "invalid_member")
 
 
 def archive_member(stream, name, limit):
@@ -256,26 +276,20 @@ def archive_member(stream, name, limit):
     expected = archive_entries(stream)
     with zipfile.ZipFile(stream) as archive:
         members = archive.infolist()
-        require(expected is None or len(members) == expected, "unsupported_format")
+        require(len(members) == expected, "unsupported_format")
         matches = [entry for entry in members if entry.filename == name]
         item = only(matches, "member_not_found_check_full_path_in_zip", "duplicate_member_path_use_zip_with_one_match")
         require(item.volume == 0)
         require(item.orig_filename == name and not item.is_dir()
                 and stat.S_IFMT(item.external_attr >> 16) in (0, stat.S_IFREG)
                 and not (item.external_attr & 0x10)
-                and not item.flag_bits & 1 and item.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED),
+                and not item.flag_bits & 0x2061 and item.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED),
                 "unsupported_member")
         require(0 < item.file_size <= limit and 0 < item.compress_size <= ARCHIVE_LIMIT, "source_size")
+        # zipfile trims stored data to file_size before checking its CRC.
+        require(item.compress_type != zipfile.ZIP_STORED or item.compress_size == item.file_size)
         with archive.open(item) as stream:
-            chunks = []
-            remaining = limit + 1
-            while remaining:
-                chunk = stream.read(remaining)
-                if not chunk:
-                    break
-                chunks.append(chunk)
-                remaining -= len(chunk)
-            data = b"".join(chunks)
+            data = read_up_to(stream, item.file_size + 1)
         require(len(data) == item.file_size, "source_size")
         return data
 
@@ -287,8 +301,11 @@ def read_source(args):
     if archive:
         require(args.source in ("chatgpt", "claude-memory"), "unsupported_archive")
         require(args.member, "select_one_member")
-        valid_member(args.member)
-        name = args.member.split("/")[-1]
+        require(len(args.member) <= 512, "invalid_member")
+        parts = args.member.split("/")
+        require(all(p not in ("", ".", "..") for p in parts)
+                and "\\" not in args.member and ":" not in args.member and args.member.isprintable(), "invalid_member")
+        name = parts[-1]
     else:
         require(args.member is None, "non_zip_input_omit_member")
         name = path.name
@@ -326,7 +343,7 @@ def chatgpt(raw, args):
     if isinstance(gizmo, str) and gizmo.startswith("g-p-"):
         require(project in (None, gizmo), "project_mismatch")
         project = gizmo
-    require(project == args.project and (project is None or REFERENCE.fullmatch(project)), "project_mismatch")
+    require(project == args.project, "project_mismatch")
     nodes = row.get("mapping")
     require(isinstance(nodes, dict) and 0 < len(nodes) <= 16384 and "current_node" in row)
     seen, selected = set(), None
@@ -362,7 +379,6 @@ def chatgpt(raw, args):
 
 
 def section(lines, title):
-    require(0 < len(title) <= 128 and title.isprintable(), "invalid_heading")
     matches = []
     end, depth = None, 0
     fence = None
@@ -432,16 +448,16 @@ def line_bounds(spec):
 
 def check_selection(args):
     if args.source == "chatgpt":
-        require(all(isinstance(v, str) and REFERENCE.fullmatch(v) for v in (args.conversation, args.message)),
+        require(all(v and REFERENCE.fullmatch(v) for v in (args.conversation, args.message)),
                 "select_conversation_and_message")
-        require(args.project is None or (isinstance(args.project, str) and REFERENCE.fullmatch(args.project)),
-                "project_mismatch")
+        require(args.project is None or REFERENCE.fullmatch(args.project), "invalid_project_use_exact_chatgpt_project_id")
     else:
-        require(args.conversation is None and args.project is None and args.message is None, "invalid_selection")
+        for flag in ("conversation", "project", "message"):
+            require(getattr(args, flag) is None, f"remove_{flag}_flag_for_non_chatgpt_source")
     if args.lines is not None:
         line_bounds(args.lines)
     elif args.heading is not None:
-        require(0 < len(args.heading) <= 128 and args.heading.isprintable(), "invalid_heading")
+        require(0 < len(args.heading) <= 128 and args.heading.isprintable(), "invalid_heading_use_nonempty_printable_title_up_to_128")
 
 
 def selected_text(args, raw):
@@ -492,6 +508,12 @@ def write_packet(path, packet):
             target.write(encode(packet) + b"\n")
             target.flush()
             os.fsync(target.fileno())
+        if os.name != "nt":
+            directory = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
     except BaseException:
         try:
             os.unlink(path)
@@ -501,7 +523,8 @@ def write_packet(path, packet):
 
 
 def convert(args):
-    require(TOPIC.fullmatch(args.topic) and KEY.fullmatch(args.author), "invalid_provenance")
+    require(TOPIC.fullmatch(args.topic), "invalid_topic_use_lowercase_slug_up_to_32")
+    require(KEY.fullmatch(args.author), "invalid_author_use_existing_team_id")
     if not re.fullmatch(r"[a-f0-9]{32}", args.topic):
         safe_text(args.topic)
     # Spool can assign a 32-hex-character opaque alias to an observed

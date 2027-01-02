@@ -79,7 +79,7 @@ class SourceBuild:
         parts = path.split("/")
         return (len(path) <= 210 and len(parts) <= 12
                 and all(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_@.+-]*", p)
-                        and p not in {"target", "node_modules", "gen", "dist", "__pycache__"}
+                        and p.casefold() not in {"target", "node_modules", "gen", "dist", "__pycache__"}
                         for p in parts)
                 and bool(path in cls.REQUIRED or cls.ALLOWED.fullmatch(path)))
 
@@ -93,9 +93,10 @@ class SourceBuild:
         cls.check(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) and len(tag) <= 64
                   and re.fullmatch("[0-9a-f]{40}", sha))
         cls.check(cls.REQUIRED <= files.keys() and len(files) <= cls.FILES
-                  and len({p.casefold() for p in files}) == len(files)
                   and all(cls.allowed(p) and len(b) <= cls.MAX // 8 for p, b in files.items())
                   and sum(map(len, files.values())) <= cls.MAX // 2)
+        paths = {Path(p.casefold()) for p in files}
+        cls.check(len(paths) == len(files) and all(paths.isdisjoint(p.parents) for p in paths))
         hashes = {p: hashlib.sha256(b).hexdigest() for p, b in files.items()}
         receipt = {"version": 1, "tag": tag, "sha": sha, "files": hashes}
         metadata = json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode("ascii")
@@ -107,7 +108,11 @@ class SourceBuild:
                 entry = tarfile.TarInfo(f"Spool-{tag}/{path}")
                 entry.size = len(body)
                 entry.mode = 0o644
-                archive.addfile(entry, io.BytesIO(body))
+                try:
+                    archive.addfile(entry, io.BytesIO(body))
+                except ValueError as error:
+                    # A short path may still exceed the USTAR name field.
+                    raise SourceError("invalid_source") from error
         return payload.getvalue()
 
     @classmethod
@@ -130,8 +135,9 @@ class SourceBuild:
                     cls.check(entry.name.startswith(prefix) and entry.type == tarfile.REGTYPE
                               and not entry.pax_headers and not entry.sparse and not entry.linkname
                               and 0 <= entry.size <= cls.MAX // 8 and len(files) <= cls.FILES
-                              and name not in files and (name == "SOURCE.json" or cls.allowed(name)))
+                              and name not in files)
                     files[name] = archive.extractfile(entry).read()
+            # Rebuilding the canonical archive checks every source path before checkout.
             cls.check(files.pop("SOURCE.json", None) and data == cls.tar(files, tag, sha))
         except (tarfile.TarError, zlib.error, EOFError, OSError, ValueError) as error:
             raise SourceError("invalid_source") from error
@@ -143,12 +149,9 @@ class SourceBuild:
             dirs = {output}
             for name, body in files.items():
                 file = output / name
-                parent = file.parent
-                if parent not in dirs:
-                    parent.mkdir(parents=True, exist_ok=True)
-                    while parent not in dirs:
-                        dirs.add(parent)
-                        parent = parent.parent
+                if file.parent not in dirs:
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    dirs.update(file.parents)
                 with file.open("xb") as stream:
                     stream.write(body)
         except BaseException:
@@ -164,36 +167,62 @@ class SourceBuild:
         except (FileNotFoundError, NotADirectoryError):
             return
         cls.check(source.parent.resolve() / source.name == source and stat.S_ISREG(info.st_mode)
-                  and info.st_size <= 128 * 1024 * 1024, "unsafe_dependency_cache")
-        dest.parent.mkdir(parents=True, exist_ok=True)
+                  and info.st_nlink == 1 and info.st_size <= 128 * 1024 * 1024, "unsafe_dependency_cache")
+        if not dest.parent.is_dir():
+            dest.parent.mkdir(parents=True, exist_ok=True)
+        size = min(2 * 1024 * 1024, max(io.DEFAULT_BUFFER_SIZE, info.st_size))
         try:
-            shutil.copyfile(source, dest)
+            with source.open("rb") as stream:
+                try:
+                    with dest.open("xb") as output:
+                        shutil.copyfileobj(stream, output, size)
+                except FileExistsError:
+                    shutil.copyfile(source, dest)
         except (FileNotFoundError, NotADirectoryError):
             return
         if checksum:
             digest = hashlib.new(algorithm)
+            # Size the reusable buffer from the source, but hash the copy through EOF.
+            chunk = memoryview(bytearray(size))
             with dest.open("rb") as stream:
-                for chunk in iter(lambda: stream.read(128 * 1024), b""):
-                    digest.update(chunk)
+                while count := stream.readinto(chunk):
+                    digest.update(chunk[:count])
             if digest.hexdigest() != checksum:
-                dest.unlink(missing_ok=True)
+                with suppress(OSError):
+                    dest.unlink(missing_ok=True)
                 raise SourceError("dependency_digest_mismatch")
 
     @classmethod
     def npm_cache(cls, lock, home, fresh):
-        packages = json.loads(lock.read_bytes())["packages"]
-        cls.check(len(packages) < 4096, "unsupported_lockfile")
-        copied = set()
+        try:
+            data = json.loads(lock.read_bytes())
+        except RecursionError as error:
+            raise SourceError("unsupported_lockfile") from error
+        packages = data["packages"]
+        cls.check(data.get("lockfileVersion") in (2, 3) and len(packages) < 4096, "unsupported_lockfile")
+        decoded, copied, folded = set(), set(), set()
         for key, package in packages.items():
             if not key:
                 continue
             integrity = package.get("integrity", "")
+            parts = key.split("/")
             # npm takes the install folder of each package from its key.
-            cls.check(key.startswith("node_modules/") and ".." not in key.split("/")
-                      and package.get("resolved", "").startswith("https://registry.npmjs.org/")
-                      and re.fullmatch(r"sha512-[A-Za-z0-9+/]{86}==", integrity), "unsupported_lockfile")
+            cls.check(key.startswith("node_modules/") and "\0" not in key
+                      and {"", ".", ".."}.isdisjoint(parts)
+                      and all(len(os.fsencode(part)) <= 255 for part in parts)
+                      and len(os.fsencode(key)) < 1024
+                      and ".bin" not in map(str.casefold, parts)
+                      and key.casefold() not in folded and not package.get("link")
+                      and package.get("resolved", "").startswith("https://registry.npmjs.org/"),
+                      "unsupported_lockfile")
+            folded.add(key.casefold())
+            # Nested folders often repeat one package. Decode its integrity string once.
+            if integrity in decoded:
+                continue
+            cls.check(re.fullmatch(r"sha512-[A-Za-z0-9+/]{86}==", integrity), "unsupported_lockfile")
             checksum = base64.b64decode(integrity[7:], validate=True).hex()
-            # Nested folders often repeat one package. Copy its content once.
+            decoded.add(integrity)
+            # Different base64 strings can decode to the same checksum.
             if checksum in copied:
                 continue
             copied.add(checksum)
@@ -204,12 +233,17 @@ class SourceBuild:
     def rust_cache(cls, root, home, fresh):
         cls.check(sys.version_info >= (3, 11), "source_python_required")
         import tomllib
-        crates = {}
+        crates, seen = {}, {}
         for tree in (root, root / "desktop/src-tauri"):
-            with (tree / "Cargo.lock").open("rb") as stream:
-                lock = tomllib.load(stream)
-            cls.check(lock["version"] == 4 and len(lock["package"]) < 4096, "unsupported_lockfile")
+            try:
+                with (tree / "Cargo.lock").open("rb") as stream:
+                    lock = tomllib.load(stream)
+            except RecursionError as error:
+                raise SourceError("unsupported_lockfile") from error
+            cls.check(lock["version"] == 4 and isinstance(lock["package"], list)
+                      and len(lock["package"]) < 4096, "unsupported_lockfile")
             for package in lock["package"]:
+                cls.check(isinstance(package, dict), "unsupported_lockfile")
                 if "source" not in package:
                     continue
                 name, version = package["name"], package["version"]
@@ -218,8 +252,9 @@ class SourceBuild:
                           and re.fullmatch("[a-zA-Z0-9_-]+", name)
                           and re.fullmatch(r"[0-9][a-zA-Z0-9.+-]*", version)
                           and re.fullmatch("[0-9a-f]{64}", checksum)
-                          and crates.setdefault((name, version), checksum) == checksum,
+                          and seen.setdefault((name.casefold(), version.casefold()), checksum) == checksum,
                           "unsupported_lockfile")
+                crates[(name, version)] = checksum
         registry = Path(".cargo/registry")
         index = "index.crates.io-1949cf8c6b5b557f"
         settings = fresh / registry / "index" / index / "config.json"
@@ -253,8 +288,11 @@ class SourceBuild:
                     # Ctrl-C does not reach a child in its own session.
                     timed_out = isinstance(error, subprocess.TimeoutExpired)
                     if timed_out or child.poll() is None:
-                        with suppress(ProcessLookupError):
+                        try:
                             os.killpg(child.pid, signal.SIGKILL)
+                        except (ProcessLookupError, PermissionError):
+                            with suppress(ProcessLookupError, PermissionError):
+                                child.kill()
                         child.wait()
                     if timed_out:
                         raise SourceError("source_build_timeout")
@@ -304,10 +342,17 @@ class SourceBuild:
                                 "--filter-platform", "aarch64-apple-darwin"], "offline_cargo_cache_required")
 
     @staticmethod
-    def bundle_flags(root):
+    def read_script(path):
+        try:
+            return path.read_bytes()
+        except OSError as error:
+            raise SourceError("source_build_failed") from error
+
+    @classmethod
+    def bundle_flags(cls, root):
         # The checker belongs to the attested source release. Read its
         # option declarations without importing the downloaded script here.
-        script = (root / "tests/desktop_bundle.py").read_bytes()
+        script = cls.read_script(root / "tests/desktop_bundle.py")
         return set(re.findall(rb"""\.add_argument\(\s*["'](--[a-z-]+)["']""", script))
 
     @classmethod
@@ -317,8 +362,9 @@ class SourceBuild:
         # Keep Cargo discovery, the unpacked checkout, profiles, package
         # verification and the final archive inside the isolated workspace.
         if (os.name != "posix" or not shutil.rmtree.avoids_symlink_attacks
-                or b"SPOOL_ENGINE_TARGET_DIR" not in (root / "desktop/scripts/engine.mjs").read_bytes()
-                or b"--release" not in (flags if flags is not None else cls.bundle_flags(root))):
+                or b"SPOOL_ENGINE_TARGET_DIR" not in cls.read_script(root / "desktop/scripts/engine.mjs")
+                or b"--release" not in (flags if flags is not None else cls.bundle_flags(root))
+                or not home.is_absolute() or ".." in home.parts):
             yield None
             return
         import fcntl
@@ -331,8 +377,6 @@ class SourceBuild:
             # Preserve the original temporary build on hosts without a
             # suitable private cache, or for releases predating the flags.
             try:
-                if not home.is_absolute() or ".." in home.parts:
-                    raise OSError()
                 parent = None
                 for part in home.parts:
                     parent = directory(parent, part)
@@ -399,11 +443,14 @@ class SourceBuild:
     def build(cls, home, source, row, destination):
         cls.check(sys.platform == "darwin", "unsupported_platform")
         cls.check(sys.version_info >= (3, 11), "source_python_required")
-        with tempfile.TemporaryDirectory(prefix="spool-local-") as tmp:
-            work = Path(tmp).resolve()
-            fresh, root, checked = work / "profile", work / "checkout", work / "tested"
-            fresh.mkdir(mode=0o700)
+        with ExitStack() as stack:
             try:
+                # As with the targets, a busy folder must not cost the build result.
+                tmp = stack.enter_context(tempfile.TemporaryDirectory(
+                    prefix="spool-local-", ignore_cleanup_errors=True))
+                work = Path(tmp).resolve()
+                fresh, root, checked = work / "profile", work / "checkout", work / "tested"
+                fresh.mkdir(mode=0o700)
                 cls.unpack(source, row["tag"], row["sha"], root)
             except OSError as error:
                 raise SourceError("source_build_failed") from error
@@ -438,13 +485,15 @@ class SourceBuild:
             package = checked / "Spool.app.zip"
             try:
                 cls.check(not checked.is_symlink() and package.is_file() and not package.is_symlink()
-                          and package.stat().st_size <= 192 * 1024 * 1024, "invalid_app")
-                with package.open("rb") as stream:
-                    checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+                          and 0 < package.stat().st_size <= 192 * 1024 * 1024, "invalid_app")
                 sums = checked / "SHA256SUMS"
-                cls.check(sums.is_file() and not sums.is_symlink()
-                          and sums.read_bytes() == f"{checksum}  Spool.app.zip\n".encode("ascii"),
-                          "digest_mismatch")
+                cls.check(sums.is_file() and not sums.is_symlink(), "digest_mismatch")
+                with sums.open("rb") as stream:
+                    # One extra byte catches trailing data without reading the rest.
+                    line = stream.read(81)
+                match = re.fullmatch(rb"([0-9a-f]{64})  Spool\.app\.zip\n", line)
+                cls.check(match, "digest_mismatch")
+                checksum = match[1].decode("ascii")
             except OSError as error:
                 raise SourceError("source_build_failed") from error
             staged = destination.with_name(destination.name + "." + secrets.token_hex(16) + ".tmp")
@@ -454,12 +503,10 @@ class SourceBuild:
                     cls.check(hashlib.file_digest(stream, "sha256").hexdigest() == checksum,
                               "digest_mismatch")
                 os.replace(staged, destination)
-            except OSError as error:
+            except BaseException as error:
                 with suppress(OSError):
                     staged.unlink(missing_ok=True)
-                raise SourceError("source_build_failed") from error
-            except BaseException:
-                with suppress(OSError):
-                    staged.unlink(missing_ok=True)
+                if isinstance(error, OSError):
+                    raise SourceError("source_build_failed") from error
                 raise
             return checksum
