@@ -1994,7 +1994,12 @@ mod tests {
         older.push_str(&"a".repeat(fill));
         assert_eq!(serde_json::to_vec(&exact)?.len(), MAX);
         let mut overflow = exact.clone();
-        overflow[0].get_mut("code").unwrap().as_mut().unwrap().push('a');
+        overflow[0]
+            .get_mut("code")
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .push('a');
         assert_eq!(serde_json::to_vec(&overflow)?.len(), MAX + 1);
         let newest = vec![overflow[1].clone()];
         let tightest = vec![overflow[0].clone()];
