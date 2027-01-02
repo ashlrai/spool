@@ -139,6 +139,12 @@ impl Line {
         self.steps.len()
     }
 
+    /// The newest of the first so many changes.
+    pub(in crate::queue) fn change(&self, n: usize) -> Option<&String> {
+        let newest = self.steps.len().checked_sub(n)?;
+        self.steps.get(newest).map(|(_, commit)| commit)
+    }
+
     /// Never look at these. The branch in question does not have them.
     pub(in crate::queue) fn skip(&mut self, changes: &[String]) {
         let changes: BTreeSet<_> = changes.iter().collect();
@@ -216,6 +222,32 @@ impl Tree {
             return Ok(None);
         }
         Ok(line.steps.into_iter().nth(low).map(|(_, commit)| commit))
+    }
+
+    /// The files of `state`, which has all changes up to this one, on the branch as it was then
+    /// and on `from`. So Git can tell later which of them have arrived. None if the change came
+    /// in beside the branch that goes from `base` to `head`.
+    pub(in crate::queue) fn up_to(
+        &self,
+        state: &str,
+        change: &str,
+        from: &str,
+        base: &str,
+        head: &str,
+    ) -> Result<Option<String>> {
+        let own = self.text(&["rev-list", "--first-parent", head, "--not", base])?;
+        if !own.lines().any(|id| id == change) {
+            return Ok(None);
+        }
+        let had = self.left_out(&format!("{base}..{change}"))?;
+        let mut lost = vec![];
+        for id in self.left_out(&format!("{base}..{head}"))?.lines() {
+            if !id.is_empty() && !had.contains(id) && self.within(id, change)? {
+                lost.push(id.to_owned());
+            }
+        }
+        self.united([change, from], &[], &format!("{state}^{{tree}}"), &lost)
+            .map(Some)
     }
 
     /// `head` without some of its changes. None if others need them.

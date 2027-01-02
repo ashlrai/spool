@@ -547,13 +547,13 @@ impl Tree {
             self.tidy(base)?;
             files = self.text(&["write-tree"])?;
         }
-        Ok((self.united(base, without, &files, &lost)?, lost))
+        Ok((self.united(["HEAD", base], without, &files, &lost)?, lost))
     }
 
     /// A commit of these files that ends both lines of work and says what was left out.
     fn united(
         &self,
-        base: &str,
+        both: [&str; 2],
         without: &[String],
         files: &str,
         lost: &[String],
@@ -564,7 +564,16 @@ impl Tree {
         };
         let note: String = lost.iter().map(|c| format!("Left-out: {c}\n")).collect();
         let message = format!("{title}\n\n{note}");
-        let args = ["commit-tree", files, "-p", "HEAD", "-p", base, "-F", "-"];
+        let args = [
+            "commit-tree",
+            files,
+            "-p",
+            both[0],
+            "-p",
+            both[1],
+            "-F",
+            "-",
+        ];
         let made = self.git(&args, message.as_bytes())?;
         ensure!(made.success, "cannot commit the merge");
         Ok(String::from_utf8(made.stdout)?.trim().to_owned())
@@ -595,7 +604,7 @@ impl Tree {
         }
         self.tidy(base)?;
         let files = self.text(&["write-tree"])?;
-        self.united(base, without, &files, lost).map(Some)
+        self.united(["HEAD", base], without, &files, lost).map(Some)
     }
 
     /// Leaves both lines of work in the worktree, without the changes in `lost`. In a file where
