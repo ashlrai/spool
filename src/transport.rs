@@ -1231,6 +1231,21 @@ pub(crate) fn run_logged(
     Ok(supervise(command, &[], timeout_ms, 0, None)?.success)
 }
 
+/// The same for what ends with Spool, and sooner once nobody wants it any more.
+pub(crate) fn run_wanted(
+    mut command: Command,
+    timeout_ms: u64,
+    log: std::fs::File,
+    over: &dyn Fn() -> bool,
+) -> Result<bool> {
+    command
+        .stdin(Stdio::piped())
+        .stdout(log.try_clone()?)
+        .stderr(log);
+    let run = || supervise(command, &[], timeout_ms, 0, Some(Look::Over(over)));
+    Ok(ends_with_spool(run)?.success)
+}
+
 /// One of `spool check`. It has failed when it prints without end, or its log would fill
 /// the disk before its time is up.
 pub(crate) fn run_check(mut command: Command, timeout_ms: u64, log: std::fs::File) -> Result<bool> {
@@ -1268,16 +1283,18 @@ impl std::fmt::Display for Silent {
 impl std::error::Error for Silent {}
 
 /// What is looked at while a call works.
-enum Look {
+enum Look<'a> {
     /// Whether its agent has begun.
     Step(Silence),
     /// How long the log of a check is.
     Log(std::fs::File),
+    /// Whether nobody wants it any more.
+    Over(&'a dyn Fn() -> bool),
 }
 
 pub(crate) const ENDLESS: &str = "it printed more than 100 MB";
 
-impl Look {
+impl Look<'_> {
     const MOST: u64 = 100_000_000;
 
     fn check(&self, elapsed: Duration, end: Option<&End>) -> Result<()> {
@@ -1286,6 +1303,10 @@ impl Look {
             Self::Log(log) => {
                 let long = log.metadata().is_ok_and(|log| log.len() > Self::MOST);
                 ensure!(!long, ENDLESS);
+                Ok(())
+            }
+            Self::Over(over) => {
+                ensure!(!over(), "stopped");
                 Ok(())
             }
         }
