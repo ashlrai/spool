@@ -207,6 +207,37 @@ fn each_is_what_it_left_on_github() {
     assert!(later["failed"].as_str().unwrap().contains("gh auth status"));
 }
 
+/// A company can have GitHub on a host of its own.
+#[test]
+fn links_lead_to_the_github_that_answered() {
+    let place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app"}}));
+    let there = "https://ghe.corp.example/acme/app";
+    let none = json!({"nodes":[]});
+    let branch = json!({"nodes":[{"name":"fix","target":{"committedDate":MINUTE}}]});
+    for (said, page) in [
+        (there, there),
+        (
+            "https://ghe.corp.example/else/one",
+            "https://github.com/acme/app",
+        ),
+    ] {
+        let seen = place.look(&json!({"url":said,"pullRequests":none,"issues":none,"b0":branch}));
+        assert_eq!(seen["dot"]["url"], format!("{page}/tree/dot/fix"));
+        fs::write(place.root().join("state"), said).unwrap();
+        let out = place.run(&["teammates", "--hand", "dot", "--issue", "12"]);
+        let out = out.unwrap();
+        let text = out["text"].as_str().unwrap();
+        assert!(text.contains(&format!("\n{page}/issues/12\n")), "{text}");
+        let site = page.trim_end_matches("acme/app");
+        assert!(
+            out["token"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("{site}settings/"))
+        );
+    }
+}
+
 #[test]
 fn its_project_is_asked_about_with_the_account_of_the_owner_or_not_at_all() {
     let place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app"}}));

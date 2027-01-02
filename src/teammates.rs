@@ -43,6 +43,7 @@ const FAILED: &str =
 
 const QUERY: &str = "query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
+    url
     pullRequests(first: 60, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { ...pull } }
     issues(first: 40, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
       number title url state createdAt bodyText authorAssociation
@@ -264,6 +265,31 @@ fn ask(project: &str, branches: &[&String]) -> Result<Value> {
     Ok(found)
 }
 
+/// The page of a project, where GitHub said that it is. A company can have GitHub on a host of
+/// its own, and `gh` asks that one.
+fn page(project: &str, said: &str) -> String {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b".-".contains(&b);
+    let own = said
+        .strip_prefix("https://")
+        .and_then(|rest| rest.split_once('/'));
+    match own.filter(|(_, name)| name.eq_ignore_ascii_case(project)) {
+        Some((host, _)) if host.bytes().all(plain) => format!("https://{host}/{project}"),
+        _ => format!("https://github.com/{project}"),
+    }
+}
+
+/// The same, where nobody has asked GitHub about the project yet.
+fn page_of(project: &str) -> String {
+    let path = format!("repos/{project}");
+    let ask = ["gh", "api", &path, "--jq", ".html_url"];
+    let said = Hub::call(Whose::Project(project), &ask, &[]).ok();
+    let said = said.filter(|out| out.success).map(|out| out.stdout);
+    page(
+        project,
+        String::from_utf8_lossy(&said.unwrap_or_default()).trim(),
+    )
+}
+
 /// What one of them left in a repository, and what it has open there.
 fn signs(found: &Value, project: &str, name: &String, of: &Teammate) -> (Vec<Sign>, Vec<Value>) {
     let (mut signs, mut open) = (vec![], vec![]);
@@ -278,10 +304,11 @@ fn signs(found: &Value, project: &str, name: &String, of: &Teammate) -> (Vec<Sig
     };
     let text = |row: &Value, key: &str| line(row[key].as_str().unwrap_or_default(), 160);
     let work = |row: &Value| json!({"number":row["number"],"title":text(row, "title"),"url":text(row, "url")});
+    let page = page(project, found["url"].as_str().unwrap_or_default());
     for branch in of.branches(name) {
         for row in nodes(&found["branches"][branch]) {
             let whole = format!("{branch}/{}", text(row, "name"));
-            let url = format!("https://github.com/{project}/tree/{whole}");
+            let url = format!("{page}/tree/{whole}");
             let at = &row["target"]["committedDate"];
             sign(at, format!("{PUSHED}{whole}"), &url, None);
         }
