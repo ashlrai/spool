@@ -4762,6 +4762,37 @@ fn a_split_job_cancelled_while_a_part_works_can_go_on() {
 }
 
 #[test]
+fn a_split_job_cancelled_after_its_shift_was_killed_asks_nobody_again() {
+    for back in [false, true] {
+        let q = oversized_queue(393_216);
+        let mut shift = first_part_works(&q, 4);
+        shift.kill().unwrap();
+        shift.wait().unwrap();
+        let told = q.json(&["cancel", "wide"]);
+        let soon = told["parts"]["wide-s1"].as_str().unwrap();
+        assert!(
+            soon.starts_with("Nobody can tell whether its agent still works"),
+            "{told}"
+        );
+        if back {
+            q.json(&["retry", "wide"]);
+        }
+        fs::write(q.root().join("release"), "").unwrap();
+        let start = Instant::now();
+        let over = if back { "verified" } else { "cancelled" };
+        for id in ["wide-s1", "wide"] {
+            let over = if id == "wide" { over } else { "cancelled" };
+            while q.json(&["status", id])["status"] != over {
+                assert!(start.elapsed() < Duration::from_secs(30), "{}", q.all());
+                shift_ends(&q);
+            }
+        }
+        let asked = if back { 3 } else { 1 };
+        assert_eq!(q.calls().lines().count(), asked, "{}", q.calls());
+    }
+}
+
+#[test]
 fn a_split_job_without_the_budget_to_go_on_pays_for_nothing_more() {
     let q = oversized_queue(393_216);
     let mut shift = first_part_works(&q, 2);

@@ -158,7 +158,13 @@ pub(super) fn control(queue: &Queue, id: &str, retry: bool) -> Result<Map<Value>
             now.open()
         };
         if meant {
-            let now = match queue.control_one(&part, retry) {
+            // The whole is cancelled by now. If nobody can tell whether the agent of this one
+            // still works, the next shift cancels it instead of asking again.
+            let now = match !retry && !queue.idle(&now)? {
+                true => queue.drop_soon(&now),
+                false => queue.control_one(&part, retry),
+            };
+            let now = match now {
                 Ok(mut now) if now["cancels"].is_string() => now["cancels"].take(),
                 Ok(mut now) => now["status"].take(),
                 Err(why) => json!(why.to_string()),
