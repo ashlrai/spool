@@ -1240,7 +1240,7 @@ impl<'a> See<'a> {
                 ],
                 ..Entry::new(
                     "credit",
-                    &format!("{id}-{}", self.at / (24 * HOUR)),
+                    &format!("{id}-{}", crate::leftover::wall(self.at) / (24 * HOUR)),
                     format!("Is {} there again?", holdings::called(self.pool, id)),
                     "The last one is over, so its agents rest. The billing page says it.",
                 )
@@ -1568,12 +1568,17 @@ impl<'a> See<'a> {
         let all = row["sessions"].as_array().into_iter().flatten();
         all.map(|session| {
             let (issue, worker) = (&session["issue"], said(session, "worker"));
+            let (loop_id, number) = (said(row, "id"), issue.to_string());
             let mut answers = vec![Answer::go("")];
+            if said(session, "need") != "answer" {
+                let over = ["improve", "ended", &number, "--id", loop_id];
+                answers.insert(0, Answer::new("ended", "", &over));
+            }
             if let Some(url) = session["url"]
                 .as_str()
                 .filter(|url| url.starts_with("https://"))
             {
-                let run = ["improve", "status", "--id", said(row, "id")];
+                let run = ["improve", "status", "--id", loop_id];
                 answers.insert(0, Answer::open("", url, &run));
             }
             let (what, ask, why) = match said(session, "need") {
@@ -1606,7 +1611,7 @@ impl<'a> See<'a> {
                 answers,
                 ..Entry::new(
                     "session",
-                    &format!("{}-{issue}-{}", said(row, "id"), said(session, "need")),
+                    &format!("{loop_id}-{issue}-{}", said(session, "need")),
                     ask,
                     why,
                 )

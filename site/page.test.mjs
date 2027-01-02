@@ -961,17 +961,32 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(page.locator('.step:has(.night) p a')).toBeFocused()
   }, providerFrames))
 
-  for (const [width,height] of [[320,568],[390,844],[430,932]]) test(`One mobile canvas morphs from scattered tools through proof to the loop at ${width}px`, () => withPage({
+  for (const [width,height] of [[320,568],[390,844],[430,932]]) test(`One mobile stage keeps its words with the visual through the loop at ${width}px`, () => withPage({
     viewport:{width,height},reducedMotion:'no-preference',hasTouch:true,
   }, async page => {
     const canvas=page.locator('.stage canvas')
     await expect(page.locator('.story')).toHaveClass(/continuous/)
     await expect(page.locator('.story canvas')).toHaveCount(1)
-    await expect.poll(()=>canvas.evaluate(el=>el.frame?.tilted)).toBeGreaterThan(10)
-    const anchors=await page.locator('.hole').evaluateAll(els=>els.map(e=>e.getBoundingClientRect().top+scrollY))
+    await expect(page.locator('.step').nth(1).locator('h2')).toHaveCSS('opacity','0')
+    await expect(page.locator('.step:has(.night) p a')).toHaveCSS('opacity','1')
+    await expect(page.locator('.story > .step .hole svg')).toBeVisible()
+    const afterHero=()=>canvas.evaluate(el=>el.getBoundingClientRect().top>=document.querySelector('.story > .step').getBoundingClientRect().bottom)
+    assert.ok(await afterHero())
+    const [map,night,loop]=await page.locator('.hole').evaluateAll(els=>els.slice(1).map(e=>e.getBoundingClientRect().top+scrollY))
+    const anchors=[map,map+(night-map)*.55,night,loop]
+    const captions=await page.locator('.step').evaluateAll(steps=>steps.map(step=>[step.querySelector('h1,h2').textContent,step.querySelector('p').textContent]))
+    const caption=page.locator('.stage-caption')
     const scroll=async y=>page.evaluate(y=>scrollTo({top:y,behavior:'instant'}),y)
     const frame=()=>canvas.evaluate(el=>el.frame)
-    const at=async i=>{await scroll(anchors[i]);await expect(canvas).toBeInViewport({ratio:1})}
+    const at=async i=>{
+      await scroll(anchors[i]);await expect(canvas).toBeInViewport({ratio:1})
+      await expect(caption.locator('h2')).toHaveText(captions[i][0])
+      await expect(caption.locator('p')).toHaveText(captions[i][1])
+      await expect(caption).toBeInViewport({ratio:1})
+      assert.ok(await caption.evaluate(el=>el.getBoundingClientRect().top>=el.previousElementSibling.getBoundingClientRect().bottom-1))
+    }
+    await at(0)
+    await expect.poll(()=>canvas.evaluate(el=>el.frame?.tilted)).toBeGreaterThan(10)
     await at(1)
     await expect.poll(async()=> (await frame()).labels).toBe(1)
     assert.ok(!(await frame()).graph)
@@ -983,20 +998,23 @@ describe('site pages', { concurrency: 6 }, () => {
     const partial=await canvas.evaluate(el=>el.toDataURL())
     await page.waitForTimeout(700)
     assert.equal(await canvas.evaluate(el=>el.toDataURL()),partial)
-    await expect(page.locator('.stage-caption')).toHaveText('Turn work into proof')
+    await expect(caption.locator('h2')).toHaveText(captions[2][0])
+    await expect(caption).toBeInViewport({ratio:1})
     await at(2);await expect.poll(async()=> (await frame()).graph).toBe(1)
     assert.ok(!(await frame()).labels)
     await at(3);await expect.poll(()=>loopDrawn(canvas)).toBe(true)
     await at(2);await expect.poll(async()=> (await frame()).graph).toBe(1)
     await scroll(mid);await expect.poll(()=>canvas.evaluate(el=>el.toDataURL())).toBe(partial)
     await at(1);await expect.poll(async()=> (await frame()).labels).toBe(1)
-    await scroll(0);await expect.poll(async()=> (await frame()).tilted).toBeGreaterThan(10)
+    await at(0);await expect.poll(async()=> (await frame()).tilted).toBeGreaterThan(10)
+    await scroll(0);await expect.poll(afterHero).toBe(true)
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1))
     await page.locator('.words summary').first().focus()
     await page.keyboard.press(browser.browserType().name()==='webkit'?'Alt+Tab':'Tab')
     await expect(page.locator('.step:has(.night) p a')).toBeFocused()
     await page.emulateMedia({reducedMotion:'reduce'});await expect(page.locator('.hole.live')).toHaveCount(4)
     await expect(page.locator('.stage canvas')).not.toBeVisible()
+    await expect(page.locator('.step').nth(1).locator('h2')).toHaveCSS('opacity','1')
   },providerFrames))
 
   test('A late script resumes the same stage without changing the scroll distance', () => withPage({

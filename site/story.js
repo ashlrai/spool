@@ -18,8 +18,13 @@ function story(canvas) {
   let films = [], fresh = [], ctx = canvas.getContext('2d'), W, H, wide, whole, color, tools, groups, spots = [], hot = -1, asked = 0, seed
   let calm = still.matches, mapVisible = false, continuous = false
   const seen = new Set()
-  const caption = document.createElement('p'); caption.className='stage-caption'; caption.hidden=true; canvas.after(caption)
-  Object.assign(caption.style,{position:'absolute',top:'100%',width:'100%',padding:'8px',background:'var(--paper)',textAlign:'center'})
+  const caption=document.createElement('div'), title=document.createElement('h2'), copy=document.createElement('p')
+  caption.className='stage-caption'; caption.hidden=true; caption.append(title,copy); canvas.after(caption)
+  Object.assign(caption.style,{padding:'0 20px 12px',background:'var(--paper)'})
+  Object.assign(title.style,{fontSize:'clamp(24px,6.5vw,36px)',lineHeight:'1.05',marginBottom:'6px'})
+  Object.assign(copy.style,{fontSize:'15px',lineHeight:'1.35'})
+  const words=steps.map(step=>[one('h1,h2',step),one('p',step)])
+
 
   const random = () => (seed = seed * 16807 % 2147483647) / 2147483647
   const thread = at => Float64Array.from({length: POINTS * 2}, (_, j) => at((j >> 1) / (POINTS - 1))[j & 1])
@@ -76,11 +81,16 @@ function story(canvas) {
     continuous = !wide && portrait.matches && !still.matches
     root.classList.toggle('continuous', continuous)
     caption.hidden=true
-    for (const hole of holes) hole.style.visibility=continuous?'hidden':''
-    for (const control of all('.story a,.story summary,.story button')) control.style.scrollMarginTop=continuous?'54svh':''
+    for (const [i,hole] of holes.entries()) hole.style.visibility=continuous&&i?'hidden':''
+    for (const [heading,body] of words.slice(1)) {
+      heading.style.opacity=continuous?'0':''
+      if (!one('a,button,input',body)) body.style.opacity=continuous?'0':''
+    }
+    canvas.style.height=continuous?'46svh':''
+    for (const control of all('.story a,.story summary,.story button')) control.style.scrollMarginTop=continuous?'70svh':''
     const track=one('.track'), stage=one('.stage')
-    Object.assign(track.style,{display:continuous?'block':'',top:continuous?`${holes[0].getBoundingClientRect().top-root.getBoundingClientRect().top}px`:'',zIndex:continuous?'2':'',pointerEvents:continuous?'none':''})
-    Object.assign(stage.style,{height:continuous?'54svh':'',background:continuous?'var(--paper)':'',overflow:continuous?'visible':''})
+    Object.assign(track.style,{display:continuous?'block':'',top:continuous?`${holes[1].getBoundingClientRect().top-root.getBoundingClientRect().top}px`:'',zIndex:continuous?'2':'',pointerEvents:continuous?'none':''})
+    Object.assign(stage.style,{height:continuous?'70svh':'',background:continuous?'var(--paper)':'',overflow:continuous?'visible':''})
     if (continuous) {
       size(canvas)
       const box = {x:16,y:8,w:W-32,h:H-16}
@@ -363,7 +373,8 @@ function story(canvas) {
 
   function phoneWhere() {
     if (root.getBoundingClientRect().bottom <= 0) return null
-    const positions = holes.map(hole => hole.getBoundingClientRect().top + scrollY)
+    const [map,night,loop] = holes.slice(1).map(hole=>hole.getBoundingClientRect().top+scrollY)
+    const positions=[map,map+(night-map)*.55,night,loop]
     for (let i=1;i<positions.length;i++) if (scrollY < positions[i])
       return i-1+clamp((scrollY-positions[i-1])/(positions[i]-positions[i-1]))
     return 3
@@ -409,8 +420,12 @@ function story(canvas) {
       if (position === null) return
       const s = calm ? max(1, Math.round(position)) : position
       if (continuous) {
-        caption.hidden = !(s%1>.12 && s%1<.88)
-        if (!caption.hidden) caption.textContent=['Organize the tools','Turn work into proof','Carry proof into the next loop'][floor(s)]
+        const [heading,body]=words[Math.round(s)]
+        caption.hidden=false
+        if (title.textContent!==heading.textContent) {
+          title.textContent=heading.textContent
+          copy.textContent=body.textContent
+        }
       }
       alive = show(films[0], s, calm ? 0 : now / 1000, clamp((s - 1.55) / .42)) && !calm && seen.has(canvas)
       if (!root.classList.contains('ready')) root.classList.add('ready')
