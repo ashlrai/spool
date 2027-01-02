@@ -1,0 +1,107 @@
+[
+  {
+    "name": "Ante",
+    "badge": "A",
+    "how": "ACP guide.",
+    "page": "docs/providers.md#tools-outside-the-catalog",
+    "documented": true
+  },
+  {
+    "name": "Autohand Code",
+    "badge": "AH",
+    "how": "ACP guide.",
+    "page": "docs/providers.md#tools-outside-the-catalog",
+    "documented": true
+  },
+  {
+    "name": "Codebuff",
+    "badge": "CB",
+    "how": "See Freebuff.",
+    "page": "docs/providers.md#tools-outside-the-catalog",
+    "documented": true
+  },
+  {
+    "name": "Command Code",
+    "badge": "CC",
+    "how": "ACP guide.",
+    "page": "docs/providers.md#tools-outside-the-catalog",
+    "documented": true
+  },
+  {
+    "name": "DeepSeek Harness",
+    "badge": "DS",
+    "how": "ACP guide.",
+    "page": "docs/providers.md#tools-outside-the-catalog",
+    "documented": true
+  },
+  {
+    "name": "Freebuff",
+    "badge": "FB",
+    "how": "Interactive CLI; Git handoff.",
+    "page": "docs/providers.md#tools-outside-the-catalog",
+    "documented": true
+  },
+  {
+    "name": "MiMo Code",
+    "badge": "Mi",
+    "how": "ACP guide.",
+    "page": "docs/providers.md#tools-outside-the-catalog",
+    "documented": true
+  },
+  {
+    "name": "MiniMax Code",
+    "badge": "MM",
+    "how": "ACP guide.",
+    "page": "docs/providers.md#tools-outside-the-catalog",
+    "documented": true
+  },
+  {
+    "name": "oh-my-pi",
+    "badge": "π",
+    "how": "Task CLI guide.",
+    "page": "docs/providers.md#tools-outside-the-catalog",
+    "documented": true
+  },
+  {
+    "name": "OpenClaude",
+    "badge": "OC",
+    "how": "Task CLI guide.",
+    "page": "docs/providers.md#tools-outside-the-catalog",
+    "documented": true
+  },
+  {
+    "name": "Prime Agent",
+    "badge": "PA",
+    "how": "Task CLI guide.",
+    "page": "docs/providers.md#tools-outside-the-catalog",
+    "documented": true
+  },
+  {
+    "name": "Reasonix",
+    "badge": "R",
+    "how": "ACP guide; fixes have stopped.",
+    "page": "docs/providers.md#tools-outside-the-catalog",
+    "documented": true
+  },
+  {
+    "name": "Rovo Dev",
+    "badge": "RD",
+    "how": "Task CLI guide.",
+    "page": "docs/providers.md#tools-outside-the-catalog",
+    "documented": true
+  },
+  {
+    "name": "TRAE CN",
+    "badge": "T",
+    "how": "ACP guide.",
+    "page": "docs/providers.md#tools-outside-the-catalog",
+    "documented": true
+  },
+  {
+    "name": "ZCode",
+    "badge": "Z",
+    "how": "Task CLI guide.",
+    "page": "docs/providers.md#tools-outside-the-catalog",
+    "documented": true
+  }
+]
