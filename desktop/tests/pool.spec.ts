@@ -2,7 +2,7 @@ import { type Locator, type Page } from '@playwright/test'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test } from './app'
-import { modelHere, modelsOf } from '../src/accounts'
+import { mateAllowance, modelHere, modelsOf, multiplePlans } from '../src/accounts'
 import type { Account, Activity, Limit, Operation, Snapshot, Uses, Worker, Teammate } from '../src/types'
 
 // Synthetic accounts only. No engine, account or provider is contacted.
@@ -294,6 +294,46 @@ test('Grok Bot and Devin Bot show the parent subscription percentage without its
   await account('Grok Bot').hover()
   await expect(tip).toContainText('Uses the Grok subscription, 0% left.')
   await expect(tip.locator('.strand')).toHaveCount(0)
+})
+
+test('matching subscriptions have separate identities even when a reading is missing',()=>{
+  const plan={...grok,fix:undefined,state:'used_up',limits:[limit('grok-week','Weekly',0,2*day,{state:'used_up',tightest:true})]}
+  const team={...plan,id:'grok-team',name:'Grok Team',state:'ready',groups:['grok-team'],workers:['grok-team'],
+    limits:[limit('grok-team-week','Weekly',88,5*day,{tightest:true})]}
+  const spare={...team,id:'grok-spare',name:'Grok spare',state:'unread',limits:[]}
+  const mate=bot('grok-bot','Grok Bot','grokbot','xAI',{},'grok')
+  const organization={...team,id:'xai',kind:'Organization'}
+  expect(multiplePlans(plan,[plan,organization,devin])).toBe(false)
+  expect(mateAllowance(mate,[plan,organization],false,now)?.number).toBe('0%')
+  for(const other of [team,spare,{...spare,mark:undefined}]){
+    expect(multiplePlans(plan,[plan,other])).toBe(true)
+    expect(mateAllowance(mate,[plan,other],false,now)).toEqual({says:'multiple matching subscription accounts; agent account unconfirmed'})
+  }
+  expect(mateAllowance(mate,[team,spare],false,now)).toEqual({says:'shared limit not read'})
+})
+
+test('two Grok accounts retain their own numbers and unknown bot account does not inherit either',async({page})=>{
+  const personal={...grok,name:'Grok Personal',state:'used_up',fix:undefined,limits:[limit('grok-week','Weekly',0,2*day,{state:'used_up',tightest:true})]}
+  const team={...grok,id:'grok-team',name:'Grok Team',state:'ready',fix:undefined,groups:['grok-team'],workers:['grok-team'],
+    limits:[limit('grok-team-week','Weekly',88,5*day,{tightest:true})]}
+  const spare={...team,id:'grok-spare',name:'Grok spare',state:'unread',groups:['grok-spare'],workers:['grok-spare'],
+    limits:[unread('grok-spare-week','Weekly',{tightest:true})]}
+  const mate=bot('grok-bot','Grok Bot','grokbot','xAI',{},'grok')
+  const {account,tip,errors}=await open(page,{accounts:[personal,team,spare,mate]})
+  await expect(account('Grok Personal')).toHaveAccessibleName(/Weekly used up, resets in 2d 0h/)
+  await expect(account('Grok Personal').locator('.share')).toHaveText('0%')
+  await expect(account('Grok Team')).toHaveAccessibleName(/88% left/)
+  await expect(account('Grok Team').locator('.share')).toHaveText('88%')
+  await expect(account('Grok spare')).toHaveAccessibleName(/not read/)
+  const row=account('Grok Bot')
+  await expect(row).toHaveText('Grok BotConnected')
+  await expect(row).toHaveAccessibleName(/multiple matching subscription accounts; agent account unconfirmed/)
+  await row.hover()
+  await expect(tip).toContainText('Multiple matching subscription accounts; agent account unconfirmed.')
+  await account('Grok Personal').hover()
+  await expect(tip).toContainText('Separate subscription accounts.')
+  await expect(tip).not.toContainText('Grok Bot draws from it too')
+  await expect(errors).toEqual([])
 })
 
 test('the inherited subscription reading never stands in for bot activity',async({page})=>{

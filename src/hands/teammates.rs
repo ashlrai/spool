@@ -149,33 +149,61 @@ pub(crate) fn when(words: &[&str]) -> usize {
     }
 }
 
-/// Whether a line only says when a message was sent, or how it is.
+/// Whether a line only says when a message was sent, or how it is. One with a full stop is said
+/// by somebody.
 fn stamp(line: &str) -> bool {
     const HOW: [&str; 6] = ["delivered", "sent", "read", "seen", "just now", "today"];
     let words: Vec<_> = line.split_whitespace().collect();
-    let sure = line.contains(':') || words.last() == Some(&"ago");
+    let sure =
+        (line.contains(':') || words.last() == Some(&"ago")) && !line.trim_end().ends_with('.');
     HOW.contains(&&*words.join(" ").to_lowercase()) || sure && when(&words) == words.len()
 }
 
 /// What is new in the window. Words that stood there before can be an answer again. An app can
-/// show each line of the message as a text of its own.
+/// show each line of the message as a text of its own, and once below them when it was sent and
+/// how it is. Another time below that is the answer, if nothing else is new.
 fn reply_of(before: &[String], after: &View, message: &str) -> String {
     let own: Vec<_> = message.lines().chain([message]).map(words).collect();
-    let said = |line: &&str| {
-        let empty = line.trim().is_empty();
-        empty || !own.contains(&words(line)) && !stamp(line)
-    };
     let mut old = before.to_vec();
-    let mut lines = Vec::new();
+    let (mut lines, mut times) = (Vec::new(), Vec::new());
+    // What stands below the message so far, as a time and as how it is.
+    let mut below = None;
     for text in texts(after) {
         if let Some(at) = old.iter().position(|old| *old == text) {
             old.swap_remove(at);
             continue;
         }
-        let text = text.lines().filter(said).collect::<Vec<_>>().join("\n");
+        let mut said = |line: &&str| {
+            let empty = line.trim().is_empty();
+            if !empty && own.contains(&words(line)) {
+                // A list of chats can have shown it before, with its time.
+                below = Some([false; 2]);
+                times.clear();
+                return false;
+            }
+            if !empty && stamp(line) {
+                let how = ["delivered", "sent", "read", "seen"];
+                let how = how.iter().any(|how| line.to_lowercase().contains(how));
+                if let Some(below) = &mut below
+                    && std::mem::replace(&mut below[usize::from(how)], true)
+                {
+                    times.push(line.trim().to_owned());
+                }
+                return false;
+            }
+            true
+        };
+        let text = text
+            .lines()
+            .filter(&mut said)
+            .collect::<Vec<_>>()
+            .join("\n");
         if !text.trim().is_empty() && !lines.contains(&text) {
             lines.push(text);
         }
+    }
+    if lines.is_empty() {
+        lines = times;
     }
     lines.join("\n")
 }
@@ -201,8 +229,9 @@ fn field(view: &View, on: bool) -> Result<&Line> {
     let (only, named) = (called(&|name| WRITES.contains(&name)), called(&writes));
     match (&fields[..], &only[..], &named[..]) {
         (_, [one], _) | (_, _, [one]) => Ok(*one),
-        ([one], ..) if on || !send_buttons(view).is_empty() => Ok(*one),
-        // It can be the one for a mail address.
+        // Where the chat of the pool is open, somebody is signed in.
+        ([one], ..) if on || view.chat || !send_buttons(view).is_empty() => Ok(*one),
+        ([one], ..) if !signs_in(view, one) => Ok(*one),
         ([one], ..) => bail!(
             "This app shows no field for a message, only {}. Nobody seems to be signed in there.",
             one.part.label(80)
@@ -210,6 +239,22 @@ fn field(view: &View, on: bool) -> Result<&Line> {
         ([], ..) => bail!("This app has no field to write in."),
         _ => bail!("This app has more than one field to write in. The talk stopped."),
     }
+}
+
+/// Whether the only field of a window looks like one where somebody signs in.
+fn signs_in(view: &View, field: &Line) -> bool {
+    const WHO: [&str; 6] = ["mail", "user", "phone", "telefon", "passw", "login"];
+    const GO_ON: [&str; 5] = ["continue", "log in", "login", "sign in", "sign up"];
+    let name = field.part.name.to_lowercase();
+    let code = || {
+        name.split(|c: char| !c.is_alphanumeric())
+            .any(|w| w == "code")
+    };
+    let goes_on = |l: &Line| {
+        let name = l.part.name.to_lowercase();
+        l.part.role == "Button" && GO_ON.iter().any(|go| name.starts_with(go))
+    };
+    WHO.iter().any(|who| name.contains(who)) || code() || view.lines.iter().any(goes_on)
 }
 
 fn target(line: &Line) -> String {
@@ -981,6 +1026,40 @@ mod tests {
         assert_eq!(went, Some(Some(true)));
     }
 
+    /// Only a count of what is new can stand beside its name.
+    #[test]
+    fn a_number_in_the_name_of_a_chat_tells_it_from_the_others() {
+        for (chat, title, open) in [
+            ("Agent 2", "Agent 3", false),
+            ("Agent 2", "Agent", false),
+            ("Agent", "Agent 2", false),
+            ("+1 555 0100", "+1 555 0101", false),
+            ("+1 555 0100", "+1 555 0100", true),
+            ("Agent 2", "agent  2", true),
+            ("Agent 2", "(3) Agent 2", true),
+            ("Agent 2", "Agent 2 [99+]", true),
+        ] {
+            let mut room = Room::new(Room::chat());
+            room.hands.chat = Some(("Chat".into(), chat.into()));
+            let heading = part("Heading", title, &[]);
+            room.change(|app| app.windows[0].kids.push(heading));
+            let seen = room.hands.look(Read::Full, 200);
+            assert_eq!(seen.is_ok(), open, "{chat}, while {title} is open");
+        }
+    }
+
+    /// Each window of some apps is called like the app, whatever chat is open.
+    #[test]
+    fn the_name_of_the_app_is_not_the_name_of_a_chat() {
+        let mut room = Room::new(Room::chat());
+        room.hands.chat = Some(("Chat".into(), "Chat".into()));
+        let why = room.talk("Chat", "One.").unwrap_err().to_string();
+        assert_eq!(why, "Open the chat Chat in Chat.");
+        let heading = part("Heading", "Chat", &[]);
+        room.change(|app| app.windows[0].kids.push(heading));
+        assert_eq!(room.talk("Chat", "One.").unwrap()["reply"], "On it.");
+    }
+
     /// Send was pressed, and the words still stand in their field.
     #[test]
     fn what_the_app_did_not_take_was_not_sent() {
@@ -1051,6 +1130,44 @@ mod tests {
         }
     }
 
+    /// An app speaks any language, and some fields have no name.
+    #[test]
+    fn the_only_field_is_one_of_a_sign_in_only_if_it_looks_like_that() {
+        let page = |name: &str, button: &str| {
+            let mut page = Room::chat();
+            page[0].kids = vec![field(name, "")];
+            if !button.is_empty() {
+                page[0].kids.push(part("Button", button, &["Press"]));
+            }
+            page
+        };
+        for (name, button, takes) in [
+            ("Nachricht", "", true),
+            ("iMessage", "Senden", true),
+            ("", "", true),
+            ("", "Sign in", false),
+            ("", "Continue with Google", false),
+            ("E-mail address", "", false),
+            ("Phone number", "", false),
+            ("Telefonnummer", "", false),
+            ("Username", "", false),
+            ("Code", "", false),
+            ("Codex", "", true),
+        ] {
+            let mut room = Room::new(page(name, button));
+            let view = room.hands.look(Read::Full, 200).unwrap();
+            let found = super::field(&view, false);
+            assert_eq!(found.is_ok(), takes, "{name:?} beside {button:?}");
+        }
+        // In the chat that the pool names, somebody is signed in.
+        let mut room = Room::new(page("Code", "Continue"));
+        room.hands.chat = Some(("Chat".into(), "Agent".into()));
+        let heading = part("Heading", "Agent", &[]);
+        room.change(|app| app.windows[0].kids.push(heading));
+        let view = room.hands.look(Read::Full, 200).unwrap();
+        assert!(super::field(&view, false).is_ok());
+    }
+
     #[test]
     fn only_a_button_that_sends_a_message_is_pressed() {
         let send = |room: &Room, name: &str, disabled| {
@@ -1113,6 +1230,41 @@ mod tests {
         }
         for line in ["14", "2 days", "Sent.", "It is 12:41", "Not delivered"] {
             assert!(!stamp(line), "{line}");
+        }
+    }
+
+    /// An app says once below a message when it was sent and how it is.
+    #[test]
+    fn a_time_can_be_the_whole_answer() {
+        for (parts, reply) in [
+            (true, "14:30"),
+            (true, "Today"),
+            (true, "Sent"),
+            (false, "At 14:30."),
+        ] {
+            let mut room = Room::new(Room::chat());
+            room.change(|app| (app.parts, app.reply) = (parts, reply.into()));
+            let job = room.talk("Chat", "When does it go out?").unwrap();
+            assert_eq!(job["reply"], reply);
+        }
+        for (lines, reply) in [
+            (&["One.", "12:41", "Delivered"][..], ""),
+            (&["Today 12:41", "One.", "Read 12:42 PM"], ""),
+            (&["One.", "12:41", "Today 12:41", "One.", "Sent"], ""),
+            (&["One.", "12:41", "It is out.", "12:42"], "It is out."),
+        ] {
+            let text = |line: &&str| Part {
+                value: Some((*line).into()),
+                ..part("StaticText", "", &[])
+            };
+            let look = Look {
+                windows: vec![Part {
+                    kids: lines.iter().map(text).collect(),
+                    ..part("Window", "Chat", &[])
+                }],
+                ..Look::default()
+            };
+            assert_eq!(reply_of(&[], &View::new(look, 200), "One."), reply);
         }
     }
 

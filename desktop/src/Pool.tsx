@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, ChevronUp, Ellipsis, type LucideIcon } from 'lucide-react'
-import { creditDollars, creditOf, share, windowContext, observedForecast, forecastPace, uncertainForecast, arranged, drawn, gist, glance, helpFor, lacks, mateAllowance, mateActive, mateWork, modelHere, modelsOf, reading, appearanceResting, roughly, said, spoken, tightest, mood, type LocalModel } from './accounts'
+import { creditDollars, creditOf, share, windowContext, observedForecast, forecastPace, uncertainForecast, arranged, drawn, gist, glance, helpFor, lacks, mateAllowance, multiplePlans, mateActive, mateWork, modelHere, modelsOf, reading, appearanceResting, roughly, said, spoken, tightest, mood, type LocalModel } from './accounts'
 import { Brand } from './brands'
 import { shareNow, value as computeValue } from './Compute'
 import { PoolSettings, useSort } from './Customize'
@@ -256,7 +256,7 @@ export function AccountTip({s,a,now,used,queueCurrent,outside,facts=[]}:{s:Snaps
     const state=workerState(s,id,s.workers[id]).toLowerCase()
     idle.set(state,[...idle.get(state)??[],workerName(id)])
   }
-  const others=s.accounts?.filter(o=>o.uses===a.id)??[],allowance=mateAllowance(a,s.accounts,used,now),models=modelsOf(s,a)
+  const separate=multiplePlans(a,s.accounts),others=separate?[]:s.accounts?.filter(o=>o.uses===a.id)??[],allowance=mateAllowance(a,s.accounts,used,now),models=modelsOf(s,a)
   // Where nobody saw any of them yet, that is said once.
   const sized=models.some(m=>m.disk!=null||m.memory!=null)
   return <div className="accountTip" data-thread={a.mark??''}>
@@ -303,6 +303,7 @@ export function AccountTip({s,a,now,used,queueCurrent,outside,facts=[]}:{s:Snaps
       {others.map(o=><li key={o.id}><b>{o.name}</b> draws from it too</li>)}</ul>}
     {allowance&&<p>{allowance.says.replace(/^./,c=>c.toUpperCase())}.</p>}
     {/* What its models take stands above, so only the time is left to say. */}
-    {[a.note,a.cost?.jobs&&(models.length?'A job keeps it busy for about '+duration(a.cost.seconds_per_job??0)+', from '+count(a.cost.jobs,'job')+'.':a.cost.says),a.about].map(text=>text&&<p key={text}>{tidy(text)}</p>)}
+    {separate&&<p>Separate subscription accounts. These readings do not establish a persistent agent's account.</p>}
+    {[a.note,a.cost?.jobs&&(models.length?'A job keeps it busy for about '+duration(a.cost.seconds_per_job??0)+', from '+count(a.cost.jobs,'job')+'.':a.cost.says),separate?null:a.about].map(text=>text&&<p key={text}>{tidy(text)}</p>)}
   </div>
 }

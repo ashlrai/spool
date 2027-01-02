@@ -63,6 +63,8 @@ fn requests_do_not_accept_paths_or_commands() {
         json!({"op":"settings","access":{"trusted":true,"autoRefresh":true,"allIn":true,"allow":["api"]}}),
         json!({"op":"allow","access":{"trusted":true,"autoRefresh":true,"allIn":true}}),
         json!({"op":"openFactory","id":"a","pool":"/untrusted/pool.json"}),
+        json!({"op":"improveDraft","aim":"","project":"/untrusted"}),
+        json!({"op":"improveStart","seconds":60,"program":"/untrusted/improve.json"}),
         json!({"op":"nameFactory","id":"a","name":"b","pool":"/untrusted/pool.json"}),
     ] {
         assert!(

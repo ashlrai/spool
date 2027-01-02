@@ -297,8 +297,9 @@ pub(super) fn sending(state: &Path, repo: &str) -> Result<Option<u64>> {
 }
 
 /// End what broke off, because the computer went away or GitHub did. A change that was on its
-/// way is sent if the person says yes to its project, now or with the yes that lasts. For all
-/// else, take back what says under an issue that somebody works on it. Returns what was opened.
+/// way is sent if the person says yes to its project, now or with the yes that lasts, and waits
+/// for that for a day. For all else, take back what says under an issue that somebody works on
+/// it. Returns what was opened.
 pub(super) fn sweep(state: &Path, asked: Option<&Options>) -> Result<Vec<Value>> {
     let mut opened = vec![];
     // Whether with its numbers, and the label that its issue has to have.
@@ -329,12 +330,13 @@ pub(super) fn sweep(state: &Path, asked: Option<&Options>) -> Result<Vec<Value>>
         let (folder, repo) = (tempfile::tempdir()?, done.repo.clone());
         let gh = GitHub::new(folder.path(), &repo);
         let key = format!("{}#{}", repo.to_ascii_lowercase(), done.issue);
-        let may = may(&done).filter(|_| away(state, &repo).is_none());
+        let gone = away(state, &repo).is_some();
+        let may = may(&done).filter(|_| !gone);
         let text = tried_text(state, &key)?.unwrap_or_default();
         // If GitHub does not take it for a day, it does not want it.
+        let waits = done.state == SENDING && done.at + DAY > now();
         if let Some((numbers, label)) = may
-            && done.state == SENDING
-            && done.at + DAY > now()
+            && waits
         {
             if !numbers && let Some(text) = &mut done.text {
                 let end = text.find(super::NUMBERS).unwrap_or(text.len());
@@ -353,6 +355,9 @@ pub(super) fn sweep(state: &Path, asked: Option<&Options>) -> Result<Vec<Value>>
                 // It is there, and the next round tries it again.
                 Err(_) => continue,
             }
+        } else if waits && !gone {
+            // This run is for other projects, and a yes to this one can still come.
+            continue;
         } else if done.state == SENDING {
             keep_tried(state, &key, Some(text))?;
         }

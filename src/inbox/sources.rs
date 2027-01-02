@@ -140,7 +140,7 @@ fn sign_in(tool: &str, host: &str, done: String) -> Answer {
             &["access", "--refresh", "--host", host],
         );
     }
-    let run = ["access", "--sign-in", sign_ins::word(tool), "--host", host];
+    let run = ["access", "--sign-in", tool, "--host", host];
     let doing = "Sign in in the window that opened. Spool goes on when you are done.";
     let press = Answer::new(SIGN_IN, "Sign in", &run).slow(doing, done);
     if sign_ins::by_code(tool) {
@@ -868,6 +868,25 @@ impl<'a> See<'a> {
                     format!(
                         "It failed, and Spool keeps trying.{BROKE}{}",
                         show::plain(&why)
+                    ),
+                )
+            });
+        }
+        for (name, lost, again) in service::blind(self.state, self.pool) {
+            let what = if name == "queue" { "the queue" } else { &name };
+            out.push(Entry {
+                waiting,
+                answers: vec![
+                    Answer::open("See what runs", "queue", &["service", "status"]),
+                    Answer::go("Not now"),
+                ],
+                ..Entry::new(
+                    "blind",
+                    &format!("{name}-{}", lost.join("-")),
+                    format!("Tell {what} where {} is now.", lost.join(" and ")),
+                    format!(
+                        "It looks where your terminal looked when you began it. This terminal \
+                         finds that in another folder. To let it look there too, type: {again}"
                     ),
                 )
             });

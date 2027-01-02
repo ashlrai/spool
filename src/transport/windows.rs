@@ -126,7 +126,10 @@ impl Group {
         let child = command
             .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
             .spawn()
-            .context("could not start command")?;
+            .map_err(|e| {
+                let what = super::NotStarted("could not start command".into());
+                anyhow::Error::new(e).context(what)
+            })?;
         let mut group = Self { child, job: None };
         // SAFETY: both handles are live. A suspended leader cannot spawn a
         // descendant before job assignment. Fail closed if nesting is denied.

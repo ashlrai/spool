@@ -529,7 +529,7 @@ pub(crate) fn look(state: &Path) {
         if !kept(state, &run) && run.next() <= now() {
             let state = state.to_owned();
             // It takes a moment, and this one has work to do.
-            thread::spawn(move || {
+            crate::transport::apart(move || {
                 keep(&state, &name);
                 again(&state, &name, run)?
                     .wait()

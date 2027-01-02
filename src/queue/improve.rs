@@ -11,6 +11,7 @@
 //! looks up on GitHub what people ask for.
 mod areas;
 mod cloud;
+pub(crate) mod draft;
 mod issues;
 mod longest;
 mod look;
@@ -35,7 +36,7 @@ pub(crate) use offer::TAKING;
 pub(crate) use offer::code;
 pub(super) use ship::shorten;
 pub(crate) use ship::verify as check_delivery;
-pub(crate) use ship::{Hub, called_test, check_lines};
+pub(crate) use ship::{Hub, called_test, check_lines, complete};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -131,6 +132,8 @@ const ERRORS: usize = 2;
 /// Why the ideas for an area that the program does not have any more go nowhere.
 const LOST: &str = "No area of the program has its files now, so its ideas wait. Name them in the program and start the loop again.";
 const LOG: usize = 400;
+/// The parts of a program, listed and found.
+const MOST_AREAS: usize = 256;
 /// Changes at once, if the program does not say.
 const FEW: usize = 3;
 /// How long to wait when the checks fail without any new change.
@@ -138,6 +141,8 @@ const RETRY: Duration = Duration::from_secs(300);
 
 #[derive(clap::Subcommand)]
 pub enum Action {
+    /// Write a first improve.json here, from the files and the checks.json of a project.
+    Draft(draft::Options),
     /// Queue, land and review improvements until the time is up or nothing is left to do.
     Run(Run),
     /// Prepare independent branches for opt-in tested dependency repairs.
@@ -229,8 +234,14 @@ pub struct Program {
     #[serde(default)]
     #[schemars(length(max = 4096))]
     aim: String,
-    #[schemars(length(min = 1, max = 256))]
+    /// The parts that agents may change. Only with `find_areas` can there be none.
+    #[serde(default)]
+    #[schemars(length(max = 256))]
     areas: Vec<Area>,
+    /// Also take every other source with a test of its own name, as `spool improve draft` finds
+    /// them, and the ones that the project gets later. What runs its test comes from checks.json.
+    #[serde(default)]
+    find_areas: bool,
     /// Branch on origin to open a pull request against for each tested repair of a vulnerable
     /// package, in every project of the repository. The keys below do that for a single area.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -432,7 +443,7 @@ impl Program {
         let (p, repo) = Self::project(path)?;
         let command = |c: &Vec<String>| crate::spec::command_ok(c);
         ensure!(
-            (1..=256).contains(&p.areas.len())
+            (usize::from(!p.find_areas)..=MOST_AREAS).contains(&p.areas.len())
                 && p.backlog.is_none_or(|n| (1..=32).contains(&n))
                 && p.at_once
                     .is_none_or(|n| n.count().is_none_or(|n| (1..=64).contains(&n)))
@@ -723,6 +734,9 @@ struct Track {
     /// And the one they last passed on, with the command that they had.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     passed_on: Option<(String, Vec<String>)>,
+    /// Their time was up the last time, so nobody knows yet whether they are broken.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    unfinished: bool,
     /// What it could edit when the program last had it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     files: Vec<String>,
@@ -733,12 +747,13 @@ struct Track {
 
 impl Track {
     /// Put what repairs broken tests before all else. One job is enough for the loop's own look
-    /// at them and an issue that says the same.
+    /// at them and an issue that says the same. Anything else that is urgent stays in line.
     fn mend(&mut self, mut idea: Idea) {
+        let same = |a: &Idea, b: &Idea| a.broke && !b.broke && b.issue.is_some();
         let other = self
             .ideas
             .iter()
-            .position(|i| i.heals() && !i.judge && i.broke != idea.broke);
+            .position(|i| i.heals() && !i.judge && (same(i, &idea) || same(&idea, i)));
         if let Some(at) = other {
             let mut other = self.ideas.remove(at);
             // The loop knows what came in since.
@@ -1238,14 +1253,17 @@ impl Round<'_> {
             return Ok(false);
         }
         let most = self.program.timeout_ms;
-        let base = crate::prove::on_base(&area.test, &self.tree.dir, most, !known)?;
+        // As in the check of a job. A sandbox can have variables of its own.
+        let env = crate::checks::variables(&self.tree.dir, area.own());
+        let env = self.pool.check_inside.is_none().then_some(&*env);
+        let base = crate::prove::on_base(&area.test, &self.tree.dir, env, most, !known)?;
         let ok = base.passed == Some(true);
         *look &= ok || !known;
         let said = line(&crate::still::plain(&crate::show::plain(&base.said)), 400);
         // Whoever repaired it, nobody has to any more.
         track.ideas.retain(|idea| !(ok && idea.broke));
         // What they print can differ from one time to the next.
-        if !ok && track.failing.is_none() {
+        if !ok && (track.failing.is_none() || track.unfinished && base.passed.is_some()) {
             let id = &area.id;
             // One try for each time they break. After that they wait for a person or an issue.
             // Another command never passed, and a computer that was slow for once broke nothing.
@@ -1268,6 +1286,7 @@ impl Round<'_> {
             }
         }
         track.failing = (!ok).then(|| format!("The test command fails without a change: {said}"));
+        track.unfinished = base.passed.is_none();
         track.checked = own;
         track.failed_on = if ok { String::new() } else { head.clone() };
         if ok {
@@ -1410,6 +1429,17 @@ impl Round<'_> {
             return Ok(());
         }
         self.program.areas = areas::fit(&self.listed, &self.tree)?;
+        if self.program.find_areas {
+            let open = self.progress.log.iter().filter(|c| c.state.open());
+            let ideas = self
+                .progress
+                .areas
+                .iter()
+                .filter(|(_, t)| !t.ideas.is_empty());
+            let busy = open.map(|c| &c.area).chain(ideas.map(|(id, _)| id));
+            let more = draft::more(&self.tree.dir, &self.listed, &busy.collect())?;
+            self.program.areas.extend(more);
+        }
         self.fitted = head;
         self.lacks()
     }
@@ -1966,6 +1996,7 @@ impl Round<'_> {
             allow_resources: vec![],
             public: self.public(),
             piece_of: None,
+            began: None,
             last_time: String::new(),
             limits: Map::new(),
             revision: None,
@@ -2148,14 +2179,13 @@ impl Round<'_> {
             Ok(made) => made,
             Err(error) => return self.spoiled(index, &error),
         };
-        let writer = entry.writer.clone().context("missing writer")?;
         let repairs = self.progress.log[index].repairs.clone();
         let removed = look::removed(&self.tree, &before, &after);
         let held = look::held(&self.tree, &removed, &brief, repairs.as_deref());
         let mut undoes = look::undone_jobs(&self.tree, &removed);
         let change = &mut self.progress.log[index];
         change.title = Some(title(&brief));
-        change.by = Some(writer);
+        change.by.clone_from(&entry.writer);
         change
             .old_tests_that_fail
             .clone_from(&entry.old_tests_that_fail);
@@ -2300,6 +2330,7 @@ impl Round<'_> {
             allow_resources: workers,
             public: self.public(),
             piece_of: None,
+            began: None,
             last_time: String::new(),
             limits: Map::new(),
             revision: None,
@@ -2876,12 +2907,16 @@ fn ended(q: &Queue, job: &str, held: Option<String>) -> (Option<String>, Option<
         .iter()
         .filter_map(|id| known.get(id).cloned())
         .collect();
+    // Who looked last and says why nothing needs a change had the last word.
+    let left = entry.reason.is_none() && rec.as_ref().and_then(unchanged).is_some();
     let why = if let Some(reason) = held {
         // What its last answer lacked did not end it.
         match reason.as_str() {
             "requires_original_mode" => OPTIONS.into(),
             _ => STOPPED.into(),
         }
+    } else if left {
+        UNCHANGED.into()
     } else if !told.is_empty() {
         told.join(" ")
     } else if let Some(reason) = entry.reason.as_deref() {
@@ -2893,8 +2928,6 @@ fn ended(q: &Queue, job: &str, held: Option<String>) -> (Option<String>, Option<
             "requires_original_mode" => OPTIONS.into(),
             other => other.into(),
         }
-    } else if rec.as_ref().and_then(unchanged).is_some() {
-        UNCHANGED.into()
     } else {
         match entry.status {
             Status::Abandoned => "Its agent stopped.".into(),
@@ -3600,6 +3633,7 @@ pub(crate) fn closed(state: &Path) -> Vec<(bool, Vec<String>)> {
 
 pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let id = match &action {
+        Action::Draft(_) => unreachable!(),
         Action::Repairs { program } => return repairs::run(program),
         Action::Run(Run { id, .. })
         | Action::Status { id, .. }
@@ -3614,7 +3648,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let dir = state.join("improve").join(id);
     let name = format!("improve-{id}");
     let opts = match action {
-        Action::Repairs { .. } => unreachable!(),
+        Action::Draft(_) | Action::Repairs { .. } => unreachable!(),
         Action::Status { all, .. } => {
             let mut progress = load(&dir)?;
             keep_reasons(&mut progress, &Queue::new(state));
@@ -3629,6 +3663,10 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             }
             if let Some(newest) = newest::view(state) {
                 out["newest"] = newest;
+            }
+            // Whoever looks here from the app has no other place to see what it is for.
+            if let Some(known) = state.parent().and_then(|at| draft::known(at, pool)) {
+                out["program"] = known;
             }
             return Ok(out);
         }
@@ -3740,11 +3778,14 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     keep_reasons(&mut progress, &queue);
     remember_ideas(&mut progress, &queue);
     progress.repairs.begin(&program);
+    ship::complete(&repo, "HEAD")?;
     let mut tree = Tree::open(dir.join("tree"), &repo, &program.branch, "HEAD", true)?;
     tree.elsewhere = ship::checked(&program, &progress);
     tree.hosts = crate::fleet::checkers(pool);
+    let remote = program.ship.as_ref().map(|ship| &*ship.remote);
+    ship::goes_to(&tree.dir, remote.unwrap_or("origin"))?;
     tree.follow(&repo)?;
-    look::missing(&tree, &mut progress.log)?;
+    look::missing(&tree, &mut progress.log, program.ship.is_none())?;
     let listed = program.areas.clone();
     if !opts.plan {
         // From here on it hears an idea for any of them, also while it is paused.
@@ -3767,6 +3808,11 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         others: Default::default(),
     };
     p.fit()?;
+    if !opts.plan {
+        for area in &p.program.areas {
+            p.progress.areas.entry(area.id.clone()).or_default();
+        }
+    }
     p.recall()?;
     p.save()?;
     p.progress.trials.follow(p.program.trial);
@@ -4192,6 +4238,42 @@ fn continuation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_broken_test_takes_only_the_place_of_the_issue_that_says_the_same() {
+        let urgent = |text: &str| Idea {
+            text: text.into(),
+            urgent: true,
+            ..Idea::default()
+        };
+        let broke = || Idea {
+            broke: true,
+            ..urgent("What came in since.")
+        };
+        let issue = || Idea {
+            issue: Some(14),
+            ..urgent("Repair main")
+        };
+        let found = urgent("A rehearsal found this.");
+        let texts = |track: &Track| {
+            let ideas = track.ideas.iter();
+            ideas.map(|i| (i.text.clone(), i.issue)).collect::<Vec<_>>()
+        };
+        for both in [[broke(), issue()], [issue(), broke()]] {
+            let mut track = Track::default();
+            track.ideas.push(found.clone());
+            for idea in both {
+                track.mend(idea);
+            }
+            assert_eq!(
+                texts(&track),
+                [
+                    ("What came in since.".to_owned(), Some(14)),
+                    (found.text.clone(), None)
+                ]
+            );
+        }
+    }
 
     #[test]
     fn what_a_repair_was_for_and_all_its_repairs_stay_or_go_together() {

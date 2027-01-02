@@ -1,11 +1,11 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, type Page } from '@playwright/test'
 import type { Job } from '../src/types'
 import { soon, visit } from './app'
 import { calm, demo } from './demo'
-import { createFleet, test } from './native'
+import { createFleet, nativeBridge, test } from './native'
 
 const python=process.platform==='win32'?'python':'python3'
 const TEST='from code_ import mean\nassert mean([1, 3]) == 2\n'
@@ -91,14 +91,50 @@ test('an untrusted pool asks for review before the loop can be steered',async({p
   await expect(page.getByRole('dialog',{name:'Factory settings'})).toBeVisible()
 })
 
+test('a project that is chosen here improves without a command',async({page,native})=>{
+  plant(native.root)
+  rmSync(join(native.root,'improve.json'))
+  const app=join(native.root,'app'), unit='import unittest\nfrom code_ import mean\nclass Mean(unittest.TestCase):\n    def test_two(self):\n        self.assertEqual(mean([1, 3]), 2)\n'
+  writeFileSync(join(app,'test_code_.py'),unit)
+  writeFileSync(join(app,'alone.py'),'one = 1\n')
+  writeFileSync(join(app,'checks.json'),JSON.stringify({version:1,groups:[{id:'units',run:[python,'-B','-m','unittest'],needs:['*.py']}]}))
+  git(app,'add','-A')
+  git(app,'commit','-qm','A test with the name of its source')
+  const brief='Return zero for no rows. It divided by zero.'
+  writeFileSync(join(native.root,'change'),JSON.stringify({brief,edits:{'code_.py':FIXED,'test_code_.py':unit+'    def test_none(self):\n        self.assertEqual(mean([]), 0)\n'}}))
+  verdict(native.root,'land',LAND)
+  const desk=nativeBridge(native.root,{SPOOL_TEST_FOLDER:app})
+  try{
+    await desk.trust()
+    await desk.load(page)
+    await visit(page,'Improve')
+    await page.getByLabel('What matters in the project, in your words').fill('Small, exact sums.')
+    await page.getByRole('button',{name:'Choose a project'}).click()
+    const start=page.getByRole('form',{name:'Start improving'})
+    await expect(start).toContainText('Agents may change 1 part of app')
+    await expect(start).toContainText('3 files stayed out')
+    await expect(page.getByText('Nothing has started yet')).toBeVisible()
+    await shot(page,'improve-ready')
+    const program=JSON.parse(readFileSync(join(native.root,'improve.json'),'utf8'))
+    expect([program.aim,program.areas[0].files]).toEqual(['Small, exact sums.',['code_.py']])
+    await start.getByLabel('How long').selectOption('For 1 hour')
+    await start.getByRole('button',{name:'Start improving'}).click()
+    await expect(list(page,'Landed',/Return zero for no rows/)).toHaveCount(1,{timeout:30_000})
+    await expect(start).toHaveCount(0) // It runs, so there is nothing to start.
+  }finally{
+    desk.cli('queue','stop')
+    await expect.poll(()=>(desk.cli('improve','status') as {running:boolean}).running,{timeout:20_000}).toBe(false)
+    await desk.close()
+  }
+})
+
 test('an empty record says how to start',async({page,native})=>{
   createFleet(native.root)
   await native.trust()
   await native.load(page)
   await visit(page,'Improve')
   const empty=page.getByRole('main').locator('.empty')
-  await expect(empty).toContainText('improve.json beside the pool')
-  await expect(empty).toContainText('spool improve run improve.json')
+  await expect(empty).toContainText('Choose a project with tests')
   // The app opens no browser, so a link is copied.
   await page.getByRole('button',{name:'Copy link to an example'}).click()
   await expect(page.locator('.toast')).toContainText('Copied')
@@ -439,7 +475,8 @@ test('a scripted loop shows what landed, what was refused, and takes an idea',as
   await native.trust()
   await native.load(page)
   await visit(page,'Improve')
-  await expect(page.locator('.imHolds')).toContainText('The loop is not running, so nothing moves on. Run this beside improve.json: spool improve run improve.json')
+  await expect(page.locator('.imHolds')).toContainText('The loop is not running, so nothing moves on.')
+  await expect(page.getByRole('form',{name:'Start improving'})).toContainText('Agents may change 1 part of app')
   const row=list(page,'Landed').first()
   await expect(row).toContainText(landed.title)
   await expect(row).toContainText(landed.area)

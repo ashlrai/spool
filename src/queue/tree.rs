@@ -73,8 +73,15 @@ fn in_the_way(repo: &Path, full: &str) -> Option<String> {
     Some(found.next()?.strip_prefix("refs/heads/")?.into())
 }
 
-/// Why Git did not make this branch or a worktree for it.
-fn refused(repo: &Path, branch: &str) -> String {
+/// Let Git make this branch or a worktree for it from `base`, or say why there is none.
+fn make(repo: &Path, branch: &str, base: &str, args: &[&str]) -> Result<()> {
+    let git = transport::project_command(repo, args)?;
+    let (made, said) = transport::heard(git, &[], 120_000, 1 << 16)?;
+    ensure!(made.success, refused(repo, branch, base, &said));
+    Ok(())
+}
+
+fn refused(repo: &Path, branch: &str, base: &str, said: &str) -> String {
     let full = format!("refs/heads/{branch}");
     if let Some(other) = elsewhere(repo, &full) {
         return format!(
@@ -85,7 +92,17 @@ fn refused(repo: &Path, branch: &str) -> String {
         Some(other) => format!(
             "Git cannot have `{branch}` beside your branch `{other}`. Rename yours, or name another branch for Spool"
         ),
-        None => format!("cannot create `{branch}`. Commit your project first"),
+        None => {
+            let commit = format!("{base}^{{commit}}");
+            let there = ["rev-parse", "--verify", "--quiet", &commit];
+            let there = transport::project_git(repo, &there, &[], None);
+            // Without a commit Git calls `HEAD` a wrong name.
+            let why = match there.is_ok_and(|there| there.success) {
+                true => crate::checks::gist(said).unwrap_or_default(),
+                false => ". Commit your project first".into(),
+            };
+            format!("cannot create `{branch}`{why}")
+        }
     }
 }
 
@@ -199,8 +216,7 @@ impl Tree {
             tree.alone(repo)?;
             let has = ["rev-parse", "--verify", "--quiet", &tree.own()];
             if !transport::project_git(repo, &has, &[], None)?.success {
-                let made = transport::project_git(repo, &["branch", branch, base], &[], None)?;
-                ensure!(made.success, refused(repo, branch));
+                make(repo, branch, base, &["branch", branch, base])?;
             }
         }
         if !tree.dir.join(".git").exists() {
@@ -217,8 +233,7 @@ impl Tree {
             } else {
                 vec!["worktree", "add", "-b", branch, dir, base]
             };
-            let made = transport::project_git(repo, &args, &[], None)?;
-            ensure!(made.success, refused(repo, branch));
+            make(repo, branch, base, &args)?;
         }
         tree.belongs(repo)?;
         let on = tree.git(&["symbolic-ref", "-q", "--short", "HEAD"], &[])?;
@@ -794,8 +809,69 @@ impl Tree {
     }
 
     pub(super) fn apply(&self, patch: &[u8]) -> Result<bool> {
-        let args = ["apply", "--3way", "--index", "--whitespace=nowarn", "-"];
-        Ok(self.git(&args, patch)?.success)
+        let index = |how| ["apply", "--3way", how, "--whitespace=nowarn", "-"];
+        // In a copy of the index and without a look at the files. Of one that is stored with
+        // other line ends than `.gitattributes` asks for since then, Git says that it has changed
+        // in every fresh copy, and changes nothing there.
+        let room = tempfile::tempdir()?;
+        let copy = room.path().join("index");
+        fs::copy(
+            self.dir
+                .join(self.text(&["rev-parse", "--git-path", "index"])?),
+            &copy,
+        )?;
+        let git =
+            |args: &[&str], input| transport::project_git(&self.dir, args, input, Some(&copy));
+        if git(&index("--cached"), patch)?.success {
+            let files = git(&["write-tree"], &[])?;
+            if files.success {
+                let files = String::from_utf8(files.stdout)?;
+                self.text(&["read-tree", "--reset", "-u", files.trim()])?;
+                return Ok(true);
+            }
+        }
+        // A Git before 2.32 cannot do both at once. Where the patch does not fit, this shows how.
+        Ok(self.git(&index("--index"), patch)?.success)
+    }
+
+    /// Those of these files that are not what the index has, byte for byte. Each name ends with
+    /// a zero. Git also names one that it would only store in another way now.
+    fn differ(&self, names: &[u8]) -> Result<Vec<u8>> {
+        let kept = self.git(&["ls-files", "--stage", "-z"], &[])?.stdout;
+        let kept: BTreeMap<_, _> = std::str::from_utf8(&kept)?
+            .split_terminator('\0')
+            .filter_map(|row| {
+                let (what, name) = row.split_once('\t')?;
+                Some((name, what.split(' ').nth(1)?))
+            })
+            .collect();
+        let names = std::str::from_utf8(names)?.split_terminator('\0');
+        let file = |name: &&str| {
+            let there = self.dir.join(name).symlink_metadata();
+            there.is_ok_and(|there| there.is_file())
+        };
+        let (files, mut differ): (Vec<_>, Vec<_>) = names.partition(file);
+        for some in files.chunks(64) {
+            let args = [&["hash-object", "--no-filters", "--"], some].concat();
+            let now = self.text(&args)?;
+            let now = some.iter().zip(now.lines());
+            differ.extend(
+                now.filter(|(name, now)| kept.get(*name) != Some(now))
+                    .map(|(n, _)| *n),
+            );
+        }
+        Ok(differ
+            .iter()
+            .flat_map(|name| [name.as_bytes(), b"\0"].concat())
+            .collect())
+    }
+
+    /// Stage what is different in these files.
+    fn stage(&self, names: &[u8]) -> Result<()> {
+        let args = ["update-index", "--remove", "-z", "--stdin"];
+        let done = self.git(&args, &self.differ(names)?)?;
+        ensure!(done.success, "cannot stage the change");
+        Ok(())
     }
 
     /// Let the project's own tools put the files changed since a commit in
@@ -815,9 +891,7 @@ impl Tree {
         let each = std::str::from_utf8(&names)?.split_terminator('\0');
         let changed = each.map(|name| (name.to_owned(), Default::default()));
         checks::tidy(&self.dir, &changed.collect())?;
-        let args = ["update-index", "--remove", "-z", "--stdin"];
-        ensure!(self.git(&args, &names)?.success, "cannot stage the change");
-        Ok(())
+        self.stage(&names)
     }
 
     /// Whether a patch fits on some commit. Nothing of it stays behind.
@@ -1254,7 +1328,9 @@ impl Tree {
     pub(super) fn mended(&self, commit: &str, ids: &[String]) -> Result<Vec<u8>> {
         let tree = self.beside("mending", commit)?;
         checks::mend(&tree.dir, ids)?;
-        tree.text(&["add", "-u"])?;
+        let now = tree.git(&["diff-files", "--name-only", "-z"], &[])?;
+        ensure!(now.success, "cannot see what was repaired");
+        tree.stage(&now.stdout)?;
         let files = tree.text(&["write-tree"])?;
         let args = ["diff-tree", "-p", "--binary", commit, &files];
         Ok(tree.git(&args, &[])?.stdout)
@@ -1582,6 +1658,40 @@ pub(super) mod tests {
     use super::*;
 
     #[test]
+    fn a_branch_that_git_does_not_make_says_why() -> Result<()> {
+        let room = tempfile::tempdir()?;
+        let repo = room.path().join("app");
+        fs::create_dir(&repo)?;
+        let git = |args: &[&str]| transport::project_git(&repo, args, &[], None);
+        let open = |strict| {
+            let made = Tree::open(
+                room.path().join("tree"),
+                &repo,
+                "spool/work",
+                "HEAD",
+                strict,
+            );
+            made.err().map(|error| error.to_string())
+        };
+        git(&["init", "-q"])?;
+        let first = Some("cannot create `spool/work`. Commit your project first".to_owned());
+        assert_eq!((open(true), open(false)), (first.clone(), first));
+
+        git(&["commit", "--allow-empty", "-qm", "Start"])?;
+        // What Git cannot write to because it belongs to somebody else, for everyone.
+        let heads = repo.join(".git/refs/heads/spool");
+        fs::write(&heads, "")?;
+        for strict in [true, false] {
+            let why = open(strict).unwrap_or_default();
+            assert!(why.starts_with("cannot create `spool/work`: "), "{why}");
+            assert!(why.contains("refs/heads/spool"), "{why}");
+        }
+        fs::remove_file(heads)?;
+        assert_eq!(open(true), None);
+        Ok(())
+    }
+
+    #[test]
     fn oversized_history_keeps_the_order_and_complete_messages() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let tree = Tree {
@@ -1822,6 +1932,36 @@ pub(super) mod tests {
             let count = self.tree.text(&["count-objects"])?;
             Ok(count.split(' ').next().context("a count")?.parse()?)
         }
+    }
+
+    /// As in a project that began on Windows and says only since then what is text.
+    #[test]
+    fn a_file_kept_with_other_line_ends_than_it_should_have_takes_a_change() -> Result<()> {
+        let long = Long::new()?;
+        let tree = &long.tree;
+        long.change(
+            "From Windows",
+            &[("code", "one\r\ntwo\r\n"), ("other", "x\r\n")],
+        )?;
+        fs::write(tree.dir.join(".git/info/attributes"), "* text\n")?;
+        // A fresh copy, which Git calls changed.
+        fs::remove_file(tree.dir.join("code"))?;
+        fs::remove_file(tree.dir.join("other"))?;
+        tree.text(&["checkout", "--", "code", "other"])?;
+        let patch = "--- a/code\n+++ b/code\n@@ -1,2 +1,2 @@\n one\r\n-two\r\n+three\r\n";
+        assert!(tree.apply(patch.as_bytes())?);
+        let staged = ["diff", "--cached", "--name-only", "HEAD"];
+        assert_eq!(tree.text(&staged)?, "code");
+        assert_eq!(long.read("code"), "one\r\nthree\r\n");
+
+        // What a tool or an agent did not touch is not staged beside what it did.
+        tree.stage(b"code\0other\0")?;
+        assert_eq!(tree.text(&staged)?, "code");
+        fs::write(tree.dir.join("other"), "y\r\n")?;
+        fs::remove_file(tree.dir.join("also"))?;
+        tree.stage(b"also\0code\0other\0")?;
+        assert_eq!(tree.text(&staged)?, "also\ncode\nother");
+        Ok(())
     }
 
     #[test]

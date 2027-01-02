@@ -161,7 +161,7 @@ struct Installed {
     keep: Vec<String>,
 }
 
-fn argv(line: &str) -> Vec<String> {
+pub(crate) fn argv(line: &str) -> Vec<String> {
     line.split_whitespace().map(str::to_owned).collect()
 }
 
@@ -170,7 +170,7 @@ fn arguments<const N: usize>(words: [&str; N]) -> Vec<String> {
     words.map(str::to_owned).into()
 }
 
-fn one_of(word: &str, list: &str) -> bool {
+pub(crate) fn one_of(word: &str, list: &str) -> bool {
     list.split_whitespace().any(|w| w == word)
 }
 
@@ -181,7 +181,7 @@ fn end(log: &str) -> String {
     reason(&lines.join("\n"), 8)
 }
 
-fn starts(line: &str, with: &str) -> bool {
+pub(crate) fn starts(line: &str, with: &str) -> bool {
     let rest = line.strip_prefix(with);
     rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
 }
@@ -409,7 +409,7 @@ fn code(path: &str) -> bool {
 }
 
 /// The language that a file is in, if it holds code or begins a project.
-fn language(path: &str) -> Option<&'static str> {
+pub(crate) fn language(path: &str) -> Option<&'static str> {
     let name = path.rsplit('/').next()?;
     let end = name.rsplit_once('.').map_or(name, |(_, end)| end);
     let all = LANGUAGES.iter().copied();
@@ -418,7 +418,7 @@ fn language(path: &str) -> Option<&'static str> {
 }
 
 /// A file that only begins a project.
-fn begins(path: &str) -> bool {
+pub(crate) fn begins(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     one_of(
         name,
@@ -427,13 +427,13 @@ fn begins(path: &str) -> bool {
 }
 
 /// Is it there to be installed or tried by a test, and no part of the project itself?
-fn aside(folder: &str) -> bool {
+pub(crate) fn aside(folder: &str) -> bool {
     let other = "node_modules vendor fixtures fixture testdata examples example";
     folder.split('/').any(|part| one_of(part, other))
 }
 
 /// The folder below the top that a command works in, if it names one.
-fn inside(run: &[String]) -> Option<&str> {
+pub(crate) fn inside(run: &[String]) -> Option<&str> {
     let at = run.windows(2).find_map(|w| match w[0].as_str() {
         "--prefix" | "--dir" | "--cwd" | "-C" => Some(w[1].as_str()),
         "--manifest-path" | "-c" => w[1].rsplit_once('/').map(|(folder, _)| folder),
@@ -471,7 +471,7 @@ fn brings(text: &str, what: &str) -> bool {
 
 /// Whether `unittest` cannot run these tests, or finds none: functions, and classes that
 /// are no `TestCase`.
-fn for_pytest(text: &str) -> bool {
+pub(crate) fn for_pytest(text: &str) -> bool {
     let plain = |line: &str| {
         let function = ["def test_", "async def test_"];
         function.iter().any(|begin| line.starts_with(begin))
@@ -1505,7 +1505,7 @@ fn tools(files: &Files, drafts: &[Draft]) -> Vec<Vec<String>> {
 }
 
 /// As a person would write it, with the words of a command on one line.
-fn page(plan: &Plan) -> Result<String> {
+pub(crate) fn page(plan: &impl Serialize) -> Result<String> {
     let word = |row: &str| row.starts_with('"') && !row.contains("\": ");
     let (mut out, mut last) = (String::new(), "");
     let text = serde_json::to_string_pretty(plan)?;

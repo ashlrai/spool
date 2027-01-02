@@ -342,6 +342,8 @@ export type Operation =
   | {op:'improve'}
   | {op:'improveIdea';area:string;text:string}
   | {op:'improveHold';paused:boolean}
+  | {op:'improveDraft';aim:string}
+  | {op:'improveStart';seconds:number;keep?:boolean}
   | {op:'work';jobs?:number;seconds:number;keep?:boolean}
   | {op:'note';id:string;text:string}
   | {op:'talk';name:string}

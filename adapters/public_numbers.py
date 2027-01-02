@@ -37,7 +37,7 @@ REQUESTS = """query($owner: String!, $name: String!, $after: String) {repository
   pullRequests(states: MERGED, first: 50, after: $after, orderBy: {field: UPDATED_AT, direction: DESC}) {
     pageInfo {hasNextPage endCursor} nodes {number updatedAt mergedAt body author {login} mergeCommit {oid} commits(last: 1) {nodes {commit {oid
       statusCheckRollup {contexts(first: 100) {pageInfo {hasNextPage} nodes {
-        ... on CheckRun {name conclusion completedAt checkSuite {workflowRun {databaseId}}}
+        ... on CheckRun {name conclusion startedAt completedAt checkSuite {workflowRun {databaseId}}}
         ... on StatusContext {context state createdAt}}}}}}}}}}}"""
 
 
@@ -207,16 +207,17 @@ def steps(ref, agents):
 def passed(request, required):
     """The checks that prove a request, or nothing. They ran on its last commit and had passed
     when it was merged. Those that the project requires decide. Where there is none of them,
-    every workflow of the project does that ran."""
+    every workflow of the project does that ran. One that the merge itself began proves nothing."""
     rollup = request["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
     if rollup and rollup["contexts"]["pageInfo"]["hasNextPage"]:
         return []  # One of those that were not read can have failed.
     checks = [(one.get("name") or one.get("context"), one.get("conclusion") or one.get("state"),
-               one.get("completedAt") or one.get("createdAt"), (one.get("checkSuite") or {}).get("workflowRun"))
+               one.get("completedAt") or one.get("createdAt"), (one.get("checkSuite") or {}).get("workflowRun"),
+               one.get("startedAt") or "")
               for one in (rollup["contexts"]["nodes"] if rollup else [])]
-    count = [one for one in checks if one[0] in required] or [one for one in checks if one[3]]
-    fine = all(state in ("SUCCESS", "NEUTRAL", "SKIPPED") and at and at <= request["mergedAt"] for _, state, at, _ in count)
-    return sorted({name for name, state, _, _ in count if state == "SUCCESS"}) if fine else []
+    count = [one for one in checks if one[0] in required] or [one for one in checks if one[3] and one[4] <= request["mergedAt"]]
+    fine = all(state in ("SUCCESS", "NEUTRAL", "SKIPPED") and at and at <= request["mergedAt"] for _, state, at, *_ in count)
+    return sorted({name for name, state, *_ in count if state == "SUCCESS"}) if fine else []
 
 
 def proven(repo, required, now):
