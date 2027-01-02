@@ -743,6 +743,9 @@ fn the_short_look_at_a_factory_says_what_a_look_at_every_job_says() {
         if n % 11 == 5 {
             job["revises"] = json!("past-0000");
         }
+        if n % 13 == 6 {
+            job["piece"] = json!({"of":"past-0000"});
+        }
         fs::write(path, job.to_string()).unwrap();
     }
     let _ = fs::remove_file(factory.counts());
@@ -769,6 +772,14 @@ fn the_short_look_at_a_factory_says_what_a_look_at_every_job_says() {
                 assert_eq!(quick, whole, "{what}, {args:?}");
                 // Some belong to another pool.
                 assert_ne!(quick["counts"], quick["all_counts"]);
+                // The app asks for all jobs again where it has not as many as these say.
+                let counts = quick["all_counts"].as_object().unwrap().values();
+                let counted: u64 = counts.map(|n| n.as_u64().unwrap()).sum();
+                assert_eq!(quick["pieces"], 5, "{what}, {args:?}");
+                let listed = |_: &usize| args.len() == 3 && since == "0";
+                if let Some(listed) = quick["jobs"].as_array().map(Vec::len).filter(listed) {
+                    assert_eq!(counted + 5, listed as u64, "{what}");
+                }
             }
         }
     };

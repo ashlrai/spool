@@ -41,12 +41,15 @@ export function arrived(file:string|undefined,waiting:{id:string}[]){
   const known=draftsOf(file)
   for(const [id,of] of late)if(of===known&&!waiting.some(e=>e.id===id)){delete of[id];late.delete(id)}
 }
+/** Each field on the page that shows such a text, to be told when it changes. */
+const fields=new Set<()=>void>()
 /** The text of one field, kept there. */
 export function useDraft(file:string|undefined,name:string){
   const known=draftsOf(file),[text,set]=useLasting(name,known[name]??'')
   useEffect(()=>{known[name]=text},[known,name,text])
-  // An answer can come after the page is gone. What was sent goes then, too.
-  const change=useCallback((next:(was:string)=>string)=>{known[name]=next(known[name]??'');set(known[name])},[known,name,set])
+  useEffect(()=>{const read=()=>set(known[name]??'');fields.add(read);return()=>{fields.delete(read)}},[known,name,set])
+  // An answer can come after this field is gone. Whether its words go or come back, the one that is there by then shows it.
+  const change=useCallback((next:(was:string)=>string)=>{known[name]=next(known[name]??'');fields.forEach(read=>read())},[known,name])
   return [text,change] as const
 }
 

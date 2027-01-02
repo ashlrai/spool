@@ -199,7 +199,7 @@ function Desktop(){
   }
   const dockLeader=()=>{
     flushSync(()=>{
-      state.change(orb?{orb:false,side:'right'}:{orb:true})
+      state.change(orb?{orb:false,side:side==='float'?'right':side}:{orb:true})
       app.setPanel(orb)
     })
     if(orb)(document.getElementById('leader-message')??document.querySelector<HTMLElement>('.leader'))?.focus()

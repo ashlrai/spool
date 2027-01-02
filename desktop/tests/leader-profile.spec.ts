@@ -196,6 +196,23 @@ test('the top bar opens the right sidebar from the avatar or its chat and keeps 
   }
 })
 
+for(const side of ['left','bottom','float'] as const)
+test('a leader that was '+(side==='float'?'floating docks at the right':'at the '+side+' comes back there')+' after it was an avatar',async({page})=>{
+  await page.addInitScript(side=>{if(!localStorage.getItem('spool.layout'))localStorage.setItem('spool.layout',JSON.stringify({side}))},side)
+  await demo(page,calm)
+  const shell=page.locator('.shell'),message=page.getByRole('textbox',{name:'Message the leader'})
+  await expect(message).toBeEditable()
+  await page.getByRole('button',{name:'Collapse leader to avatar',exact:true}).click()
+  await expect(shell).toHaveClass(/leaderUndocked/)
+  await page.locator('.topbar').getByRole('button',{name:/Show leader/}).click()
+  await expect(message).toBeFocused()
+  await expect(shell).toHaveClass({left:/leaderLeft/,bottom:/leaderBottom/,float:/^shell showLeader$/}[side])
+  // The place is kept for the next start too.
+  await page.reload()
+  await expect(message).toBeEditable()
+  await expect(shell).toHaveClass({left:/leaderLeft/,bottom:/leaderBottom/,float:/^shell showLeader$/}[side])
+})
+
 test('the floating avatar keeps its chosen size and stays inside a smaller window',async({page})=>{
   await demo(page,calm)
   const button=(name:string)=>page.getByRole('button',{name,exact:true}),orb=button('Open leader')
@@ -339,4 +356,24 @@ test('the leader keeps the selected text and explains a file '+action,async({pag
   await expect(box).toHaveValue('Check this draft')
   await expect(notice).toBeEmpty()
   expect(sent).toBe(0)
+})
+
+test('what was copied from a spreadsheet or a document goes into the question, and a picture with a name does not',async({page})=>{
+  await demo(page,{...calm,history:{turns:[],unreadable:0}})
+  const box=page.getByRole('textbox',{name:'Message the leader'}),notice=page.locator('.composer').getByRole('status')
+  // Each comes with a picture too. `true` says that the page leaves the text to the browser, which puts it in.
+  const paste=(kinds:Record<string,string>)=>box.evaluate((field,kinds)=>{
+    const data=new DataTransfer()
+    for(const [kind,text] of Object.entries(kinds))data.setData(kind,text)
+    data.items.add(new File(['fixture'],'copied.png',{type:'image/png'}))
+    return field.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}))
+  },kinds)
+  const picture='<meta charset="utf-8"><img src="https://example.com/chart.png" alt="A chart">'
+  expect(await paste({'text/plain':'Job\tDays\nexport\t3','text/html':'<table><tr><td>Job<td>Days<tr><td>export<td>3</table>'})).toBe(true)
+  expect(await paste({'text/plain':'Keep the order.','text/html':'<p>Keep the <b>order</b>.</p>'+picture})).toBe(true)
+  expect(await paste({'text/plain':'Keep the order.','text/rtf':'{\\rtf1 Keep the order.}'})).toBe(true)
+  await expect(notice).toBeEmpty()
+  expect(await paste({'text/plain':'https://example.com/chart.png','text/html':picture})).toBe(false)
+  await expect(notice).toContainText('Files can’t be attached')
+  expect(await paste({'text/plain':' ','text/html':'<p> </p>'+picture,'text/rtf':'{\\rtf1 }'})).toBe(false)
 })
