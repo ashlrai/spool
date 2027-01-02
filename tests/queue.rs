@@ -3939,6 +3939,51 @@ fn a_job_goes_on_as_after_a_crash_when_its_old_shift_is_killed() {
     assert_eq!(q.calls().matches("hold a\n").count(), 2);
 }
 
+/// An agent is paid for its answer, so a shift that was told to end, or only does one round,
+/// waits for room to write it down.
+#[test]
+fn a_shift_that_ends_keeps_an_answer_that_comes_while_the_disk_is_full() {
+    let timed = &["work", "--for-seconds", "30"][..];
+    for (work, stops) in [
+        (&["work"][..], &[][..]),
+        (timed, &[&["stop"][..]]),
+        (timed, &[&["stop", "--hand-over"]]),
+        // Who says it once more does not want to wait for that.
+        (timed, &[&["stop"], &["stop"]]),
+    ] {
+        let q = Queue::new();
+        q.add("hold", &["a"], 0);
+        let left = q.root().join("left");
+        let mut shift = q.command(work);
+        shift.env("SPOOL_TEST_DISK_LEFT", &left);
+        let mut shift = shift
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        q.wait("hold.started");
+        if let Some(stop) = stops.first() {
+            q.json(stop);
+        }
+        fs::write(&left, "0").unwrap();
+        fs::write(q.root().join("release"), "").unwrap();
+        let said = BufReader::new(shift.stderr.take().unwrap()).lines();
+        let mut said = said.map(Result::unwrap);
+        let waits =
+            said.find(|line| line.ends_with("Everything waits here until that works again"));
+        assert!(waits.is_some(), "{work:?} {stops:?} did not wait");
+        if let Some(stop) = stops.get(1) {
+            q.json(stop);
+            assert!(!shift.wait().unwrap().success());
+            continue;
+        }
+        fs::remove_file(&left).unwrap();
+        assert!(shift.wait().unwrap().success());
+        q.status("hold", "verified", 1);
+        assert_eq!(q.calls(), "hold a\n");
+    }
+}
+
 #[test]
 fn a_drain_with_a_limit_starts_nothing_after_it() {
     let q = Queue::new();

@@ -1203,13 +1203,48 @@ pub(crate) fn patient(state: &Path, seconds: u64) {
     PATIENT.fetch_max(now().saturating_add(seconds), Ordering::AcqRel);
 }
 
+/// How many calls of this process are open, and when the last one that is over ended.
+static OPEN: AtomicU64 = AtomicU64::new(0);
+static ANSWERED: AtomicU64 = AtomicU64::new(0);
+
+/// An agent works for this process as long as this is there.
+pub(crate) struct Call;
+
+impl Call {
+    pub(crate) fn begin() -> Self {
+        OPEN.fetch_add(1, Ordering::AcqRel);
+        Self
+    }
+}
+
+impl Drop for Call {
+    fn drop(&mut self) {
+        ANSWERED.store(now(), Ordering::Release);
+        OPEN.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Whether an agent still works for this shift, or answered so lately that its answer may not
+/// be written down yet. What it did is paid, so whatever asked the shift to end waits for
+/// that. Only a further `stop` does not.
+fn answers_come(queue: &Path) -> bool {
+    const RECEIPT: u64 = 300;
+    static STOPPED: OnceLock<Option<u64>> = OnceLock::new();
+    let stops = || read::<u64>(&queue.join("stop-generation.json")).ok();
+    let again = queue.join("stop").exists() && *STOPPED.get_or_init(stops) != stops();
+    let open = OPEN.load(Ordering::Acquire) > 0;
+    OWN.get().is_some()
+        && !again
+        && (open || !went_by(ANSWERED.load(Ordering::Acquire), RECEIPT, now()))
+}
+
 fn waits(state: &Path, err: &anyhow::Error) -> bool {
     static SAID: AtomicU64 = AtomicU64::new(0);
     let queue = state.join("queue");
-    if now() >= PATIENT.load(Ordering::Acquire)
+    let ends = now() >= PATIENT.load(Ordering::Acquire)
         || crate::queue::ENDED.load(Ordering::Acquire) > 0
-        || queue.join("stop").exists()
-    {
+        || queue.join("stop").exists();
+    if ends && !answers_come(&queue) {
         return false;
     }
     // Every thread comes here every few seconds.

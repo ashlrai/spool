@@ -544,6 +544,7 @@ pub fn worker(
         };
         return watch(command, input, timeout_ms, limit, None, Some(end), None).map(answer);
     };
+    let _call = crate::store::Call::begin();
     let (told, tells) = {
         let _turn = turn();
         std::io::pipe()?
