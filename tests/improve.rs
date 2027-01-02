@@ -504,6 +504,37 @@ fn nobody_is_asked_while_the_project_fails_its_own_checks() {
 }
 
 #[test]
+fn the_tests_of_a_job_get_the_variables_that_the_checks_name() {
+    let f = Factory::new();
+    // Go needs such a variable to find what it has built. The terminal has both of these.
+    let needs =
+        "test -z \"$XDG_CONFIG_HOME\" && test -n \"$XDG_CACHE_HOME\" || { echo no cache; exit 1; }";
+    let line = format!("{needs}; {PYTHON} -B check.py");
+    f.program(
+        json!({"areas":[{"id":"mean","files":["code_.py"],"tests":["check.py"],
+        "test":["sh","-c",line]}]}),
+    );
+    let out = f.run(&["improve", "run", "improve.json"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("area mean waits") && said.contains("no cache"),
+        "{said}"
+    );
+    assert!(f.asked(false).is_empty());
+
+    let mut plan: Value = serde_json::from_str(CHECKS).unwrap();
+    plan["groups"][0]["env"] = json!(["XDG_CACHE_HOME"]);
+    // A change of the sum is not what this one reads.
+    let other = json!({"id":"words","run":["true"],"needs":["*.md"],"env":["XDG_CONFIG_HOME"]});
+    plan["groups"].as_array_mut().unwrap().push(other);
+    fs::write(f.root().join("app/checks.json"), plan.to_string()).unwrap();
+    fs::write(f.root().join("app/notes.md"), "Sums.\n").unwrap();
+    f.commit("Name the cache");
+    let done = f.round();
+    assert_eq!(done["landed"], 1, "{done:#}");
+}
+
+#[test]
 fn an_idea_for_any_area_is_heard_while_the_loop_is_paused_from_its_start() {
     let f = Factory::new();
     let area = |id: &str, code: &str, test: &str| json!({"id":id,"files":[code],"tests":[test],"test":[PYTHON,"-B",test]});
