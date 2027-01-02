@@ -847,7 +847,7 @@ impl<'a> Project<'a> {
         {
             return Err("It only starts other checks".into());
         }
-        let only = |s: &Script| s.idle && s.words().all(|w| file(w));
+        let only = |s: &Script| s.idle && s.words().all(&file);
         if make && own().filter(|s| s.name == name).all(only) {
             return Err(MADE.into());
         }
