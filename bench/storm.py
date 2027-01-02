@@ -30,7 +30,7 @@ import time
 
 AREAS = 12
 # Seconds between two of these, on average.
-KILL, PUSH, PERSON, SAY = 15, 20, 4, 20
+KILL, PUSH, PERSON, LINE, SAY = 15, 20, 4, 8, 20
 # How long the loop may take to send everything once all is calm. It looks at GitHub every 20
 # seconds, and may have to look for several causes there, one after the other.
 REST = 1200
@@ -58,9 +58,10 @@ code = [name for name in files if re.fullmatch(r"part\d+/m\d+\.py", name)]
 tests = [name for name in files if re.fullmatch(r"tests/test_m\d+\.py", name)]
 diffs = [name for name in files if name.endswith(".diff")]
 if "areas.json" in files:
-    # Somebody has to say where an issue belongs.
-    area = re.search(r"to (m\d+)", files["issue.txt"])
-    reply("It fits there.", **{"area.json": json.dumps(dict(area=area[1] if area else "none"))})
+    # Somebody has to say where an issue belongs, or split it. Each part builds on the one before.
+    wanted = re.findall(r"(g_\w+) to (m\d+)", files["issue.txt"].splitlines()[0]) or [("", "none")]
+    parts = [dict(area=area, what=f"Add {name} to {area}.", after=[n][:n]) for n, (name, area) in enumerate(wanted)]
+    reply("It fits there.", **{"area.json": json.dumps(dict(parts=parts) if len(parts) > 1 else dict(area=wanted[0][1]))})
 if diffs and not code:
     # A judge reads what landed, and now and then finds a fault that is none.
     read = {name: max(files[name].splitlines(), key=len) for name in diffs}
@@ -68,7 +69,8 @@ if diffs and not code:
     reply("Read.", **{"faults.json": json.dumps(dict(read=read, faults=faults if random.random() < .05 else []))})
 if len(code) != 1 or len(tests) != 1 or luck < .11:
     reply("Nothing to do.")
-asked = re.search(r"Somebody asked for what is quoted here[^\"]*\"Add g_([0-9a-f]{8}) to", goal)
+asked = re.search(r"Yours is part \d+: \"Add g_([0-9a-f]{8}) to", goal) or \
+    re.search(r"Somebody asked for what is quoted here[^\"]*\"Add g_([0-9a-f]{8}) to", goal)
 name = asked[1] if asked else os.urandom(4).hex()
 # Its own test finds what is `wrong`. Only the check of everything finds what is `bad`.
 kind = "wrong" if luck < .18 else "bad" if luck < .18 + float(sys.argv[2]) else "good"
@@ -87,7 +89,7 @@ bad = [str(path) for path in pathlib.Path(".").glob("part*/m*.py") if "BAD_" in 
 sys.exit(f"These hold what no computer there takes: {bad}" if bad else 0)
 '''
 
-# GitHub fails or is slow now and then, and closes issues only while nobody else writes them.
+# GitHub fails or is slow now and then, and does one thing after the other.
 ROUGH = r'''#!/usr/bin/env python3
 import fcntl, os, random, sys, time
 from pathlib import Path
@@ -96,10 +98,9 @@ if (root / "rough").exists() and luck < .03:
     sys.exit("HTTP 502: Bad Gateway (https://api.github.com/graphql)")
 if (root / "rough").exists() and luck < .05:
     time.sleep(3)
-if sys.argv[1:3] == ["pr", "merge"]:
-    lock = open(root / "lock", "w")
-    fcntl.flock(lock, fcntl.LOCK_EX)
-    os.set_inheritable(lock.fileno(), True)
+lock = open(root / "lock", "w")
+fcntl.flock(lock, fcntl.LOCK_EX)
+os.set_inheritable(lock.fileno(), True)
 os.execv(sys.executable, [sys.executable, "-B", str(root / "bin/github.py"), *sys.argv[1:]])
 '''
 
@@ -134,9 +135,8 @@ def faults(wrote, log, main, people, still, rest):
     for did in people:
         issues.setdefault(did["number"], []).append(did)
     for number, did in issues.items():
-        by_hand = did[-1]["what"] == "close"
-        if number not in still and not by_hand and did[0]["name"] not in main:
-            found.append(f"issue {number} is closed without g_{did[0]['name']}")
+        if number not in still and did[-1]["what"] != "close":
+            found += [f"issue {number} is closed without g_{name}" for name in did[0]["names"] if name not in main]
     return found
 
 
@@ -155,6 +155,8 @@ class Storm:
         self.count, self.made, self.running = Counter(), 0, {}
         # With an odd seed only GitHub knows what is bad, and the search takes far longer.
         self.here = seed % 2 == 0
+        # How `main` takes requests: as they are, only with its newest commit, or one after the other.
+        self.way = self.luck.choice(("plain", "strict", "queue"))
         self.project()
         self.github()
         self.factory()
@@ -196,6 +198,8 @@ class Storm:
         (self.box / "ci").write_text(json.dumps([{"name": "whole", "with": ["part*/m*.py", "BAD_"], **link}]))
         (self.box / "said22").write_text("\u2717 whole 0.1 s\nIt holds what no computer there takes.")
         (self.box / "rough").touch()
+        if self.way != "plain":
+            (self.box / self.way).write_text("The head branch is not up to date with the base branch.")
 
     def factory(self):
         (self.home / "worker.py").write_text(WORKER)
@@ -276,11 +280,13 @@ class Storm:
             what = self.luck.choices(("open", "close", "unlabel", "assign", "edit", "label"), (60, 10, 10, 5, 10, 5))[0]
             labels = issue["labels"]["nodes"] if issue else []
             if what == "open" or not issue:
-                what, area = "open", f"m{self.luck.randrange(AREAS)}"
+                what, areas = "open", self.luck.sample(range(AREAS), self.luck.choices((1, 2, 3), (8, 1, 1))[0])
                 self.made += 1
-                labels = ["agent ready", area][:self.luck.choice((1, 2, 2))]
-                issue = dict(number=100 + self.made, title=f"Add g_{os.urandom(4).hex()} to {area}", bodyText="It is missing.",
-                             lastEditedAt=None, authorAssociation="OWNER", author=dict(login="op"), assignees=dict(nodes=[]),
+                # With the name of an area as a label, nobody has to say where it belongs.
+                labels = ["agent ready"] + [f"m{areas[0]}"] * (len(areas) == 1 and self.luck.random() < .6)
+                title = "Add " + " and ".join(f"g_{os.urandom(4).hex()} to m{n}" for n in areas)
+                issue = dict(number=100 + self.made, title=title, bodyText="It is missing.", lastEditedAt=None,
+                             authorAssociation="OWNER", author=dict(login="op"), assignees=dict(nodes=[]),
                              labels=dict(nodes=[dict(name=name) for name in labels]), comments=dict(nodes=[]),
                              named=dict(nodes=[]), timelineItems=dict(nodes=[label(stamp())]))
                 issues.append(issue)
@@ -299,7 +305,24 @@ class Storm:
             (self.box / "issues.new").write_text(json.dumps(issues))
             (self.box / "issues.new").replace(self.box / "issues")
             with open(self.box / "people", "a") as log:
-                print(json.dumps(dict(number=issue["number"], what=what, name=issue["title"].split()[1][2:])), file=log)
+                names = re.findall(r"g_(\w+)", issue["title"])
+                print(json.dumps(dict(number=issue["number"], what=what, names=names)), file=log)
+
+    def line(self):
+        """What GitHub's merge queue does: it merges a request, or gives it back."""
+        with open(self.box / "lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            for path in self.box.glob("request*"):
+                request = json.loads(path.read_text())
+                head = request.get("queued")
+                if request["state"] != "OPEN" or not head:
+                    continue
+                now = self.git("rev-parse", request["headRefName"], cwd=self.hub).stdout.strip()
+                merge = [sys.executable, "-B", self.box / "bin/github.py", "pr", "merge", str(request["number"]),
+                         "--match-head-commit", head, "--from-queue"]
+                if now != head or self.luck.random() < .3 or subprocess.run(merge, capture_output=True).returncode:
+                    self.count["given_back"] += 1
+                    path.write_text(json.dumps({**request, "queued": False}))
 
     def say(self, status):
         delivery = status.get("delivery") or {}
@@ -310,7 +333,8 @@ class Storm:
 
     def blow(self):
         self.begin = time.time()
-        what = {self.kill: KILL, self.push: PUSH, self.person: PERSON, lambda: self.say(self.ask("improve", "status")): SAY}
+        what = {self.kill: KILL, self.push: PUSH, self.person: PERSON, self.line: LINE,
+                lambda: self.say(self.ask("improve", "status")): SAY}
         when = lambda every: time.time() + self.luck.uniform(.3, 1.7) * every
         due = {act: when(every) for act, every in what.items()}
         while time.time() - self.begin < self.seconds:
@@ -328,6 +352,7 @@ class Storm:
         end, said = time.time() + REST, 0
         while time.time() < end:
             self.keep_up()
+            self.line()
             status = self.ask("improve", "status")
             delivery = status.get("delivery") or {}
             if status and not status.get("open") and delivery.get("stage") == "idle" and not delivery.get("waits"):
@@ -358,7 +383,7 @@ class Storm:
         still = {issue["number"] for issue in json.loads((self.box / "issues").read_text())}
         closed = {did["number"] for did in people} - still - {did["number"] for did in people if did["what"] == "close"}
         state = Counter(change["state"] for change in log)
-        return {"seconds": self.seconds, "landed": state["landed"], "in_main": len(main), "blamed": state["broke"],
+        return {"way": self.way, "seconds": self.seconds, "landed": state["landed"], "in_main": len(main), "blamed": state["broke"],
                 "overtaken": state["overtaken"], "issues_closed": len(closed), **self.count, "faults": faults(wrote, log, main, people, still, rest)}
 
 
