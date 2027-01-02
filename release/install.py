@@ -1355,8 +1355,6 @@ class Installer:
             return self.result("ready", staged or self.state["installed"], path)
         if action == "recover" and not self.state["pending"]:
             return self.result("ready", self.state["installed"])
-        if action != "recover":
-            require(self.state["pending"] is None, "recovery_required")
         if action == "install":
             require(tag is not None, "tag_required")
         elif action in ("stage", "check", "build"):

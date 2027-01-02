@@ -1178,6 +1178,13 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), native_binary(self.target, b"spool 1.0.0\n"))
         self.assertFalse(self.calls)
 
+    def test_who_comes_while_another_one_exchanges_hears_that_and_not_that_it_broke_off(self):
+        self.interrupt(PowerLoss())
+        with updater.exclusive(self.app().base / "lock"):
+            for action, tag in (("rollback", None), ("install", self.tag), ("recover", None)):
+                with self.assertRaisesRegex(updater.Stop, "update_busy"):
+                    self.app().run(action, tag)
+
     def test_recovery_after_an_interrupted_journal_write_needs_no_transaction_folder(self):
         self.install("v1.0.0")
         self.release("v1.1.0")
