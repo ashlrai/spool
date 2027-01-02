@@ -213,6 +213,8 @@ const ring=(page:Page)=>page.evaluate(()=>{
 })
 
 test('a phone pairs from a link, steers a running job and stops the shift',async({browser,native})=>{
+  // The longest way through the phone. On a busy computer it takes a minute.
+  test.slow()
   createFleet(native.root)
   native.cli('queue','add','mission.json','--id','first-job')
   native.cli('status','--refresh','--all-in')

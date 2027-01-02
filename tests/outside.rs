@@ -846,7 +846,7 @@ fn an_offered_change_cannot_use_an_unchanged_timeout_as_proof() {
 }
 
 #[test]
-fn a_merge_queue_gets_a_request_once_and_may_give_it_back() {
+fn a_merge_queue_gets_a_request_twice_before_somebody_has_to_do_something() {
     let f = Outside::new(json!({}));
     f.write("queue", &json!([]));
     f.pass();
@@ -857,13 +857,19 @@ fn a_merge_queue_gets_a_request_once_and_may_give_it_back() {
     f.pass();
     assert_eq!((f.state(50), f.read("queue")), ("OPEN".into(), json!([50])));
     assert_eq!(f.status(41), "Spool merges it.");
-    // A check failed there, together with what landed before it.
+    // Something failed there, and that can have been the request before it.
+    f.write("queue", &json!([]));
+    f.later(3600);
+    f.pass();
+    assert_eq!((f.read("queue"), f.said(50).len()), (json!([50]), 0));
+    assert_eq!(f.status(41), "Spool merges it.");
+    // A check fails together with what landed before it.
     f.write("queue", &json!([]));
     for _ in 0..2 {
         f.later(3600);
         f.pass();
     }
-    assert_eq!(f.called("pr", "merge"), 1);
+    assert_eq!(f.called("pr", "merge"), 2);
     assert_eq!(f.said(50).len(), 1);
     assert!(
         f.said(50)[0].contains("took it out of its merge queue"),

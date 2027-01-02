@@ -89,7 +89,8 @@ elif verb == "create":
     print(now["url"])
 elif verb == "view":
     branch = now.get("headRefName", "spool/improve")
-    head = now["headRefOid"] = git("rev-parse", branch)
+    # What comes to the branch after the merge is not part of the request.
+    head = now["headRefOid"] = now["state"] == "MERGED" and now.get("headRefOid") or git("rev-parse", branch)
     if head not in lines("heads"):
         with (root / "heads").open("a") as log:
             print(head, file=log)
@@ -118,6 +119,6 @@ elif verb == "merge":
     both = git("merge-tree", "--write-tree", "main", head)
     made = git("commit-tree", both, "-p", "main", "-p", head, "-m", "Merge")
     git("update-ref", "refs/heads/main", made)
-    now.update(state="MERGED", mergeCommit=dict(oid=made))
+    now.update(state="MERGED", headRefOid=head, mergeCommit=dict(oid=made))
 if now:
     file.write_text(json.dumps(now))

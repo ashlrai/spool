@@ -84,10 +84,16 @@ after(async () => {
 /** Open the first page from disk, with the server's security policy. */
 // The preview loads once the phone is scrolled to, and building it can move the screen
 // out of view, where its entry turn never starts. So look again.
+// What is above a part of the page can still grow and push it away again. So go there until `seen`
+// is true, as somebody who reads would.
+const arrive = (go, seen) => expect(async () => {
+  await go()
+  await seen(expect.configure({ timeout: 500 }))
+}).toPass({ timeout: 10_000 })
+
 async function showPhone(page) {
   const phone = page.locator('.phone-device')
-  await phone.scrollIntoViewIfNeeded()
-  await expect(phone.locator('.phone-tabs')).toBeAttached()
+  await arrive(() => phone.scrollIntoViewIfNeeded(), expect => expect(phone.locator('.phone-tabs')).toBeAttached())
   await phone.scrollIntoViewIfNeeded()
 }
 
@@ -550,10 +556,7 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(plans).toHaveCSS('transform', 'none')
     const last = page.locator('.pool h2').last()
     // On a phone the story above is laid out anew a moment after that switch, and what is below it moves.
-    await expect(async () => {
-      await visit(last)
-      await expect(last).toBeInViewport({ timeout: 500 })
-    }).toPass({ timeout: 10_000 })
+    await arrive(() => visit(last), expect => expect(last).toBeInViewport())
     await page.waitForTimeout(100)
     assert.equal(await starts(), 1)
   }, `window.entered = []
@@ -722,8 +725,7 @@ describe('site pages', { concurrency: 6 }, () => {
     assert.equal(await page.evaluate(() => window.extraWidth), 0)
     await page.evaluate(() => scrollTo({ top: 0, behavior: 'instant' }))
     await expect(frame).not.toBeInViewport()
-    await frame.scrollIntoViewIfNeeded()
-    await expect(frame.locator('.phone-motion')).toHaveClass(/running/)
+    await arrive(() => frame.scrollIntoViewIfNeeded(), expect => expect(frame.locator('.phone-motion')).toHaveClass(/running/))
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await expect(frame.locator('.phone-motion')).toBeHidden()
     await page.emulateMedia({ reducedMotion: 'no-preference' })
@@ -754,9 +756,10 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(groups.first()).toHaveCSS('animation-duration', '18s')
     // The handset can enter view before its orbit starts. Sample the actual
     // visible, running orbit rather than an off-screen or paused animation.
-    await loop.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}))
-    await expect(loop).toBeInViewport()
-    await expect(groups.first()).toHaveCSS('animation-play-state', 'running')
+    await arrive(() => loop.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' })), async expect => {
+      await expect(loop).toBeInViewport()
+      await expect(groups.first()).toHaveCSS('animation-play-state', 'running')
+    })
     const position = () => groups.first().evaluate(el => getComputedStyle(el).transform)
     const start = await position()
     await expect.poll(position).not.toBe(start)
@@ -778,8 +781,7 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect.poll(position).not.toBe(paused)
     await page.evaluate(() => scrollTo({ top: 0, behavior: 'instant' }))
     await expect(groups.first()).toHaveCSS('animation-play-state', 'paused')
-    await frame.scrollIntoViewIfNeeded()
-    await expect(groups.first()).toHaveCSS('animation-play-state', 'running')
+    await arrive(() => frame.scrollIntoViewIfNeeded(), expect => expect(groups.first()).toHaveCSS('animation-play-state', 'running'))
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await expect(loop).toBeHidden()
     await expect(page.locator('.phone-back')).toHaveCSS('animation-name', 'none')
