@@ -1285,6 +1285,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         let Some((_edit, guard)) = admit(queue, opts.coordinator, &primary, generation)? else {
             return stopped();
         };
+        crate::again::belongs(queue.state);
         queue.init_active()?;
         queue.forget_dead_shifts();
         upkeep::older::forget(queue.state);
