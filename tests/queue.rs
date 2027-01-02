@@ -1244,6 +1244,58 @@ fn a_plan_names_the_jobs_that_change_the_same_files_and_changes_nothing() {
     assert!(!p.0.root().join(".spool/land").exists());
 }
 
+/// Git passes over each name that it does not find, and says nothing.
+#[test]
+fn a_patch_for_a_folder_of_a_larger_project_applies_in_that_project() {
+    let p = Project::new();
+    let edit = ("notes.txt", "Sums.\n", "Totals.\n");
+    let claim = "assert open('notes.txt').read() == 'Totals.\\n'";
+    p.job("notes", "app/docs", &[edit], claim);
+    p.0.json(&["work"]);
+    let patch = p.0.root().join("patch");
+    fs::write(&patch, p.0.invoke(&["patch", "notes"], 0)).unwrap();
+    for folder in [".", "docs"] {
+        p.git(&["-C", folder, "apply", patch.to_str().unwrap()]);
+        assert_eq!(p.git(&["diff", "--name-only"]), "docs/notes.txt");
+        p.git(&["checkout", "-q", "."]);
+    }
+}
+
+#[test]
+fn a_project_that_git_shows_nothing_of_is_told_why() {
+    let p = Project::new();
+    let top = [("sums.py", "max(rows)", "max(rows, default=None)")];
+    let claim = "from sums import top; assert top([]) is None";
+    p.job("top", "app", &top, claim);
+    p.0.json(&["work"]);
+    fs::remove_dir_all(p.0.root().join("app/.git")).unwrap();
+    p.git(&["init", "-q"]);
+    let said = p.land_from("app", &["top"], 2);
+    assert!(said.contains("commit your project first"), "{said}");
+    p.commit("Start");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Git's own tests say with this that a folder belongs to somebody else.
+        let bin = p.0.root().join("bin");
+        fs::create_dir(&bin).unwrap();
+        let other = "GIT_TEST_ASSUME_DIFFERENT_OWNER=1 PATH=${PATH#*:} exec git";
+        fs::write(bin.join("git"), format!("#!/bin/sh\n{other} \"$@\"\n")).unwrap();
+        fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let out =
+            p.0.command(&["land", "top"])
+                .env("PATH", path)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains("detected dubious ownership"), "{said}");
+        assert!(said.contains("--add safe.directory"), "{said}");
+    }
+}
+
 #[test]
 fn landing_plan_compares_jobs_with_the_base_without_writing() {
     let p = Project::new();

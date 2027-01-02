@@ -51,7 +51,8 @@ PYTEST_REPORT_LIMIT = 32 * 1024 * 1024
 REPAIR_TIME = 25 * 60
 NPM_GROUPS = {"dependencies": "--save-prod", "devDependencies": "--save-dev", "optionalDependencies": "--save-optional"}
 OUTSIDE = "the fixed version is outside of a range"
-REPAIR_DIFF = ("git", "diff", "--binary", "--no-ext-diff", "--no-color", "HEAD", "--")
+# With `diff.noprefix` or `diff.mnemonicPrefix` of the person, the names would begin in another way.
+REPAIR_DIFF = ("git", "diff", "--binary", "--no-ext-diff", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "HEAD", "--")
 TIMEOUT = 25
 ENTRIES, TEXT, TITLE = 8, 6000, 160
 NPM_NAME = re.compile(r"(?:@[a-zA-Z0-9_.-]+/)?[a-zA-Z0-9_.-]+")

@@ -1070,7 +1070,15 @@ impl Desk<'_> {
         let refs = format!("{commit}:refs/heads/{}", self.pull.head_ref_name);
         let clone = self.gh.cwd.join("project");
         let failed = "could not send the new commit";
-        self.gh.git(&clone, &["push", &to.url, &refs], failed)?;
+        // Only this branch, whatever the person's own settings add.
+        let push = [
+            "push",
+            "--no-follow-tags",
+            "--recurse-submodules=no",
+            &to.url,
+            &refs,
+        ];
+        self.gh.git(&clone, &push, failed)?;
         self.comment(commit, &text)
     }
 
