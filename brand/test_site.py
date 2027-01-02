@@ -22,6 +22,8 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 import logos
+import observed_work
+import observed_work_svg
 import type as letters
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -987,17 +989,36 @@ class Site(unittest.TestCase):
                 self.assertNotRegex(source, r"<(?:view|text|image|use)\b")
                 self.assertEqual(source, logos.readme(file.stem.removeprefix("tool-")), "run python3 brand/logos.py")
 
-    def test_tools_outside_the_catalog_have_sources_and_no_worker_cards(self):
+    def test_observed_writer_receipt_and_fallbacks_are_reproducible(self):
+        script = (SITE / "story.js").read_text()
+        packed, = re.findall(r'observedReceipt=observedWork\("([A-Za-z0-9+/=]+)"\)', script)
+        self.assertEqual(packed, observed_work.pack())
+        for name, width, height, down, dark in [
+            ("observed", 900, 670, False, False),
+            ("observed-dark", 900, 670, False, True),
+            ("observed-long", 390, 2150, True, True),
+        ]:
+            with self.subTest(name=name):
+                source = (SITE / f"images/{name}.svg").read_text()
+                self.assertEqual(source, observed_work_svg.draw(width, height, down, dark))
+                self.assertEqual(source, (OUT / f"images/{name}.svg").read_text())
+                self.assertIn("Observed Spool work", source)
+        # The previous public author-time graph is still a distinct, available artifact.
+        self.assertIn('href="/images/land.svg"', (OUT / "index.html").read_text())
+        self.assertTrue((OUT / "images/land.svg").is_file())
+
+    def test_other_coding_tools_have_sources_and_no_named_workers(self):
         guide = (REPO / "docs/providers.md").read_text().split("### Tools outside the catalog")[1].split("\n### ")[0]
         names = re.findall(r"\[([^]]+)\]\(https://", guide)
         self.assertTrue(names)
         home = (OUT / "index.html").read_text()
-        after = home.split('<section class="extra">')[1].split("</section>")[0]
+        after = home.split('aria-label="Coding agents"')[1].split('</ul>')[0]
+        self.assertNotIn('Bring your own agents', home)
         self.assertIn('href="/docs/providers#tools-outside-the-catalog"', after)
-        gallery = WorkRows(after).rows
+        gallery = [row for row in WorkRows(after).rows if row["href"] == "/docs/providers#tools-outside-the-catalog"]
         self.assertCountEqual([row["name"] for row in gallery], names)
         self.assertTrue(all(row["href"] == "/docs/providers#tools-outside-the-catalog" for row in gallery))
-        self.assertIn('Unlisted tools: check interfaces first.', after)
+        self.assertEqual(len(gallery), 15)
         workers = {row["name"] for row in json.loads((REPO / "adapters/agents.json").read_text())}
         for name in names:
             self.assertIn(name, after)
@@ -1022,8 +1043,9 @@ class Site(unittest.TestCase):
         workbenches = read("workbenches")
         cloud = {"name": "Spool Cloud", "mark": "spool", "how": "Sign in with GitHub if invited.",
                  "page": "docs/hosted.md#spool-cloud"}
-        wanted = [coding, alone, workbenches + examples, others["models"], others["chat"], [cloud] + others["places"], others["requests"]]
-        collections = page.partition('<div class="works">')[2].partition('<section class="extra">')[0]
+        agent_examples = json.loads((REPO / "site/agent-examples.json").read_text())
+        wanted = [coding + agent_examples, alone, workbenches + examples, others["models"], others["chat"], [cloud] + others["places"], others["requests"]]
+        collections = page.partition('<div class="works">')[2].partition('<p class="yours">')[0]
         parts = re.findall(r'<div><h3>([^<]+)</h3><p>(.*?)</p></div><ul[^>]*>(.*?)</ul>', collections)
         self.assertEqual([title for title, _, _ in parts], [
             "Coding agents", "Persistent agents", "Apps for many agents", "Models", "Chat", "Where it runs", "Work requests"])
@@ -1043,6 +1065,9 @@ class Site(unittest.TestCase):
             # llms.txt keeps the evidence; the human homepage no longer grades the agents.
             count = sum(one["name"] in recorded for one in alone)
             documented_about = f"{len(alone)} persistent agents listed. {count} have a contribution recorded here." if group == 1 else re.sub(r"<[^>]*>", "", about.removesuffix(beta_link))
+            if group == 0:
+                known = sum(not row.get("kind") or bool(row.get("tried")) for row in coding)
+                documented_about = f"The first {known} of these have finished jobs here. The rest use named setups or documented interfaces."
             said = text.partition(f"### {title}\n\n{documented_about}\n\n")[2].partition("\n\n")[0]
             def documented_status(row):
                 if group == 1:
@@ -1055,7 +1080,7 @@ class Site(unittest.TestCase):
                 if group == 0 and part.startswith("agent-"):
                     part = "use-any-other-agent"  # Only the HTML table has row anchors.
                 return OURS + path + ".md" + ("#" + part if part else "")
-            plain = [f'- {row["name"]}: {documented_status(row)}{row["how"]} [Guide]({guide(row)})' for row in found]
+            plain = [f'- {row["name"]}: {documented_status(row)}{expected[row["name"]]["how"] if expected[row["name"]].get("documented") else row["how"]} [Guide]({guide(row)})' for row in found]
             compact = group in (2, 4, 5, 6)
             self.assertEqual(said.replace("`", "") if compact else said, "\n".join(plain))
             for row in found:
@@ -1069,7 +1094,7 @@ class Site(unittest.TestCase):
                 self.assertEqual(row["src"], path, row["name"])
                 if path:
                     self.assertTrue((OUT / path[1:]).is_file(), row["name"])
-                if group == 0:
+                if group == 0 and not one.get("documented"):
                     if one.get("kind"):
                         how = ("Has finished jobs here." if one.get("tried") else "No completed job recorded here.") + f' `--connect {one["id"]} --project FOLDER`'
                         target = f'docs/providers.md#agent-{one["id"]}'
@@ -1089,14 +1114,18 @@ class Site(unittest.TestCase):
                     how, target = one["how"], one["page"]
                 self.assertEqual(row["status"], "", row["name"])
                 self.assertEqual(row["persistent"], group == 1, row["name"])
+                if one.get("documented"):
+                    how = "Workspace guide" if row["name"] in ("Codebuff", "Freebuff") else "Interface guide"
                 self.assertEqual(row["how"], how.replace("`", "") if compact else how, row["name"])
                 self.assertEqual(row["href"], "/" + target.replace(".md", ""), row["name"])
-        self.assertEqual(len({row["src"] for row in WorkRows(parts[0][2]).rows}), len(programs), "two agents have the same mark")
+        self.assertEqual(len({row["src"] for row in WorkRows(parts[0][2]).rows if row["src"]}), len(programs), "two agents have the same mark")
         self.assertIn('class="grok-family"', parts[0][2])
         self.assertEqual(parts[0][2].count('class="grok-family"'), 2)
         self.assertIn("Meta Muse", parts[1][2])
         known = {row["program"] for row in table if row.get("program") and ("kind" not in row or "tried" in row)}
-        self.assertIn(f"The first {len(known)} of these have ", parts[0][1])
+        self.assertEqual(parts[0][1], "Workers and interface guides.")
+        self.assertEqual(len(WorkRows(parts[0][2]).rows), 50)
+        self.assertTrue(all(len(WorkRows(rows).rows) % 2 == 0 for _, _, rows in parts))
         first = WorkRows(parts[0][2]).rows[:len(known)]
         self.assertEqual({row["name"] for row in first}, {row["name"] for row in coding if row["program"] in known})
         self.assertEqual(parts[0][2].count("Has finished jobs here."), len(known))

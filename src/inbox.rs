@@ -762,6 +762,12 @@ fn tried_itself() -> String {
     format!(" Spool tried {} times by itself.", PAUSES.len())
 }
 
+/// What a person let go.
+pub(crate) fn gone(state: &Path) -> BTreeSet<String> {
+    let book = Book::load(state).unwrap_or_default();
+    book.gone.into_keys().collect()
+}
+
 /// What waits for a person, as a part of the status.
 pub(crate) fn list(pool: &Pool, state: &Path, data: &Value) -> Value {
     // A damaged file must not hide the status.

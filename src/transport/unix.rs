@@ -429,9 +429,9 @@ fn began(_: i32) -> Option<u64> {
 const WEIGH: Duration = Duration::from_millis(200);
 
 /// Whether this group takes more memory than it may: than `most`, or than `half` of all there is
-/// once that is `short`.
-pub(super) fn greedy(group: i32, most: Option<u64>, short: impl Fn() -> bool, half: u64) -> bool {
-    let most = most.or_else(|| short().then_some(half));
+/// once that is `spent`.
+pub(super) fn greedy(group: i32, most: Option<u64>, spent: impl Fn() -> bool, half: u64) -> bool {
+    let most = most.or_else(|| spent().then_some(half));
     most.is_some_and(|most| memory(group) > most)
 }
 
@@ -640,7 +640,7 @@ pub(super) fn run(
             };
             let half = crate::cores::total().map_or(u64::MAX, |all| all / 2);
             let id = group.child.id() as i32;
-            ensure!(!greedy(id, most, crate::cores::short, half), super::HUGE);
+            ensure!(!greedy(id, most, crate::cores::spent, half), super::HUGE);
             weighed = Instant::now();
         }
         if !exited && let Some(look) = &look {

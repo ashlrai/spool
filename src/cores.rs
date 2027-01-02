@@ -353,15 +353,35 @@ pub(crate) fn short() -> bool {
     memory().unwrap_or(false)
 }
 
+/// Whether nearly none is left, so that the system soon ends programs by itself. A Mac warns long
+/// before: it packs what nobody uses, and a build that takes half of it goes on without harm.
+pub(crate) fn spent() -> bool {
+    #[cfg(target_os = "macos")]
+    return level().is_some_and(|level| pressed(level).1);
+    #[cfg(not(target_os = "macos"))]
+    short()
+}
+
+/// What this level of macOS says: whether memory is short, and whether nearly none is left. 1 is
+/// normal, 2 a warning and 4 critical.
+#[cfg(any(target_os = "macos", test))]
+fn pressed(level: u32) -> (bool, bool) {
+    (level > 1, level > 2)
+}
+
 #[cfg(target_os = "macos")]
 fn memory() -> Option<bool> {
+    level().map(|level| pressed(level).0)
+}
+
+#[cfg(target_os = "macos")]
+fn level() -> Option<u32> {
     let (mut level, mut size) = (0u32, size_of::<u32>());
     let name = c"kern.memorystatus_vm_pressure_level".as_ptr();
     let to = (&raw mut level).cast();
     // SAFETY: the name ends with a zero, and there is room for `size` bytes.
     let told = unsafe { libc::sysctlbyname(name, to, &mut size, std::ptr::null_mut(), 0) };
-    // 1 is normal, 2 a warning and 4 critical.
-    (told == 0).then_some(level > 1)
+    (told == 0).then_some(level)
 }
 
 #[cfg(target_os = "linux")]
@@ -465,6 +485,16 @@ mod tests {
         });
         drop(first);
         assert!(memory().is_some());
+    }
+
+    #[test]
+    fn a_mac_that_only_warns_ends_no_build() {
+        // A build took half of the memory of a runner, and ended with the first warning.
+        assert_eq!(
+            [1, 2, 4].map(pressed),
+            [(false, false), (true, false), (true, true)]
+        );
+        assert!(!spent() || short());
     }
 
     /// `tests/cores.rs` shows it with whole programs, but needs a Unix shell.

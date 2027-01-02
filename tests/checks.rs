@@ -2944,7 +2944,8 @@ fn a_first_plan_has_the_usual_tests_of_each_language() {
     let rake = "require \"rake/testtask\"\nRake::TestTask.new\n";
     type Row<'a> = (&'a [(&'a str, &'a str)], &'a str, &'a str);
     let cmake = "project(sums CXX)\nenable_testing()\n";
-    let rows: [Row; 15] = [
+    let script = r#"{"scripts":{"test":["@php tests/run.php","@lint"],"lint":"php -l src"}}"#;
+    let rows: [Row; 17] = [
         (
             &[("CMakeLists.txt", cmake), ("src/mean.cpp", "\n")],
             "sh -c cmake -S . -B build && cmake --build build --parallel 4 && \
@@ -3009,6 +3010,23 @@ fn a_first_plan_has_the_usual_tests_of_each_language() {
             "composer install --no-interaction --no-progress",
         ),
         (
+            &[("composer.json", script), ("src/Mean.php", "\n")],
+            "composer test",
+            "composer install --no-interaction --no-progress",
+        ),
+        (
+            &[
+                ("lib/Mean.pm", "\n"),
+                ("t/mean.t", "\n"),
+                (
+                    "Makefile.PL",
+                    "use ExtUtils::MakeMaker;\nWriteMakefile(A => 1);\n",
+                ),
+            ],
+            "prove -lr t",
+            "",
+        ),
+        (
             &[
                 ("Gemfile", "\n"),
                 ("lib/mean.rb", "\n"),
@@ -3046,7 +3064,7 @@ fn a_first_plan_has_the_usual_tests_of_each_language() {
         repo.git(&["add", "-A"]);
         for name in [
             "mvn", "gradle", "dotnet", "swift", "mix", "php", "composer", "bundle", "rake",
-            "cmake", "ctest", "meson", "deno", "flutter",
+            "cmake", "ctest", "meson", "deno", "flutter", "prove",
         ] {
             repo.program(name, tool);
         }
