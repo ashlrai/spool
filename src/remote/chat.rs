@@ -288,7 +288,19 @@ fn add(add: Add, state: &Path) -> Result<Value> {
     fs::write(state.join("chat/.gitignore"), "*\n")?;
     let _ = fs::remove_file(service.file(state, "cursor"));
     let _ = fs::remove_file(service.file(state, "state"));
-    let _ = fs::remove_file(service.file(state, "seen"));
+    // The last minutes of the chat are read again, and what was done there is done. Another bot
+    // or person has other messages.
+    let bot = |of: &Settings| {
+        let id = of.secret.split(':').next().unwrap_or_default().to_owned();
+        (
+            of.person.clone(),
+            (service == Service::Telegram).then_some(id),
+        )
+    };
+    let before = self::settings(service, state).ok().flatten();
+    if before.is_none_or(|before| bot(&before) != bot(&settings)) {
+        let _ = fs::remove_file(service.file(state, "seen"));
+    }
     // The same private file mode as every other record here.
     save(&service.file(state, "json"), &settings)?;
     let mut report = link(service, state)?;

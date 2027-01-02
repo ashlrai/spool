@@ -2499,6 +2499,35 @@ fn a_chat_hears_how_much_waits_but_never_what_and_a_number_answers_it() {
     assert!(!kept.contains("never?"), "{kept}");
 }
 
+#[test]
+fn a_chat_that_is_connected_again_does_nothing_twice() {
+    let mut factory = linked();
+    factory.serve(&["--chat-adapter", "chat.py"]);
+    let chat = Chat(&factory);
+    assert!(chat.ask("pause").contains("Paused"));
+    factory.json(&["queue", "resume"]);
+    let before = chat.replies().len();
+    let lines = || {
+        let setups = fs::read_to_string(factory.root().join("setups")).unwrap();
+        setups.matches("\"check\": false").count()
+    };
+    let old = lines();
+    // Its place is gone, so this reads all from the beginning.
+    assert!(chat.add("telegram").status.success());
+    factory.until("new line", || lines() > old);
+    assert!(chat.ask("status").contains("Nothing is running"));
+    assert_eq!(chat.replies().len(), before + 1, "{:?}", chat.replies());
+    assert_eq!(factory.json(&["queue", "status"])["paused"], false);
+    // What another bot hears has numbers of its own.
+    let seen = factory.root().join(".spool/chat/telegram.seen");
+    assert!(seen.exists());
+    factory.end();
+    let other = format!("{}/.\n", factory.root().display());
+    let added = Chat(&factory).add_with("telegram", &other);
+    assert!(added.status.success());
+    assert!(!seen.exists());
+}
+
 /// A factory with a linked chat, and the server ended.
 fn linked() -> Factory {
     let mut factory = Factory::new(&[]);
