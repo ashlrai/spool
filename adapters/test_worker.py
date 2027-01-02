@@ -2790,6 +2790,22 @@ sys.exit(int((home / "code").read_text()))
             self.assertEqual(sent[-1], timeout)
         self.assertEqual(len(calls), 2)
 
+    def test_only_a_request_that_nobody_got_says_that_there_was_no_connection(self):
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            port = str(server.getsockname()[1])
+            args = ("local", "--port", port, "--model", "m")
+
+            def hang_up():
+                line, _ = server.accept()
+                line.recv(1)
+                line.close()
+
+            thread = threading.Thread(target=hang_up)
+            thread.start()
+            self.expect_stopped(self.invoke(*args), "transport")
+            thread.join()
+        self.expect_stopped(self.invoke(*args), "no_connection")
+
     def test_an_api_tells_what_its_answer_used_even_when_that_is_useless(self):
         self.env["LC_SPOOL_TRACE"] = "1"
         openai = dict(prompt_tokens=100, completion_tokens=7,

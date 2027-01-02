@@ -226,14 +226,16 @@ agent answers again, or after ten minutes, and each further wait is twice as lon
 hours. `until` in its status is that moment. A job in the queue does so by itself, sooner with
 `spool queue retry ID`. While somebody else could be back sooner, it is `paused` instead, and
 goes on with whoever comes first. Continue a single run with `spool resume MISSION --id RUN`
-from then on. The units of each call stay spent. Only a call that ended with 75 before its agent
-had used anything takes nothing of the `budget` of its job.
+from then on. The units of each call stay spent, except where nothing was sent, see
+`no_connection` below. A call that ended with 75 before its agent had used anything takes
+nothing of the `budget` of its job.
 
 - `stage` is optional and tells people where it got stuck: `deadline`, `setup`,
   `transport`, `session`, `usage`, `reply_size`, `signed_out`, when somebody has to sign in
   again or change the key, `no_model`, when the provider does not offer the model to this
-  account, or `no_answer`, when a model ended its turn without a word, or without a look at
-  the project that it was to work on. With 66 it says why there is no proposal:
+  account, `no_connection`, when the request never got out, or `no_answer`, when a model
+  ended its turn without a word, or without a look at the project that it was to work on.
+  With 66 it says why there is no proposal:
   `reply_size`, when the answer was cut off at the limit of its length, `context`, when the
   request and the answer did not fit into the context of the model, or `refused`, when the
   model did not want to answer. The next attempt is told so.
@@ -247,6 +249,11 @@ had used anything takes nothing of the `budget` of its job.
   from then on Spool tries it once an hour.
 - With 68 and `no_model` nobody worked on the job either, so that call takes nothing of the
   `budget`. Name another model in the command of the worker.
+- With 68 and `no_connection` nobody has the request. So that call takes nothing of the
+  `budget` and nothing of the `limit` and the windows of its account. The job waits like one
+  whose call broke off, and its status says why. Say it only when you connect to the server
+  yourself and that failed. A connection that breaks later is `transport`, because somebody
+  may have read the request and be paid for it.
 - Any other end counts like 68, and a reply that cannot be used, such as one without
   edits, like 66. `why` in the trace names the exit code or what was wrong.
 - A worker that starts its agent on another computer has to say 70 whenever it cannot

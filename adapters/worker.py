@@ -132,6 +132,12 @@ class NoModel(Refusal):
     stage = "no_model"
 
 
+class NoConnection(Refusal):
+    """Nobody got the request, so nobody can have worked on it."""
+
+    stage = "no_connection"
+
+
 class Ended(Exception):
     """The call is over without a usable answer. Its exit code and receipt tell
     the engine how. See docs/protocol.md."""
@@ -1105,15 +1111,19 @@ def on_disk(args):
 
 
 def connect(conn, seconds):
-    """Python gives each address of a name the whole time of the call. Behind a router whose
-    IPv6 leads nowhere, the one that works would never have its turn."""
+    """Connect before anything is sent, because only then it is sure that nobody is paid for a
+    call that fails. Python gives each address of a name the whole time of the call. Behind a
+    router whose IPv6 leads nowhere, the one that works would never have its turn."""
     def first(address, timeout, *_):
         line = socket.create_connection(address, seconds)
         line.settimeout(timeout)  # A model can think for long.
         return line
 
     conn._create_connection = first  # There is no other way to give only this step less time.
-    conn.connect()
+    try:
+        conn.connect()
+    except OSError as error:
+        raise NoConnection("the server of the provider cannot be reached") from error
 
 
 def api_request(args, task, role):
@@ -3641,7 +3651,7 @@ def main():
         stage = args.reading.stage
         if isinstance(error, (TimeoutError, subprocess.TimeoutExpired)):
             stage = "deadline"
-        if isinstance(error, (SignedOut, NoModel)):
+        if isinstance(error, (SignedOut, NoModel, NoConnection)):
             stage = error.stage
         # Spool up to 0.1.8 refuses a receipt with a stage. Only pools made for it have this option.
         raise WorkerStopped(None if args.stop_events else stage) from error

@@ -716,6 +716,19 @@ impl Ledger {
         back
     }
 
+    /// Nobody was asked after all, so a call takes nothing of what its account may do.
+    pub(crate) fn give_back(&mut self, group: &str, debit: crate::quota::Debit) -> bool {
+        let Some(spent) = self.spent.get_mut(group) else {
+            return false;
+        };
+        let Some(left) = spent.checked_sub(debit.units) else {
+            return false;
+        };
+        *spent = left;
+        self.usage.refund(debit, &self.unavailable, now());
+        true
+    }
+
     /// The model of this worker has reached a limit of its own.
     pub fn pause_worker(&mut self, key: &str, named: Option<u64>, at: u64) {
         let named = named.filter(|end| (at + 1..at + LONGEST_LIMIT).contains(end));
@@ -1362,6 +1375,7 @@ pub fn valid_stage(stage: &str) -> bool {
             | "transport"
             | "signed_out"
             | "no_model"
+            | "no_connection"
             | "no_answer"
             | "stream_decode"
             | "session"
@@ -1421,7 +1435,7 @@ impl Record {
     }
 
     /// The units of the calls that a provider refused at once because a limit was used up, and of
-    /// those whose program did not start.
+    /// those that never came to it.
     /// Nobody worked on them. An agent that came to the limit in the middle of its work used
     /// that much of the plan, and each further try from the start would do so again.
     pub(crate) fn refused(&self) -> u64 {
@@ -1531,8 +1545,8 @@ impl Record {
         self.worker_answers(ledger) || self.again_at().is_some_and(|at| at <= now())
     }
 
-    /// When it stopped last because a program did not start, and for which worker that was.
-    pub(crate) fn not_started(&self) -> Option<(u64, &str)> {
+    /// When it stopped last, if it was for this reason, and which worker that was.
+    pub(crate) fn stopped_for(&self, stage: &str) -> Option<(u64, &str)> {
         let over = |e: &&Value| {
             let what = e["event"].as_str();
             what.is_some_and(|what| ["held", "joined", "pool_changed"].contains(&what))
@@ -1541,7 +1555,7 @@ impl Record {
         let detail = (last["event"] == "worker_stopped").then_some(&last["detail"])?;
         let worker = detail["worker"]
             .as_str()
-            .filter(|_| detail["stage"] == "not_started")?;
+            .filter(|_| detail["stage"] == stage)?;
         Some((last["at"].as_u64()?, worker))
     }
 
