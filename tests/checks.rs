@@ -437,6 +437,41 @@ fn what_git_keeps_in_another_form_is_checked_as_it_lies_in_the_folder() {
 }
 
 #[test]
+fn a_file_with_line_ends_or_an_encoding_of_its_own_is_checked_as_it_lies_there() {
+    let run = json!([
+        "python3",
+        "-c",
+        "assert open('run.bat', 'rb').read() == b'echo hi\\r\\n'\n\
+         assert open('app.strings', 'rb').read() == 'hallo\\n'.encode('utf-16-le')\n\
+         assert b'$Id: ' in open('version', 'rb').read()"
+    ]);
+    let repo = Repo::new(
+        json!([{"id":"t","run":run,"needs":["run.bat","app.strings","version"]}]),
+        &[(
+            ".gitattributes",
+            "*.bat text eol=crlf\n*.strings text working-tree-encoding=UTF-16LE\nversion ident\n",
+        )],
+    );
+    repo.write("run.bat", "echo hi\r\n");
+    repo.write("app.strings", "h\0a\0l\0l\0o\0\n\0");
+    repo.write("version", "$Id$\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "Three of a kind"]);
+    assert_eq!(repo.git(&["show", "HEAD:run.bat"]), "echo hi\n");
+    fs::remove_file(repo.root().join("version")).unwrap();
+    repo.git(&["checkout", "--", "version"]);
+
+    let (ok, said) = repo.check(&[]);
+    assert!(ok && said["ran"] == 1, "{said}");
+    // The same files of the commit need no second run, also where none of them lies there.
+    for name in ["run.bat", "app.strings", "version"] {
+        fs::remove_file(repo.root().join(name)).unwrap();
+    }
+    let (ok, said) = repo.check(&["--commit", "HEAD"]);
+    assert!(ok && said["known"] == 1, "{said}");
+}
+
+#[test]
 fn a_commit_is_checked_with_what_git_lfs_has_for_it() {
     // The name that Git LFS has for "a real picture".
     let name = "175359bd0398bb9d16f917ccf0821d644ff97c836d6a7d5697dd4da46e136650";

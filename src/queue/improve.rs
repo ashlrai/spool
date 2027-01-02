@@ -37,7 +37,7 @@ pub(crate) use offer::TAKING;
 pub(crate) use offer::code;
 pub(super) use ship::shorten;
 pub(crate) use ship::verify as check_delivery;
-pub(crate) use ship::{Hub, called_test, check_lines};
+pub(crate) use ship::{Hub, called_test, check_lines, complete};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -2180,14 +2180,13 @@ impl Round<'_> {
             Ok(made) => made,
             Err(error) => return self.spoiled(index, &error),
         };
-        let writer = entry.writer.clone().context("missing writer")?;
         let repairs = self.progress.log[index].repairs.clone();
         let removed = look::removed(&self.tree, &before, &after);
         let held = look::held(&self.tree, &removed, &brief, repairs.as_deref());
         let mut undoes = look::undone_jobs(&self.tree, &removed);
         let change = &mut self.progress.log[index];
         change.title = Some(title(&brief));
-        change.by = Some(writer);
+        change.by.clone_from(&entry.writer);
         change
             .old_tests_that_fail
             .clone_from(&entry.old_tests_that_fail);
@@ -3780,6 +3779,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     keep_reasons(&mut progress, &queue);
     remember_ideas(&mut progress, &queue);
     progress.repairs.begin(&program);
+    ship::complete(&repo, "HEAD")?;
     let mut tree = Tree::open(dir.join("tree"), &repo, &program.branch, "HEAD", true)?;
     tree.elsewhere = ship::checked(&program, &progress);
     tree.hosts = crate::fleet::checkers(pool);
@@ -3787,6 +3787,8 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         Some(_) => None,
         None => follow::Follow::new(&repo)?,
     };
+    let remote = program.ship.as_ref().map(|ship| &*ship.remote);
+    ship::goes_to(&tree.dir, remote.unwrap_or("origin"))?;
     tree.follow(&repo)?;
     look::missing(&tree, &mut progress.log, program.ship.is_none())?;
     let listed = program.areas.clone();

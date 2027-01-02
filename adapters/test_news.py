@@ -278,6 +278,13 @@ class PypiRepairTests(unittest.TestCase):
         subprocess.run(["git", "apply", "--check", "-"], cwd=self.repo, input=single["patch"].encode(), check=True)
         self.assertEqual(self.git(self.repo, "status", "--porcelain"), "")
 
+    def test_a_repair_applies_whatever_the_person_set_for_git_diff(self):
+        plain = self.single()["patch"]
+        for name in ("diff.noprefix", "diff.mnemonicPrefix"):
+            own = dict(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0=name, GIT_CONFIG_VALUE_0="true")
+            with self.subTest(name), patch.dict(os.environ, own):
+                self.assertEqual(self.single()["patch"], plain)
+
     def test_pypi_reports_untried_repairs_when_time_runs_out(self):
         with patch.object(news, "time") as clock:
             clock.monotonic.side_effect = lambda: news.REPAIR_TIME if self.tested else 0

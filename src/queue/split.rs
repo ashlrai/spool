@@ -539,31 +539,41 @@ fn ask_again(cx: &Cx, split: &Entry, plan: Plan, mut again: Again) -> Result<()>
     not_in_vain(queue, split)
 }
 
-/// What the agents of the parts said that they did, the newest first.
-fn said(queue: &Queue, plan: &Plan) -> Result<String> {
-    let mut all = String::new();
+/// What the agent of a job said that it did.
+fn brief(queue: &Queue, entry: &Entry) -> Option<String> {
+    let mut writers = queue.record(entry)?.replies.into_iter().rev();
+    let writer = writers.find(|(id, _)| id.contains("-writer-"));
+    let brief = improve::line(&writer?.1.brief, 600);
+    (!brief.is_empty()).then_some(brief)
+}
+
+/// The same for each part, with its job and the files it was for, the newest first.
+fn briefs(queue: &Queue, plan: &Plan) -> Result<Vec<(Entry, String, String)>> {
+    let mut all = vec![];
     let mut seen = BTreeSet::new();
     let ids: Vec<_> = plan.all().collect();
     for id in ids.into_iter().rev().filter(|id| !last(queue, id)) {
         let entry = queue.get(id)?;
         let mission: Mission = read(&queue.path(id).join("mission.json"))?;
-        let brief = queue.record(&entry).and_then(|rec| {
-            let mut writers = rec.replies.into_iter().rev();
-            let writer = writers.find(|(id, _)| id.contains("-writer-"));
-            Some(improve::line(&writer?.1.brief, 600))
-        });
         let new = mission
             .writable
             .iter()
             .any(|name| seen.insert(name.clone()));
-        if let Some(brief) = brief.filter(|brief| new && !brief.is_empty()) {
-            let more = format!(
-                "\n- {}: {brief}",
-                improve::line(&mission.writable.join(", "), 300)
-            );
-            if all.len() + more.len() <= SAID {
-                all += &more;
-            }
+        if let Some(brief) = brief(queue, &entry).filter(|_| new) {
+            let files = improve::line(&mission.writable.join(", "), 300);
+            all.push((entry, files, brief));
+        }
+    }
+    Ok(all)
+}
+
+/// The same for the next agent, as far as there is room.
+fn said(queue: &Queue, plan: &Plan) -> Result<String> {
+    let mut all = String::new();
+    for (_, files, brief) in briefs(queue, plan)? {
+        let more = format!("\n- {files}: {brief}");
+        if all.len() + more.len() <= SAID {
+            all += &more;
         }
     }
     Ok(match all.is_empty() {
@@ -681,6 +691,13 @@ fn finish(cx: &Cx, parent: &Entry, plan: &Plan, binding: &str) -> Result<()> {
     if after == snapshot.files {
         return fail(queue, parent, NOTHING);
     }
+    let join = queue.get(&plan.join)?;
+    // Mostly it only ran the checks, and the agents of the parts did it all.
+    let mut made = briefs(queue, plan)?;
+    made.retain(|(part, _, _)| part.status == Status::Verified);
+    let writer = made.first().and_then(|(part, _, _)| part.writer.clone());
+    let told = made.into_iter().rev().map(|(_, _, brief)| brief);
+    let told: Vec<_> = told.chain(brief(queue, &join)).collect();
     // The last job has run the original checks on these very files, so they are not run again.
     let sha = hash(&after)?;
     let dir = run_dir(queue.state, &parent.run)?;
@@ -726,7 +743,7 @@ fn finish(cx: &Cx, parent: &Entry, plan: &Plan, binding: &str) -> Result<()> {
         rec.replies.insert(
             "1-writer-split".into(),
             Reply {
-                brief: "combined result of the smaller jobs".into(),
+                brief: told.join(" "),
                 edits,
                 tokens: None,
             },
@@ -740,14 +757,13 @@ fn finish(cx: &Cx, parent: &Entry, plan: &Plan, binding: &str) -> Result<()> {
                 "added":added,"removed":removed}),
         )?;
     }
-    let join = queue.get(&plan.join)?;
     let mut next = parent.clone();
     next.set(Status::Verified, None);
     next.binding = Some(binding.into());
     next.candidate_sha256 = Some(sha);
     next.units = 0;
     next.action = join.action.or(Some("split".into()));
-    next.writer = join.writer;
+    next.writer = join.writer.or(writer);
     next.why = None;
     queue.replace(parent, &next, None, None)?;
     Ok(())
