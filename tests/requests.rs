@@ -369,7 +369,7 @@ fn a_mention_on_github_becomes_a_job_only_with_the_yes_of_a_person() {
 
     // What comes of an answer stands under it, also in a terminal.
     let said = f.json(&["inbox", "answer", "request-mention-7-4", "yes"]);
-    assert_eq!(said["says"], "An agent does it once one has room.");
+    assert_eq!(said["says"], "It is a job now.");
     let said = f.json(&["inbox", "answer", "request-mention-7-2", "go"]);
     assert_eq!(said["says"], "You left it.");
     assert_eq!(f.asked(), Vec::<Value>::new());
@@ -416,6 +416,9 @@ fn a_request_that_ended_before_an_update_is_in_the_inbox_after_it() {
         entries.filter(|entry| entry["kind"] == "passing").count()
     };
     assert_eq!(waits(), 1);
+    // The answer stays in the list for some minutes, and by now the job has ended.
+    let done = f.json(&["inbox"])["done"].clone();
+    assert_eq!(done[0]["says"], "It is a job now.", "{done}");
     // Version 0.1.59 left such a job out of those that somebody may have to look at.
     let path = f.root().join(".spool/queue/counts.json");
     let mut counts: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -677,5 +680,5 @@ fn a_full_disk_is_not_called_a_missing_python() {
     assert_eq!(f.titles(), Vec::<String>::new());
     assert!(f.says(&LINEAR).starts_with("1 new request"));
     let said = f.json(&["inbox", "answer", "request-linear-eng-1", "yes"]);
-    assert_eq!(said["says"], "An agent does it once one has room.");
+    assert_eq!(said["says"], "It is a job now.");
 }
