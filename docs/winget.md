@@ -30,29 +30,32 @@ line would be a second identifier.
 
 ## Candidate identity
 
-These names are unused in `microsoft/winget-pkgs` as of this page. They are a
-proposal, not a submitted package.
+These are proposed names, not a submitted package. Before submitting, check the
+community repository, its open pull requests, and the live WinGet catalog for
+existing packages and identifiers.
 
 | Field | Candidate |
 | --- | --- |
 | PackageIdentifier | `Ashlr.Spool` |
-| Publisher | Must match the Add/Remove Programs `Publisher` after a real install |
-| PackageName | `Spool`, if that is the installed `DisplayName` |
+| Publisher | Observe the Add/Remove Programs `Publisher` after a real install |
+| PackageName | `Spool`, subject to the observed installed `DisplayName` |
 | Moniker | `spool` |
 | PackageVersion | The release version, such as `0.1.62` |
 | InstallerType | `nullsoft` |
 | Scope | `user`, because the setup file asks to run as the current user |
 
-`AshlrAI.Spool` is also unused. Prefer one publisher folder and keep it.
+`AshlrAI.Spool` is another candidate. Prefer one stable publisher folder.
 
-The desktop program's version resource names the company `ashlr`. That is not
-yet an observed registry value. Do not copy it into a manifest until a Windows
-install writes the same `Publisher`.
+The desktop program's version resource is not an observed registry value.
+Match the actual publisher, display name and version to the manifest, or map
+any differences through `AppsAndFeaturesEntries`.
 
 ## What still has to be proved
 
-WinGet requires a multi-file manifest, schema 1.28.0, a silent install, a silent
-uninstall, and a match with Add/Remove Programs. Official rules:
+The WinGet community repository requires multi-file manifests and unattended
+installation, normally silent with progress. Choose a supported schema that
+passes current validation. The checks below also qualify silent install and
+uninstall, and correlation with Add/Remove Programs. Official rules:
 [Authoring](https://github.com/microsoft/winget-pkgs/blob/master/doc/Authoring.md),
 [Validation](https://github.com/microsoft/winget-pkgs/blob/master/doc/Validation.md),
 [Policies](https://github.com/microsoft/winget-pkgs/blob/master/doc/Policies.md).
@@ -62,20 +65,27 @@ On a clean Windows x64 computer, and again on Arm:
 1. Download the setup file for that release and compare it with `SHA256SUMS`.
 2. Record `Get-AuthenticodeSignature`. The current files are unsigned.
 3. Run the setup with `/S` as a standard user. Expect exit code 0 and no prompt.
-4. Read `HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Spool`. Record
-   `DisplayName`, `DisplayVersion`, `Publisher`, `InstallLocation`,
-   `UninstallString` and `QuietUninstallString`. There is no MSI product code.
+4. Find the registry entry; the install script expects
+   `HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Spool`. Record its
+   actual location, registry view, `DisplayName`, `DisplayVersion`, `Publisher`,
+   `InstallLocation`, `UninstallString` and `QuietUninstallString`, including
+   absent fields. There is no MSI product code.
 5. Confirm `%LOCALAPPDATA%\Spool\spool-desktop.exe` starts.
 6. Run the recorded quiet uninstall, or `uninstall.exe /S` if that is the file
-   the installer wrote. Expect exit code 0, the uninstall key gone, and the app
-   files gone.
-7. Repeat with `winget validate` and `winget install --manifest` only after those
-   steps pass.
+   the installer wrote. Expect exit code 0 and removal of the uninstall entry,
+   installed executables and shortcuts. Record any retained user data.
+7. Only after those steps pass, validate the multi-file manifest with
+   `winget validate`. Test installation through WinGet in its default unattended
+   mode and with `--silent`, verify identity and version with `winget list`, and
+   test uninstall through WinGet.
 
-The project's install workflow runs the website line, including the app, on
-Windows. That is not this proof. Silent uninstall, registry values and WinGet
-itself have not been recorded here.
+The [v0.1.62 install workflow](https://github.com/ashlrai/spool/actions/runs/53203898099)
+passed on hosted Windows x64 and Arm runners in PowerShell 5.1 and 7. The website
+line invokes setup with `/S`; it checks that the installed executable exists
+and that repeating installation leaves it unchanged. This does not establish
+standard-user installation on a clean machine, desktop launch, registry values,
+silent uninstall or WinGet itself.
 
-Microsoft's community repository has accepted unsigned EXE installers. Unsigned
-files can still fail SmartScreen, Smart App Control, or a validation scan. This
-page does not treat an unsigned or untested setup file as qualified.
+Community policy does not generally require Authenticode for EXE installers.
+Unsigned files can still fail SmartScreen, Smart App Control or a validation
+scan. Leave those protections on. No untested installer is qualified here.
