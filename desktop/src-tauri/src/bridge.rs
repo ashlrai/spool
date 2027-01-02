@@ -1741,14 +1741,24 @@ impl Bridge {
             Request::Improve {} => call(&["improve", "status", "--all"]),
             Request::ImproveIdea { area, text } => {
                 ws.trusted()?;
-                let area = identifier(&area)?;
                 ensure!(
                     (4..=2000).contains(&text.trim().chars().count()),
                     "Describe the idea in 4 to 2000 characters"
                 );
                 // The text is one argument. "--" keeps a leading dash from
                 // looking like a flag.
-                let said = call(&["improve", "idea", "--", area, text.trim()])?;
+                let mut idea = vec!["improve", "idea", "--"];
+                if area.is_empty() {
+                    // An agent finds it. A single word would be taken for its name.
+                    ensure!(
+                        text.split_whitespace().count() > 1,
+                        "Describe the idea in more than one word"
+                    );
+                } else {
+                    idea.push(identifier(&area)?);
+                }
+                idea.push(text.trim());
+                let said = call(&idea)?;
                 let mut report = call(&["improve", "status", "--all"])?;
                 report["noted"] = said["noted"].clone();
                 Ok(report)
