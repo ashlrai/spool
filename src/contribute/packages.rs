@@ -17,6 +17,9 @@ const CRATES: [&str; 2] = [
     "sparse+https://index.crates.io/",
 ];
 
+/// Reads what a project in Python needs, and has pip load it.
+const PYTHON: &str = include_str!("../../adapters/python_needs.py");
+
 pub(super) struct Packages {
     dir: tempfile::TempDir,
     /// What tells its tool where they are, in the words of a shell.
@@ -37,6 +40,7 @@ impl Packages {
             Some("cargo") => cargo(dir.path(), clone, names)?,
             Some("go") => go(dir.path(), clone, names)?,
             Some("npm" | "npx" | "node") => npm(dir.path(), clone, names)?,
+            Some("python3" | "python") => python(dir.path(), clone, names, check)?,
             _ => None,
         };
         Ok(env.map(|env| Self { dir, env }))
@@ -198,6 +202,26 @@ fn npm(dir: &Path, clone: &Path, names: &[String]) -> Result<Found> {
         fs::remove_file(over.join(name))?;
     }
     Ok(got.then_some("export npm_config_offline=true"))
+}
+
+fn python(dir: &Path, clone: &Path, names: &[String], check: &[String]) -> Result<Found> {
+    let own = |name: &&String| {
+        let (folder, file) = name.rsplit_once('/').unwrap_or(("", name));
+        let listed = folder == "requirements" || folder.is_empty() && file.contains("requirements");
+        ["pyproject.toml", "setup.cfg"].contains(&name.as_str()) || listed && file.ends_with(".txt")
+    };
+    let own: Vec<_> = names.iter().filter(own).cloned().collect();
+    let project = dir.join("project");
+    fs::create_dir_all(&project)?;
+    lay(clone, &own, &project)?;
+    let kept = dir.join(OVER).join(FOLDER).join("python");
+    let kept = kept.to_str().context("pip needs a UTF-8 path")?;
+    let mut run = vec![&*check[0], "-I", "-c", PYTHON, kept];
+    run.extend(check.iter().any(|arg| arg == "pytest").then_some("pytest"));
+    let got = load(&project, &run, &[("PIP_CONFIG_FILE", "/dev/null".as_ref())])?;
+    // The code of this copy comes first.
+    Ok((got && Path::new(kept).is_dir())
+        .then_some("export PYTHONPATH=\"${PYTHONPATH:+$PYTHONPATH:}$PWD/.spool-packages/python\""))
 }
 
 /// Run a package manager there. Whether it got everything.
