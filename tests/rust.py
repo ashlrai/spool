@@ -13,7 +13,7 @@ import sys
 
 LIST = Path("target/tests.json")
 # These tests mostly sleep, so more of them run side by side than there are cores.
-THREADS = {"service": "8"}
+THREADS = {"service": "16", "remote": "16", "feeds": "12", "away": "8"}
 
 
 def wanted():
