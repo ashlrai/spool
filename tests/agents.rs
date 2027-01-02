@@ -798,6 +798,50 @@ fn a_factory_that_was_moved_says_so_until_its_file_has_the_new_place() {
     assert!(desk.spool(&format!("{pool} doctor")).0);
 }
 
+#[test]
+fn a_factory_that_was_moved_asks_for_its_new_place_and_not_to_start_the_agents() {
+    let desk = Desk::new(&[], &[]);
+    let root = desk.0.path().canonicalize().unwrap();
+    assert!(
+        desk.spool("init new --all-in --track codex --connect codex")
+            .0
+    );
+    let add = "--pool new/pool.json queue add new/mission.json --id first";
+    assert!(desk.spool(add).0);
+    let asks = |pool: &str| {
+        let (done, said) = desk.spool(&format!("--pool {pool} inbox"));
+        assert!(done, "{said}");
+        let all = serde_json::from_str::<Value>(&said).unwrap()["entries"].take();
+        all.as_array().unwrap().clone()
+    };
+    let kinds = |pool: &str| -> Vec<String> {
+        let kind = |e: &Value| e["kind"].as_str().unwrap().to_owned();
+        asks(pool).iter().map(kind).collect()
+    };
+    assert_eq!(kinds("new/pool.json"), ["start"]);
+    fs::rename(root.join("new"), root.join("there")).unwrap();
+    let pool = "there/pool.json";
+    // To start them, or to let them begin new jobs, helps nobody before that.
+    assert_eq!(kinds(pool), ["moved"]);
+    assert!(desk.spool(&format!("--pool {pool} queue pause")).0);
+    assert_eq!(kinds(pool), ["moved"]);
+    let entry = asks(pool).remove(0);
+    assert_eq!(
+        entry["ask"],
+        "This factory was moved. Write its new place into its pool file?"
+    );
+    assert_eq!(
+        (&entry["waiting"], &entry["answers"][0]["away"]),
+        (&json!(1), &json!(false))
+    );
+    let id = entry["id"].as_str().unwrap();
+    let (done, said) = desk.spool(&format!("--pool {pool} inbox answer {id} 1"));
+    assert!(done && said.contains("names the new place"), "{said}");
+    let own = fs::read_to_string(root.join(pool)).unwrap();
+    assert!(!own.contains(root.join("new/").to_str().unwrap()), "{own}");
+    assert_eq!(kinds(pool), ["paused"]);
+}
+
 /// Each worker in the cloud with what only a person knows, how it is paid, its key and
 /// where that may go. Codex needs none.
 const CLOUD: [[&str; 5]; 4] = [

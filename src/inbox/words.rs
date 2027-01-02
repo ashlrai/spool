@@ -303,6 +303,12 @@ pub(super) const WORDS: &[Words] = &[
         nothing: "If you do nothing, it waits." },
 
     // Nobody works on what waits.
+    Words { of: "moved", several: "",
+        ask: "This factory was moved. Write its new place into its pool file?",
+        why: "What it starts is still looked for in its old folder, so no agent can work.",
+        answers: &[way("write", "Write it", "Nothing else in the file changes. The app asks once about the changed file.", "The pool file names the new place now.")],
+        best: "",
+        nothing: NO_AGENT },
     Words { of: "paused", several: "",
         ask: "", why: "",
         answers: &[

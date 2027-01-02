@@ -87,6 +87,8 @@ function workers(s:Snapshot,now:number):Row[]{
 
 // What the engine or a probe says, what that means, and what helps.
 const reasons:[RegExp,string,string?][]=[
+  // The engine says it with a path and a command. The inbox does the same with one press.
+  [/^This factory was moved/,'This factory was moved','Write its new place into its pool file in the inbox.'],
   [/^collector/,'Usage could not be read','It gets no work until a check can read it.'],
   [/^missing observation/,'Usage was never read','It gets no work until the next check.'],
   [/^stale observation|^grant check/,'Last reading is too old','It gets no work until the next check.'],

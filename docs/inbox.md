@@ -84,6 +84,7 @@ other kinds they offer it below the first. In a terminal, put commas between the
 | A job that failed | Try it again, drop it, see what happened, or say what should change. With your words an agent starts again |
 | A change that you [sent back](queue.md#send-a-patch-back) | It is good, or say what should still change |
 | A call that broke off | It stopped, so give the job up. Only somebody at the computer can know that. Without an answer the job goes on once the time of the call is up |
+| A [factory that you moved](start.md#3-connect-your-agents) to another folder | Write its new place into its pool file |
 | Jobs that wait while nobody works | Start the agents, or allow new jobs again |
 | A job that was too large for every allowed route for a day, and that Spool cannot split | See how large it is, cancel it, or leave it. Split it yourself, or [give a worker more room](providers.md#give-a-worker-more-room) |
 | Jobs for agents that are off, not allowed or missing | Turn one on, choose who may work, or connect an account |

@@ -803,7 +803,15 @@ impl<'a> See<'a> {
             .min()
             .or_else(|| left.iter().filter_map(|entry| entry.since).min());
         let run = ["queue", "work", "--all-in", "--live"];
-        if some && q["paused"] == true {
+        if kit::all_stay(self.pool).is_err() {
+            // No agent can begin before that, so nobody is asked to start or to allow one.
+            let write = Answer::new("write", "", &["pool", "--moved"]);
+            out.push(Entry {
+                waiting,
+                answers: vec![write.here()],
+                ..Entry::new("moved", "factory", "", "")
+            });
+        } else if some && q["paused"] == true {
             let flag = fs::metadata(self.state.join("queue/paused"));
             let since = flag.and_then(|flag| flag.modified()).ok();
             let since = since.and_then(|at| Some(at.duration_since(UNIX_EPOCH).ok()?.as_secs()));
