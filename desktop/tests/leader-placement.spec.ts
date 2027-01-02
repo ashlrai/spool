@@ -143,6 +143,37 @@ async function opened(page:Page,layout:object,size?:{width:number;height:number}
   return {panel,message,grip:panel.getByRole('separator',{name:'Resize leader'}),box:async()=>(await panel.boundingBox())!,
     caret:()=>message.evaluate((e:HTMLTextAreaElement)=>e.selectionStart)}
 }
+// WebKit can take Control+Left as browser history Back. Observe the real key
+// after the app's handlers, then stop only that browser default in this fixture.
+async function modifierArrow(page:Page,other:string,key:string){
+  await page.evaluate(({other,key})=>{
+    const w=window as unknown as {modifierReceipt:{seen:boolean[];stop:()=>void}}
+    const seen:boolean[]=[]
+    const matches=(event:KeyboardEvent)=>event.key===key&&event.ctrlKey===(other==='Control')&&
+      event.altKey===(other==='Alt')&&event.metaKey===(other==='Meta')&&!event.shiftKey
+    const listener=(event:KeyboardEvent)=>{
+      if(!matches(event))return
+      seen.push(event.defaultPrevented)
+      event.preventDefault()
+    }
+    // Arm at document bubble so even app window handlers reinstalled by a
+    // render before this key are already registered ahead of the observer.
+    const arm=(event:KeyboardEvent)=>{if(matches(event))window.addEventListener('keydown',listener)}
+    document.addEventListener('keydown',arm)
+    w.modifierReceipt={seen,stop:()=>{
+      document.removeEventListener('keydown',arm)
+      window.removeEventListener('keydown',listener)
+    }}
+  },{other,key})
+  await page.keyboard.press(other+'+'+key)
+  const seen=await page.evaluate(()=>{
+    const {modifierReceipt}=window as unknown as {modifierReceipt:{seen:boolean[];stop:()=>void}}
+    modifierReceipt.stop()
+    return modifierReceipt.seen
+  })
+  // A stopped event is missing; one the app consumed was already prevented.
+  expect(seen).toEqual([false])
+}
 const phones=[{width:320,height:700},{width:390,height:700}]
 for(const [name,layout,key,by,moves,sizes] of [
   ['at the right',{side:'right'},'ArrowRight',{width:-16},false,[undefined]],
@@ -170,7 +201,7 @@ test('a pressed grip hears the arrow keys with the leader '+name+(size?', '+size
     await page.keyboard.press('Shift+ArrowDown')
   }
   // With these the arrows belong to the system or the browser.
-  for(const other of ['Control','Alt','Meta'])await page.keyboard.press(other+'+'+key)
+  for(const other of ['Control','Alt','Meta'])await modifierArrow(page,other,key)
   expect(await box()).toEqual(sized)
   await page.keyboard.press('ControlOrMeta+l')
   await expect(message).toBeFocused()
@@ -227,7 +258,7 @@ test('the avatar hears the arrow keys after a drag, but not those of the system'
   const dragged=await box()
   await page.keyboard.press('ArrowLeft')
   expect(await box()).toEqual({...dragged,x:dragged.x-16})
-  for(const other of ['Control','Alt','Meta'])await page.keyboard.press(other+'+ArrowLeft')
+  for(const other of ['Control','Alt','Meta'])await modifierArrow(page,other,'ArrowLeft')
   expect(await box()).toEqual({...dragged,x:dragged.x-16})
 })
 
