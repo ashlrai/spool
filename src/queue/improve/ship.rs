@@ -3177,7 +3177,7 @@ pub fn step(
                 // Whoever has a file that the log names is asked to make it right,
                 // and without a name whoever changed the project last.
                 let told = program.areas.iter().filter(|a| {
-                    let mut files = a.files.iter().chain(&a.tests);
+                    let mut files = a.own();
                     files.any(|f| mentions(&log, f))
                 });
                 let landed = |a: &&super::Area| {

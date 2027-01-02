@@ -151,7 +151,7 @@ pub fn own(idea: &Idea) -> bool {
 }
 
 pub fn files(area: &Area) -> impl Iterator<Item = &String> {
-    area.files.iter().chain(&area.tests)
+    area.own()
 }
 
 /// What stands before the files of a job and what comes after them.

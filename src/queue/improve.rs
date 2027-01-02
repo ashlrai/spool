@@ -372,7 +372,8 @@ struct Area {
     /// Files a change may edit.
     #[schemars(length(min = 1))]
     files: Vec<String>,
-    /// Test files. Every change must add to one of them.
+    /// Test files. Every change must add to one of them. A source with its tests inside,
+    /// as in Rust, can stand here and in `files`.
     #[schemars(length(min = 1))]
     tests: Vec<String>,
     /// Files to read for context.
@@ -400,6 +401,14 @@ struct Area {
     /// When its changes are judged, if not like all others.
     #[serde(default)]
     judge: Option<Judge>,
+}
+
+impl Area {
+    /// What a change here may edit. Tests can stand in the source that they are for.
+    fn own(&self) -> impl Iterator<Item = &String> {
+        let apart = self.tests.iter().filter(|name| !self.files.contains(name));
+        self.files.iter().chain(apart)
+    }
 }
 
 impl Program {
@@ -468,7 +477,7 @@ impl Program {
                 "area {} needs 1 to {PROOF_MOST} seconds for each parallel proof run",
                 a.id
             );
-            let all: Vec<_> = a.files.iter().chain(&a.tests).chain(&a.read).collect();
+            let all: Vec<_> = a.own().chain(&a.read).collect();
             ensure!(
                 all.iter().all(|f| **f != checks::FILE),
                 "area {} names {}. That says what every change has to pass, so no area may have it",
@@ -1163,7 +1172,7 @@ impl Round<'_> {
     /// agent could get it.
     fn source(&self, area: &Area) -> Result<std::result::Result<String, String>> {
         let mut files = Map::new();
-        let own = area.files.iter().chain(&area.tests);
+        let own = area.own();
         // A request goes without what it could read there, if that is gone.
         let read = area.read.iter().map(|name| (name, false));
         for (name, needed) in own.map(|name| (name, true)).chain(read) {
@@ -1185,7 +1194,7 @@ impl Round<'_> {
 
     /// How much an agent that changes this area has to read.
     fn reads(&self, area: &Area) -> usize {
-        let files = area.files.iter().chain(&area.tests).chain(&area.read);
+        let files = area.own().chain(&area.read);
         let texts = files.filter_map(|name| fs::read_to_string(self.tree.dir.join(name)).ok());
         texts.map(|text| wire(&text)).sum()
     }
@@ -1206,7 +1215,7 @@ impl Round<'_> {
         let track = self.progress.areas.get(&area.id);
         // One that is broken already waits for whoever repairs it.
         let track = track.filter(|track| track.failing.is_none());
-        let files = Vec::from_iter(area.files.iter().chain(&area.tests));
+        let files = Vec::from_iter(area.own());
         track
             .and_then(|track| track.passed_on.as_ref())
             .is_some_and(|(commit, _)| self.tree.touched(commit, &files))
@@ -1245,7 +1254,7 @@ impl Round<'_> {
                 before.filter(|(_, test)| base.passed == Some(false) && *test == area.test);
             if let Some((commit, _)) = before {
                 eprintln!("area {id}: its tests fail without a change, so that is repaired first");
-                let files = Vec::from_iter(area.files.iter().chain(&area.tests));
+                let files = Vec::from_iter(area.own());
                 let idea = Idea {
                     text: self.tree.since(commit, &head, &files),
                     at: Some(crate::store::now()),
@@ -1474,7 +1483,7 @@ impl Round<'_> {
         let areas = open.map(|c| &c.area);
         let areas = areas.chain(self.progress.tracker.offers.areas());
         let areas = areas.filter_map(|id| self.program.area(id));
-        files.extend(areas.flat_map(|a| a.files.iter().chain(&a.tests).cloned()));
+        files.extend(areas.flat_map(|a| a.own().cloned()));
         files
     }
 
@@ -1597,12 +1606,12 @@ impl Round<'_> {
         let (mut open, mut broken) = (BTreeMap::new(), None);
         for index in 0..self.program.areas.len() {
             let area = &self.program.areas[index];
-            let mut files = area.files.iter().chain(&area.tests);
-            let taken = files.any(|file| busy.contains(file));
+            let taken = area.own().any(|file| busy.contains(file));
             // A break in a file that two parts have is one break.
             let shares = |other: &Area| {
-                let mut has = other.files.iter().chain(&other.tests);
-                has.any(|file| area.files.contains(file) || area.tests.contains(file))
+                other
+                    .own()
+                    .any(|file| area.files.contains(file) || area.tests.contains(file))
             };
             let same = |id: &str| id == area.id || self.program.area(id).is_some_and(shares);
             let mended = |c: &Change| c.heals && c.state.open() && same(&c.area);
@@ -1817,7 +1826,7 @@ impl Round<'_> {
         goal.push_str(&if next.angle == SIMPLIFY {
             format!(
                 "Prefer one real simplification over many small ones.\n\
-                 Leave {tests} as it is. It has to pass with your change.\n\
+                 Leave the tests in {tests} as they are. They have to pass with your change.\n\
                  Start your brief with one plain sentence of at most 70 characters saying what is simpler now, such as \"Read every setting in one place\". It becomes the commit title. Then say why nothing behaves differently."
             )
         } else {
@@ -1836,7 +1845,7 @@ impl Round<'_> {
                  Start your brief with one plain sentence of at most 70 characters saying what the project does now, such as \"Resume a paused job after the computer restarts\". It becomes the commit title. Then say which input or state went wrong before."
             )
         });
-        let names: Vec<String> = area.files.iter().chain(&area.tests).cloned().collect();
+        let names: Vec<String> = area.own().cloned().collect();
         goal.push_str(&look::recent(&self.tree, &names));
         let required = goal.len();
         let mut lot = None;
@@ -1903,8 +1912,8 @@ impl Round<'_> {
             }
             tell(part, text);
         }
-        let files = area.files.iter().chain(&area.tests);
-        let files = files
+        let files = area
+            .own()
             .filter_map(|n| Some((n.clone(), fs::read_to_string(self.tree.dir.join(n)).ok()?)));
         let mut measured = crate::trace::evidence(self.q.state, &files.collect(), area.all_runs);
         if !measured.is_empty() {
@@ -1940,8 +1949,11 @@ impl Round<'_> {
             family: kind(area),
             goal,
             root: self.tree.dir.clone(),
-            files: [&area.files[..], &area.tests, &read].concat(),
-            writable: [&area.files[..], &tests].concat(),
+            files: area.own().chain(&read).cloned().collect(),
+            writable: match tests.is_empty() {
+                true => area.files.clone(),
+                false => area.own().cloned().collect(),
+            },
             verify: area.test.clone(),
             verify_files: vec![],
             guards: vec![],
