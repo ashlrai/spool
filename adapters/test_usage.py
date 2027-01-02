@@ -1146,6 +1146,18 @@ print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": %r}), flush=True)
                     usage.fetch("codex", 1)
             self.assertEqual(str(stopped.exception), message)
 
+    def test_integer_balances_need_no_fraction_objects(self):
+        with _DIRECT, patch.object(usage, "Fraction", wraps=usage.Fraction) as convert:
+            balances = [usage.remaining_bps(i) for i in range(101)]
+            self.assertEqual(balances, [10000 - i * 100 for i in range(101)])
+            self.assertEqual(usage.remaining_bps(0, fraction=True), 0)
+            self.assertEqual(usage.remaining_bps(1, fraction=True), 10000)
+            self.assertEqual(convert.call_count, 0)
+            self.assertEqual(
+                usage.remaining_bps(usage.Decimal("32.000000000000000000000000000001")), 6799
+            )
+            self.assertEqual(convert.call_count, 1)
+
     def test_whole_decimals_skip_fraction_conversion(self):
         values = [usage.Decimal(f"{i}.0") for i in range(64)]
         values.append(usage.Decimal("32.000000000000000000000000000001"))
