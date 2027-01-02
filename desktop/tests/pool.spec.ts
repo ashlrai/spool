@@ -320,8 +320,10 @@ test('two Grok accounts retain their own numbers and unknown bot account does no
     limits:[unread('grok-spare-week','Weekly',{tightest:true})]}
   const mate=bot('grok-bot','Grok Bot','grokbot','xAI',{},'grok')
   const {account,tip,errors}=await open(page,{accounts:[personal,team,spare,mate]})
-  await expect(account('Grok Personal')).toHaveAccessibleName(/0% left/)
+  await expect(account('Grok Personal')).toHaveAccessibleName(/Weekly used up, resets in 2d 0h/)
+  await expect(account('Grok Personal').locator('.share')).toHaveText('0%')
   await expect(account('Grok Team')).toHaveAccessibleName(/88% left/)
+  await expect(account('Grok Team').locator('.share')).toHaveText('88%')
   await expect(account('Grok spare')).toHaveAccessibleName(/not read/)
   const row=account('Grok Bot')
   await expect(row).toHaveText('Grok BotConnected')
