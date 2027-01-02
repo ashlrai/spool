@@ -966,10 +966,27 @@ describe('site pages', { concurrency: 6 }, () => {
   }, async page => {
     const canvas=page.locator('.stage canvas')
     await expect(page.locator('.story')).toHaveClass(/continuous/)
-    await expect(page.locator('.story canvas')).toHaveCount(1)
+    await expect(page.locator('.stage canvas')).toHaveCount(1)
+    await expect(page.locator('.words .hole canvas')).toHaveCount(0)
+    await expect(page.locator('.hole canvas')).toHaveCount(1)
     await expect(page.locator('.step').nth(1).locator('h2')).toHaveCSS('opacity','0')
     await expect(page.locator('.step:has(.night) p a')).toHaveCSS('opacity','1')
-    await expect(page.locator('.story > .step .hole svg')).toBeVisible()
+    const hero=page.locator('.story > .step .hole canvas')
+    await expect(hero).toBeVisible()
+    await expect(page.locator('.story canvas')).toHaveCount(2)
+    await expect.poll(()=>loopDrawn(hero)).toBe(true)
+    await expect(page.locator('.story > .step .hole svg')).toBeHidden()
+    const firstHero=await hero.evaluate(el=>el.toDataURL())
+    await expect.poll(()=>hero.evaluate(el=>el.toDataURL())).not.toBe(firstHero)
+    await expect(hero).toBeInViewport({ratio:1})
+    assert.ok(await hero.evaluate(el=>el.parentElement.getBoundingClientRect().width>el.parentElement.getBoundingClientRect().height))
+    // The same atlas supplying the real provider marks must be ready, not just empty beads.
+    assert.ok(await hero.evaluate(el=>{
+      const c=el.getContext('2d'),pixels=c.getImageData(0,0,el.width,el.height).data
+      let colorful=0
+      for(let i=0;i<pixels.length;i+=4) if(pixels[i+3]>200 && pixels[i]>pixels[i+2]+35 && pixels[i+1]<pixels[i]-25) colorful++
+      return colorful>10
+    }))
     const afterHero=()=>canvas.evaluate(el=>el.getBoundingClientRect().top>=document.querySelector('.story > .step').getBoundingClientRect().bottom)
     assert.ok(await afterHero())
     const [map,night,loop]=await page.locator('.hole').evaluateAll(els=>els.slice(1).map(e=>e.getBoundingClientRect().top+scrollY))
@@ -986,7 +1003,11 @@ describe('site pages', { concurrency: 6 }, () => {
       assert.ok(await caption.evaluate(el=>el.getBoundingClientRect().top>=el.previousElementSibling.getBoundingClientRect().bottom-1))
     }
     await at(0)
+    await expect(hero).not.toBeInViewport()
+    const restingHero=await hero.evaluate(el=>el.toDataURL())
     await expect.poll(()=>canvas.evaluate(el=>el.frame?.tilted)).toBeGreaterThan(10)
+    await page.waitForTimeout(250)
+    assert.equal(await hero.evaluate(el=>el.toDataURL()),restingHero,'the hero stops painting outside the viewport')
     await at(1)
     await expect.poll(async()=> (await frame()).labels).toBe(1)
     assert.ok(!(await frame()).graph)
@@ -1036,7 +1057,9 @@ describe('site pages', { concurrency: 6 }, () => {
     const canvas = page.locator('.stage canvas')
     await expect(canvas).toBeInViewport({ ratio: 1 })
     await expect.poll(()=>canvas.evaluate(el=>el.firstFrame?.marks)).toBeGreaterThan(10)
-    await expect(page.locator('.story canvas')).toHaveCount(1)
+    await expect(page.locator('.stage canvas')).toHaveCount(1)
+    await expect(page.locator('.words .hole canvas')).toHaveCount(0)
+    await expect(page.locator('.story > .step .hole canvas')).toHaveCount(1)
     assert.ok(Math.abs(await proof() - before) <= 1, 'reserve the scroll distance before the script arrives')
   }, providerFrames))
 
@@ -1065,7 +1088,12 @@ describe('site pages', { concurrency: 6 }, () => {
     await page.locator('.hole').last().evaluate(el=>scrollTo({top:el.getBoundingClientRect().top+scrollY,behavior:'instant'}))
     await expect.poll(()=>canvas.evaluate(el=>el.toDataURL())).not.toBe(before)
     await expect(canvas).toBeInViewport({ratio:1})
-    await expect(page.locator('.story canvas')).toHaveCount(1)
+    await expect(page.locator('.stage canvas')).toHaveCount(1)
+    await expect(page.locator('.words .hole canvas')).toHaveCount(0)
+    if (options.missing) {
+      await expect(page.locator('.story > .step .hole canvas')).toHaveCount(0)
+      await expect(page.locator('.story > .step .hole svg')).toBeVisible()
+    } else await expect(page.locator('.story > .step .hole canvas')).toHaveCount(1)
   }, first))
 
   for (const [width, colorScheme] of [[320, 'light'], [390, 'dark'], [1280, 'light'], [1280, 'dark']]) test(`Persistent agents share one neutral group at ${width}px in ${colorScheme}`, () => withPage({ viewport: { width, height: 844 }, colorScheme }, async page => {
@@ -1149,12 +1177,12 @@ describe('site pages', { concurrency: 6 }, () => {
     for (const hole of await page.locator('.hole').all()) {
       assert.ok(await hole.isVisible())
       await hole.scrollIntoViewIfNeeded()
-      const { width, height } = await hole.locator('svg, img').boundingBox()
+      const { width, height } = await hole.locator('noscript img, :scope > svg, :scope > picture img').last().boundingBox()
       assert.ok((viewport.width === 390 ? width === 390 : width >= 480) && height > 150, `${width} by ${height}`)
     }
     for (const img of await page.locator('.hole img').all()) await expect.poll(() => img.evaluate(el => el.naturalWidth)).toBeGreaterThan(700)
     // A <use> can have a full-size box but no painted strokes in its shadow tree.
-    for (const loop of await page.locator('.hole svg').all()) {
+    for (const loop of await page.locator('.words .hole svg, .story > .step .hole noscript img').all()) {
       const blue = await page.evaluate(async png => {
         const picture = await createImageBitmap(new Blob([Uint8Array.from(png)], {type: 'image/png'}))
         const ctx = document.createElement('canvas').getContext('2d')
@@ -1633,12 +1661,15 @@ describe('site pages', { concurrency: 6 }, () => {
     })
     const page = await context.newPage()
     await page.goto('/', { waitUntil: 'networkidle' })
-    await expect(page.locator('.story canvas')).toHaveCount(1)
+    await expect(page.locator('.stage canvas')).toHaveCount(1)
+    await expect(page.locator('.words .hole canvas')).toHaveCount(0)
+    await expect(page.locator('.story > .step .hole canvas')).toHaveCount(1)
     await context.close()
     const size = names => names.reduce((sum, name) => sum + gzipSync(readFileSync(join(out, name))).length, 0) / 1000
     const story = files.findIndex(name => name.startsWith('story.')), loaded = files.filter(name => name !== 'text.woff2') // The tests' own.
     assert.ok(story > 0 && !files.slice(0, story).includes('logos.svg') && !files.slice(0, story).includes('story-logos.67746f1c.webp'), files.join())
     assert.ok(!loaded.includes('logos.svg'), 'load individual marks, not the entire vector sheet')
+    assert.ok(!loaded.some(name=>/^images\/loop(?:-dark)?\.webp$/.test(name)), 'the static loop is only for scriptless readers')
     assert.ok(!loaded.some(name => name.startsWith('images/workshop/')), loaded.join())
     assert.ok(!loaded.some(name => name.startsWith('images/workspaces/')), loaded.join())
     assert.ok(!loaded.some(name => /^(phone-preview\.|images\/phone)/.test(name)), loaded.join())
@@ -1660,7 +1691,8 @@ describe('site pages', { concurrency: 6 }, () => {
 
   test('The night opens as a table over the page', () => withPage({ viewport: { width: 390, height: 780 } }, async page => {
     const night = page.locator('details', { hasText: 'The night as a table' })
-    await expect(page.locator('.story canvas')).toHaveCount(1)
+    await expect(page.locator('.stage canvas')).toHaveCount(1)
+    await expect(page.locator('.words .hole canvas')).toHaveCount(0)
     await night.locator('summary').scrollIntoViewIfNeeded()
     const before = await page.evaluate(() => scrollY)
     for (const close of [() => night.getByText('The night as a table').click(), () => page.mouse.click(195, 60)]) {
