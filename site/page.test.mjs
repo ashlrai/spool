@@ -1415,21 +1415,29 @@ describe('site pages', { concurrency: 6 }, () => {
     }
   }))
 
-  test('Local model examples name their serving runtime and retain their attributed marks', () => withPage({ viewport: { width: 320, height: 844 }, colorScheme: 'dark' }, async page => {
+  test('Local model examples name their serving runtime and retain honest marks', () => withPage({ viewport: { width: 320, height: 844 }, colorScheme: 'dark' }, async page => {
     const models = page.locator('.works section').filter({ has: page.getByRole('heading', { name: 'Models', exact: true }) })
-    await expect(models.locator('p')).toContainText('DeepSeek, Qwen, Mistral, Gemma and NVIDIA Nemotron are examples of models served by local Ollama, not separately tested in Spool.')
+    await expect(models.locator('p')).toHaveText('Model services, gateways, and local models through Ollama. Check interfaces and limits.')
+    await expect(models.getByRole('link', {name:'Check interfaces and limits',exact:true})).toHaveAttribute('href','/docs/providers')
     const plain = readFileSync(join(out, 'llms.txt'), 'utf8')
-    for (const [name, mark, model] of [['DeepSeek','deepseek','deepseek-r1'], ['Qwen','qwen','qwen4'], ['Mistral','mistral','mistral-small3.2'], ['Gemma','gemma','gemma3'], ['Nemotron','ollama','nemotron-3.5-lightning']]) {
+    for (const [name, mark, model] of [['DeepSeek','deepseek','deepseek-r1'], ['Qwen','qwen','qwen4'], ['Mistral','mistral','mistral-small3.2'], ['Gemma','gemma','gemma3'], ['Nemotron',null,'nemotron-3.5-lightning']]) {
       const row = models.getByRole('link', { name: new RegExp('^' + name) })
       await expect(row).toHaveCount(1)
       await expect(row).toHaveAttribute('href', '/docs/providers#local-models')
-      const image = row.locator('img')
-      await expect(image).toHaveAttribute('src', '/marks/' + mark + '.svg')
       await row.scrollIntoViewIfNeeded()
-      await expect.poll(() => image.evaluate(img => img.naturalWidth)).toBeGreaterThan(0)
-      assert.ok(await row.evaluate(el => el.scrollWidth <= el.clientWidth), name + ' cannot fit at phone width')
-      assert.deepEqual(readFileSync(join(out, 'marks', mark + '.svg')), readFileSync(at('../desktop/public/brands/' + mark + '.svg')))
-      assert.ok(plain.includes('- ' + name + ': ') && plain.includes('`' + model + '`. Not separately tested in Spool.'))
+      const image = row.locator('img')
+      if(mark){
+        await expect(image).toHaveAttribute('src', '/marks/' + mark + '.svg')
+        await expect.poll(() => image.evaluate(img => img.naturalWidth)).toBeGreaterThan(0)
+        assert.deepEqual(readFileSync(join(out, 'marks', mark + '.svg')), readFileSync(at('../desktop/public/brands/' + mark + '.svg')))
+      }else{
+        await expect(image).toHaveCount(0)
+        await expect(row.locator('i')).toHaveAttribute('aria-hidden','true')
+        await expect(row.locator('i')).toHaveText('NV')
+      }
+      assert.ok(await row.evaluate(el => {const r=el.getBoundingClientRect();return el.scrollWidth<=el.clientWidth&&r.left>=0&&r.right<=innerWidth+1}),name+' cannot fit at phone width')
+      const evidence=plain.split('\n').find(line=>line.startsWith('- '+name+': '))
+      assert.ok(evidence?.includes('Ollama: `'+model+'`. Not separately tested in Spool.'),name+' preserves local runtime and test evidence')
     }
   }))
 
@@ -2462,9 +2470,11 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(page.getByRole('heading',{name:'Tools outside the catalog'})).toBeInViewport()
   }))
   test('Unlisted guide navigation reaches its heading with default motion',()=>withPage({viewport:{width:390,height:844},javaScriptEnabled:false,reducedMotion:'no-preference'},async page=>{
+    assert.equal(await page.evaluate(()=>getComputedStyle(document.documentElement).scrollBehavior),'smooth')
     await page.getByRole('list',{name:'Bring your own agents'}).getByRole('link',{name:'ZCode',exact:true}).click()
     await expect(page).toHaveURL(/\/docs\/providers#tools-outside-the-catalog$/)
     await page.waitForLoadState('load')
+    assert.equal(await page.evaluate(()=>getComputedStyle(document.documentElement).scrollBehavior),'auto')
     await expect.poll(()=>page.evaluate(()=>{
       const target=document.getElementById('tools-outside-the-catalog'),r=target?.getBoundingClientRect()
       return !!r&&r.top>=0&&r.bottom<=innerHeight
