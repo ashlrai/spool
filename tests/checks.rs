@@ -1427,6 +1427,33 @@ fn shares_deal_out_the_long_checks_and_move_no_other() {
 }
 
 #[test]
+fn the_longest_check_begins_first_whichever_build_it_waits_for() {
+    let run = |name: &str, more: &str| format!("echo {name} >> \"$LOG\"{more}");
+    let group = |id: &str, run: String| json!({"id":id,"run":["sh","-c",run],"needs":["a","*.test"],"first":["true"],"env":["LOG"]});
+    let mut many = group("many", run("{name}", ""));
+    many["each"] = json!("{name}.test");
+    many["first"] = json!(["sh", "-c", "true"]);
+    let repo = Repo::new(
+        json!([group("long", run("long", "; sleep 1")), many]),
+        &[("a", "1"), ("x.test", ""), ("y.test", ""), ("z.test", "")],
+    );
+    let log = repo.0.path().join("log");
+    let begun = || {
+        let set = [("LOG", log.to_str().unwrap())];
+        let (ok, said) = repo.check_with(&set, &repo.root(), &["--jobs", "1"]);
+        assert!(ok, "{said}");
+        let begun = fs::read_to_string(&log).unwrap();
+        fs::remove_file(&log).unwrap();
+        begun.lines().map(str::to_owned).collect::<Vec<_>>()
+    };
+    // Nobody knows yet what takes long.
+    assert_eq!(begun().len(), 4);
+    repo.write("a", "2");
+    let second = begun();
+    assert_eq!((second.len(), &*second[0]), (4, "long"), "{second:?}");
+}
+
+#[test]
 fn request_parts_run_every_check_once() {
     let group = |id| json!({"id":id,"run":["true"],"needs":["file"]});
     let ids = [
