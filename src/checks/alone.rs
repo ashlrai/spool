@@ -1,7 +1,7 @@
 //! The command of a check, for some of its tests alone. What works on one part of a project
 //! needs the answer for that part, and soon.
 use super::{
-    draft::{argv, for_pytest, inside, language, one_of},
+    draft::{argv, for_pytest, in_folder, inside, language, one_of},
     *,
 };
 
@@ -35,7 +35,9 @@ const TOOLS: &[(&str, &str)] = &[
     ("flutter test", "dart"),
 ];
 /// What a cargo command takes along beside the named tests.
-const ALL: &str = "--all-targets --tests --lib --bins --examples --benches";
+const ALL: &str = "--all-targets --tests --lib --bins --examples --benches --workspace --all";
+/// How a script at the top of a workspace runs that of each package.
+const EACH: &str = "--workspaces -ws workspaces -r --recursive";
 /// Words of a command that runs tests in some other way.
 const TESTS: &str = "test tests spec specs verify";
 
@@ -137,8 +139,11 @@ fn narrow(group: &Group, tests: &[&str], repo: &Path) -> Option<Vec<Vec<String>>
         return tests.iter().map(one).collect();
     }
     let run = &group.run;
-    // A tool sees the names from the folder that it works in.
-    let folder = inside(run).map(|folder| format!("{folder}/"));
+    // A tool sees the names from the folder that it works in. Pytest takes only its settings
+    // from there.
+    let settings = after(run, "pytest").is_some_and(|at| run[at..].iter().any(|arg| arg == "-c"));
+    let folder = inside(run).filter(|_| !settings);
+    let folder = folder.map(|folder| format!("{folder}/"));
     let local = |test: &&str| {
         test.strip_prefix(folder.as_deref().unwrap_or(""))
             .map(str::to_owned)
@@ -151,17 +156,24 @@ fn narrow(group: &Group, tests: &[&str], repo: &Path) -> Option<Vec<Vec<String>>
         all.find_map(|(tool, _)| Some((*tool, after(run, tool)?)))
     };
     let Some((tool, at)) = tool(run) else {
-        return script(run, repo, folder.as_deref(), |run| tool(run).is_some())
-            .map(|to| vec![[to, local].concat()]);
+        return script(run, repo, folder.as_deref(), &local, |run| {
+            tool(run).is_some()
+        })
+        .map(|run| vec![run]);
     };
     let (head, tail) = run.split_at(at + 1);
     let at_work = repo.join(folder.as_deref().unwrap_or(""));
-    let mut tail = tail.to_vec();
+    let (mut head, mut tail) = (head.to_vec(), tail.to_vec());
+    if settings && let Some(at) = tail.iter().position(|arg| arg == "-c") {
+        head.extend(tail.drain(at..(at + 2).min(tail.len())));
+    }
+    let head = &head[..];
     Some(match tool {
         "cargo test" | "cargo nextest run" => {
             tail.retain(|arg| !one_of(arg, ALL));
-            let says = |arg: &String| one_of(arg, "--workspace --all --manifest-path -p");
-            let named = run.iter().any(says);
+            let named = run
+                .iter()
+                .any(|arg| one_of(arg, "--manifest-path -p --package"));
             let mut names = vec![];
             for test in &local {
                 let (at, name) = test.strip_suffix(".rs")?.rsplit_once('/')?;
@@ -273,12 +285,13 @@ fn narrow(group: &Group, tests: &[&str], repo: &Path) -> Option<Vec<Vec<String>>
     })
 }
 
-/// `npm test` and the like, so that names can follow: if the script is such a tool and
-/// nothing else.
+/// `npm test` and the like with the names of these tests, if the script is such a tool and
+/// nothing else. At the top of a workspace, that of the package they belong to can be one.
 fn script(
     run: &[String],
     repo: &Path,
     folder: Option<&str>,
+    tests: &[String],
     is_tool: impl Fn(&[String]) -> bool,
 ) -> Option<Vec<String>> {
     let program = run.first()?.as_str();
@@ -286,14 +299,34 @@ fn script(
         return None;
     }
     let name = run.last().filter(|name| !name.starts_with('-'))?;
-    let text = fs::read_to_string(repo.join(folder.unwrap_or("")).join("package.json")).ok()?;
-    let package: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
-    let script = package["scripts"][name.as_str()].as_str()?;
-    (!script.contains(['&', '|', ';', '$', '`', '"', '\'']) && is_tool(&argv(script)))
-        .then_some(())?;
+    let says = |at: &str| {
+        let at = repo.join(folder.unwrap_or("")).join(at);
+        let text = fs::read_to_string(at.join("package.json")).ok()?;
+        let package: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+        package["scripts"][name.as_str()]
+            .as_str()
+            .map(str::to_owned)
+    };
+    let plain = |script: &str| {
+        !script.contains(['&', '|', ';', '$', '`', '"', '\'']) && is_tool(&argv(script))
+    };
     // The others hand on all that follows.
-    let more = (program == "npm").then(|| "--".to_owned());
-    Some(run.iter().cloned().chain(more).collect())
+    let more = Vec::from_iter((program == "npm").then(|| "--".to_owned()));
+    let top = says("")?;
+    if plain(&top) {
+        return Some([run.to_vec(), more, tests.to_vec()].concat());
+    }
+    if folder.is_some() || !argv(&top).iter().any(|word| one_of(word, EACH)) {
+        return None;
+    }
+    let mut above = Path::new(&tests[0]).ancestors().skip(1);
+    let package = above.find(|at| repo.join(at).join("package.json").is_file())?;
+    let package = package.to_str().filter(|at| !at.is_empty())?;
+    let own = |test: &String| Some(test.strip_prefix(package)?.strip_prefix('/')?.to_owned());
+    let own: Vec<_> = tests.iter().map(own).collect::<Option<_>>()?;
+    plain(&says(package)?).then_some(())?;
+    let start = [program, in_folder(program), package, "run", name].map(str::to_owned);
+    Some([start.to_vec(), more, own].concat())
 }
 
 /// The commands that run these test files of the project, as few others with them as the tool
