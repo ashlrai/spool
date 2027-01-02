@@ -305,8 +305,10 @@ pub(crate) fn lend(variables: Vec<(&'static str, PathBuf)>) {
 pub(crate) const SSH_ENV: [&str; 2] = ["HOME", "SSH_AUTH_SOCK"];
 
 /// In front of a command for another computer, whose sshd knows few folders. Its own come
-/// last, because what a Mac has in them only offers to install Python.
-pub(crate) const THERE: &str = r#"PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH""#;
+/// last, because what a Mac has in them only offers to install Python. Every login shell
+/// understands it with `env`.
+pub(crate) const THERE: &str =
+    r#"env "PATH=$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH""#;
 
 /// The most that a worker may say about whether it is ready.
 const PROBE: usize = 4096;

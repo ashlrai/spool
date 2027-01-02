@@ -436,7 +436,7 @@ fn ssh_uses_fixed_arguments_and_json_stdin_only() {
         &ssh,
         r#"#!/usr/bin/env python3
 import sys,json
-path='PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"'
+path='env "PATH=$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"'
 assert sys.argv[-7:]==['--','spool-mini',path,'python3','-I','spool-home/worker.py','local']
 assert '-oClearAllForwardings=yes' in sys.argv
 assert '-oPermitLocalCommand=no' in sys.argv
@@ -490,7 +490,7 @@ fn a_worker_elsewhere_finds_the_python_that_its_setup_found() {
         &p,
         &format!(
             "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift 2\n\
-             HOME='{}' PATH=/nowhere exec /bin/sh -c \"$*\"\n",
+             HOME='{}' PATH=/usr/bin:/bin exec /bin/sh -c \"$*\"\n",
             there.display()
         ),
     );
