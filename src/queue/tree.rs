@@ -677,6 +677,16 @@ impl Tree {
         made.split('\0').skip(1).any(|job| job.trim().is_empty())
     }
 
+    /// What others changed after this commit, in all files.
+    pub(super) fn by_others(&self, from: &str) -> Result<BTreeSet<String>> {
+        let range = format!("{from}..HEAD");
+        let mut log = vec!["log", "--no-merges", "--invert-grep", "--grep=^Spool-Job: "];
+        log.extend(["--format=", "--name-only", "-z", &range]);
+        let names = self.text(&log)?;
+        let names = names.split('\0').filter(|name| !name.is_empty());
+        Ok(names.map(str::to_owned).collect())
+    }
+
     /// What came between these two commits, for whoever has to find out what broke: the
     /// commits that touched these files and what they did to them, or without one the
     /// names of the last commits.
@@ -797,7 +807,8 @@ impl Tree {
             if there.is_none() && next.is_none() {
                 continue;
             }
-            if let Some(old) = old {
+            // A job makes a new file out of an empty one.
+            if let Some(old) = old.filter(|old| there.is_some() || !old.is_empty()) {
                 if there.as_deref() != Some(old.as_bytes()) {
                     let args = ["hash-object", "-w", "--no-filters", "--stdin"];
                     let kept = self.git(&args, old.as_bytes())?;
