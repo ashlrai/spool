@@ -23,7 +23,19 @@ pub(crate) struct Model {
     prompts: bool,
 }
 
+/// More than these are only counted.
+const MOST: usize = 512;
+
 impl Model {
+    /// A terminal shows what a peer tells, so no control codes may be in it.
+    fn clean(&self) -> bool {
+        let clean = |text: &str| text.len() <= 1024 && !text.contains(char::is_control);
+        let ids = self.ids.iter().flat_map(|(at, id)| at.iter().chain([id]));
+        let texts = [&self.name, &self.keeper].into_iter().chain(&self.folder);
+        texts.chain(ids).map(String::as_str).all(clean)
+            && self.bytes.max(self.memory_bytes.unwrap_or(0)) < 1 << 60
+    }
+
     /// Whether this is the model that a worker of the pool asks for. A server of LM Studio
     /// shortens names, so there a common beginning is enough.
     fn serves(&self, worker: &Resource) -> bool {
@@ -84,17 +96,8 @@ impl Snapshot for Shelf {
         self.observed_at
     }
     fn validate(&self) -> Result<()> {
-        // A terminal shows what a peer tells, so no control codes may be in it.
-        let clean = |text: &str| text.len() <= 1024 && !text.contains(char::is_control);
         ensure!(
-            self.version == 1
-                && self.models.len() <= 512
-                && self.models.iter().all(|m| {
-                    let ids = m.ids.iter().flat_map(|(at, id)| at.iter().chain([id]));
-                    let texts = [&m.name, &m.keeper].into_iter().chain(&m.folder).chain(ids);
-                    texts.map(String::as_str).all(clean)
-                        && m.bytes.max(m.memory_bytes.unwrap_or(0)) < 1 << 60
-                }),
+            self.version == 1 && self.models.len() <= MOST && self.models.iter().all(Model::clean),
             "invalid list of models"
         );
         Ok(())
@@ -116,32 +119,36 @@ pub(super) fn places(pool: &Pool, host: &str) -> BTreeSet<(u16, String)> {
         .collect()
 }
 
-/// Keep what this look saw. How much memory a model takes shows only while it runs, so
-/// what an earlier look saw of that stays.
+/// Keep what this look saw, and count what there is no room for. How much memory a model
+/// takes shows only while it runs, so what an earlier look saw of that stays.
 pub(super) fn remember(
     pool: &Pool,
     state: &Path,
     host: &str,
     observed_at: u64,
     mut models: Vec<Model>,
-) -> Result<Vec<Model>> {
-    if let Ok(Some(old)) = Shelf::cached(state, pool, host) {
-        for model in &mut models {
-            let same = |m: &&Model| m.name == model.name && m.keeper == model.keeper;
-            if let Some(before) = old.models.iter().find(same) {
-                model.memory_bytes = model.memory_bytes.or(before.memory_bytes);
-                model.used_at = model.used_at.max(before.used_at);
-            }
-        }
+) -> (Vec<Model>, usize) {
+    let all = models.len();
+    models.retain(Model::clean);
+    if models.len() > MOST {
+        models.sort_by_key(|model| std::cmp::Reverse(model.bytes));
+        models.truncate(MOST);
+    }
+    let more = all - models.len();
+    let old = Shelf::cached(state, pool, host).ok().flatten();
+    for model in &mut models {
+        let same = |m: &&Model| m.name == model.name && m.keeper == model.keeper;
+        let before = old.as_ref().and_then(|old| old.models.iter().find(same));
+        model.memory_bytes = model.memory_bytes.or(before.and_then(|m| m.memory_bytes));
+        model.used_at = model.used_at.max(before.and_then(|m| m.used_at));
     }
     let shelf = Shelf {
         version: 1,
         observed_at,
         models,
     };
-    shelf.validate()?;
     let _ = shelf.store(state, pool, host);
-    Ok(shelf.models)
+    (shelf.models, more)
 }
 
 /// The models of each computer, as the last look at it saw them. Each list is read once,
@@ -174,7 +181,8 @@ impl<'a> Shelves<'a> {
 }
 
 /// The models of one computer with the workers that use each, for a program and in words.
-pub(super) fn told(pool: &Pool, host: &str, models: &[Model]) -> (Value, String) {
+pub(super) fn told(pool: &Pool, host: &str, look: &Look) -> (Value, String) {
+    let models = &look.models;
     let here: Vec<_> = pool
         .resources
         .iter()
@@ -207,10 +215,10 @@ pub(super) fn told(pool: &Pool, host: &str, models: &[Model]) -> (Value, String)
         row["removal"] = json!(model.removal());
         row
     });
-    (list.collect(), words(&rows, &lost))
+    (list.collect(), words(&rows, look.more_models, &lost))
 }
 
-fn words(rows: &[(&Model, Vec<&str>)], lost: &[String]) -> String {
+fn words(rows: &[(&Model, Vec<&str>)], more: usize, lost: &[String]) -> String {
     if rows.is_empty() {
         return String::new();
     }
@@ -240,6 +248,9 @@ fn words(rows: &[(&Model, Vec<&str>)], lost: &[String]) -> String {
             size(model.bytes),
             model.keeper
         );
+    }
+    if more > 0 {
+        text += &format!("\n  and {more} more");
     }
     let used = rows
         .iter()
