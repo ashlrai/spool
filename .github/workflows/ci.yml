@@ -10,8 +10,9 @@ on:
 permissions:
   contents: read
 concurrency:
-  # A release waits for its own commit, so nothing that comes after it stops that run.
-  group: verify-${{ github.event_name == 'schedule' && 'mac-daily' || startsWith(github.event.head_commit.message, 'Spool v') && github.sha || github.ref }}
+  # Keep a release candidate's full push checks separate even if another PR lands.
+  # A marker in any commit of the push only changes scheduling, never release authority.
+  group: verify-${{ github.event_name == 'schedule' && 'mac-daily' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && (startsWith(github.event.head_commit.message, 'Spool v') || contains(github.event.head_commit.message, '[spool-release-candidate]') || (github.event.commits && contains(join(github.event.commits.*.message, ' '), '[spool-release-candidate]')))) && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   CARGO_TERM_COLOR: never
