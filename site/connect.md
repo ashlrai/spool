@@ -1,3 +1,3 @@
 # Connect a computer or a plan
 
-Sign in, then add a computer, a local model or a subscription you already pay for. The token goes into the grant store and is never shown again. The laptop vault stays on the laptop.
+You cannot connect anything here yet. Your [account page](account.md) shows your plan and your linked factories.

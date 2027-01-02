@@ -41,6 +41,9 @@ else:
     wrong = root / "wrong"
     edits = {"code": "wrong\n" if wrong.exists() else "fixed\n"}
     wrong.unlink(missing_ok=True)
+    if (root / "asks").exists():
+        print(json.dumps(dict(brief="Ask the operator: Which one?", edits={})))
+        sys.exit(0)
 print(json.dumps(dict(brief="done", edits=edits)))
 "#;
 
@@ -1551,6 +1554,17 @@ fn a_phone_hears_why_nobody_works_after_it_started_work() {
     );
 
     again(&mut factory, &on);
+    // An agent that only asks something leaves the job where it was.
+    fs::write(factory.root().join("asks"), "").unwrap();
+    assert_eq!(start(&factory), (200, json!({"started":true})));
+    factory.until("asked", || {
+        let jobs = listed(&factory, &token);
+        !jobs.is_empty() && jobs.iter().all(|(_, status)| status == "held")
+    });
+    fs::remove_file(factory.root().join("asks")).unwrap();
+    for id in ["one", "two"] {
+        factory.json(&["queue", "retry", id]);
+    }
     // Work that is over in a moment was started all the same.
     assert_eq!(start(&factory), (200, json!({"started":true})));
     factory.until("done", || {

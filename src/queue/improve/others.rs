@@ -31,7 +31,7 @@ impl Others {
     }
 
     pub fn have(&self, area: &Area) -> bool {
-        let mut files = area.files.iter().chain(&area.tests);
+        let mut files = area.own();
         files.any(|file| self.branches.values().any(|theirs| theirs.contains(file)))
     }
 

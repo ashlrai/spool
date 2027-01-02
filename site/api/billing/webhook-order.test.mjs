@@ -93,6 +93,19 @@ test('whoever bought twice keeps what they still pay for when the first purchase
   }
 })
 
+test('a team keeps the seats and the end of its period, whether its purchase or its subscription is told first', async () => {
+  const team = plan('sub_1', 'active', 'price_team')
+  team.items.data[0].quantity = 10
+  // Stripe dates the event of the purchase a moment after the one of the subscription. The checkout was opened before both.
+  const events = [[100, begun, team], [102, completed, { ...bought, created: 40, metadata: { plan_id: 'team' } }]]
+  for (const order of [[0, 1], [1, 0]]) {
+    const { send, store } = await fixture()
+    for (const n of order) assert.deepEqual(await send(...events[n]), ['team', 'active', 'sub_1'])
+    const { seats, until_at } = await store.entitlement(user)
+    assert.deepEqual([seats, until_at], [10, 1900000000], order.join())
+  }
+})
+
 test('a purchase finds its account by its customer too', async () => {
   const { send, store } = await fixture()
   await store.keepCustomer(user, 'cus_1')

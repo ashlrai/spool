@@ -11,7 +11,7 @@ const prices = {
   STRIPE_PRICE_TEAM_MONTHLY: 'price_test_team_monthly_8f',
   STRIPE_PRICE_TEAM_ANNUAL: 'price_test_team_annual_8f',
 }
-const env = { SESSION_SECRET: 'session-test-secret-aaaaaaaaaaaaaaaa', ...prices }
+const env = { SESSION_SECRET: 'session-test-secret-aaaaaaaaaaaaaaaa', SPOOL_CLOUD_CHECKOUT: 'open', ...prices }
 
 function request(token) {
   return new Request(origin + '/api/account', {
