@@ -1448,7 +1448,7 @@ describe('site pages', { concurrency: 6 }, () => {
       const file=mark+(mark==='nvidia'?'.png':'.svg')
       await expect(image).toHaveAttribute('src', '/marks/' + file)
       await expect.poll(() => image.evaluate(img => img.naturalWidth)).toBeGreaterThan(0)
-      assert.deepEqual(readFileSync(join(out, 'marks', file)), readFileSync(at('../desktop/public/brands/' + file)))
+      assert.deepEqual(readFileSync(join(out, 'marks', file)), readFileSync(at((mark==='nvidia'?'../brand/website-marks/':'../desktop/public/brands/') + file)))
       assert.ok(await row.evaluate(el => {const r=el.getBoundingClientRect();return el.scrollWidth<=el.clientWidth&&r.left>=0&&r.right<=innerWidth+1}),name+' cannot fit at phone width')
       const evidence=plain.split('\n').find(line=>line.startsWith('- '+name+': '))
       assert.ok(evidence?.includes('Ollama: `'+model+'`. Not separately tested in Spool.'),name+' preserves local runtime and test evidence')
@@ -2614,7 +2614,7 @@ describe('site pages', { concurrency: 6 }, () => {
         await expect(section.getByRole('link', { name, exact: true })).toHaveAccessibleDescription(tip)
         assert.ok(plain.includes('- ' + name + ': ' + tip), name)
         assert.ok(mark, name)
-        assert.deepEqual(readFileSync(join(out, mark)), readFileSync(at('../desktop/public/brands/' + mark.split('/').pop())))
+        assert.deepEqual(readFileSync(join(out, mark)), readFileSync(at((mark.endsWith('.png')?'../brand/website-marks/':'../desktop/public/brands/') + mark.split('/').pop())))
         const [file, id] = target.split('#')
         assert.ok(file.startsWith('/docs/'))
         if (id) assert.ok(readFileSync(join(out, file + '.html'), 'utf8').includes('id="' + id + '"'), target)
@@ -2676,7 +2676,7 @@ describe('site pages', { concurrency: 6 }, () => {
     else assert.ok(bounds.slice(0,35).every(row=>row.lines===1))
   }))
 
-  for (const width of [320,390,430,1280,1440]) for (const colorScheme of ['light','dark']) test(`All catalog marks load at ${width}px in ${colorScheme}`, () => withPage({viewport:{width,height:844},colorScheme,reducedMotion:colorScheme==='dark'?'reduce':'no-preference'}, async page => {
+  for (const colorScheme of ['light','dark']) test(`All catalog marks load and fit each width in ${colorScheme}`, () => withPage({viewport:{width:320,height:844},colorScheme,reducedMotion:colorScheme==='dark'?'reduce':'no-preference'}, async page => {
     const links=page.locator('.works li a')
     await expect(links).toHaveCount(108)
     const images=links.locator('img')
@@ -2686,16 +2686,20 @@ describe('site pages', { concurrency: 6 }, () => {
     await images.last().evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}))
     await expect.poll(()=>images.evaluateAll(imgs=>imgs.every(img=>img.naturalWidth>0))).toBe(true)
     await expect.poll(()=>images.evaluateAll(imgs=>imgs.every(img=>!img.getAnimations().length))).toBe(true)
-    const bad=await links.evaluateAll(rows=>rows.flatMap(a=>{
-      const r=a.getBoundingClientRect(), img=a.querySelector('img'), mark=img.getBoundingClientRect()
-      const fits=r.width>=44&&r.height>=44&&r.left>=0&&r.right<=innerWidth+1&&a.scrollWidth<=a.clientWidth+1
-        &&img.alt===''&&mark.width>=23&&mark.height>=23&&a.contains(img)
-      return fits?[]:[a.textContent]
-    }))
-    assert.deepEqual(bad,[])
-    const autohand=links.filter({hasText:'Autohand Code'}).locator('img')
-    await expect.poll(()=>autohand.evaluate(img=>img.currentSrc.split('/').at(-1))).toBe(colorScheme==='dark'?'autohand-dark.svg':'autohand.svg')
-    assert.ok(await autohand.evaluate(img=>img.clientWidth>=50&&img.clientHeight>=24&&Math.abs(img.clientWidth/img.clientHeight-img.naturalWidth/img.naturalHeight)<.03))
+    for (const width of [320,390,430,1280,1440]) {
+      await page.setViewportSize({width,height:844})
+      await expect.poll(()=>images.evaluateAll(imgs=>imgs.every(img=>img.naturalWidth>0&&!img.getAnimations().length))).toBe(true)
+      const bad=await links.evaluateAll(rows=>rows.flatMap(a=>{
+        const r=a.getBoundingClientRect(), img=a.querySelector('img'), mark=img.getBoundingClientRect()
+        const fits=r.width>=44&&r.height>=44&&r.left>=0&&r.right<=innerWidth+1&&a.scrollWidth<=a.clientWidth+1
+          &&img.alt===''&&mark.width>=23&&mark.height>=23&&a.contains(img)
+        return fits?[]:[a.textContent]
+      }))
+      assert.deepEqual(bad,[],`catalog at ${width}px in ${colorScheme}`)
+      const autohand=links.filter({hasText:'Autohand Code'}).locator('img')
+      await expect.poll(()=>autohand.evaluate(img=>img.currentSrc.split('/').at(-1))).toBe(colorScheme==='dark'?'autohand-dark.svg':'autohand.svg')
+      assert.ok(await autohand.evaluate(img=>img.clientWidth>=50&&img.clientHeight>=24&&Math.abs(img.clientWidth/img.clientHeight-img.naturalWidth/img.naturalHeight)<.03))
+    }
     await expect(links.filter({hasText:'Colab GPUs'}).locator('img')).toHaveAttribute('src','/marks/google-colab.png')
   }))
 

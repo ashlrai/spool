@@ -164,7 +164,7 @@ test('website raster marks are pinned local PNGs with maker attribution', () => 
   }
   const notice = read('NOTICE.txt')
   for (const [name, [digest, width, height]] of Object.entries(images)) {
-    const image = readFileSync(new URL(name, folder))
+    const image = readFileSync(new URL(`../../../brand/website-marks/${name}`, import.meta.url))
     assert.ok(notice.includes(name), name)
     assert.equal(image.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
     assert.equal(createHash('sha256').update(image).digest('hex'), digest, name)

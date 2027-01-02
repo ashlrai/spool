@@ -300,6 +300,9 @@ https://code.minimax.io/about
 
   guide-hosted.svg        Original Spool generic cloud worker symbol, not a provider logo
 
+The following PNG marks are website-only images in brand/website-marks/,
+not desktop archive inputs.
+
   google-colab.png        Google Colab's exact VS Code extension product icon
 https://github.com/googlecolab/colab-vscode/blob/44f6bb0a5ddaf495ce3d562c85446b954a0b732a/icon.png
 Apache-2.0 source repository, see LICENSE-GoogleColab.txt; product trademark

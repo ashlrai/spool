@@ -58,7 +58,7 @@ def git(folder, day, *words):
 # the last one. So a test knows what the page has to say about its history.
 ROOM = tempfile.TemporaryDirectory()
 REPO = Path(ROOM.name).resolve() / "repo"
-for part in ("site", "docs", "skills/spool", "desktop/public/brands"):
+for part in ("site", "docs", "skills/spool", "desktop/public/brands", "brand/website-marks"):
     shutil.copytree(ROOT / part, REPO / part, ignore=shutil.ignore_patterns("out"))
 for part in ("README.md", "desktop/src/markdown.mjs", "desktop/src/brands/catalog.ts", "adapters/agents.json", "adapters/workbenches.json", "adapters/works.json"):
     (REPO / part).parent.mkdir(parents=True, exist_ok=True)
@@ -1094,7 +1094,8 @@ class Site(unittest.TestCase):
                 self.assertEqual(row["src"], path, row["name"])
                 self.assertTrue((OUT / path[1:]).is_file(), row["name"])
                 if path.startswith("/marks/"):
-                    self.assertEqual((OUT / path[1:]).read_bytes(), (REPO / "desktop/public/brands" / path.split("/")[-1]).read_bytes(), row["name"])
+                    source_dir = "brand/website-marks" if path.endswith(".png") else "desktop/public/brands"
+                    self.assertEqual((OUT / path[1:]).read_bytes(), (REPO / source_dir / path.split("/")[-1]).read_bytes(), row["name"])
                 self.assertEqual(path.startswith("/marks/guide-"), row["name"] == "Hosted agents", row["name"])
                 if group == 0 and not one.get("documented"):
                     if one.get("kind"):

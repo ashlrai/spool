@@ -295,7 +295,7 @@ const works = [
 const mono = new Set([...read('desktop/src/brands/catalog.ts').matchAll(/^  '?([\w-]+)'?: 'mono',/gm)].map(([, mark]) => mark))
 const logo = (mark, grid = false) => {
   if (['google-colab','prime-agent','trae-cn','zcode','nvidia','ante','codebuff','freebuff','mimo'].includes(mark)) {
-    const raster = id => write(`marks/${id}.png`, readFileSync(join(ROOT, `desktop/public/brands/${id}.png`)))
+    const raster = id => write(`marks/${id}.png`, readFileSync(join(ROOT, `brand/website-marks/${id}.png`)))
     raster(mark)
     if (mark === 'nvidia') {
       raster('nvidia-dark')
