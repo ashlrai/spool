@@ -279,7 +279,8 @@ echo '{"method":"turn/completed","params":{"terminal":"completed"}}'
             (self.home / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / name, self.home / name)
         (self.home / ".config" / "muse").mkdir(parents=True)
-        env = dict(HOME=str(self.home), PATH=f"{self.kept}:{self.path}")
+        # With a temporary folder of its own, as on a Mac, the worker still works below /tmp.
+        env = dict(HOME=str(self.home), PATH=f"{self.kept}:{self.path}", TMPDIR="/var/tmp")
         done = subprocess.run([sys.executable, self.home / "adapters/agents/record.py", "muse"], env=env, capture_output=True, text=True)
         self.assertIn("Muse Code 1.5.2 did it", done.stdout, done.stderr)
         kept = json.loads((self.home / "adapters/agents/muse.json").read_text())
