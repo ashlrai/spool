@@ -134,6 +134,21 @@ test('first launch distinguishes creating, opening and contributing; cancel leav
   expect(calls.filter(c=>c.op==='choose')).toHaveLength(1)
 })
 
+test('after Try offline the notice names Work, where Changes is a tab',async({page})=>{
+  await demo(page,{
+    bootstrap:null,
+    practice:{name:'Practice',file:'/test/practice/pool.json',token:'a'.repeat(64),access:{trusted:true,allIn:false,autoRefresh:false}},
+  })
+  await page.getByRole('button',{name:'Try offline'}).click()
+  const notice=page.getByRole('status').filter({hasText:'Practice case verified locally'})
+  await expect(notice).toContainText('Open Work, then Changes, to inspect the result.')
+  const rail=page.getByRole('navigation',{name:'Factory'})
+  await expect(rail.getByRole('button',{name:'Changes'})).toHaveCount(0)
+  await expect(rail.getByRole('button',{name:'Work'})).toBeVisible()
+  await rail.getByRole('button',{name:'Work'}).click()
+  await expect(page.getByRole('navigation',{name:'Work'}).getByRole('button',{name:'Changes'})).toBeVisible()
+})
+
 test('a dialog stays open when somebody marks its text and lets go beside it',async({page})=>{
   await openFactory(page)
   const dialog=page.getByRole('dialog'),name=dialog.getByLabel('New folder name')

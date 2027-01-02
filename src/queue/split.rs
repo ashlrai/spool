@@ -39,6 +39,15 @@ impl Queue<'_> {
         Some(self.stored_snapshot(&whole).ok()?.files)
     }
 
+    /// Nobody needs this piece any more. Somebody has to hold the edit lock.
+    pub(crate) fn drop_piece(&self, id: &str) -> Result<Value> {
+        let now = self.get(id)?;
+        match self.idle(&now)? {
+            true => self.control_one(id, false),
+            false => self.drop_soon(&now),
+        }
+    }
+
     /// Last jobs that no route can hold, and whose checks nobody ran yet.
     pub(super) fn unrouted(&self) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
         self.unrouted.lock().expect("last jobs without a route")
@@ -160,9 +169,9 @@ pub(super) fn control(queue: &Queue, id: &str, retry: bool) -> Result<Map<Value>
         if meant {
             // The whole is cancelled by now. If nobody can tell whether the agent of this one
             // still works, the next shift cancels it instead of asking again.
-            let now = match !retry && !queue.idle(&now)? {
-                true => queue.drop_soon(&now),
-                false => queue.control_one(&part, retry),
+            let now = match retry {
+                true => queue.control_one(&part, true),
+                false => queue.drop_piece(&part),
             };
             let now = match now {
                 Ok(mut now) if now["cancels"].is_string() => now["cancels"].take(),

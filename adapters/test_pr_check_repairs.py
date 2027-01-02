@@ -6,7 +6,9 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -342,6 +344,24 @@ class RepairTests(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertFalse(self.state.exists())
 
+    def test_the_command_below_the_draft_hands_it_in(self):
+        self.write_checks(check_run("build", "failure"))
+        words = [sys.executable, p.__file__, *self.args()]
+        env = {**os.environ, "HOME": str(self.dir)}
+        seen = subprocess.run(words, env=env, cwd=self.dir, capture_output=True, text=True, timeout=30)
+        self.assertEqual(seen.returncode, 0, seen.stderr)
+        self.assertFalse(self.state.exists())
+        below = shlex.split(seen.stderr.splitlines()[-1])
+        self.assertEqual(below, ["python3", *words[1:], "--state", "repairs.json", "--submit"])
+        sent = subprocess.run([words[0], *below[1:]], env=env, cwd=self.dir, capture_output=True,
+                              text=True, timeout=30)
+        self.assertEqual(sent.returncode, 0, sent.stdout)
+        self.assertEqual(len(self.repairs()), 1)
+        # It is handed in now, so there is no command left to give.
+        again = subprocess.run([*words, "--state", "repairs.json"], env=env, cwd=self.dir,
+                               capture_output=True, text=True, timeout=30)
+        self.assertEqual((again.returncode, again.stderr), (0, ""))
+
     def test_missing_pending_or_skipped_never_count_as_a_pass(self):
         self.write_hints({"build": "hint", "lint": None, "fmt": "hint", "e2e": "hint"})
         self.write_checks(
@@ -460,7 +480,8 @@ class RepairTests(unittest.TestCase):
             "--checks", str(self.checks), "--job", "made-pr",
             "--mission", str(self.mission), "--hints", str(self.hints), "--submit",
         )
-        self.assertEqual((code, out["refused"]["reason"]), (2, "invalid_options"))
+        self.assertEqual((code, out["refused"]["reason"]), (2, "no_state"))
+        self.assertIn("add --state FILE", out["refused"]["action"])
         code, out, _ = self.invoke(
             "--fetch", "--job", "made-pr",
             "--mission", str(self.mission), "--hints", str(self.hints),

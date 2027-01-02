@@ -134,6 +134,8 @@ It works for MCP servers as well. Put `spool` in front of the server's command:
 - Stand-ins need a program on this computer and a direct connection. A container
   has a `localhost` of its own, WebSockets are refused, and the proxy doesn't use
   `HTTPS_PROXY`. If your shell sets `HTTP_PROXY`, add `127.0.0.1` to `NO_PROXY`.
+- A key goes only to a service whose certificate your system accepts, or the file or folder
+  in `SSL_CERT_FILE` or `SSL_CERT_DIR` of your terminal. No file of a project can name one.
 - With an `--open` key and a pipe, Spool also waits for anything the program left
   running that still holds its output.
 - Programs that run as you can ask the keychain or read your files, as they

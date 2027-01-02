@@ -34,9 +34,11 @@ use std::{
     ffi::OsString,
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom, Write},
+    net::{TcpStream, ToSocketAddrs},
     path::{Component, Path, PathBuf, absolute},
     process::{Child, Command, ExitStatus, Stdio},
     sync::atomic::{AtomicBool, AtomicU8, Ordering},
+    sync::mpsc,
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -400,6 +402,27 @@ impl Kept {
         lost.cloned().collect()
     }
 
+    /// The proxy through which this command reaches the internet, without a password that its
+    /// address can have.
+    fn proxy(&self) -> Option<(String, u16)> {
+        let names = ["https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"];
+        let value = names
+            .iter()
+            .find_map(|name| self.order.settings.get(*name))?;
+        let (scheme, rest) = value.split_once("://").unwrap_or(("http", value));
+        let address = rest.split('/').next()?.rsplit('@').next()?;
+        let usual = match scheme {
+            "http" => 80,
+            "https" => 443,
+            _ => 1080,
+        };
+        let named = address
+            .rsplit_once(':')
+            .and_then(|(host, port)| Some((host, port.parse().ok()?)));
+        let (host, port) = named.unwrap_or((address, usual));
+        Some((host.trim_matches(['[', ']']).to_owned(), port))
+    }
+
     fn older(&self, alive: bool) -> Option<handover::Older> {
         (alive && self.older)
             .then_some(self.pid)
@@ -566,6 +589,33 @@ pub(crate) fn blind(state: &Path, pool: &Pool) -> Vec<(String, Vec<String>, Stri
         (!lost.is_empty()).then(|| (name.clone(), lost, kept.again(name)))
     };
     book.wanted().filter_map(lost).collect()
+}
+
+/// Whether something takes a connection there. A name that leads nowhere can take long.
+fn answers((host, port): (String, u16)) -> bool {
+    const PATIENCE: Duration = Duration::from_secs(2);
+    let (tell, hear) = mpsc::channel();
+    thread::spawn(move || {
+        let all = (host.as_str(), port)
+            .to_socket_addrs()
+            .into_iter()
+            .flatten();
+        let mut all = all.map(|at| TcpStream::connect_timeout(&at, PATIENCE));
+        let _ = tell.send(all.any(|line| line.is_ok()));
+    });
+    hear.recv_timeout(PATIENCE).unwrap_or(false)
+}
+
+/// What a kept command cannot reach, although all its calls go through that: its name, the
+/// proxy, and what gives it the way to the internet from here. It has the one of the terminal in
+/// which it began, and a laptop goes from place to place.
+pub(crate) fn cut_off(state: &Path) -> Vec<(String, String, String)> {
+    let gone = |(name, kept): (&String, &Kept)| {
+        let (host, port) = kept.proxy()?;
+        let proxy = format!("{host}:{port}");
+        (!answers((host, port))).then(|| (name.clone(), proxy, kept.again(name)))
+    };
+    live(state).wanted().filter_map(gone).collect()
 }
 
 /// One line for everything that happens.
@@ -777,6 +827,14 @@ fn status(entry: &Entry, state: &Path, pool: &Path) -> Value {
         lines += &format!(
             "\n{name} does not find {}, and this terminal does. To let it look where this one looks:\n{again}\n",
             lost.join(" and ")
+        );
+    }
+    for (name, proxy, again) in cut_off(state) {
+        if let Some(row) = commands.get_mut(&name) {
+            row["cannot_reach"] = json!(proxy);
+        }
+        lines += &format!(
+            "\n{name} reaches the internet through the proxy {proxy}, and that gives no answer. To let it go the way of this terminal:\n{again}\n"
         );
     }
     let gap = if lines.is_empty() { "" } else { "\n" };

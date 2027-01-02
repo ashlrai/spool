@@ -198,7 +198,12 @@ class WorkflowTests(unittest.TestCase):
         main = "if: github.event_name == 'push' && github.ref == 'refs/heads/main' && "
         self.assertEqual(save.splitlines()[0], main + "startsWith(matrix.part, '1/')")
         self.assertIn("-${{ github.sha }}", save)
-        clean, = [s for s in steps[:steps.index(save)] if "cargo clean" in s]
+        # The first drops the builds of older versions before anything is built, the second runs once all is.
+        older, clean = [s for s in steps[:steps.index(save)] if "cargo clean" in s]
+        self.assertEqual(older.splitlines()[:2], ["id: older", " " * 8 + main + "startsWith(matrix.part, '1/')"])
+        checks, = [s for s in steps if "target/debug/spool check --jobs" in s]
+        self.assertLess(steps.index(older), steps.index(checks))
+        self.assertLess(steps.index(checks), steps.index(clean))
         self.assertEqual(clean.splitlines()[0], main + "matrix.name == 'Linux 1'")
         self.assertIn('cargo clean --frozen --package ashlr-spool --target x86_64-pc-windows-gnu '
                       '--target-dir "$RUNNER_TEMP/checks/built/windows"', clean)

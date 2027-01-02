@@ -258,7 +258,8 @@ ended](protocol.md#settle-an-uncertain-call). If its answer failed, send it agai
 - `spool team forget --id ID --expect SHA256` takes a note out of later answers.
   Copies that somebody has read are not touched.
 - A team belongs to the pool as it is. After an edit of `pool.json`, `spool team
-  status` can show another, empty team. The old one is still in `.spool/team`.
+  status` can show another, empty team. The old one is still in `.spool/team`, and its open
+  [proposals](proposals.md#where-it-stands) go on.
 - Notes and messages are in `.spool/team` as plain text, and answered requests also in
   `.spool/runs`. Keep all of `.spool` private.
 - To talk to people in Slack or iMessage, [connect a channel](bus.md).

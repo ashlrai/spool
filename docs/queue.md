@@ -50,9 +50,9 @@ spool queue add ../my-project/mission.json --id empty-copy --workspace ../copy
 spool queue add ../my-project/mission.json --id empty-copy --workspace ../copy --expect-workspace HASH
 ```
 
-A change that spans several repositories is planned with `--group`. The answer
-names the landing order. `--results` checks that every mission was verified on
-the recorded base. Nothing is added and nothing is merged:
+A [change that spans several repositories](scripts.md#projects-and-computers) is planned
+with `--group`. The answer names the landing order. `--results` checks that every mission was
+verified on the recorded base. Nothing is added and nothing is merged:
 
 ```sh
 spool queue add --group change.json
@@ -225,7 +225,8 @@ and the app stop for good too. They end every kept `queue` and `improve`.
   Spool keeps `PATH`, where your settings are, as in `XDG_CONFIG_HOME`, and [how this computer
   reaches the internet](providers.md#behind-a-web-proxy). If a version manager puts your agents
   into another folder later, `spool service status` in a terminal that finds them names the
-  command that tells it. Put keys for workers in [the vault](vault.md#one-vault-for-everything).
+  command that tells it. It does the same when the proxy gives no answer any more, as on a
+  laptop that left the office, and your inbox says so once calls to agents broke off. Put keys for workers in [the vault](vault.md#one-vault-for-everything).
 - **Sleep.** A queue that never ends [keeps computers awake](#keep-computers-awake) day and
   night. If they may sleep, begin with `spool service start --allow-sleep queue work`.
 - **Mac.** If your files are on the Desktop, in Documents or in Downloads, macOS asks whether
@@ -326,8 +327,8 @@ change, so it has to bring a test of its own. In a [sandbox](sandbox.md) that ca
 and such a job is refused.
 
 If two of the changes meet in one file, both stay as long as they change other lines, or only add
-some at the same place. If they do not go together, no agent is asked, and `spool queue status
-old` names the two. Send one of them back.
+[what can stand together](#land-finished-changes-together) at the same place. If they do not go
+together, no agent is asked, and `spool queue status old` names the two. Send one of them back.
 
 If a job fails, those behind it wait. Once [another try](#send-a-patch-back) of it has passed, they
 start from that, without a word from you. If you send back one that passed, all that have not begun
@@ -414,8 +415,13 @@ without it. While a check fails already without any of them, each job is tried b
 all that landed before. These checks have [all your rights](sandbox.md#what-stays-outside).
 Without a `checks.json`, the job's own check has to pass there.
 
-Where two jobs only add lines at the same place of a file, such as a list of changes, both
-stay, one after the other. If both change a line that was there, it is a conflict.
+Where two jobs only add at the same place of a file, such as a line to a list of changes or a
+function each, both stay, one after the other, and **Put together** names the file. If one of
+them changes a line that was there, it is a conflict. So it is where both would not stand right:
+
+- The file was empty, or both add something with the same name or the same words.
+- They add steps inside a function, or one of them goes on with what stands above.
+- The own check of the later job passes without it, since the other one did the same work.
 
 At the end, the own check of a job runs once more if another one changed a file that it needs.
 If the two do not go together, the later one is left out, as long as all else passes without
@@ -423,20 +429,22 @@ it. If you want that one, merge the branch and land it after that.
 
 | In the answer | What it means | What to do |
 | --- | --- | --- |
-| **Landed** | It is a commit on the branch | Read it, then merge the branch |
+| **Landed** | It is a commit on the branch. **Put together** names the files where its lines stand right after those of another change that came at the same place | Read it, those files above all, then merge the branch |
 | **Already there** | It landed before, or the same change came another way | Nothing |
 | **Left out by checks** | These checks fail with it and did not before. **With** names the job whose own check it was, or that its own check does not go with or needs | See why with `spool check --commit TRIED` in your project |
 | **Left out by conflict** | It does not fit after the job under **With**, or after your own commits if there is none | Try another order on another `--branch`, or merge first and add it again with a new ID |
-| **Left out** | It could not be tried, or your newest commits pushed it out | Read the reason |
+| **Left out** | It could not be tried, or your newest commits pushed it or a job that it needs out | Read the reason |
 | **Failing** | These checks failed before and still do | Land a job that repairs them |
-| **No longer passes** | The own check of this job fails since the job under **With**, and leaving that out does not help | [Send one of them back](#send-a-patch-back) |
+| **No longer passes** | The own check of this job fails since the job under **With**, and leaving that out does not help. If there is none, it fails since your newest commits | [Send one of them back](#send-a-patch-back) |
 | **List of checks** | A job on the branch changed `checks.json`. All jobs were checked with the list as it is now. It names the checks that no longer run and those that run in another way | Read that change before you merge |
 
 A change that you [sent back](#send-a-patch-back) needs no other branch. The new job takes
 the place of the first one there, and what only the first one changed goes back to how it was.
 
 When more jobs are done, run it again. It takes in your newest commits first and
-skips what is there. `--onto` names another branch or commit to start from. A job
+skips what is there. If those commits change a file that a job on the branch needs, or push a job
+out, the own check of each job that this concerns runs once more. One that began with a job that
+is gone goes too if its check fails now. `--onto` names another branch or commit to start from. A job
 that an older Spool added does not know its folder, so run the command there and
 name the pool with `--pool`.
 
@@ -452,7 +460,7 @@ What only you can change is also in [your inbox](inbox.md), with a button for ea
 | --- | --- | --- |
 | `already_passing` | The check passed before anyone started | Write a check that fails without the change |
 | `blocked` with `no_agent_allowed` | Who could take it is off, not in the pool, or not allowed in this shift | Turn one on with `spool pool --on WORKER`, or start `queue work` with more permissions |
-| `blocked` with `no_eligible_route` | Nobody can take it | `spool queue status ID` gives the reason of each worker. Repair that. Then do the same as for `paused` |
+| `blocked` with `no_eligible_route` | Nobody can take it | `spool queue status ID` gives the reason of each worker. Repair that. If an account has used up its [`limit`](protocol.md#the-pool), raise that in the pool, since it does not start over. Then do the same as for `paused` |
 | `blocked` with `waiting_for_capacity` | Every plan that could take it is used up, or has nothing for it now: [the share that Spool may use](all-in.md#how-much-it-may-use) is reached, or [its last tenth](usage.md#more-at-once-before-it-is-lost) is kept | `spool queue status ID` says when one starts over, if a clock can tell. Then it is the same as for `paused` |
 | `blocked` with `disk_full` | The computers that could take it have no space left | [See what takes the space](storage.md). It goes on by itself once there is room |
 | `blocked` with `signed_out` | An agent that could take it is signed out | Sign in to it there, then run `spool access --refresh`. A running queue also finds out by itself, after about ten minutes |
@@ -468,7 +476,7 @@ What only you can change is also in [your inbox](inbox.md), with a button for ea
 | `unanswered` | No agent gave an answer that could be used to a job of the family `review`, `changelog` or `news`, which Spool adds for itself | Nothing. It asks you nothing and changed no file. `spool trace q-ID` says what came |
 | `held` | The check itself broke, or a file changed | `spool queue status ID` says what broke, and `spool queue describe ID` which file changed. Repair that, then `spool queue retry ID`. An answer with which the check breaks again, and without which it works, has not passed |
 | `held` with `asked` | Its agent has a question | [Answer it](inbox.md) |
-| `held` with `lost_calls` | The calls to its agents broke off, and nobody is left to ask | It goes on when an agent answers again, or at `until`. If you have repaired its agent, `spool queue retry ID` tries it at once |
+| `held` with `lost_calls` | The calls to its agents broke off, and nobody is left to ask. `spool queue status ID` says so if there was no connection at all. Such a call takes nothing from its budget | It goes on when an agent answers again, or at `until`. If you have repaired its agent, `spool queue retry ID` tries it at once |
 | `uncertain` | A call broke off, and its agent may still work | The same as for `paused`. It goes on once [that agent has ended](protocol.md#settle-an-uncertain-call) |
 | `interrupted` | `queue work` ended in the middle | Start it again |
 | `queued`, but `queue work` answers `pool_changed` under **Skipped** | It is a step of a plan, a find or a message of a team. Those are approved for the pool as it was. A find still goes on if the edit [allows it no more](discovery.md#many-checks-again-and-again) | Undo the edit, or cancel it with `spool queue cancel ID` and approve it again |

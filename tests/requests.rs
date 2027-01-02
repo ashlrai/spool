@@ -16,7 +16,7 @@ echo "$*" >> "$root/asked"
 for word; do path=$word; done
 case "$path" in
   *events*) [ -e "$root/signed-out" ] && exit 4; cat "$root/events" ;;
-  *) echo '{}' ;;
+  *) at="$root/$(echo "$path" | tr '/?=' '---')"; cat "$at" 2>/dev/null || echo '{}' ;;
 esac
 "#;
 
@@ -190,6 +190,110 @@ fn a_look_that_is_refused_leaves_the_one_that_goes_on_as_it_is() {
     assert!(settings().contains("other.json"));
 }
 
+/// Before, only the yes to a request said so, and that request could not be helped any more.
+#[test]
+fn a_mission_with_a_mistake_is_named_before_the_first_look() {
+    let f = Factory::new();
+    let page = include_str!("../docs/requests.md").split("```json\n");
+    let page = page.filter_map(|part| part.split("```").next());
+    let page = page.skip(1).find(|json| json.contains("\"prove\""));
+    let project = f.root().join("project");
+    let project = project.to_str().unwrap();
+    let page = page.unwrap().replace("/path/to/my-project", project);
+    let mut mission: Value = serde_json::from_str(&page).unwrap();
+    assert_eq!(mission["root"], "../my-project");
+    mission["root"] = json!("../project");
+    for file in ["export.py", "test_export.py"] {
+        fs::write(f.root().join("project").join(file), "").unwrap();
+    }
+    let budget = mission.as_object_mut().unwrap().remove("budget").unwrap();
+    f.write("project/fix.json", &mission);
+    let github = ["requests", "github", "o/r", "--mention", "project/fix.json"];
+    let why = f.why(&github);
+    assert!(
+        why.contains("project/fix.json cannot become a job"),
+        "{why}"
+    );
+    assert!(why.contains("missing field `budget`"), "{why}");
+    assert!(!f.root().join("asked").exists());
+
+    mission["budget"] = budget;
+    mission["writable"] = json!(["export.py", "new.py"]);
+    f.write("project/fix.json", &mission);
+    let why = f.why(&github);
+    assert!(why.contains("new.py, which is not an input file"), "{why}");
+    mission["writable"] = json!(["export.py"]);
+    f.write("project/fix.json", &mission);
+    assert_eq!(f.look()["primed"], true);
+}
+
+#[test]
+fn a_request_that_waits_gets_the_mission_as_it_is_now() {
+    let f = Factory::new();
+    let before = (1, "OWNER", "hello");
+    f.events(&[before]);
+    f.look();
+    let all = [2, 3, 4].map(|id| (id, "OWNER", "spool keep the last row"));
+    f.events(&[&[before][..], &all].concat());
+    f.look();
+    f.json(&["inbox", "answer", "request-mention-7-2", "yes"]);
+    f.json(&["inbox", "answer", "request-mention-7-3", "go"]);
+    let path = f.root().join("project/fix.json");
+    let mut mission: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    mission["budget"] = json!(5);
+    f.write("project/fix.json", &mission);
+    let says = "1 request changed with its issue or with your mission.";
+    assert_eq!(f.look()["summary"], says);
+    assert_eq!(f.look()["summary"], "Nobody asked for anything new.");
+    let budgets = [2, 3, 4].map(|id| {
+        let draft = f
+            .root()
+            .join(format!(".spool/requests/mention-7-{id}.json"));
+        let draft: Value = serde_json::from_slice(&fs::read(draft).unwrap()).unwrap();
+        draft["budget"].clone()
+    });
+    assert_eq!(budgets, [2, 2, 5].map(|budget| json!(budget)));
+    f.json(&["inbox", "answer", "request-mention-7-4", "yes"]);
+    let job = f.json(&["queue", "describe", "mention-7-4"]);
+    let goal = job["goal"].as_str().unwrap();
+    assert!(goal.contains("> spool keep the last row"), "{job}");
+}
+
+/// Whoever pays for a review knows how much of the change its agent sees.
+#[test]
+fn a_question_about_a_pull_request_says_what_the_job_gets_of_it() {
+    let f = Factory::new();
+    let look = [
+        "requests",
+        "github",
+        "o/r",
+        "--pull-request",
+        "project/fix.json",
+    ];
+    f.json(&look);
+    f.write(
+        "events",
+        &json!([{"id":"9","type":"PullRequestEvent","created_at":"2099-12-30T01:00:00Z",
+            "payload":{"action":"opened","pull_request":{"number":9}}}]),
+    );
+    let pull = json!({"number":9,"title":"Faster","user":{"login":"ada"},"changed_files":1,
+        "head":{"repo":{"full_name":"o/r"}}});
+    f.write("repos-o-r-pulls-9", &pull);
+    let file =
+        json!([{"filename":"code","status":"modified","patch":"@@ -1 +1 @@\n-broken\n+fixed"}]);
+    f.write("repos-o-r-pulls-9-files-per_page-100", &file);
+    f.json(&look);
+    let why = "@ada asked for it in o/r#9. The job gets its change in 1 file as a quotation.";
+    assert_eq!(f.asked()[0]["why"], why);
+    f.json(&["inbox", "answer", "request-pull_request-9-9", "yes"]);
+    let goal = f.json(&["queue", "describe", "pull_request-9-9"])["goal"].take();
+    let goal = goal.as_str().unwrap();
+    assert!(
+        goal.ends_with("> code (modified)\n> @@ -1 +1 @@\n> -broken\n> +fixed"),
+        "{goal}"
+    );
+}
+
 /// A yes is for all of the words.
 #[test]
 fn a_question_says_how_much_of_a_request_it_leaves_out() {
@@ -265,7 +369,7 @@ fn a_mention_on_github_becomes_a_job_only_with_the_yes_of_a_person() {
 
     // What comes of an answer stands under it, also in a terminal.
     let said = f.json(&["inbox", "answer", "request-mention-7-4", "yes"]);
-    assert_eq!(said["says"], "An agent does it once one has room.");
+    assert_eq!(said["says"], "It is a job now.");
     let said = f.json(&["inbox", "answer", "request-mention-7-2", "go"]);
     assert_eq!(said["says"], "You left it.");
     assert_eq!(f.asked(), Vec::<Value>::new());
@@ -312,6 +416,9 @@ fn a_request_that_ended_before_an_update_is_in_the_inbox_after_it() {
         entries.filter(|entry| entry["kind"] == "passing").count()
     };
     assert_eq!(waits(), 1);
+    // The answer stays in the list for some minutes, and by now the job has ended.
+    let done = f.json(&["inbox"])["done"].clone();
+    assert_eq!(done[0]["says"], "It is a job now.", "{done}");
     // Version 0.1.59 left such a job out of those that somebody may have to look at.
     let path = f.root().join(".spool/queue/counts.json");
     let mut counts: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -573,5 +680,5 @@ fn a_full_disk_is_not_called_a_missing_python() {
     assert_eq!(f.titles(), Vec::<String>::new());
     assert!(f.says(&LINEAR).starts_with("1 new request"));
     let said = f.json(&["inbox", "answer", "request-linear-eng-1", "yes"]);
-    assert_eq!(said["says"], "An agent does it once one has room.");
+    assert_eq!(said["says"], "It is a job now.");
 }

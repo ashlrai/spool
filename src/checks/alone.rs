@@ -28,6 +28,7 @@ const TOOLS: &[(&str, &str)] = &[
     ("dotnet test", "cs"),
     ("swift test", "swift"),
     ("mix test", "exs"),
+    ("prove", "t"),
     ("rake test", "rb"),
     ("deno test", "ts"),
     ("deno task test", "ts"),
@@ -306,7 +307,10 @@ fn script(
     if !one_of(program, "npm pnpm yarn bun") {
         return None;
     }
-    let name = run.last().filter(|name| !name.starts_with('-'))?;
+    // Behind it can stand what the tool is to leave out.
+    let own = run.iter().rposition(|arg| !arg.starts_with('-'))?;
+    let (run, rest) = run.split_at(own + 1);
+    let name = &run[own];
     let says = |at: &str| {
         let at = repo.join(folder.unwrap_or("")).join(at);
         let text = fs::read_to_string(at.join("package.json")).ok()?;
@@ -319,7 +323,8 @@ fn script(
         !script.contains(['&', '|', ';', '$', '`', '"', '\'']) && is_tool(&argv(script))
     };
     // The others hand on all that follows.
-    let more = (program == "npm").then(|| "--".to_owned());
+    let more = (program == "npm" && rest.is_empty()).then(|| "--".to_owned());
+    let more = more.into_iter().chain(rest.iter().cloned());
     let top = says("")?;
     if plain(&top) {
         return Some(

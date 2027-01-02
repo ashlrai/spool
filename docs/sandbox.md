@@ -156,8 +156,10 @@ end and starts it in the fresh folder of that check.
 
 - `{dir}` in any argument stands for that folder.
 - `{seconds}` stands for the time limit of the check, rounded up.
-- The command gets `PATH` and a temp folder and no other variable, like the checks
-  themselves. The temp folder is in `TMPDIR`, on Windows in `TEMP` and `TMP`. If your
+- The command gets `PATH` and a temp folder and no other variable. A check without a
+  sandbox also gets [the way to the internet](providers.md#behind-a-web-proxy). The address
+  of a proxy can hold a password, so if your sandbox may use the network, name the proxy in
+  its command. The temp folder is in `TMPDIR`, on Windows in `TEMP` and `TMP`. If your
   sandbox hides it, name one that is there, as the first two examples do with `env`.
 - Name a program that is on your `PATH`, or its full path. One in the check's folder does
   not work, because a mission could then bring its own.

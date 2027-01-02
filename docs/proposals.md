@@ -45,6 +45,9 @@ spool team proposal patch --id empty-mean --expect REVIEW_SHA256 |
   python3 -c 'import json, sys; sys.stdout.write(json.load(sys.stdin)["patch"])' > empty-mean.patch
 ```
 
+The names in the patch begin at the top of your repository, as those of `spool queue patch` do. So
+`git apply` takes it in any folder there.
+
 `review` prints the difference, the check and the **Review sha256**, and runs nothing.
 **`verify` runs their code with your rights.** If you do not know them, use a check
 that only reads the text, or [a sandbox](sandbox.md). It has to fail on the old files and
@@ -91,6 +94,9 @@ It then has two tools: `spool_proposal_request` reads the request, and
 sha256** from the list. The first answer counts, and another one needs a new ID. If your
 files or the mission change, the next step is refused, so close it. `sharing local`
 closes all of them.
+
+An edit of `pool.json` [begins another team](team.md#limits). What you offered before goes on with the
+same commands, also without a new team. Its check runs as the pool says now.
 
 Up to 16 can be open. A request or answer has at most 256 KB and 128 files, an answer
 over MCP 64 KB. Spool knows whom you asked, not who really wrote the answer.

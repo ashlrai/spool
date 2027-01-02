@@ -17,6 +17,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import grok
+from test_glm_usage import Proxy
 
 
 PRIVATE = "SYNTHETIC_PRIVATE_VALUE"
@@ -35,6 +36,7 @@ class GrokTests(unittest.TestCase):
         )
         environment.start()
         self.addCleanup(environment.stop)
+        self.real = grok.http.client.HTTPSConnection
         network = patch(
             "grok.http.client.HTTPSConnection", side_effect=AssertionError("unexpected network")
         )
@@ -1248,6 +1250,17 @@ print(commands[tuple(sys.argv[2:])])
             client.request.side_effect = timeout_type("timed out")
             with patch.object(grok.socket, "timeout", timeout_type):
                 self.assertEqual(self.invoke(["cloud"])["state"], "timeout")
+
+    def test_behind_a_proxy_the_models_are_read_through_its_tunnel(self):
+        proxy = Proxy(json.dumps({"items": [{"id": MODEL}]}).encode())
+        variables = {grok.KEY: PRIVATE, "HTTPS_PROXY": "http://" + proxy.at}
+        with patch("grok.http.client.HTTPSConnection", self.real):
+            said = proxy.ask(grok, lambda: self.invoke(["cloud"]), **variables)
+        self.assertEqual(said["state"], "ok", said)
+        tunnel, request = proxy.heard
+        self.assertTrue(tunnel.startswith(f"CONNECT {grok.BUILD}:443 HTTP/1."), tunnel)
+        self.assertNotIn(PRIVATE, tunnel)
+        self.assertIn(PRIVATE, request)
 
     def test_a_closed_cloud_connection_is_reported_as_offline(self):
         client = self.reply(200, [{"id": MODEL}])

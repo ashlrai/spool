@@ -1316,6 +1316,25 @@ fn only_a_plan_that_surely_keeps_some_has_something_to_give() {
     assert!(busy.is_empty());
 }
 
+/// The first evening has one reading, and each call of it goes to some plan.
+#[test]
+fn the_pace_since_a_plan_started_over_counts_until_the_last_hours_are_known() {
+    let pool = pool();
+    let early = |levels: Vec<Level>| {
+        let data = json!({"windows":{}});
+        let view = View::new(&pool, history(vec![("claude-week", levels)]), &data, NOW);
+        [false, true].map(|sure| view.early(sure).contains("claude"))
+    };
+    let end = NOW + 86 * HOUR;
+    // Of a week that is half over, a tenth is left, or two thirds.
+    assert_eq!(early(vec![Level::new(NOW, 1000, end)]), [true, false]);
+    assert_eq!(early(vec![Level::new(NOW, 6600, end)]), [false, false]);
+    assert_eq!(early(steady(4, 100, 1000, end)), [true, true]);
+    // Since then nobody used it, so it may last after all.
+    assert_eq!(early(steady(4, 0, 3000, end)), [false, false]);
+    assert_eq!(early(vec![Level::new(NOW, 3000, end)]), [true, false]);
+}
+
 /// What `needed` says of one account, if its places were at work for so many hours in each
 /// of the last ones, the latest first, and a shift ran in so much of them.
 fn calls_needed(all: Vec<(&str, Vec<Level>)>, id: &str, work: &[f64], ran: f64) -> Option<f64> {

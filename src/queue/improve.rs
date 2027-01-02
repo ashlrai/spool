@@ -43,7 +43,7 @@ pub(crate) use offer::TAKING;
 pub(crate) use offer::code;
 pub(super) use ship::shorten;
 pub(crate) use ship::verify as check_delivery;
-pub(crate) use ship::{Hub, called_test, check_lines, complete};
+pub(crate) use ship::{Hub, called_test, check_lines, complete, patience, said};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -529,8 +529,7 @@ impl Program {
         );
         let groups: BTreeSet<_> = solo(pool).map(|(_, r)| &r.group).collect();
         if groups.len() < 2 {
-            let mut more = ["codex", "claude"].into_iter();
-            let more = more.find_map(|id| crate::init::later(pool, id));
+            let more = crate::help::another(pool, &repo);
             bail!(
                 "a change is judged by a worker on another account, so enable workers on at least two{}",
                 more.map_or(String::new(), |run| format!(". `{run}` adds one"))
@@ -1416,6 +1415,7 @@ impl Round<'_> {
         let most = self.program.timeout_ms;
         // As in the check of a job. A sandbox can have variables of its own.
         let env = crate::checks::variables(&self.tree.dir, area.own());
+        let env = crate::sandbox::variables(env);
         let env = self.pool.check_inside.is_none().then_some(&*env);
         let base = crate::prove::on_base(&area.test, &self.tree.dir, env, most, !known)?;
         let ok = base.passed == Some(true);

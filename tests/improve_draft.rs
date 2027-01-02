@@ -209,6 +209,22 @@ fn each_source_with_a_test_of_its_own_becomes_an_area() {
             "bundle exec rspec",
             &["mean: lib/mean.rb | spec/mean_spec.rb | bundle exec rspec spec/mean_spec.rb"],
         ),
+        // Perl runs them by their names, so a number can come first.
+        (
+            &[
+                "Makefile.PL",
+                "lib/Rows/Mean.pm",
+                "lib/Rows.pm",
+                "t/01-rows.t",
+                "t/mean.t",
+                "t/00_load.t",
+            ],
+            "prove -lr t",
+            &[
+                "rows: lib/Rows.pm | t/01-rows.t | prove -lr t/01-rows.t",
+                "mean: lib/Rows/Mean.pm | t/mean.t | prove -lr t/mean.t",
+            ],
+        ),
         (
             &[
                 "pom.xml",
@@ -366,6 +382,23 @@ fn each_source_with_a_test_of_its_own_becomes_an_area() {
                  npm --prefix packages/a run test -- test/mean.mjs",
                 "rows: packages/b/rows.mjs | packages/b/test/rows.mjs | npm run test",
             ],
+        ),
+        // Tests that fail already stay out.
+        (
+            &[
+                "package.json={\"scripts\":{\"test\":\"vitest run\"}}",
+                "src/mean.ts",
+                "src/mean.test.ts",
+            ],
+            "npm run test -- --exclude=src/rows.test.ts",
+            &["mean: src/mean.ts | src/mean.test.ts | \
+               npm run test -- --exclude=src/rows.test.ts src/mean.test.ts"],
+        ),
+        (
+            &["pyproject.toml", "src/mean.py", "tests/test_mean.py"],
+            "python3 -m pytest --deselect=tests/test_rows.py::test_old",
+            &["mean: src/mean.py | tests/test_mean.py | \
+               python3 -m pytest --deselect=tests/test_rows.py::test_old tests/test_mean.py"],
         ),
         (
             &["lib/mean.rb", "test/mean_test.rb"],

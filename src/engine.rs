@@ -291,6 +291,7 @@ impl Outcome {
                     | "reply_size"
                     | "no_answer"
                     | "no_model"
+                    | "no_connection"
                     | "signed_out"
             ),
             Self::Rejected("worker_stopped" | "dispatch_declined", _) => true,
@@ -1877,7 +1878,9 @@ impl Engine<'_> {
             return Ok(None);
         }
         let mut blocked = false;
+        let mut taken = vec![];
         change_authorized(self.state, attempt.authorize, |l| {
+            let at = now();
             ensure!(
                 !l.pending.contains_key(&rec.id),
                 "dispatch outcome unknown, do not replay"
@@ -1896,7 +1899,7 @@ impl Engine<'_> {
                     }
                     Ok(())
                 })
-                .and_then(|_| stage_dispatch(&mut trial, self.pool, keys, projected_writer, now()));
+                .and_then(|_| stage_dispatch(&mut trial, self.pool, keys, projected_writer, at));
             let groups = match admission {
                 Ok(groups) => groups,
                 Err(_) if waits => {
@@ -1906,7 +1909,8 @@ impl Engine<'_> {
                 Err(e) => return Err(e),
             };
             *l = trial;
-            let until = now() + self.longest(keys) + 60;
+            taken.extend(keys.iter().map(|key| l.usage.debit(self.pool, key, at)));
+            let until = at + self.longest(keys) + 60;
             rests::sent(l, &rec.pool_sha256);
             l.pending.insert(
                 rec.id.clone(),
@@ -2051,11 +2055,11 @@ impl Engine<'_> {
         let (mut lost, mut asked) = (None, false);
         let job = queue.and(run.strip_prefix("q-")).map(str::to_owned);
         let (mut told, mut unexplained, mut costs) = (vec![], vec![], vec![]);
+        let mut unsent = vec![];
         let mut heard = vec![];
         let ledger = Ledger::load(self.state)?;
-        for ((id, key), ((result, left), elapsed_ms, said, first)) in
-            ids.iter().zip(keys).zip(results)
-        {
+        let calls = ids.iter().zip(keys).zip(taken).zip(results);
+        for (((id, key), debit), ((result, left), elapsed_ms, said, first)) in calls {
             told.extend(result.signed_in().map(|works| (key, works)));
             let cut = given_up && result.answered() == Some(false);
             if !dropped && !cut {
@@ -2108,6 +2112,9 @@ impl Engine<'_> {
                 Outcome::Rejected(kind, mut how) => {
                     if dropped && kind == "worker_stopped" {
                         how = Some(("stage", "dropped".into()));
+                    }
+                    if matches!(&how, Some(("stage", stage)) if stage == "no_connection") {
+                        unsent.push((&self.pool.resources[key].group, debit));
                     }
                     // No usable proposal, including a confirmed preflight stop.
                     // Keep the local attempt charge without pausing an account.
@@ -2196,6 +2203,9 @@ impl Engine<'_> {
         let settle = |l: &mut Ledger| {
             for (key, cost) in costs {
                 l.usage.settle(self.pool, key, sent, cost, now())?;
+            }
+            for (group, debit) in unsent {
+                l.give_back(group, debit);
             }
             anyhow::Ok(())
         };
@@ -3211,6 +3221,7 @@ mod tests {
             "transport",
             "signed_out",
             "no_model",
+            "no_connection",
             "no_answer",
             "stream_decode",
             "session",

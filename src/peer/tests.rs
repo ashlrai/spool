@@ -227,3 +227,35 @@ fn the_parts_of_a_checkpoint_follow_every_change() -> Result<()> {
     );
     Ok(())
 }
+
+/// A laptop that sleeps takes its own agents along, and none on another computer.
+#[test]
+fn a_call_that_a_laptop_had_elsewhere_keeps_its_time_while_it_is_away() -> Result<()> {
+    let temp = tempdir()?;
+    let (state, pool) = (temp.path().join(".spool"), temp.path().join("pool.json"));
+    let worker = |host: Option<&str>| json!({"command":["true"],"units":1,"group":"local","host":host,"context_bytes":128});
+    let all = json!({"version":1,"default":"solo","groups":{},"actions":{},
+        "resources":{"here":worker(None),"there":worker(Some("example"))}});
+    fs::write(&pool, all.to_string())?;
+    let until = crate::store::now() + 3000;
+    let (mut jobs, mut runs, mut pending) = (vec![], vec![], json!({}));
+    for id in ["here", "there"] {
+        let run = format!("q-{id}");
+        let record = json!({"id":run,"input_sha256":"","pool_sha256":"","policy_sha256":"",
+            "action":"one","status":"running","units":1,"replies":{},
+            "events":[{"event":"dispatch","at":1,"detail":{"workers":[id]}}]});
+        pending[&run] = json!({"groups":["local"],"step":1,"role":"writer","total_units":1,
+            "until":until});
+        let receipt = json!({"run":run}).to_string();
+        jobs.push(json!({"id":id,"files":{"mission.json":"{}","receipt.json":receipt}}));
+        runs.push(json!({"id":run,"files":{"record.json":record.to_string()}}));
+    }
+    let left = json!({"version":1,"paused":false,"capacity":{"spent":{},"pending":pending},
+        "jobs":jobs,"active":[],"plans":[],"registered":[],"runs":runs});
+    checkpoint::take(&state, &pool, left.to_string().as_bytes(), Some(60), true)?;
+    let ledger: Value = crate::spec::read(&state.join("capacity.json"))?;
+    let end = |run: &str| ledger["pending"][run]["until"].as_u64();
+    assert!(end("q-here").is_some_and(|end| end < until - 2000));
+    assert_eq!(end("q-there"), Some(until));
+    Ok(())
+}

@@ -11,7 +11,7 @@ use super::common::{self, Common};
 use crate::{
     queue::{ELSEWHERE, Queue, after::GIVEN},
     spec::{Pool, digest, hash},
-    store::{self, Ledger},
+    store::{self, Ledger, Record},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -284,15 +284,28 @@ pub fn read_file(path: &Path) -> Result<Value> {
 }
 
 /// Put a checkpoint into a factory that has no jobs, or bring two together that went on
-/// from the same one. After an error the same checkpoint can be tried again.
-pub fn restore(state: &Path, pool: &Path, file: &Path) -> Result<Value> {
+/// from the same one. After an error the same checkpoint can be tried again. One that looks older
+/// than the last one needs its hash in `expect`.
+pub fn restore(state: &Path, pool: &Path, file: &Path, expect: Option<&str>) -> Result<Value> {
     let bytes = fs::read(file).with_context(|| format!("read {}", file.display()))?;
-    take(state, pool, &bytes, None)
+    let print = digest(&bytes);
+    ensure!(
+        expect.is_none_or(|expect| expect == print),
+        "this file has another sha256"
+    );
+    take(state, pool, &bytes, None, expect.is_some())
 }
 
 /// The same for a checkpoint that is not in a file. With `over`, the calls that the other
-/// computer had open are over in so many seconds, and not only when their time is.
-pub(crate) fn take(state: &Path, pool: &Path, bytes: &[u8], over: Option<u64>) -> Result<Value> {
+/// computer had open on itself are over in so many seconds, and not only when their time is. With
+/// `last`, somebody knows that it is the newest, whatever the clock of that computer said.
+pub(crate) fn take(
+    state: &Path,
+    pool: &Path,
+    bytes: &[u8],
+    over: Option<u64>,
+    last: bool,
+) -> Result<Value> {
     let checkpoint = parse(bytes)?;
     let mut marks = Common::of(&checkpoint)?;
     let spent: Option<Ledger> = checkpoint
@@ -325,13 +338,20 @@ pub(crate) fn take(state: &Path, pool: &Path, bytes: &[u8], over: Option<u64>) -
     copied
         .marks
         .retain(|key, mark| key.starts_with("jobs/") && marks.marks.get(key) == Some(mark));
-    if known.is_empty() && !copied.marks.is_empty() {
+    if before.is_some() {
+        // An older program was cut off in its first takeover. It noted only what was counted.
+        copied.spent.clear();
+        copied.usage = <_>::default();
+    }
+    if !copied.marks.is_empty() && !known.iter().any(|common| common.jobs()) {
         known.push(&copied);
     }
     if let Some(before) = &before {
         ensure!(
-            before.made_at <= checkpoint.made_at,
-            "this checkpoint is older than the one that was restored here last"
+            last || before.made_at <= checkpoint.made_at,
+            "this checkpoint is older than the one that was restored here last. If you know that \
+             it is newer, a clock was set since. Then add --expect {}",
+            digest(bytes)
         );
     }
     if !alone {
@@ -416,16 +436,26 @@ pub(crate) fn take(state: &Path, pool: &Path, bytes: &[u8], over: Option<u64>) -
         if let Some(seconds) = over {
             // This second has begun already, and the other computer needs all of that time.
             let end = store::now() + seconds + 1;
-            let open = spent.pending.iter_mut();
-            for (_, call) in open.filter(|(run, _)| runs.contains(run)) {
-                call.until = Some(call.until.map_or(end, |until| until.min(end)));
+            let pool: Pool = crate::spec::read(pool)?;
+            for run in checkpoint.runs.iter().filter(|run| runs.contains(&run.id)) {
+                let record = run.files.get("record.json");
+                let record = record.and_then(|text| serde_json::from_str::<Record>(text).ok());
+                // A worker on a third computer can go on without the one that asked it.
+                if record.is_none_or(|record| !record.elsewhere(&pool))
+                    && let Some(call) = spent.pending.get_mut(&run.id)
+                {
+                    call.until = Some(call.until.map_or(end, |until| until.min(end)));
+                }
             }
         }
         store::change(&root, |here| {
             here.off = choice.off.clone();
+            // If this is cut off right after that, the next try must not count it again.
+            here.counted = Some((marks.spent.clone(), marks.usage.clone()));
             if alone {
                 // What a person chose on this computer stays.
                 spent.off = choice.off.clone();
+                spent.counted = here.counted.clone();
                 spent.uses.append(&mut here.uses.clone());
                 let unused = here.spent.is_empty() && here.pending.is_empty();
                 if unused || json!(&*here) == json!(spent) {
@@ -459,8 +489,12 @@ pub(crate) fn take(state: &Path, pool: &Path, bytes: &[u8], over: Option<u64>) -
         gone(fs::remove_file(paused))?;
     }
     // From here on the same checkpoint counts nothing twice. What was in common before still
-    // tells which jobs to take, until all of them are here.
-    let mut before = before.unwrap_or_default().marks;
+    // tells which jobs to take, until all of them are here. Into a factory without jobs they all
+    // come at once, and right after that they have to be known.
+    let mut before = match alone {
+        true => marks.marks.clone(),
+        false => before.unwrap_or_default().marks,
+    };
     before.extend(marks.switches());
     let halfway = Common {
         made_at: marks.made_at,
@@ -470,6 +504,10 @@ pub(crate) fn take(state: &Path, pool: &Path, bytes: &[u8], over: Option<u64>) -
     };
     store::save(&elsewhere, &guests)?;
     store::save(&dir.join(COMMON), &halfway)?;
+    store::change(&root, |here| {
+        here.counted = None;
+        Ok(())
+    })?;
     // A shift that waits here looks only at the lists of what is open. Whatever stands there
     // and has no job or plan yet keeps it waiting until this ends. The lists in the checkpoint
     // can be a moment older than the jobs, and what is missing there would never be done.
@@ -485,13 +523,30 @@ pub(crate) fn take(state: &Path, pool: &Path, bytes: &[u8], over: Option<u64>) -
             .map(|job| &*job.id),
         plans.filter(|id| new("registered", id)),
     )?;
+    // A run that is not here yet comes as a whole, or a cut would leave a part of it.
+    let (all, new) = (root.join("runs"), stage.path().join("runs"));
+    let is_new = |path: &&Path| {
+        path.iter()
+            .next()
+            .is_some_and(|run| !all.join(run).exists())
+    };
     for (path, text) in missing {
-        place(path, text)?;
+        match path.strip_prefix(&all).ok().filter(is_new) {
+            Some(file) => fresh(&new.join(file), text)?,
+            None => place(path, text)?,
+        }
     }
-    // Whoever reads a run locks it first, and `queue patch` does not make that file.
+    fs::create_dir_all(&all)?;
     for run in &runs {
-        store::lock_file(&root.join("runs").join(run).join("lock"))?;
+        let (dir, new) = (all.join(run), new.join(run));
+        let is_new = new.exists();
+        // Whoever reads a run locks it first, and `queue patch` does not make that file.
+        store::lock_file(&if is_new { &new } else { &dir }.join("lock"))?;
+        if is_new {
+            store::rename(&new, &dir)?;
+        }
     }
+    store::sync_directory(&all)?;
     // A plan that has not begun relies on this folder, and has nothing in it yet.
     fs::create_dir_all(dir.join("plans"))?;
     if alone {
@@ -499,7 +554,9 @@ pub(crate) fn take(state: &Path, pool: &Path, bytes: &[u8], over: Option<u64>) -
         store::sync_directory(&staged)?;
         store::rename(&staged, &jobs)?;
     } else {
-        for job in checkpoint.jobs.iter().filter(taken) {
+        // The pieces of a job come before it, as their names begin with its own. If this is cut
+        // off, the next try still sees from which side the whole comes.
+        for job in checkpoint.jobs.iter().rev().filter(taken) {
             let path = jobs.join(&job.id);
             if mine(&job.id) {
                 store::rename(&path, &stage.path().join(format!("before-{}", job.id)))?;
@@ -507,6 +564,10 @@ pub(crate) fn take(state: &Path, pool: &Path, bytes: &[u8], over: Option<u64>) -
             store::rename(&staged.join(&job.id), &path)?;
         }
         store::sync_directory(&jobs)?;
+    }
+    for id in &choice.vain {
+        // One that cannot be dropped costs a call at most. Nothing else here waits for that.
+        let _ = queue.drop_piece(id);
     }
     store::save(&dir.join(COMMON), &marks)?;
     Ok(json!({
@@ -577,7 +638,8 @@ fn read_job(root: &Path, id: &str) -> Result<(Job, Option<Run>)> {
     if let Some(id) = run_of(&files) {
         run_id(&id)?;
         let dir = root.join("runs").join(&id);
-        if exists_dir(root, &dir)? {
+        // A folder without a record is no run yet. What was cut off can leave one.
+        if inspect(root, &dir.join("record.json"))?.is_some() {
             let files = run_files(root, &dir, &mission_files(&files))?;
             run = Some(Run { id, files });
         }
@@ -673,13 +735,20 @@ fn paused(root: &Path) -> Result<bool> {
     Ok(inspect(root, &path)?.is_some_and(|meta| meta.is_file()))
 }
 
-/// What was in the checkpoint that was restored here last.
+/// What was in the checkpoint that was restored here last. If that was cut off, its calls can be in
+/// the ledger already.
 fn common_of(root: &Path) -> Result<Option<Common>> {
     let path = root.join("queue").join(COMMON);
-    match inspect(root, &path)? {
-        Some(_) => Ok(Some(serde_json::from_value(read_json(root, &path)?)?)),
-        None => Ok(None),
+    let mut common: Option<Common> = match inspect(root, &path)? {
+        Some(_) => Some(serde_json::from_value(read_json(root, &path)?)?),
+        None => None,
+    };
+    let counted = capacity(root)?.map(|mut ledger| ledger["counted"].take());
+    if let Some((spent, usage)) = serde_json::from_value(counted.unwrap_or_default())? {
+        let common = common.get_or_insert_default();
+        (common.spent, common.usage) = (spent, usage);
     }
+    Ok(common)
 }
 
 fn capacity(root: &Path) -> Result<Option<Value>> {
@@ -748,10 +817,6 @@ fn run_files(root: &Path, dir: &Path, named: &[String]) -> Result<BTreeMap<Strin
         }
     }
     collect_named(root, dir, ("candidate", "candidate"), named, &mut files)?;
-    ensure!(
-        files.contains_key("record.json"),
-        "run is missing record.json"
-    );
     Ok(files)
 }
 

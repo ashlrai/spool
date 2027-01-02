@@ -152,6 +152,17 @@ class Orca(unittest.TestCase):
         self.assertIsNone(busy())
         self.assertFalse((self.root / "ran").exists())
 
+    def test_a_name_from_the_folder_it_is_typed_in_gives_the_same(self):
+        whole = self.run_adapter()
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.root / "trees")
+        near = [Path("..", file.relative_to(self.root)) for file in (self.soul, self.memory)]
+        told = self.run_adapter(notes=near, repository=Path("../project"))
+        self.assertEqual(told, whole)
+        self.run_adapter("--expect", told["preview_sha256"], "--out", "../notes.json", notes=near,
+                         repository=Path("../project"))
+        self.assertEqual(len(json.loads(self.out.read_text(encoding="utf-8"))["memories"]), 2)
+
     def test_a_change_after_the_preview_and_a_file_that_is_there_are_refused(self):
         sha = self.run_adapter()["preview_sha256"]
         self.memory.write_text(MEMORY + "\nOne more.\n", encoding="utf-8")

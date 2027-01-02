@@ -133,6 +133,12 @@ class NoModel(Refusal):
     stage = "no_model"
 
 
+class NoConnection(Refusal):
+    """Nobody got the request, so nobody can have worked on it."""
+
+    stage = "no_connection"
+
+
 class Ended(Exception):
     """The call is over without a usable answer. Its exit code and receipt tell
     the engine how. See docs/protocol.md."""
@@ -1140,6 +1146,22 @@ def on_disk(args):
     return False
 
 
+def connect(conn, seconds):
+    """Connect before anything is sent, because only then it is sure that nobody is paid for a
+    call that fails. Python gives each address of a name the whole time of the call. Behind a
+    router whose IPv6 leads nowhere, the one that works would never have its turn."""
+    def first(address, timeout, *_):
+        line = socket.create_connection(address, seconds)
+        line.settimeout(timeout)  # A model can think for long.
+        return line
+
+    conn._create_connection = first  # There is no other way to give only this step less time.
+    try:
+        conn.connect()
+    except OSError as error:
+        raise NoConnection("the server of the provider cannot be reached") from error
+
+
 def api_request(args, task, role):
     """Use fixed origins and direct connections. Never follow a redirect."""
     global ssl  # For trust(), whose text is the same in every adapter.
@@ -1200,6 +1222,7 @@ def api_request(args, task, role):
     else:
         conn = http.client.HTTPSConnection(HTTPS[provider], timeout=args.timeout, context=trust())
     try:
+        connect(conn, args.timeout if provider in LOOPBACK else min(5, args.timeout / 4))
         conn.request("POST", path, json.dumps(payload).encode(), headers)
         response = conn.getresponse()
         # For HTTP workers, require a status from a fixed HTTPS provider.
@@ -1823,7 +1846,10 @@ def claude_env(args):
 def network():
     """How this computer reaches the internet, where that is only through a proxy or with
     certificates of its own. Spool passes on these, see `network` in src/transport.rs."""
-    names = "HTTPS_PROXY ALL_PROXY NO_PROXY https_proxy all_proxy no_proxy SSL_CERT_FILE SSL_CERT_DIR NODE_EXTRA_CA_CERTS"
+    names = (
+        "HTTPS_PROXY ALL_PROXY NO_PROXY https_proxy all_proxy no_proxy SSL_CERT_FILE SSL_CERT_DIR NODE_EXTRA_CA_CERTS "
+        "PIP_CERT REQUESTS_CA_BUNDLE CURL_CA_BUNDLE GIT_SSL_CAINFO CARGO_HTTP_CAINFO NPM_CONFIG_CAFILE npm_config_cafile"
+    )
     return {name: os.environ[name] for name in names.split() if os.environ.get(name)}
 
 
@@ -3790,7 +3816,7 @@ def main():
         stage = args.reading.stage
         if isinstance(error, (TimeoutError, subprocess.TimeoutExpired)):
             stage = "deadline"
-        if isinstance(error, (SignedOut, NoModel)):
+        if isinstance(error, (SignedOut, NoModel, NoConnection)):
             stage = error.stage
         # Spool up to 0.1.8 refuses a receipt with a stage. Only pools made for it have this option.
         end = WorkerStopped(None if args.stop_events else stage)

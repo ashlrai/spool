@@ -983,6 +983,7 @@ fn lacks_a_file(queue: &Queue, e: &Entry) -> bool {
 
 /// Whether one that may do it only waits until its plan gives something again, and by when
 /// that is if a clock can tell. The others can have any reason, since that one is enough.
+/// The `limit` of an account in the pool gives nothing again.
 fn used_up(
     nobody: &str,
     engine: &Engine,
@@ -1004,7 +1005,7 @@ fn used_up(
         .filter_map(|line| line.trim_start().split_once(": "));
     let ends = rows.filter_map(|(id, why)| {
         let team = pool.actions.get(id).filter(|a| may(&a.writer))?;
-        if why.starts_with("quota exhausted in ")
+        if why.starts_with("quota exhausted in window ")
             || why.starts_with("group ") && why.contains(" paused until ")
             || why.contains(" rests until ")
             || why.ends_with(" stays for you")
@@ -1397,7 +1398,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         let _ = fs::remove_file(speaks);
         drop(consumer);
     }
-    let mut summary = queue.summary(false)?;
+    let mut summary = queue.summary(false, pool_path)?;
     summary["skipped"] = json!(report.skipped);
     if report.skipped.values().any(|why| why == "pool_changed") {
         summary["note"] = json!(OTHER_POOL);
@@ -2213,7 +2214,7 @@ fn consume(
                         };
                         // Its agent did not start in an earlier shift. This one may find it,
                         // so the job need not wait for an answer of somebody else.
-                        let found = rec.not_started().is_some_and(|(at, id)| {
+                        let found = rec.stopped_for("not_started").is_some_and(|(at, id)| {
                             at <= began_at && pool.resources.get(id).is_some_and(finds)
                         });
                         if found {
