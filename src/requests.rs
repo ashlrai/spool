@@ -4,9 +4,9 @@
 //! it. Whoever asks adds words to its goal and nothing else: no command, no file and no
 //! check. Spool only reads there.
 use crate::{
-    contribute, queue,
+    contribute, inbox, queue,
     queue::improve::Hub,
-    spec::{digest, read},
+    spec::{Mission, digest, find, read},
     store::{lock, save},
     team::bus::slack_next,
     transport, vault,
@@ -113,6 +113,18 @@ struct Labelled {
     mission: PathBuf,
 }
 
+/// Whether a job can be made of this mission. Otherwise only the yes to a request would show it.
+fn usable(path: &Path) -> Result<()> {
+    let file = find(path)?;
+    let parent = file.parent().context("missing parent")?;
+    let mut mission: Mission = read(&file)?;
+    // As `spool queue add` does, which takes a project beside the folder of the mission.
+    mission.root = mission.home(parent)?;
+    mission.snapshot(parent)?;
+    mission.verifier(parent)?;
+    Ok(())
+}
+
 /// How to ask once: the script, its arguments and the key it needs.
 struct Ask {
     /// Nobody else asks the same place at the same time.
@@ -131,13 +143,14 @@ pub fn run(options: &Options, state: &Path) -> Result<Value> {
     let folder = transport::for_git(&folder.canonicalize()?);
     let end = Instant::now() + Duration::from_secs(options.for_seconds);
     let ask = options.from.ask(&folder)?;
+    options.from.usable()?;
     let _alone = lock(&folder.join(format!(".{}.lock", ask.name)))?;
     if let Some((file, settings)) = &ask.settings {
         save(file, settings)?;
     }
     loop {
         let began = Instant::now();
-        let out = ask.once();
+        let out = ask.once(state);
         let over = || Instant::now() >= end || queue::ENDED.load(Ordering::Acquire) > 0;
         if over() {
             return out;
@@ -177,7 +190,34 @@ fn absolute(path: &Path) -> Result<String> {
     Ok(path.to_str().context("expected a UTF-8 path")?.into())
 }
 
+const MISSIONS: &str =
+    "The folder has to hold missions and no other JSON, each with a name such as fix.json.";
+
 impl Place {
+    /// A mistake in a mission is named before anybody asks for anything.
+    fn usable(&self) -> Result<()> {
+        let of = |path: &Path| {
+            usable(path).with_context(|| format!("{} cannot become a job", path.display()))
+        };
+        match self {
+            Self::Github {
+                mention,
+                pull_request,
+                ..
+            } => mention.iter().chain(pull_request).try_for_each(|m| of(m)),
+            Self::Linear { with, .. } | Self::Jira { with, .. } => of(&with.mission),
+            Self::Slack { missions, .. } => {
+                let mut files: Vec<_> = fs::read_dir(missions)?
+                    .flatten()
+                    .map(|file| file.path())
+                    .filter(|file| file.extension().is_some_and(|end| end == "json"))
+                    .collect();
+                files.sort();
+                files.iter().try_for_each(|m| of(m)).context(MISSIONS)
+            }
+        }
+    }
+
     fn ask(&self, folder: &Path) -> Result<Ask> {
         let out = folder.to_str().context("expected a UTF-8 path")?;
         let jobs = folder.with_file_name("queue").join("jobs");
@@ -232,7 +272,7 @@ impl Place {
                 Ok(Ask {
                     name: place,
                     script: GITHUB,
-                    args: vec![path.into(), "--fetch".into()],
+                    args: vec![path.into(), "--fetch".into(), "--waiting".into()],
                     key: None,
                     settings: Some((file, settings)),
                 })
@@ -266,7 +306,8 @@ impl Place {
                 let state = folder.join(format!(".slack-{channel}.json"));
                 let state = state.to_str().context("expected a UTF-8 path")?;
                 let mut args: Vec<_> = own.concat().iter().map(ToString::to_string).collect();
-                args.extend(["--fetch".into(), "--state".into(), state.into()]);
+                args.extend(["--fetch".into(), "--waiting".into()]);
+                args.extend(["--state".into(), state.into()]);
                 args.extend(person.iter().flat_map(|id| ["--person".into(), id.clone()]));
                 Ok(Ask {
                     name: format!("slack-{}", channel.to_lowercase()),
@@ -281,14 +322,21 @@ impl Place {
 }
 
 impl Ask {
-    fn once(&self) -> Result<Value> {
+    fn once(&self, state: &Path) -> Result<Value> {
         let script = transport::with_runtime(self.script);
+        // Those without an answer follow the mission that they were made from.
+        let gone = inbox::gone(state);
+        let mut open = waiting(state);
+        open.retain(|draft| !gone.contains(&format!("request-{}", draft.id)));
+        let open: Vec<_> = open.iter().filter_map(|d| d.mission.file_name()).collect();
+        let open = open.iter().map(|name| name.to_string_lossy());
+        let open = json!(open.collect::<Vec<_>>()).to_string();
         let mut argv = vec![transport::PYTHON, "-I", "-S", "-B", "-X", "utf8", "-c"];
         argv.push(&script);
         argv.extend(self.args.iter().map(String::as_str));
         let mut child = Hub::command(&env::current_dir()?, &argv)?;
         child.envs(self.key.clone());
-        let out = transport::run(child, b"", 600_000, 16 << 20)
+        let out = transport::run(child, open.as_bytes(), 600_000, 16 << 20)
             .context("there was no answer after ten minutes")?;
         let mut report: Value = transport::object(&out.stdout).context(
             "the program that looks there ended without an answer. It needs Python 3.9 or later",
@@ -302,9 +350,7 @@ impl Ask {
             .filter(|state| *state != "recorded")
         {
             let next = match why {
-                "invalid_template" | "invalid_templates" => {
-                    "The folder has to hold missions and no other JSON, each with a name such as fix.json."
-                }
+                "invalid_template" | "invalid_templates" => MISSIONS,
                 "invalid_workspace" | "invalid_channel" | "invalid_person" => {
                     "IDs in Slack look like T0123456789, C0123456789 and U0123456789."
                 }
@@ -404,6 +450,8 @@ pub(crate) struct Draft {
     pub request: String,
     /// How many words the job gets besides these.
     pub more: usize,
+    /// What the job gets of a pull request.
+    pub note: String,
 }
 
 pub(crate) fn waiting(state: &Path) -> Vec<Draft> {

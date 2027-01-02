@@ -528,7 +528,7 @@ impl Mission {
     }
 }
 
-fn ten_minutes() -> u64 {
+pub(crate) fn ten_minutes() -> u64 {
     600_000
 }
 

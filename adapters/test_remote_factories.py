@@ -216,6 +216,8 @@ class TheList(Base):
         ])
         fake = FakeSSH({})
         rows = self.rows(fake)
+        for row in (rows[0], rows[2]):
+            self.assertEqual(row["reason"], "pool is the folder of the factory there, such as ~/spool-home")
         self.assertEqual(len(rows), 5)
         for row in rows:
             self.assertEqual(row["state"], "invalid")

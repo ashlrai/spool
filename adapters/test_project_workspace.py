@@ -272,6 +272,16 @@ class Workspace(unittest.TestCase):
         self.assertEqual(len(said["setup_output"]), project_workspace.OUTPUT_TAIL)
         self.assertEqual(said["setup_output"].split()[-1], "served")
 
+    def test_a_setup_that_ends_without_a_code_still_says_why(self):
+        wait = "import time; print('waits for a lock', flush=True); time.sleep(60)"
+        for name, setup, says in (("two", [sys.executable, "-c", wait], "waits for a lock"),
+                                  ("three", ["no-such-program"], "No such file or directory: 'no-such-program'")):
+            argv = self.argv(head=self.recommit(dict(setup=setup)), name=name, dir=f"{self.dir}-{name}")
+            with patch.object(project_workspace, "SETUP_TIMEOUT", 3):
+                said = self.submitted(argv)
+            self.assertEqual((said["reason"], said["setup_code"]), ("setup_failed", None))
+            self.assertEqual(said["setup_output"].strip(), says)
+
     def test_setup_is_never_run_through_a_shell(self):
         head = self.recommit(dict(setup=["echo", "hi", ";", "touch", "shell-ran"], copy=[]))
         argv = self.argv(head=head, name="two")

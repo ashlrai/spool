@@ -11,16 +11,18 @@ JSON file of notes:
 Each note names a file, the old or new side, and a first and last line that
 lie on one hunk. The notes become one comment of at most 2,000 bytes with the
 diff's sha256 attached, ordered as the diff is. Without --submit it only
-prints the comment. With --submit --id NEW it gives the comment to
-`spool queue revise` on standard input, so the original job, check and files
-stay as they are. Spool itself starts this with --patch when notes come from its
+prints the comment, and below it the command that hands it in. With --submit
+--id NEW it gives the comment to `spool queue revise` on standard input, so the
+original job, check and files stay as they are. Spool itself starts this with --patch when notes come from its
 app or from the input of `spool queue revise`.
 """
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 
@@ -192,6 +194,16 @@ def comment(job, have, placed):
     return "\n".join(lines)
 
 
+def hand_in_with(argv, *more):
+    """Print the same command with what hands it in, for whoever typed it. Spool itself starts this
+    without a file, and hands it in on its own."""
+    if sys.argv[0].endswith(".py"):
+        windows = os.name == "nt"
+        words = ["python" if windows else "python3", sys.argv[0], *argv, *more]
+        line = subprocess.list2cmdline(words) if windows else shlex.join(words)
+        print(f"Nothing was handed in. This does it:\n  {line}", file=sys.stderr)
+
+
 def notes(argv=None):
     parser = Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("job", help="finished job ID")
@@ -205,6 +217,7 @@ def notes(argv=None):
                         help="read the diff here and do not ask spool for it")
     parser.add_argument("--limit", type=int, default=MAX_COMMENT, metavar="BYTES",
                         help="room for the comment, %(default)s at most")
+    argv = sys.argv[1:] if argv is None else list(argv)
     args = parser.parse_args(argv)
     if args.submit and not args.new_id:
         parser.error("--submit needs --id NEW")
@@ -253,7 +266,10 @@ def notes(argv=None):
                      f"need {size} ({size - args.limit} too many)")
 
     if not args.submit:
-        print(text)
+        print(text, flush=True)
+        again = re.fullmatch(r"(.+)-r(\d+)", args.job)
+        first, number = (again[1], int(again[2]) + 1) if again else (args.job, 2)
+        hand_in_with(argv, "--submit", "--id", f"{first}-r{number}")
         return 0
     sent = run(args.spool, ["queue", "revise", args.job, "--id", args.new_id],
                json.dumps({"text": text}).encode("utf-8"))

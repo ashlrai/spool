@@ -15,16 +15,16 @@ command. What the project says of itself does not.
 spool check --write
 ```
 
-It looks for what the project runs as a check already: in the workflows in
-`.github`, in the `Makefile` and in the scripts of `package.json`. Where none of
-these runs the tests of a Cargo project, a Go module, pytest or Python's own `unittest`,
-it adds the usual command. For Python that is pytest where its settings, a `conftest.py`,
-the requirements or a test ask for it. It does the same for CMake with CTest, Meson, Maven,
-Gradle, sbt, .NET, Swift, Elixir, PHPUnit, Pest, RSpec, Rake, Deno, Dart and Flutter where the
-file that begins such a project lies at the top. In Python and Node that command is there before
-the first test, and passes until you have one. Where nothing there runs the tests of a
-language, it looks in the folders below, such as `backend` and `frontend`. Then it tries each
-one:
+It looks for what the project runs as a check already: in the workflows in `.github`, in the
+`Makefile` and in the scripts of `package.json`. Where none of these runs the tests of a Cargo
+project, a Go module, pytest or Python's own `unittest`, it adds the usual command. For Python
+that is pytest where its settings, a `conftest.py`, the requirements or a test ask for it. It does
+the same for CMake with CTest, Meson, Maven, Gradle, sbt, .NET, Swift, Elixir, PHPUnit, Pest, the
+script `test` of Composer, RSpec, Rake, Deno, Dart, Flutter and the tests of Perl in `t` where the
+file that begins such a project lies at the top. A rule of a `Makefile` that only builds a test is
+no check, and the target that runs it is one. In Python and Node that command is there before the
+first test, and passes until you have one. Where nothing there runs the tests of a language, it
+looks in the folders below, such as `backend` and `frontend`. Then it tries each one:
 
 1. It runs with every file, in a folder of its own. The disk notes which files it
    reads and which folders it lists.

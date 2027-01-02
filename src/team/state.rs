@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     integrations,
-    spec::unique_map,
+    spec::{read, unique_map},
     store::{lock_within, save},
 };
 use std::{fs, path::PathBuf};
@@ -386,6 +386,9 @@ impl Team {
     }
 }
 
+/// The pool of a team lies beside it. So a proposal that somebody still works on can go on after
+/// an edit of the pool, which begins another team.
+const POOL: &str = "pool.json";
 const MAX_STATE: u64 = 16 * 1024 * 1024;
 pub(super) const MAX_MESSAGES: usize = 2048;
 const PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
@@ -448,6 +451,36 @@ pub(super) fn load(pool: &Pool, state: &Path) -> Result<Option<Team>> {
     Ok(Some(team))
 }
 
+/// Where the teams of other pools are.
+fn others(pool: &Pool, state: &Path) -> Result<Vec<PathBuf>> {
+    let scope = hash(pool)?;
+    let all = fs::read_dir(state.join("team")).into_iter().flatten();
+    let all = all.flatten().filter(|dir| dir.file_name() != *scope);
+    Ok(all.map(|dir| dir.path()).collect())
+}
+
+/// The teams from before an edit of the pool, each with that pool. The last one comes first.
+pub(super) fn earlier(pool: &Pool, state: &Path) -> Result<Vec<(Pool, Team)>> {
+    let mut all = vec![];
+    for dir in others(pool, state)? {
+        // One that cannot be read must not stand in the way of the others.
+        if let Ok(old) = read::<Pool>(&dir.join(POOL))
+            && dir.ends_with(hash(&old)?)
+            && let Ok(Some(team)) = load(&old, state)
+        {
+            all.push((crate::store::saved(&dir.join("state.json")), old, team));
+        }
+    }
+    all.sort_by_key(|(at, ..)| std::cmp::Reverse(*at));
+    Ok(all.into_iter().map(|(_, old, team)| (old, team)).collect())
+}
+
+/// Whether one of them came from a Spool that did not keep its pool.
+pub(super) fn without_pool(pool: &Pool, state: &Path) -> Result<bool> {
+    let lost = |dir: &PathBuf| dir.join("state.json").is_file() && !dir.join(POOL).is_file();
+    Ok(others(pool, state)?.iter().any(lost))
+}
+
 pub(super) fn edit(
     pool: &Pool,
     state: &Path,
@@ -507,6 +540,9 @@ pub(super) fn edit_checked(
     }
     commit()?;
     if changed {
+        if !root.join(POOL).exists() {
+            save(&root.join(POOL), pool)?;
+        }
         save(&root.join("state.json"), &team)?;
     }
     Ok(team.status())

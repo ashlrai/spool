@@ -509,6 +509,8 @@ pub(crate) fn called_test(path: &str) -> bool {
         // As in `MeanTest.java`, and not a file that is only called `spec`.
         || words.next().is_some_and(|w| w.ends_with("Test") || w.ends_with("Tests"))
         || words.any(|word| word == "spec")
+        // As Perl calls them.
+        || file.ends_with(".t")
 }
 
 fn patched(
@@ -1073,6 +1075,7 @@ mod tests {
             "ui/chat.test.tsx",
             "ui/chat.spec.ts",
             "src/MeanTest.java",
+            "t/mean.t",
             "own/case.py",
         ] {
             assert_eq!(what("0", file), None);

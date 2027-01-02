@@ -30,7 +30,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: Linux 1, os: ubuntu-latest, build: engine, part: 1/4, groups: &linux --except app --except ui --except screens --except page --except types --except bridge --long unit --long engine/improve --long engine/improve_land --long engine/improve_red --long engine/service --long engine/teammates --long lint --long engine/improve_repairs --long engine/improve_issues --long engine/queue --long engine/contribute --long engine/again --long engine/improve_ship --long adapters-with-engine}
+          - {name: Linux 1, os: ubuntu-latest, build: engine, part: 1/4, groups: &linux --except app --except ui --except screens --except page --except types --except bridge --long lint --long engine/newest --long engine/contribute --long engine/scale --long engine/improve --long engine/improve_issues --long engine/improve_red --long engine/terminal --long engine/feeds --long engine/away --long engine/improve_ship --long unit --long adapters-with-engine --long engine/outside --long engine/queue --long engine/improve_pulls --long engine/improve_land --long engine/improve_repairs --long engine/service --long engine/keep}
     steps: &steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -67,9 +67,23 @@ jobs:
           restore-keys: |
             passed-${{ matrix.name }}-${{ github.sha }}-
             passed-${{ matrix.name }}-
+      # Each version of Spool is built in places of its own. `main` kept those of the versions before too, which
+      # nobody uses again, and every runner loaded them: they were 5 of 7 GB.
+      - id: older
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(matrix.part, '1/')
+        run: |
+          built="$RUNNER_TEMP/checks/built"
+          version="$(grep -m1 '^version' Cargo.toml)"
+          if [ "$(cat "$built/version" 2>/dev/null)" != "$version" ]; then
+            mkdir -p "$built"
+            find "$built" -name CACHEDIR.TAG -exec dirname {} \; | while read -r target; do
+              cargo clean --frozen --package ashlr-spool --target-dir "$target" || rm -rf "$target"
+            done
+            echo "$version" > "$built/version"
+          fi
       # Spool checks Spool. Its own build is kept until the checker changes.
       - id: checker
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/debug/spool
           key: checker-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'src/checks.rs', 'src/checks/**', 'src/spec.rs', 'src/store.rs', 'src/transport.rs') }}
@@ -79,6 +93,12 @@ jobs:
           cargo build --locked --target-dir "$built"
           mkdir -p target/debug
           cp "$built/debug/spool" target/debug/spool
+      # At once, so that whoever begins while the checks run does not build the same again.
+      - if: steps.checker.outputs.cache-hit != 'true' && startsWith(matrix.part, '1/') && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/debug/spool
+          key: ${{ steps.checker.outputs.cache-primary-key }}
       - run: |
           set -o pipefail
           part="${{ github.event_name == 'merge_group' && '1/1' || github.event_name == 'schedule' && matrix.daily || matrix.part }}"
