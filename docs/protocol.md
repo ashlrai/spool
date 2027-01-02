@@ -403,8 +403,8 @@ jobs under `test`:
 spool experiment experiment.json --out trial-2 --incumbent trial/active.json
 ```
 
-The new choice wins only if it solves more, or as much for fewer units, and loses
-nothing that was solved before. The result for `--policy` is `active.json` in
+For each family, the new choice wins only if it solves more, or as much for fewer units,
+and loses nothing that was solved before. The result for `--policy` is `active.json` in
 the new folder. `spool cycle` runs several such rounds and then uses the winner on real
 work. Both spend units on every action, and neither takes `--all-in`. Use jobs that
 nobody has seen, and keep variants of one job on the same side.
