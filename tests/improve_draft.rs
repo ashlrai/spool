@@ -360,3 +360,44 @@ fn a_small_project_is_one_area_and_one_without_tests_or_checks_gets_a_word() {
         "{said}"
     );
 }
+
+#[test]
+fn a_program_lies_beside_its_pool_and_status_says_what_it_is_for() {
+    let f = Factory::with(
+        &["mean.py", "test_mean.py"],
+        json!([format!("{PYTHON} -m unittest")]),
+    );
+    let home = f.root().join("home");
+    fs::create_dir(&home).unwrap();
+    fs::copy(f.root().join("pool.json"), home.join("pool.json")).unwrap();
+    let pool = ["--pool", "home/pool.json"];
+    let spool = |args: &[&str]| f.json(&[&pool[..], args].concat());
+    assert_eq!(spool(&["improve", "status"])["program"], Value::Null);
+    spool(&[
+        "improve",
+        "draft",
+        "app",
+        "--aim",
+        "Exact sums.",
+        "--budget",
+        "8",
+    ]);
+    assert!(!f.root().join("improve.json").exists());
+
+    // Wherever somebody calls it, it is for the same project.
+    let app = f.root().join("app").canonicalize().unwrap();
+    let program = &spool(&["improve", "status"])["program"];
+    assert_eq!(program["repo"], json!(app));
+    assert_eq!(
+        (&program["aim"], &program["areas"], &program["budget"]),
+        (&json!("Exact sums."), &json!(1), &json!(8))
+    );
+    assert_eq!(program["why"], Value::Null, "{program}");
+
+    let mut one: Value =
+        serde_json::from_slice(&fs::read(home.join("pool.json")).unwrap()).unwrap();
+    one["resources"]["bob"]["group"] = json!("ann");
+    fs::write(home.join("pool.json"), one.to_string()).unwrap();
+    let why = spool(&["improve", "status"])["program"]["why"].clone();
+    assert!(why.as_str().unwrap().contains("at least two"), "{why}");
+}

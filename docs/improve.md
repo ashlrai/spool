@@ -75,6 +75,9 @@ because only committed files count. Then let Spool write `improve.json` beside y
 spool improve draft ../my-project --aim "A small library for exact sums. Correct first, then fast."
 ```
 
+In the app, the Improve page does this and the rest for you: choose the project there, look
+at what it says, and press **Start improving**.
+
 Each source with a test of its own name becomes an area, such as `src/mean.py` with
 `tests/test_mean.py`, or `mean.ts` with `mean.test.ts`. So does a source in Rust that holds
 its own tests. What runs just these tests comes from `checks.json`. The answer also names the

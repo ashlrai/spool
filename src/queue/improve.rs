@@ -3603,7 +3603,7 @@ pub(crate) fn closed(state: &Path) -> Vec<(bool, Vec<String>)> {
 
 pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let id = match &action {
-        Action::Draft(opts) => return draft::write(opts),
+        Action::Draft(_) => unreachable!(),
         Action::Repairs { program } => return repairs::run(program),
         Action::Run(Run { id, .. })
         | Action::Status { id, .. }
@@ -3633,6 +3633,10 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             }
             if let Some(newest) = newest::view(state) {
                 out["newest"] = newest;
+            }
+            // Whoever looks here from the app has no other place to see what it is for.
+            if let Some(known) = state.parent().and_then(|at| draft::known(at, pool)) {
+                out["program"] = known;
             }
             return Ok(out);
         }
