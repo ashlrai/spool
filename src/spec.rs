@@ -1019,6 +1019,10 @@ pub struct Request<'a> {
     pub writable: &'a [String],
     pub briefs: &'a [String],
     pub feedback: &'a str,
+    /// The files of each proposal that the checks turned down, the last one at the end, and
+    /// null for a file that it deleted. Only Spool's own worker with `--project` gets this.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub attempts: &'a [Map<Option<String>>],
     /// Spool ends the call then. A worker that stops earlier can still say how
     /// it went.
     #[schemars(range(min = 1, max = 3600000))]
@@ -1052,6 +1056,7 @@ impl<'a> Request<'a> {
             writable: if role == "writer" { &m.writable } else { &[] },
             briefs,
             feedback,
+            attempts: &[],
             timeout_ms: m.timeout_ms,
         }
     }

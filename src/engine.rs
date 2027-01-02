@@ -778,13 +778,47 @@ impl Engine<'_> {
     ) -> Result<Vec<u8>> {
         let limit = self.takes(writer);
         let most = self.most(&[writer]);
-        let mut request = self.request("writer", briefs, &feedback.writer, most, extra)?;
+        // It gets the attempts themselves, so its words need not show them.
+        let own = self.pool.resources[writer].opens_files() && !feedback.attempts.is_empty();
+        let told = if own {
+            &feedback.reader
+        } else {
+            &feedback.writer
+        };
+        let mut request = self.request("writer", briefs, told, most, extra)?;
         // A retry can drop previous edits while retaining every approved hint.
         // Never cut a JSON string to meet a byte ceiling.
         if request.len() > limit && feedback.writer != feedback.reader {
             request = self.request("writer", briefs, &feedback.reader, most, extra)?;
         }
         ensure!(request.len() <= limit, "handoff exceeds {writer} context");
+        Ok(request)
+    }
+
+    /// Whoever opens the files itself also gets all that the attempts before changed, which
+    /// takes no room in its context. The oldest stay out if it is more than both sides can send.
+    fn with_attempts(
+        &self,
+        writer: &str,
+        mut request: Vec<u8>,
+        told: &feedback::Feedback,
+    ) -> Result<Vec<u8>> {
+        if !self.pool.resources[writer].opens_files() {
+            return Ok(request);
+        }
+        let (mut all, mut room) = (vec![], MAX.saturating_sub(request.len() + 16));
+        for edits in told.attempts.iter().rev() {
+            let edits = serde_json::to_string(edits)?;
+            if edits.len() >= room {
+                break;
+            }
+            room -= edits.len() + 1;
+            all.insert(0, edits);
+        }
+        // It is one more field of the object that `Request` made.
+        if !all.is_empty() && request.pop() == Some(b'}') {
+            request.extend(format!(",\"attempts\":[{}]}}", all.join(",")).bytes());
+        }
         Ok(request)
     }
 
@@ -1734,10 +1768,10 @@ impl Engine<'_> {
         for key in keys {
             self.may_get(key)?;
             let r = &self.pool.resources[key];
-            ensure!(
-                input.len() <= self.takes(key),
-                "handoff exceeds {key} context"
-            );
+            // What a writer is told was measured before the other attempts were put beside it.
+            let own = role == "writer" && r.opens_files();
+            let most = if own { MAX } else { self.takes(key) };
+            ensure!(input.len() <= most, "handoff exceeds {key} context");
             units += u64::from(r.units);
         }
         ensure!(
