@@ -1,4 +1,5 @@
 """An agent works in a copy with its own tools. Only a proposal comes out."""
+import io
 import json
 import os
 from pathlib import Path
@@ -14,7 +15,7 @@ from unittest.mock import patch
 import storage
 from test_fence import FENCE, LOCAL, MAC, NO_FENCE
 import together
-from worker import COUNTS, QuotaPaused, Refusal, Steps, claude_result, filled, shows_only, total
+from worker import COUNTS, QuotaPaused, Refusal, Steps, acp_reply, claude_result, filled, shows_only, total
 
 WORKER = Path(__file__).with_name("worker.py")
 
@@ -488,6 +489,99 @@ for result in (dict(protocolVersion=1), {session}, dict(stopReason="end_turn", u
                     self.assertEqual(used, [[row]] if trace == "1" else [])
                     told = [line["model"] for line in lines if "from" in line]
                     self.assertEqual(told, ["auto", "gemini-9-pro"] if trace == "1" else [])
+
+    @unittest.skipIf(MAC and not LOCAL, "no fence starts inside another")
+    def test_an_acp_agent_that_may_not_work_is_told_from_one_that_fails(self):
+        agent = """
+import json, pathlib
+end, words = json.loads(ENDS), json.loads(WORDS)
+for result in (dict(protocolVersion=1), dict(sessionId="s"), None):
+    request = json.loads(input())
+    if request["method"] == "session/prompt":
+        pathlib.Path("new.py").write_text("x")
+        for text in words:
+            update = dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text=text))
+            print(json.dumps(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId="s", update=update))))
+    print(json.dumps(dict(jsonrpc="2.0", id=request["id"], **(dict(result=result) if result else end))), flush=True)
+"""
+        paused, out, other, broke = (75, None), (68, "signed_out"), (68, "no_model"), (68, "transport")
+
+        def error(code, message="Internal error", **data):
+            return dict(error=dict(code=code, message=message, data=data or None))
+
+        done = dict(result=dict(stopReason="end_turn"))
+        for end, words, expected in (
+            # Gemini CLI 0.74.1 gives the status of its provider, but for a model that is not there.
+            (error(429, "Rate limit exceeded."), [], paused),
+            (error(402, '{"error":{"code":402,"message":"No credits"}}'), [], paused),
+            (error(401, '{"error":{"code":401,"message":"No key"}}'), [], out),
+            (error(400, "API key not valid. Please pass a valid API key."), [], out),
+            (error(500, "models/x is not found for API version v1beta"), [], other),
+            (error(503, "Overloaded"), [], broke),
+            # Crush 1.2.1 says it in words.
+            (error(-32603, error="Too Many Requests: Failed after 4 attempts. Slow down."), [], paused),
+            (error(-32603, error="Payment Required: No credits."), [], paused),
+            (error(-32603, error="Unauthorized: Incorrect API key provided."), [], out),
+            (error(-32603, error="Not Found: The model x does not exist."), [], other),
+            (error(-32603, error="Bad Request: Too long"), [], broke),
+            # Qwen Code 0.36.0 passes on what its provider said.
+            (error(-32603, details="402 Insufficient credits."), [], paused),
+            (error(-32603, details="401 Incorrect API key provided."), [], out),
+            # Mistral Vibe 3.2.10 has a number of its own.
+            (error(-31001, "Rate limit exceeded for mistral (model: x).", provider="mistral"), [], paused),
+            (error(-32603, "Client error '404 Not Found' for url 'https://api.example.com'"), [], other),
+            (error(-32000, "Authentication required"), [], out),
+            # Copilot CLI 1.0.129 ends the turn as if all was well, and says it in place of an answer.
+            (done, ["I begin. ", "Error: 402 You have no credits."], paused),
+            (done, ["Error: You've reached your weekly rate limit. Please wait for your limit to reset."], paused),
+            (done, ["Error: You've run out of your included AI credits for the month."], paused),
+            (done, ["Error: Copilot received too many requests from your account in a short time."], paused),
+            (done, ["Error: Authentication failed with provider at https://api.example.com (HTTP 401)."], out),
+            (done, ["Error: Model 'x' not found on provider at https://api.example.com (HTTP 404).\n  Check it."], other),
+            (done, ["Error: 503 Overloaded"], broke),
+            # Words of a model about an error are no error.
+            (done, ["Error: 429 is handled now.", " It waits."], (0, None)),
+            (done, ["Error", ": 429 is handled now."], (0, None)),
+            (done, ["It says: Error: 429 Slow down."], (0, None)),
+        ):
+            with self.subTest(end=end, words=words):
+                script = f"ENDS, WORDS = {json.dumps(json.dumps(end))}, {json.dumps(json.dumps(words))}\n" + agent
+                made = self.start("pass", "acp", options=("--", sys.executable, "-c", script))
+                self.assertEqual((made.returncode, json.loads(made.stdout).get("stage")), expected, made.stderr)
+
+    def test_an_agent_that_would_wait_for_hours_gives_its_place_back(self):
+        # As Qwen Code 0.36.0 says it.
+        def turn(seconds):
+            at = int(time.time()) + seconds
+            told = dict(v=1, sessionId="s", active=True, attempt=1, maxRetries=7, delayMs=seconds * 1000, retryAt=at * 1000,
+                        statusCode=429, phase="http", errorMessage="HTTP 429: Slow down.")
+            chunk = dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text="Done."))
+            lines = [dict(id=0, result=dict(protocolVersion=1)), dict(id=1, result=dict(sessionId="s")),
+                     dict(method="qwen/notify/session/retry-status", params=told),
+                     dict(method="session/update", params=dict(update=chunk)), dict(id=2, result=dict(stopReason="end_turn"))]
+            lines = iter([json.dumps(dict(jsonrpc="2.0", **line)).encode() + b"\n" for line in lines])
+            return at, lambda: acp_reply(io.BytesIO(), lines, "", self.repo, self.repo)
+
+        self.assertEqual(turn(30)[1](), ("Done.", False))
+        at, go = turn(3600)
+        with self.assertRaises(QuotaPaused) as paused:
+            go()
+        self.assertEqual(paused.exception.until, at)
+
+    def test_what_an_acp_agent_says_about_another_try_is_no_part_of_the_answer(self):
+        chunk = dict(sessionUpdate="agent_message_chunk")
+        copilot = [dict(chunk, content=dict(type="text", text=text)) for text in (
+            "Info: Request failed due to a transient API error. Retrying...", "Fixed ", "the sum.")]
+        gemini = [dict(chunk, content=dict(type="text", text="Fixed th")),
+                  dict(chunk, content=dict(type="text", text="Fixed "), _meta=dict(retry=True, reset=True)),
+                  dict(chunk, content=dict(type="text", text="the sum."))]
+        for updates in copilot, gemini:
+            lines = [dict(id=0, result=dict(protocolVersion=1)), dict(id=1, result=dict(sessionId="s")),
+                     *(dict(method="session/update", params=dict(update=update)) for update in updates),
+                     dict(id=2, result=dict(stopReason="end_turn"))]
+            lines = iter([json.dumps(dict(jsonrpc="2.0", **line)).encode() + b"\n" for line in lines])
+            with self.subTest(updates=updates):
+                self.assertEqual(acp_reply(io.BytesIO(), lines, "", self.repo, self.repo), ("Fixed the sum.", False))
 
     def test_no_token_of_an_acp_agent_counts_twice(self):
         def used(result=None, update=None):
