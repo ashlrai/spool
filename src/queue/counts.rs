@@ -602,7 +602,14 @@ mod tests {
             fs::write(path, file.to_string()).unwrap();
         };
         let asks = || {
-            let known = q.known(&ledger, Some(u64::MAX), false).unwrap();
+            // Another test that starts a program just now can hold a copy of the lock. Then
+            // nothing was looked at.
+            let found = std::cell::OnceCell::new();
+            let look = || q.known(&ledger, Some(u64::MAX), false);
+            assert!(crate::store::soon(
+                || look().is_some_and(|known| found.set(known).is_ok())
+            ));
+            let known = found.into_inner().unwrap();
             let mut ids: Vec<_> = known.entries.into_iter().map(|e| e.id).collect();
             ids.sort();
             ids
