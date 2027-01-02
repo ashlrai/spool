@@ -8,6 +8,9 @@
 use super::*;
 use std::time::{Duration, SystemTime};
 
+mod alike;
+use alike::FEW;
+
 /// Every file but the plan itself, so that writing it makes no check run again.
 const ALL: &str = "** !checks.json";
 /// Where tools look for a proxy, for certificates and for their own files.
@@ -103,6 +106,7 @@ const PLAIN: &str = "Only pytest finds this test";
 const UNREAD: &str = "No check here reads its code. Add a command that tests it";
 const EMPTY: &str =
     "It ran no test here yet. The improvement loop can write the first ones: spool improve draft";
+const FULL: &str = "A list has room for 64 checks";
 const WIDE: &str = "It gets every file, because it fails without one that it does not open";
 const BLIND: &str = "It gets every file, because this disk does not note what is read";
 
@@ -119,15 +123,68 @@ struct Draft {
 
 type Rejection = (String, String);
 
+/// A copy of the project with every file, and what a check opens there.
 struct Probe {
     kept: Kept,
     all: Vec<String>,
+    laid: BTreeMap<String, Option<Look>>,
     reads: bool,
     lists: bool,
     first_seen: BTreeSet<String>,
 }
 
+/// What a check can change of a file. The time it was last read is not in it.
+type Look = (SystemTime, u64, fs::Permissions);
+
+fn look(at: &Path) -> Option<Look> {
+    let about = fs::symlink_metadata(at).ok()?;
+    Some((about.modified().ok()?, about.len(), about.permissions()))
+}
+
 impl Probe {
+    fn new(room: &Room, id: &str, files: &Files) -> Result<Self> {
+        let mut kept = Kept::take(room.memory, id, &[])?;
+        // From nothing, or what an earlier try built would not be opened again.
+        Kept::clear(&kept.dir, Path::new(""), &[], &mut |_| false)?;
+        kept.was = Files::new();
+        kept.lay(&room.source, files)?;
+        let [reads, lists] = notes(&kept.dir)?;
+        let folders = folders(files).into_iter().map(str::to_owned);
+        let at = |path: &String| (path.clone(), look(&kept.dir.join(path)));
+        let mut probe = Self {
+            laid: files.keys().map(at).collect(),
+            all: files.keys().cloned().chain(folders).collect(),
+            kept,
+            reads,
+            lists,
+            first_seen: BTreeSet::new(),
+        };
+        probe.mark();
+        probe.first_seen = probe.seen();
+        Ok(probe)
+    }
+
+    /// The same copy for one more check. What the last one left or changed in it goes. In a
+    /// repository with many packages, to write all files again takes longer than each check.
+    fn again(mut self, room: &Room, files: &Files) -> Result<Self> {
+        let (dir, mut was) = (&self.kept.dir, Files::new());
+        Kept::clear(dir, Path::new(""), &[], &mut |name| {
+            let (Some(id), Some(laid)) = (files.get(name), self.laid.get(name)) else {
+                return false;
+            };
+            let same = laid.is_some() && look(&dir.join(name)) == *laid;
+            if same {
+                was.insert(name.to_owned(), id.clone());
+            }
+            same
+        })?;
+        room.source.lay(dir, &was, files)?;
+        for path in files.keys().filter(|path| !was.contains_key(*path)) {
+            self.laid.insert(path.clone(), look(&dir.join(path)));
+        }
+        Ok(self)
+    }
+
     fn mark(&self) {
         self.all
             .iter()
@@ -650,8 +707,8 @@ impl<'a> Project<'a> {
     fn take(&mut self, found: Result<Group, String>, line: &str, from: &str) {
         let mut group = match found {
             Ok(new) if self.found.iter().any(|d| d.group.run == new.run) => return,
-            Ok(new) if self.found.len() < 64 => new,
-            Ok(_) => return self.leave(line, from, "A list has room for 64 checks", ""),
+            Ok(new) if alike::count(&self.found) < 64 => new,
+            Ok(_) => return self.leave(line, from, FULL, ""),
             Err(why) => return self.leave(line, from, &why, ""),
         };
         let name = group.id.clone();
@@ -1484,7 +1541,12 @@ impl<'a> Project<'a> {
     }
 
     /// Prepare the whole folder, sharing the install before trying any checks.
-    fn stage(&mut self, room: &Room, draft: &mut Draft) -> Result<Result<Probe, Rejection>> {
+    /// Nothing if all that it needs first is a copy of the project.
+    fn stage(
+        &mut self,
+        room: &Room,
+        draft: &mut Draft,
+    ) -> Result<Result<Option<Probe>, Rejection>> {
         let (files, group) = (self.files, &mut draft.group);
         let programs = [&group.first, &group.run].map(|run| run.first());
         if let Some(none) = programs.into_iter().flatten().find(|p| !found(p)) {
@@ -1492,26 +1554,14 @@ impl<'a> Project<'a> {
         }
         let line = group.run.join(" ");
         eprintln!("Trying {line}");
+        if !group.built() {
+            return Ok(Ok(None));
+        }
         let fail_key = (!group.first.is_empty()).then(|| (group.first.clone(), group.env.clone()));
         if let Some(failed) = fail_key.as_ref().and_then(|k| self.failed_first.get(k)) {
             return Ok(Err(failed.clone()));
         }
-        let mut kept = Kept::take(room.memory, &group.id, &[])?;
-        // From nothing, or what an earlier try built would not be opened again.
-        Kept::clear(&kept.dir, Path::new(""), &[], &mut |_| false)?;
-        kept.was = Files::new();
-        kept.lay(&room.source, files)?;
-        let [reads, lists] = notes(&kept.dir)?;
-        let folders = folders(files).into_iter().map(str::to_owned);
-        let mut probe = Probe {
-            kept,
-            all: files.keys().cloned().chain(folders).collect(),
-            reads,
-            lists,
-            first_seen: BTreeSet::new(),
-        };
-
-        probe.mark();
+        let mut probe = Probe::new(room, &group.id, files)?;
         let how = [&group.first[..], &group.keep].concat();
         let known = self.installed.get(&how).cloned();
         if let Some(known) = &known {
@@ -1533,7 +1583,7 @@ impl<'a> Project<'a> {
             .as_ref()
             .map_or_else(|| probe.seen(), |known| known.seen.clone());
         let packages = |keep: &String| Path::new(keep).ends_with(PACKAGES);
-        if reads && known.is_none() && group.keep.iter().any(packages) {
+        if probe.reads && known.is_none() && group.keep.iter().any(packages) {
             self.once(group, &probe.first_seen, dir)?;
             if let Some(made) = room.made(group, files)? {
                 let shelf = Shelf::open(room.memory, group, &made)?;
@@ -1546,7 +1596,7 @@ impl<'a> Project<'a> {
             };
             self.installed.insert(how, known);
         }
-        Ok(Ok(probe))
+        Ok(Ok(Some(probe)))
     }
 
     fn try_probe(room: &Room, draft: &mut Draft, probe: &Probe, tries: usize) -> Result<bool> {
@@ -1576,14 +1626,14 @@ impl<'a> Project<'a> {
         &self,
         room: &Room,
         draft: &mut Draft,
-        probe: Probe,
+        probe: &Probe,
         passed: bool,
-    ) -> Result<Result<Kept, Rejection>> {
+    ) -> Result<Result<(), Rejection>> {
         let (files, group) = (self.files, &mut draft.group);
         let seen = probe.seen();
         if probe.reads {
             let opened = &probe.first_seen | &seen;
-            group.needs = needs(files, &opened, inside(&group.run));
+            group.needs = needs(files, &opened, inside(&group.run), vec![]);
             draft.seen = seen.clone();
         } else {
             draft.note = BLIND;
@@ -1623,12 +1673,7 @@ impl<'a> Project<'a> {
         }
         // With room for a slower computer.
         group.seconds = ((draft.seconds * 5.0) as u64).clamp(seconds(), 7200);
-        if let Some(drop) = drop {
-            let _ = Kept::remove(&probe.kept.dir);
-            Ok(Err(drop))
-        } else {
-            Ok(Ok(probe.kept))
-        }
+        Ok(drop.map_or(Ok(()), Err))
     }
 }
 
@@ -1715,8 +1760,14 @@ fn folders(files: &Files) -> BTreeSet<&str> {
 
 /// Everything but what a check never looked at, so that what is new counts. A folder stays if the
 /// tool can find something there by looking once a setting or a new test names it: code in a
-/// language that it read, or data. `own` is the only folder that the command looks around in.
-fn needs(files: &Files, seen: &BTreeSet<String>, own: Option<&str>) -> Vec<String> {
+/// language that it read, or data. `own` is the only folder that the command looks around in, and
+/// `just` says which of the folders next to it.
+fn needs(
+    files: &Files,
+    seen: &BTreeSet<String>,
+    own: Option<&str>,
+    just: Vec<String>,
+) -> Vec<String> {
     let read: BTreeSet<_> = seen.iter().filter_map(|p| language(p)).collect();
     let own = own.map(|own| format!("{own}/"));
     let prose = |p: &String| ASIDE.split(' ').any(|end| p.ends_with(&format!(".{end}")));
@@ -1731,17 +1782,35 @@ fn needs(files: &Files, seen: &BTreeSet<String>, own: Option<&str>) -> Vec<Strin
             || all.iter().all(|p| prose(p))
             || !languages.is_empty() && languages.is_disjoint(&read)
     };
-    let (folders, mut out, mut last) = (folders(files), argv("**"), "/");
+    let (folders, mut gone, mut last) = (folders(files), vec![], "/");
     for folder in &folders {
         let mut inside = seen.range((*folder).to_owned()..);
         if !folder.starts_with(last)
             && !inside.next().is_some_and(|p| p.starts_with(folder))
             && apart(folder)
         {
-            out.push(format!("!{folder}**"));
+            gone.push(*folder);
             last = folder;
         }
     }
+    let mut out = argv("**");
+    let above = |folder: &str| {
+        let end = folder.trim_end_matches('/').rfind('/');
+        folder[..end.map_or(0, |end| end + 1)].to_owned()
+    };
+    // Of many packages it names those that it looks into, and not all the others.
+    let most: BTreeSet<_> = gone.iter().map(|folder| above(folder)).collect();
+    for parent in most.iter().filter(|_| own.is_some()) {
+        let next = |folder: &&&str| above(folder) == *parent;
+        if gone.iter().filter(next).count() > FEW {
+            out.push(format!("!{parent}*/**"));
+            let kept = folders.iter().filter(next).filter(|f| !gone.contains(f));
+            out.extend(kept.map(|folder| format!("{folder}**")));
+            gone.retain(|folder| above(folder) != *parent);
+        }
+    }
+    out.extend(just);
+    out.extend(gone.iter().map(|folder| format!("!{folder}**")));
     // A tool that lists every folder tells nothing by it.
     let mut top = folders
         .iter()
@@ -1861,6 +1930,7 @@ fn try_all(
     drafts: &mut Vec<Draft>,
 ) -> Result<()> {
     let mut found = found.into_iter().peekable();
+    let mut spare: Vec<Probe> = vec![];
     loop {
         let mut staged = vec![];
         for mut draft in batch(&mut found, jobs) {
@@ -1872,20 +1942,26 @@ fn try_all(
             break;
         }
         let parallel = staged.iter().filter(|(_, probe)| probe.is_ok()).count() > 1;
+        let seen: &Project = project;
         let outcomes = std::thread::scope(|scope| {
             let tasks: Vec<_> = staged
                 .into_iter()
                 .map(|(mut draft, probe)| {
+                    let copy = spare.pop_if(|_| matches!(probe, Ok(None)));
                     scope.spawn(move || {
-                        let outcome = match probe {
-                            Ok(probe) => {
-                                probe.mark();
-                                let passed = Project::try_probe(room, &mut draft, &probe, 2)?;
-                                Ok((probe, passed))
-                            }
-                            Err(rejected) => Err(rejected),
-                        };
-                        Ok::<_, anyhow::Error>((draft, outcome))
+                        let probe = match probe {
+                            Err(rejected) => return Ok((draft, Err(rejected))),
+                            Ok(Some(probe)) => Ok(probe),
+                            Ok(None) => match copy {
+                                Some(copy) => copy.again(room, seen.files),
+                                None => Probe::new(room, &draft.group.id, seen.files),
+                            },
+                        }?;
+                        probe.mark();
+                        let passed = Project::try_probe(room, &mut draft, &probe, 2)?;
+                        let said =
+                            passed.then(|| seen.finish_probe(room, &mut draft, &probe, true));
+                        Ok::<_, anyhow::Error>((draft, Ok((probe, said.transpose()?))))
                     })
                 })
                 .collect();
@@ -1895,30 +1971,41 @@ fn try_all(
                 .collect::<Result<Vec<_>>>()
         })?;
         for (mut draft, outcome) in outcomes {
-            let outcome = match outcome {
-                Ok((probe, mut passed)) => {
-                    if parallel && !passed {
-                        passed = Project::try_probe(room, &mut draft, &probe, 1)?;
-                    }
-                    project.finish_probe(room, &mut draft, probe, passed)?
-                }
+            let outcome = outcome.map(|(probe, said)| {
+                let said = said.map_or_else(
+                    || {
+                        let again = parallel && Project::try_probe(room, &mut draft, &probe, 1)?;
+                        project.finish_probe(room, &mut draft, &probe, again)
+                    },
+                    Ok,
+                );
+                (probe, said)
+            });
+            let built = draft.group.built();
+            let said = match outcome {
                 Err(rejected) => Err(rejected),
-            };
-            match outcome {
-                Ok(kept) => {
+                Ok((probe, said)) => {
+                    let said = said?;
                     // Only a build of a kept check is used again, and only one of the same.
-                    if !draft.group.built()
-                        || drafts.iter().any(|d: &Draft| d.group.shares(&draft.group))
-                    {
-                        let _ = Kept::remove(&kept.dir);
+                    let same = |d: &Draft| d.group.shares(&draft.group);
+                    if !built {
+                        spare.push(probe);
+                    } else if said.is_err() || drafts.iter().any(same) {
+                        let _ = Kept::remove(&probe.kept.dir);
                     }
-                    drafts.push(draft);
+                    said
                 }
+            };
+            match said {
+                Ok(()) => drafts.push(draft),
                 Err((why, end)) => {
                     project.leave(&draft.group.run.join(" "), &draft.from, &why, &end)
                 }
             }
         }
+    }
+    for copy in spare {
+        let _ = Kept::remove(&copy.kept.dir);
     }
     Ok(())
 }
@@ -1991,36 +2078,61 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
     }
 
     let (mut works, mut drafts, mut tried) = (vec![], vec![], vec![]);
-    while !found.is_empty() {
-        let mut all = tools(&files, &found);
-        all.retain(|tool| !works.contains(tool));
-        let asked = outside(&room.source, &all, &[&argv(ALL)], &files)?;
-        for (tool, said) in all.into_iter().zip(asked) {
-            if let Some(said) = said {
-                room.tools.push((tool[0].clone(), said));
-                works.push(tool);
-            }
-        }
-        tried.extend(found.iter().map(|draft| draft.group.run.clone()));
-        for draft in &mut found {
-            project.prepare(&mut draft.group);
-        }
-        try_all(&mut project, &room, found, jobs, &mut drafts)?;
-        project.fill(&drafts, &tried);
-        found = std::mem::take(&mut project.found);
-    }
-    project.unread(&drafts, true);
-
-    // Now without the rest. A pass counts from here on.
     let mut out = json!({"version":1,"file":FILE});
     let mut plan = Plan {
         version: 1,
-        tools: tools(&files, &drafts),
+        tools: vec![],
         groups: vec![],
     };
-    plan.tools.retain(|tool| works.contains(tool));
-    while !drafts.is_empty() {
-        plan.groups = drafts.iter().map(|d| d.group.clone()).collect();
+    // Of many that are alike only a few get every file at first.
+    let mut rest = alike::rest(&mut found);
+    let rows = loop {
+        while !found.is_empty() {
+            let mut all = tools(&files, &found);
+            all.retain(|tool| !works.contains(tool));
+            let asked = outside(&room.source, &all, &[&argv(ALL)], &files)?;
+            for (tool, said) in all.into_iter().zip(asked) {
+                if let Some(said) = said {
+                    room.tools.push((tool[0].clone(), said));
+                    works.push(tool);
+                }
+            }
+            tried.extend(found.iter().map(|draft| draft.group.run.clone()));
+            for draft in &mut found {
+                project.prepare(&mut draft.group);
+            }
+            try_all(&mut project, &room, found, jobs, &mut drafts)?;
+            for mut draft in std::mem::take(&mut rest) {
+                project.prepare(&mut draft.group);
+                match alike::goes(&draft, &drafts) {
+                    true => drafts.push(draft),
+                    false => project.found.push(draft),
+                }
+            }
+            project.fill(&drafts, &tried);
+            found = std::mem::take(&mut project.found);
+        }
+
+        // Now without the rest. A pass counts from here on.
+        let mut rows = alike::rows(&drafts, &files);
+        if rows.len() > 64 {
+            let over: BTreeSet<_> = rows
+                .drain(64..)
+                .flat_map(|row| row.of.into_values())
+                .collect();
+            for draft in over.iter().map(|at| &drafts[*at]) {
+                project.leave(&draft.group.run.join(" "), &draft.from, FULL, "");
+            }
+            let mut at = 0..;
+            drafts.retain(|_| !at.next().is_some_and(|at| over.contains(&at)));
+            rows = alike::rows(&drafts, &files);
+        }
+        if rows.is_empty() {
+            break rows;
+        }
+        plan.tools = tools(&files, &drafts);
+        plan.tools.retain(|tool| works.contains(tool));
+        plan.groups = rows.iter().map(|row| row.group.clone()).collect();
         for group in &mut plan.groups {
             // Such a link stops every check that gets it.
             let links = ways_out.iter().map(|path| format!("!{path}"));
@@ -2034,23 +2146,36 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
         let failed = failed.filter_map(|f| Some((id(f)?, end(f["end"].as_str()?))));
         let failed: BTreeMap<_, _> = failed.collect();
         if failed.is_empty() {
-            break;
+            break rows;
         }
-        drafts.retain_mut(|draft| {
-            let Some(end) = failed.get(&draft.group.id) else {
-                return true;
+        // By its place, and with what all of them share if that failed.
+        let mut ends = BTreeMap::new();
+        for row in &rows {
+            for (name, at) in &row.of {
+                let end = failed.get(&format!("{}/{name}", row.group.id));
+                let end = end.or_else(|| failed.get(&row.group.id));
+                ends.extend(end.map(|end| (*at, end)));
+            }
+        }
+        for (at, mut draft) in std::mem::take(&mut drafts).into_iter().enumerate() {
+            let Some(end) = ends.get(&at) else {
+                drafts.push(draft);
+                continue;
             };
-            let again = !matches!(draft.note, WIDE | BLIND);
-            if again {
-                draft.note = WIDE;
-                draft.group.needs = argv(ALL);
-            } else {
+            if draft.seconds == 0.0 {
+                // Nothing is known of it yet.
+                found.push(draft);
+            } else if matches!(draft.note, WIDE | BLIND) {
                 let why = "It passed at first and failed later";
                 project.leave(&draft.group.run.join(" "), &draft.from, why, end);
+            } else {
+                draft.note = WIDE;
+                draft.group.needs = argv(ALL);
+                drafts.push(draft);
             }
-            again
-        });
-    }
+        }
+    };
+    project.unread(&drafts, true);
     out["left_out"] = json!(project.left);
     out["seconds"] = json!(began.elapsed().as_secs());
     if drafts.is_empty() {
@@ -2063,15 +2188,20 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
     file.persist_noclobber(&at)?;
     out["status"] = json!("written");
     out["files"] = json!(files.len());
-    let row = |d: &Draft| {
-        let mut row = json!({"id":d.group.id,"runs":d.group.run.join(" "),"from":d.from,
-            "seconds":(d.seconds * 10.0).round() / 10.0,"files":select(&files, &d.group.needs).len()});
-        if !d.note.is_empty() {
-            row["note"] = json!(d.note);
+    let row = |row: &alike::Row| {
+        let of = || row.of.values().map(|at| &drafts[*at]);
+        let (group, seconds) = (&row.group, of().map(|d| d.seconds).fold(0.0, f64::max));
+        let from = group.each.as_ref().or(of().map(|d| &d.from).next());
+        let mut out = json!({"id":group.id,"runs":group.run.join(" "),"from":from,
+            "seconds":(seconds * 10.0).round() / 10.0,"files":select(&files, &group.needs).len()});
+        if group.each.is_some() {
+            out["packages"] = json!(row.of.len());
+        } else if let Some(d) = of().find(|d| !d.note.is_empty()) {
+            out["note"] = json!(d.note);
         }
-        row
+        out
     };
-    out["checks"] = drafts.iter().map(row).collect();
+    out["checks"] = rows.iter().map(row).collect();
     Ok(out)
 }
 
@@ -2684,7 +2814,7 @@ mod tests {
         let files: Files = all.map(|p| (p.to_owned(), Default::default())).into();
         let some = |own, seen: &str| {
             let seen = argv(seen).into_iter().collect();
-            needs(&files, &seen, own).join(" ")
+            needs(&files, &seen, own, vec![]).join(" ")
         };
         let needs = |seen: &str| some(None, seen);
         assert_eq!(
@@ -2711,6 +2841,15 @@ mod tests {
         assert_eq!(
             some(Some("web"), "web/b/ web/b/c.ts"),
             "** !docs/** !src/** !tests/** !**/*.md !**/*.png !checks.json"
+        );
+        // Of many others it names only those that it reads.
+        let many: Files = (0..12)
+            .map(|n| (format!("libs/p{n}/a.py"), Default::default()))
+            .collect();
+        let seen = ["libs/p3/", "libs/p3/a.py", "libs/p5/a.py"].map(str::to_owned);
+        assert_eq!(
+            super::needs(&many, &seen.into(), Some("libs/p3"), vec![]).join(" "),
+            "** !libs/*/** libs/p3/** libs/p5/** !checks.json"
         );
     }
 }

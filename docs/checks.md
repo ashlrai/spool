@@ -36,6 +36,10 @@ This takes a while, once. Each check runs at least twice, the first time one aft
 the other. Packages of Node are [installed once](#install-packages-once) for all of
 them. A `checks.json` that is there stays as it is.
 
+More than eight packages with the same command, and with no build of their own, get
+[one entry](#split-a-slow-check) for all of them. Eight are tried with every file, and the
+others at once with what these needed.
+
 **What it runs.** It knows tools such as `cargo test` and `ruff check`. A script or a
 target counts by its name, such as `test`, `lint` or `format:check`. Before Spool
 starts one, it reads the scripts, targets and shell files that this one starts in
@@ -93,7 +97,7 @@ One check for each of four languages:
 | Field | What it says |
 | --- | --- |
 | `run` | The command. It starts at the top of the project, without a shell. |
-| `needs` | The files it can use. `*` stays inside a folder, `**` goes through folders, and a leading `!` leaves files out again. |
+| `needs` | The files it can use. `*` stays inside a folder, `**` goes through folders, and a leading `!` leaves files out again. With `each`, what has `{name}` in it is only for the check of that name. |
 | `each` | One check for every file like this one. `{name}` is the part that varies. |
 | `naming` | Of those files only the ones that name this file. With a leading `!` only the others. |
 | `fix` | How to repair what it finds. |
@@ -204,6 +208,16 @@ for by themselves, so splitting them is up to you.
   ```json
   { "id": "tests", "each": "tests/test_{name}.py", "needs": ["**/*.py", "pyproject.toml"],
     "run": ["python3", "-m", "pytest", "tests/test_{name}.py"] }
+  ```
+
+- **One package at a time.** In a repository with many packages, let `each` name the file
+  that each one begins with, and `needs` its folder. What `needs` names besides, they all
+  get. A new package then has its check by itself. To leave one out, exclude its file.
+
+  ```json
+  { "id": "packages", "each": "libs/{name}/pyproject.toml",
+    "needs": ["conftest.py", "libs/{name}/**", "!libs/old/**"],
+    "run": ["python3", "-m", "pytest", "-c", "libs/{name}/pyproject.toml", "libs/{name}"] }
   ```
 
 - **One build for all.** For tests that need a build, name it in `first` and the
