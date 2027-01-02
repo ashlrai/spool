@@ -397,3 +397,40 @@ fn other_changes_land_while_it_looks_for_what_failed() {
     }
     assert!(went_on, "{}", f.json(&["improve", "status"]));
 }
+
+/// A search on GitHub ends in the middle, because what somebody else merged clashes with another
+/// change. What it sent last is still on the branch there.
+#[cfg(unix)]
+#[test]
+fn what_a_search_sent_is_never_taken_for_the_work_of_somebody_else() {
+    let f = four_wait("import a, b, c, d");
+    f.ships();
+    f.slow("import c\nif c.value():\n    raise SystemExit('It took too long.')\n");
+    assert_eq!(f.pass()["landed"], 4);
+    f.checks(json!([{"name":"slow","with":["c.py","return 1"]}]));
+    let there = || f.git(&["ls-remote", "origin", "refs/heads/spool/improve"]);
+    let sent = there();
+    for _ in 0..9 {
+        if there() != sent {
+            break;
+        }
+        f.pass();
+    }
+    assert!(there() != sent, "no search began");
+    conflict_in_the_delivered_pair(&f);
+    f.until("merged", json!(1));
+    f.git(&["fetch", "-q", "origin", "main"]);
+    let said = f.git(&["log", "--format=%B", "origin/main"]);
+    let mut jobs: Vec<_> = said
+        .lines()
+        .filter(|l| l.starts_with("Spool-Job: "))
+        .collect();
+    let all = jobs.len();
+    jobs.sort_unstable();
+    jobs.dedup();
+    assert_eq!((jobs.len(), all), (4, 4), "{said}");
+    for (file, value) in [("a", "int(False)"), ("b", "1"), ("c", "0"), ("d", "1")] {
+        let there = f.git(&["show", &format!("origin/main:{file}.py")]);
+        assert!(there.contains(&format!("return {value}")), "{file}");
+    }
+}

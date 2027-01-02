@@ -458,6 +458,10 @@ pub struct Delivery {
     again: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     search: Option<Search>,
+    /// What searches sent that are over. It stays on the branch there until something else goes
+    /// out, and is nobody else's work.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tried: Vec<String>,
     /// What was not sent with the rest. It stays on the branch here until the
     /// rest is merged.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -541,6 +545,18 @@ impl Delivery {
         self.why = Some(said);
     }
 
+    /// Whether the loop itself sent this commit last, or a search of it.
+    fn own(&self, commit: &str) -> bool {
+        let steps = self.search.iter().flat_map(|search| &search.steps);
+        commit == self.commit || steps.chain(&self.tried).any(|step| step == commit)
+    }
+
+    fn end_search(&mut self) {
+        let steps = self.search.take().map(|search| search.steps);
+        let steps = steps.into_iter().flatten();
+        self.tried.extend(steps.filter(|step| !step.is_empty()));
+    }
+
     fn exclude(&mut self, one: Out) {
         if !self.out.iter().any(|out| out.change == one.change) {
             self.out.push(one);
@@ -576,7 +592,7 @@ impl Delivery {
             found: None,
         });
         self.stage = Stage::Failing;
-        self.search = None;
+        self.end_search();
         self.again = true;
         None
     }
@@ -614,6 +630,7 @@ impl Delivery {
     pub(super) fn view(&self, tree: &Tree, words: bool) -> Value {
         let own = Self {
             search: None,
+            tried: vec![],
             out: vec![],
             sent: vec![],
             red: None,
@@ -1642,9 +1659,7 @@ impl<'a> Hub<'a> {
         let seen = self.fetch(branch)?;
         // What someone else added to either branch is kept, and checked too.
         // What was sent or tried there last is our own.
-        let tried = |c: &&String| d.search.as_ref().is_some_and(|s| s.steps.contains(c));
-        let own = |c: &&String| **c == d.commit || tried(c);
-        if let Some(theirs) = seen.as_ref().filter(|c| !own(c)) {
+        if let Some(theirs) = seen.as_ref().filter(|c| !d.own(c)) {
             ensure!(
                 self.brings_back(d, theirs)?.is_empty(),
                 "{branch} on GitHub has commits of somebody else, and also what was taken out of {} by force. Save what you need of it and delete it there",
@@ -1758,7 +1773,7 @@ impl<'a> Hub<'a> {
             && *had == state(&head)?
         {
             d.stage = Stage::Failing;
-            d.search = None;
+            d.end_search();
             d.again = true;
             return Ok(None);
         }
@@ -1932,6 +1947,7 @@ impl<'a> Hub<'a> {
         d.why = None;
         d.again = false;
         d.search = None;
+        d.tried.clear();
         d.unchecked = !self.tree.elsewhere;
         d.queued = false;
         Ok(())
@@ -2047,7 +2063,7 @@ impl<'a> Hub<'a> {
         // It is nothing new.
         d.commit = rest;
         d.stage = Stage::Closed;
-        d.search = None;
+        d.end_search();
         d.red = None;
         d.why = Some(why.into());
         Ok(())
@@ -2721,19 +2737,18 @@ impl<'a> Hub<'a> {
             .as_str()
             .is_some_and(|branch| branch != self.tree.branch);
         let head = now["headRefOid"].as_str().unwrap_or_default();
-        let sent =
-            || head == d.commit || d.search.iter().any(|s| s.steps.iter().any(|c| c == head));
         let moved = match (now["url"].as_str(), &d.url) {
             (Some(url), Some(ours)) => !url.eq_ignore_ascii_case(ours),
             _ => false,
         };
-        other || moved && !sent()
+        other || moved && !d.own(head)
     }
 
     /// Forget a request that is not ours, so the next step opens one of our own.
     fn leave_foreign(&self, d: &mut Delivery) {
         d.stage = Stage::Idle;
-        (d.number, d.url, d.search, d.red, d.why) = (None, None, None, None, None);
+        d.end_search();
+        (d.number, d.url, d.red, d.why) = (None, None, None, None);
         (d.again, d.queued) = (false, false);
         d.commit.clear();
     }
@@ -2757,7 +2772,7 @@ impl<'a> Hub<'a> {
         d.stage = Stage::Idle;
         d.queued = false;
         d.why = None;
-        d.search = None;
+        d.end_search();
         d.red = None;
         self.landed(d, commit);
         Ok(true)
@@ -2833,11 +2848,9 @@ impl<'a> Hub<'a> {
                 // A search checks subsets. Put it back together so the repair
                 // sees the checks and the exact changes that went out together.
                 let there = self.fetch(&self.tree.branch)?;
-                if there.as_ref().is_some_and(|c| {
-                    *c == d.commit || d.search.as_ref().is_some_and(|s| s.steps.contains(c))
-                }) {
+                if there.as_ref().is_some_and(|c| d.own(c)) {
                     self.push(&self.tree.branch, &d.commit, there.as_deref(), &[])?;
-                    d.search = None;
+                    d.end_search();
                     d.at = store::now();
                 } else {
                     self.send(d)?;
@@ -2934,7 +2947,7 @@ impl<'a> Hub<'a> {
                 if self.narrow(d, None).is_ok() {
                     return Ok(None);
                 }
-                d.search = None;
+                d.end_search();
             }
             d.stage = Stage::Failing;
             return Ok(Some((*first).clone()));
@@ -3317,7 +3330,8 @@ pub fn anew(
                         change.commit = new;
                     }
                 }
-                (d.held, d.why, d.search, d.red) = (None, None, None, None);
+                d.end_search();
+                (d.held, d.why, d.red) = (None, None, None);
                 d.out.clear();
                 if d.stage == Stage::Checking {
                     // The open request still has the old ones, so this goes out at once.
