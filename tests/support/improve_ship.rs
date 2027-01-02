@@ -517,6 +517,30 @@ fn a_change_that_a_log_only_mentions_comes_back_once_another_one_proves_guilty()
     assert_eq!(f.tried(), 2);
 }
 
+/// Everybody can read why a request is closed, and no log on GitHub has what a check said here.
+#[cfg(unix)]
+#[test]
+fn a_closed_request_names_the_check_and_not_what_it_printed_here() {
+    let f = four_wait("import a, b, c, d");
+    f.ships();
+    f.slow(
+        "bad = [n for n in 'dcba' if 'return 1' in open(n + '.py').read()]\n\
+         if bad:\n    raise SystemExit(f'check_{bad[0]}.py: case_of_{bad[0]} on this-computer')\n",
+    );
+    assert_eq!(f.pass()["landed"], 4);
+    f.checks(json!([{"name":"Linux","conclusion":"FAILURE",
+        "detailsUrl":"https://github.com/acme/app/actions/runs/1/job/22"}]));
+    let report = json!({"status":"failed","failed":[{"id":"slow","end":"check_a.py: case_of_a"}]});
+    let report = serde_json::to_string_pretty(&report).unwrap();
+    let log = format!("\u{2717} slow 0.1 s\n{report}\n##[error]Exit code 1.");
+    fs::write(f.root().join("said"), log).unwrap();
+    f.until("stage", json!("closed"));
+    let said = f.request()["said"].as_str().unwrap().to_owned();
+    assert_eq!(said.matches("### ").count(), 4, "{said}");
+    assert!(said.contains("`slow` fails"), "{said}");
+    assert!(!said.contains("this-computer"), "{said}");
+}
+
 #[cfg(unix)]
 #[test]
 fn what_a_tool_repairs_after_an_exclusion_is_kept() {

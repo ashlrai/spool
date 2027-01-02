@@ -138,7 +138,8 @@ class Tasks(unittest.TestCase):
         written = hashlib.sha256((self.out / "jira-proj-1.json").read_bytes()).hexdigest()
         self.assertEqual(source, {"version": 1, "kind": "tracker_request", "place": "Jira PROJ-1",
                                   "link": by_id["PROJ-1"]["link"], "request": "chosen two",
-                                  "look": None, "label": LABEL, "draft_sha256": written})
+                                  "look": None, "label": LABEL, "draft_sha256": written,
+                                  "more": 2})
 
         draft = self.read("linear-eng-1.json")
         template = json.loads(self.template.read_text(encoding="utf-8"))

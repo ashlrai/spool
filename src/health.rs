@@ -126,6 +126,12 @@ impl Observation {
                 .is_some_and(|target| target.kind == hosted),
             ..Self::unknown("probe_failed")
         };
+        if let Some(variable) = transport::unnamed_worker(r) {
+            result.missing = Some(variable.to_owned());
+            result.state = "unavailable".into();
+            result.evidence = "settings_missing".into();
+            return result;
+        }
         // Some workers can't use apps. Better to learn that before a task.
         let hands = crate::hands::offer(pool, id, "probe").unwrap_or_default();
         let Ok(out) = transport::worker(r, None, None, hands) else {
@@ -254,6 +260,13 @@ impl Observation {
                 ". This page names its keys and settings: \
                  https://github.com/ashlrai/spool/blob/main/docs/hosted.md"
             }
+            "settings_missing"
+                if self.missing.as_deref().is_some_and(|name| {
+                    ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME"].contains(&name)
+                }) =>
+            {
+                ""
+            }
             "settings_missing" => {
                 ". This page names its keys and settings: \
                  https://github.com/ashlrai/spool/blob/main/docs/providers.md"
@@ -266,6 +279,16 @@ impl Observation {
                  `spool peer --host {host} --check` whether its worker is there."
             ),
             (Some(host), "invalid_probe") => format!(". {}", transport::hidden(host)),
+            (_, "settings_missing")
+                if self.missing.as_deref().is_some_and(|name| {
+                    ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME"].contains(&name)
+                }) =>
+            {
+                format!(
+                    ". {}",
+                    transport::name_account(self.missing.as_deref().unwrap_or_default())
+                )
+            }
             _ => match self.missing.as_deref() {
                 Some(python) if python == transport::PYTHON => {
                     ". It starts with Python 3.9 or newer, which is not on PATH. Install that"
@@ -297,11 +320,11 @@ fn keep_lists(pool: &Pool, state: &Path, reports: &Map<Observation>) -> Result<(
     let mut news: Vec<_> = reports
         .iter()
         .filter(|(_, seen)| !seen.models.is_empty())
-        .filter_map(|(id, seen)| Some((name::tool(&pool.resources[id])?, &seen.models)))
+        .filter_map(|(id, seen)| Some((name::list(&pool.resources[id])?, &seen.models)))
         .collect();
     if !news.is_empty() {
         let known = Ledger::load(state)?.listed;
-        news.retain(|(tool, models)| known.get(*tool).is_none_or(|old| old.models != **models));
+        news.retain(|(tool, models)| known.get(tool).is_none_or(|old| old.models != **models));
     }
     if news.is_empty() {
         return Ok(());
@@ -309,7 +332,7 @@ fn keep_lists(pool: &Pool, state: &Path, reports: &Map<Observation>) -> Result<(
     change(state, |l| {
         for (tool, models) in news {
             let models = models.clone();
-            l.listed.insert(tool.into(), Listed { at: now(), models });
+            l.listed.insert(tool, Listed { at: now(), models });
         }
         Ok(())
     })
@@ -560,7 +583,11 @@ pub(crate) fn diagnose(
         };
         // The next call may try whether the tool is right. Until then nobody counts on it.
         let out = || out.contains(id).then(|| sign_ins::missing(pool, id));
-        let blocked = why(false).or_else(out);
+        let how = |why: String| match why == format!("nobody is signed in for {id}") {
+            true => sign_ins::missing(pool, id),
+            false => why,
+        };
+        let blocked = why(false).map(how).or_else(out);
         let leads = blocked.as_ref().and_then(|_| why(true).or_else(out));
         let said = blocked
             .as_ref()

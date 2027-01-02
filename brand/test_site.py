@@ -267,6 +267,18 @@ class Site(unittest.TestCase):
         self.assertTrue(all("form-action 'none'" in value or "form-action 'self'" in value for value in policies))
         self.assertTrue(all("form-action 'none'" in value for r in json.loads((SITE / "vercel.json").read_text())["headers"] if r.get("source") not in ("/account", "/account/device", "/cloud/device") for h in r["headers"] if h["key"] == "Content-Security-Policy" for value in [h["value"]]))
 
+    def test_cloud_account_guest_explains_the_private_beta(self):
+        page = PAGES["/account"]
+        guest = page.source.split('<div id="account-guest">', 1)[1].split('<div id="account-user"', 1)[0]
+        self.assertIn("Spool Cloud is a paid private beta. Public signup is closed.", guest)
+        self.assertIn('<a href="/contact?topic=spool-cloud">Request beta access</a>', guest)
+        self.assertIn('<a class="button" href="/api/auth/github">Sign in with GitHub</a>', guest)
+        self.assertEqual(page.source.count('href="/api/auth/github"'), 1)
+        self.assertNotIn("Request beta access", page.source.split('<div id="account-user"', 1)[1])
+        markdown = (OUT / "account.md").read_text()
+        self.assertIn("Spool Cloud is a paid private beta. Public signup is closed.", markdown)
+        self.assertIn("[Request beta access](https://spoolsf.com/contact?topic=spool-cloud)", markdown)
+
     def test_home_links_to_pairing_for_a_running_factory(self):
         self.assertIn('<a href="/docs/phone">Pair your phone</a>', HOME.source)
         self.assertIn("Its host must stay online and reachable.", HOME.source)

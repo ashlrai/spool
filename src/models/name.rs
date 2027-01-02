@@ -180,8 +180,18 @@ pub fn tool(r: &Resource) -> Option<&str> {
     r.tool().filter(|_| r.host.is_none())
 }
 
+/// The name of that list. Each account of a tool has its own.
+pub fn list(r: &Resource) -> Option<String> {
+    let tool = tool(r)?;
+    let tool = match r.own().iter().any(|word| word == "--console") {
+        true => "claude-console",
+        false => tool,
+    };
+    Some(crate::sign_ins::list(&r.command, &r.env, tool))
+}
+
 pub(super) fn listed<'a>(r: &Resource, ledger: &'a Ledger) -> Option<&'a Listed> {
-    ledger.listed.get(tool(r)?)
+    ledger.listed.get(&list(r)?)
 }
 
 /// Write down with a call what it worked with.

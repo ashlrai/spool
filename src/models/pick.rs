@@ -121,15 +121,16 @@ fn named<'a>(pool: &'a Pool, ledger: &Ledger, fleet: &Map<Value>) -> Vec<Way<'a>
     let alone: BTreeSet<_> = alone.map(|a| &a.writer).collect();
     for (id, r) in &pool.resources {
         if !r.disabled && alone.contains(id) {
-            let team = teams.entry((&r.group, name::tool(r))).or_default();
+            let team = teams.entry((&r.group, name::tool(r), name::list(r)));
+            let team = team.or_default();
             team.push(id);
         }
     }
     let mut found = vec![];
-    for ((group, tool), mut workers) in teams {
+    for ((group, tool, list), mut workers) in teams {
         // One that is on, if there is one.
         workers.sort_by_key(|id| ledger.off.contains(*id));
-        let list = tool.and_then(|tool| ledger.listed.get(tool));
+        let list = list.and_then(|list| ledger.listed.get(&list));
         let first = list.and_then(|list| list.models.get("default")?.usual.model.as_deref());
         let offers: Vec<_> = list
             .iter()
@@ -393,10 +394,10 @@ pub(crate) fn offered(pool: &Pool, ledger: &Ledger) -> Vec<Value> {
     }
     let on = pool.resources.values().filter(|r| !r.disabled);
     let accounts: BTreeSet<_> = on
-        .filter_map(|r| Some((&r.group, name::tool(r)?)))
+        .filter_map(|r| Some((&r.group, name::tool(r)?, name::list(r)?)))
         .collect();
-    for (account, tool) in accounts {
-        let list = ledger.listed.get(tool).into_iter();
+    for (account, tool, list) in accounts {
+        let list = ledger.listed.get(&list).into_iter();
         let mut list: Vec<_> = list.flat_map(|list| &list.models).collect();
         list.sort_by_key(|(_, offer)| offer.place);
         for (id, offer) in list {
