@@ -4114,6 +4114,64 @@ fn an_edit_of_the_pool_throws_no_job_out() {
     }
 }
 
+/// A shift was killed in its first check. The next one took the folder of that run away, since
+/// the pool is another one now, and was killed before it said so.
+#[test]
+fn a_job_whose_run_went_away_before_its_first_call_begins_anew() {
+    for (held, units) in [(false, 0), (true, 0), (true, 1)] {
+        let q = Queue::new();
+        q.define("one", &["a"]);
+        let path = q.root().join("one/m.json");
+        let mut mission: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let check = r#"grep -qx fixed code && exit 0
+            touch "$1/checks"
+            until test -e "$1/release"; do sleep 0.02; done
+            exit 1"#;
+        mission["verify"] = json!(["sh", "-c", check, "check", q.root()]);
+        fs::write(&path, mission.to_string()).unwrap();
+        q.json(&["add", "one/m.json", "--id", "one"]);
+        let mut shift = q.command(&["work"]).stdout(Stdio::null()).spawn().unwrap();
+        q.wait("checks");
+        shift.kill().unwrap();
+        shift.wait().unwrap();
+        fs::write(q.root().join("release"), "").unwrap();
+        q.edit_pool(|pool| pool["groups"]["a"]["slots"] = json!(2));
+        fs::remove_dir_all(q.root().join(".spool/runs/q-one")).unwrap();
+
+        let path = q.root().join(".spool/queue/jobs/one/receipt.json");
+        let mut receipt: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            (&receipt["status"], &receipt["units"]),
+            (&json!("running"), &json!(0))
+        );
+        assert!(receipt["binding"].is_string());
+        if held {
+            // An older version went on from there, and then held it.
+            receipt["status"] = json!("held");
+            receipt["reason"] = json!("checkpoint_mismatch");
+            receipt["units"] = json!(units);
+            fs::write(&path, receipt.to_string()).unwrap();
+            // It took one file after the other away, and this one can be the last.
+            let run = q.root().join(".spool/runs/q-one");
+            fs::create_dir(&run).unwrap();
+            fs::write(run.join("lock"), "").unwrap();
+            q.json(&["retry", "one"]);
+        }
+        q.json(&["work"]);
+        // Nobody knows what became of a call that was paid.
+        let (status, calls) = match units {
+            0 => ("verified", "one a\n"),
+            _ => ("held", ""),
+        };
+        let job = q.json(&["status", "one"]);
+        assert_eq!(
+            (&job["status"], q.calls().as_str()),
+            (&json!(status), calls),
+            "{job}"
+        );
+    }
+}
+
 #[test]
 fn a_job_whose_agent_left_the_pool_goes_to_another_or_says_that_nobody_may() {
     let work = ["work", "--all-in", "--live", "--learn"];

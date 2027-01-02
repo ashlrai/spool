@@ -2167,7 +2167,7 @@ fn consume(
                         queue.dropped(e)?;
                         continue;
                     }
-                    if moved && other.is_none() {
+                    if (moved || queue.lost_its_run(&e)) && other.is_none() {
                         let Some(next) = queue.take_along(&e, pool, &digest, opts)? else {
                             if lost_calls {
                                 continue;
