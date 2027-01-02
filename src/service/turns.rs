@@ -229,7 +229,7 @@ impl Turns {
             word: None,
             open: vec![],
         };
-        thread::spawn(move || side.run());
+        crate::transport::apart(move || side.run());
         turns
     }
 

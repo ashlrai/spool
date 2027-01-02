@@ -42,7 +42,7 @@ pub(super) fn fetch(c: &Collector, limit: Duration) -> Result<Collected, Missed>
         return Err(anyhow::anyhow!("{}.", transport::name_account(variable)).into());
     }
     crate::kit::stays(&c.command)?;
-    let wd = tempfile::tempdir().context("make a temporary folder")?;
+    let wd = tempfile::tempdir_in(crate::storage::temp()).context("make a temporary folder")?;
     let (start, began) = (now(), Instant::now());
     let ms = limit.as_millis() as u64;
     let result = match transport::reader(&c.command, wd.path(), ms, MAX_BYTES, &c.env) {
