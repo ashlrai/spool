@@ -150,6 +150,12 @@ it is [`spool check`](checks.md). Elsewhere it is `cargo test --locked`, `go tes
 project has first, or what you write after `--`. It has
 no network and 30 minutes.
 
+What Cargo and Go need for it is loaded before, into a folder of its own that goes away again
+afterwards. It comes only from crates.io or through the usual proxy of Go. That happens away from
+the settings of the project, and starts nothing of it or of a package. A project that takes
+something straight from a repository gets none of this. Whoever said yes to `--weekly` before
+Spool could do it says so again to allow it.
+
 A check says less if the change also changed what it runs. So the pull request names each file
 in which it did that, such as `package.json` or `pytest.ini`, and each test that was there and
 is another one now.
