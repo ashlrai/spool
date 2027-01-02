@@ -26,6 +26,10 @@ Give “@spool the export forgets the last row” to an agent?
 to pass and what it may cost. A request only adds its words to the goal, as a quotation. Nobody
 who asks can choose a command, a file or a check, and nothing starts without your yes.
 
+Spool reads the whole mission before the first look and names a mistake in it. If you change it
+later, the next look gives the new one to every request that still waits for your answer. A draft
+in `.spool/requests` that you changed by hand stays as it is, and so does one with an answer.
+
 Spool only reads there. It writes no comment, moves no issue and sends no message.
 
 ## The check has to be able to fail
@@ -39,6 +43,7 @@ test that fails without the change and passes with it:
 {
   "version": 1,
   "family": "fix",
+  "budget": 2,
   "goal": "Do what is asked for below. Add a test to test_export.py that fails without your change.",
   "root": "../my-project",
   "files": ["export.py", "test_export.py"],
@@ -83,8 +88,7 @@ spool requests jira --site example.atlassian.net --project APP --email you@examp
 
 The question follows its issue. The next look gives it the new words of an issue that somebody
 edited, and takes it away once the issue is closed or has lost the label. A job goes on with what it
-began with. A draft in `.spool/requests` that you changed by hand stays as you wrote it, and Spool
-says so when its issue says something else by now.
+began with. If you changed a draft by hand, Spool says so when its issue says something else by now.
 
 Several labels, teams, projects and sites can go on side by side, each with a mission of its own. An
 issue with two of your labels is asked about once.

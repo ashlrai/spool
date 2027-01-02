@@ -132,10 +132,40 @@ class GitHubRequestsTests(unittest.TestCase):
         self.assertIn(f"https://github.com/{REPO}/pull/13", request["goal"])
         self.assertIn("not fetched or run", request["goal"])
         # Whoever decides about a draft sees who asked for what, without the mission.
-        self.assertEqual(self.read("from/mention-12-11.json"), {
+        origin = self.read("from/mention-12-11.json")
+        self.assertEqual(origin.pop("draft_sha256"),
+                         github_requests.digest((self.drafts / "mention-12-11.json").read_text()))
+        self.assertEqual(origin, {
             "version": 1, "kind": "github_request", "by": "@maintainer", "place": "o/r#12",
             "link": f"https://github.com/{REPO}/issues/12#c11", "request": "spool look at this"})
         self.assertEqual(self.read("from/pull_request-13-12.json")["place"], "o/r#13")
+
+    def test_a_draft_that_waits_follows_its_template_and_any_other_stays(self):
+        words = "spool do it\n\nGitHub: @x wrote this"
+        raw = stream([comment(n, "maintainer", "MEMBER", words, AT.format(n=n), n) for n in (1, 2, 3)])
+        cfg = self.configure()
+        names = github_requests.process(cfg, raw, "2026-12-30")["drafts"]
+        before = [self.read(name) for name in names]
+        self.assertEqual(github_requests.renew(cfg, names), 0)
+        # The second one was changed by hand, and the third one has its answer.
+        (self.drafts / names[1]).write_text(json.dumps(dict(before[1], budget=7)))
+        at = (self.drafts / "from" / names[0]).stat().st_mtime_ns
+        for budget in (2, 3):
+            template = dict(MISSION, goal="Repair what is asked for.", budget=budget, root="app")
+            (self.root / "mention.json").write_text(json.dumps(template))
+            cfg = github_requests.configure(str(self.root / "requests.json"))
+            self.assertEqual(github_requests.renew(cfg, names[:2]), 1)
+            new = self.read(names[0])
+            said = before[0]["goal"][len(GOAL["mention"]):]
+            self.assertIn("> GitHub: @x wrote this", said)
+            self.assertEqual(new, dict(template, goal="Repair what is asked for." + said, root="../app"))
+        # A request is as old as it was, and is asked about in the same place.
+        self.assertEqual((self.drafts / "from" / names[0]).stat().st_mtime_ns, at)
+        self.assertEqual(self.read(names[1])["budget"], 7)
+        self.assertEqual(self.read(names[2]), before[2])
+        # A look at another repository has another mission.
+        other = dict(cfg, repo="o/other", templates={"mention": dict(MISSION, goal="Something else.")})
+        self.assertEqual(github_requests.renew(other, names[:1]), 0)
 
     def test_a_repeated_run_produces_none(self):
         raw = stream([opened(13, "teammate", AT.format(n=1), 12)])

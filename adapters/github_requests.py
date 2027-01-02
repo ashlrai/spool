@@ -10,7 +10,9 @@ each comment that names Spool and each opened pull request once more. Saved
 pages of events come from standard input, and what they do not tell is
 reported as "unread". Each event the owner chose becomes a draft mission from
 the owner's own template, and a cursor remembers how far the run read. Who asked
-for what is in a file of the same name in the folder "from" beside it. The
+for what is in a file of the same name in the folder "from" beside it. With
+`--waiting`, standard input names the drafts without an answer. Each of these is
+made anew if its template changed, unless somebody changed the draft. The
 first run only records where it started unless --since is given, which can also
 come in a later run. Nothing is queued here: `spool requests github` asks the
 owner about each draft.
@@ -28,6 +30,7 @@ requests.json, beside which every relative path in it is read:
 """
 import argparse
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -205,11 +208,48 @@ def draft(template, kind, info, repo, name, at):
     return dict(template, goal=text[:LONGEST].rstrip())
 
 
-def origin(kind, info, repo):
+def origin(kind, info, repo, made):
     """Who asked for what, and where, for whoever decides about the draft."""
     text = info["body"] if kind == "mention" else plain(info["title"], 300)
     return {"version": 1, "kind": "github_request", "by": "@" + info["by"],
-            "place": f"{repo}#{info['number']}", "link": info["url"], "request": text}
+            "place": f"{repo}#{info['number']}", "link": info["url"], "request": text,
+            "draft_sha256": digest(written(made))}
+
+
+def written(document):
+    return json.dumps(document, indent=2, ensure_ascii=False) + "\n"
+
+
+def digest(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def renew(cfg, waiting):
+    """Make these drafts from their templates as those are now. Returns how many changed."""
+    changed = 0
+    for name in waiting:
+        template = cfg["templates"].get(name.split("-")[0])
+        draft, source = cfg["drafts"] / name, cfg["drafts"] / "from" / name
+        try:
+            row, old = json.loads(source.read_text()), draft.read_text()
+            # Spool quotes what others wrote, so no line of theirs begins like this.
+            words = re.split(r"(?m)^(?=GitHub: @)", json.loads(old)["goal"])[-1]
+            mine = row["place"].rpartition("#")[0].casefold() == cfg["repo"].casefold()
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+        # A draft that somebody changed stays, and so does one of an older Spool.
+        if template is None or not mine or row.get("draft_sha256") != digest(old):
+            continue
+        new = written(dict(template, goal=f"{template['goal'].rstrip()}\n\n{words}".strip()[:LONGEST].rstrip()))
+        if new == old:
+            continue
+        for path, text in ((draft, new), (source, written(dict(row, draft_sha256=digest(new))))):
+            staging = path.with_name(path.name + ".tmp")
+            staging.write_text(text)
+            os.utime(staging, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns))  # It is as old as it was.
+            os.replace(staging, path)
+        changed += 1
+    return changed
 
 
 def write(drafts, name, document):
@@ -217,7 +257,7 @@ def write(drafts, name, document):
     path = drafts / name
     if path.exists() or path.is_symlink():
         return None
-    text = json.dumps(document, indent=2, ensure_ascii=False) + "\n"
+    text = written(document)
     staging = drafts / (name + ".tmp")
     staging.write_text(text)
     try:
@@ -399,10 +439,10 @@ def process(cfg, raw, since=None, ask=None):
         if before or (cfg["drafts"] / name).exists():
             continue
         (cfg["drafts"] / "from").mkdir(parents=True, exist_ok=True)
+        new = draft(cfg["templates"][kind], kind, info, cfg["repo"], cfg["name"], where[0])
         # The draft comes last, so none is ever there without its origin.
-        write(cfg["drafts"] / "from", name, origin(kind, info, cfg["repo"]))
-        made = write(cfg["drafts"], name,
-                     draft(cfg["templates"][kind], kind, info, cfg["repo"], cfg["name"], where[0]))
+        write(cfg["drafts"] / "from", name, origin(kind, info, cfg["repo"], new))
+        made = write(cfg["drafts"], name, new)
         if made is not None:
             drafts.append(made.name)
     if seen:
@@ -418,17 +458,20 @@ def main(argv=None, raw=None):
     parser.add_argument("config", help="the requests.json described in this file's docstring")
     parser.add_argument("--fetch", action="store_true",
                         help="ask `gh` for the repository's events instead of reading standard input")
+    parser.add_argument("--waiting", action="store_true",
+                        help="with --fetch: standard input is a list of the drafts that wait for an answer")
     parser.add_argument("--since", help="take events after this time, also those from before the first run")
     args = parser.parse_args(argv)
     try:
         cfg = configure(args.config)
+        changed = renew(cfg, json.load(sys.stdin)) if args.fetch and args.waiting else 0
         if args.fetch:
             raw = fetch(cfg["repo"])
         elif raw is None:
             raw = sys.stdin.buffer.read(INPUT + 1)
             if len(raw) > INPUT:
                 raise Failed(f"The events were longer than {INPUT} bytes.")
-        result = process(cfg, raw, args.since, one if args.fetch else None)
+        result = dict(process(cfg, raw, args.since, one if args.fetch else None), changed=changed)
     except Failed as why:
         # Spool reads the first, and a person the second.
         print(json.dumps({"error": str(why)}))

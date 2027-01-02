@@ -8,7 +8,8 @@ methods. A message that starts with a mention of Spool's member, then the
 name of a template, then a short request becomes one draft in the drafts
 folder: the template whose goal gained the quoted request. The channel, thread
 and message time it came from are in a file of the same name in the folder
-"from" beside it.
+"from" beside it. With --waiting, standard input names the drafts without an
+answer, and each that nobody changed is made anew from its template.
 
 Messages from bots, edits, other people and other channels give nothing, an
 unknown template and a request without words are reported, and reading a message again gives the same
@@ -17,6 +18,7 @@ nothing to the queue: `spool requests slack` asks the owner about each draft.
 """
 import argparse
 import contextlib
+import hashlib
 import http.client
 import json
 import os
@@ -317,9 +319,42 @@ def draft(template, request):
     return mission
 
 
-def origin(name, channel, row, request):
+def written(item):
+    return json.dumps(item, ensure_ascii=False, sort_keys=True, indent=2).encode() + b"\n"
+
+
+def digest(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def renew(cfg, waiting):
+    """Make these drafts from their templates as those are now. Returns how many changed."""
+    changed = 0
+    for name in waiting:
+        file, source = cfg.drafts / name, cfg.drafts / "from" / name
+        try:
+            row, old = json.loads(source.read_bytes()), file.read_bytes()
+            template = cfg.templates.get(row["template"]) if row["channel"] == cfg.channel else None
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        # A draft that somebody changed stays, and so does one of an older Spool.
+        if template is None or row.get("draft_sha256") != digest(old):
+            continue
+        new = draft(template, row["request"])
+        if written(new) == old or len(new["goal"]) > 65536:
+            continue
+        for path, item in ((file, new), (source, dict(row, draft_sha256=digest(written(new))))):
+            at = path.stat()
+            replace(path, written(item))
+            os.utime(path, ns=(at.st_atime_ns, at.st_mtime_ns))  # It is as old as it was.
+        changed += 1
+    return changed
+
+
+def origin(name, channel, row, request, mission):
     """Where a draft came from. The queue refuses a mission that holds this itself."""
     return {"version": 1, "kind": "slack_request", "template": name,
+            "draft_sha256": digest(written(mission)),
             "channel": channel, "thread": row.get("thread_ts") or row["ts"], "ts": row["ts"],
             "sender": row["user"], "request": request}
 
@@ -343,7 +378,7 @@ def write_new(path, item):
     # what an older version left on a full disk.
     if path.exists() and path.stat().st_size:
         return False
-    replace(path, json.dumps(item, ensure_ascii=False, sort_keys=True, indent=2).encode() + b"\n")
+    replace(path, written(item))
     return True
 
 
@@ -404,7 +439,7 @@ def process(rows, cfg, state, folder):
             report["refused"].append({"why": why, "ts": ts, "sender": user})
             continue
         file = draft_name(channel, ts)
-        if write_draft(folder, file, mission, origin(name, channel, row, request)):
+        if write_draft(folder, file, mission, origin(name, channel, row, request, mission)):
             report["drafts"].append(file)
         else:
             report["known"] += 1
@@ -502,10 +537,12 @@ def main(argv=None):
     p.add_argument("--workspace")
     p.add_argument("--state", type=Path)
     p.add_argument("--fetch", action="store_true")
+    p.add_argument("--waiting", action="store_true")
     args = p.parse_args(argv)
     try:
         cfg = configure(args)
         state, held = load_state(cfg.state), []
+        changed = renew(cfg, json.load(sys.stdin)) if args.fetch and args.waiting else 0
         if args.fetch:
             token = os.getenv("SPOOL_SLACK_TOKEN")
             user, rows, threads, state["cursor"] = fetch(
@@ -523,7 +560,7 @@ def main(argv=None):
             # What was read is kept. The next look asks for the rest.
             raise held[0]
         print(json.dumps({"version": 1, "state": "recorded",
-                          "cursor": state["cursor"], **report}))
+                          "cursor": state["cursor"], "changed": changed, **report}))
         return 0
     except Hold as err:
         print(json.dumps({"state": str(err), **err.details}))

@@ -190,6 +190,75 @@ fn a_look_that_is_refused_leaves_the_one_that_goes_on_as_it_is() {
     assert!(settings().contains("other.json"));
 }
 
+/// Before, only the yes to a request said so, and that request could not be helped any more.
+#[test]
+fn a_mission_with_a_mistake_is_named_before_the_first_look() {
+    let f = Factory::new();
+    let page = include_str!("../docs/requests.md").split("```json\n");
+    let page = page.filter_map(|part| part.split("```").next());
+    let page = page.skip(1).find(|json| json.contains("\"prove\""));
+    let project = f.root().join("project");
+    let project = project.to_str().unwrap();
+    let page = page.unwrap().replace("/path/to/my-project", project);
+    let mut mission: Value = serde_json::from_str(&page).unwrap();
+    assert_eq!(mission["root"], "../my-project");
+    mission["root"] = json!("../project");
+    for file in ["export.py", "test_export.py"] {
+        fs::write(f.root().join("project").join(file), "").unwrap();
+    }
+    let budget = mission.as_object_mut().unwrap().remove("budget").unwrap();
+    f.write("project/fix.json", &mission);
+    let github = ["requests", "github", "o/r", "--mention", "project/fix.json"];
+    let why = f.why(&github);
+    assert!(
+        why.contains("project/fix.json cannot become a job"),
+        "{why}"
+    );
+    assert!(why.contains("missing field `budget`"), "{why}");
+    assert!(!f.root().join("asked").exists());
+
+    mission["budget"] = budget;
+    mission["writable"] = json!(["export.py", "new.py"]);
+    f.write("project/fix.json", &mission);
+    let why = f.why(&github);
+    assert!(why.contains("new.py, which is not an input file"), "{why}");
+    mission["writable"] = json!(["export.py"]);
+    f.write("project/fix.json", &mission);
+    assert_eq!(f.look()["primed"], true);
+}
+
+#[test]
+fn a_request_that_waits_gets_the_mission_as_it_is_now() {
+    let f = Factory::new();
+    let before = (1, "OWNER", "hello");
+    f.events(&[before]);
+    f.look();
+    let all = [2, 3, 4].map(|id| (id, "OWNER", "spool keep the last row"));
+    f.events(&[&[before][..], &all].concat());
+    f.look();
+    f.json(&["inbox", "answer", "request-mention-7-2", "yes"]);
+    f.json(&["inbox", "answer", "request-mention-7-3", "go"]);
+    let path = f.root().join("project/fix.json");
+    let mut mission: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    mission["budget"] = json!(5);
+    f.write("project/fix.json", &mission);
+    let says = "1 request changed with its issue or with your mission.";
+    assert_eq!(f.look()["summary"], says);
+    assert_eq!(f.look()["summary"], "Nobody asked for anything new.");
+    let budgets = [2, 3, 4].map(|id| {
+        let draft = f
+            .root()
+            .join(format!(".spool/requests/mention-7-{id}.json"));
+        let draft: Value = serde_json::from_slice(&fs::read(draft).unwrap()).unwrap();
+        draft["budget"].clone()
+    });
+    assert_eq!(budgets, [2, 2, 5].map(|budget| json!(budget)));
+    f.json(&["inbox", "answer", "request-mention-7-4", "yes"]);
+    let job = f.json(&["queue", "describe", "mention-7-4"]);
+    let goal = job["goal"].as_str().unwrap();
+    assert!(goal.contains("> spool keep the last row"), "{job}");
+}
+
 /// A yes is for all of the words.
 #[test]
 fn a_question_says_how_much_of_a_request_it_leaves_out() {
