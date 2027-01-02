@@ -3717,6 +3717,66 @@ fn a_first_plan_installs_the_packages_of_a_folder_there() {
     assert_eq!(repo.after("front/a.js", "2\n"), ["npm-front-test"]);
 }
 
+/// The list has room for 64 checks, and here are 80 packages.
+#[test]
+fn a_first_plan_has_one_row_for_many_packages_that_are_alike() {
+    let mut files = vec![
+        ("libs/core/c.go".to_owned(), "1\n"),
+        ("libs/README.md".into(), "1\n"),
+    ];
+    for n in 10..90 {
+        files.push((format!("libs/p{n}/go.mod"), "module p\n"));
+        files.push((format!("libs/p{n}/docs/a.md"), "1\n"));
+        let code = match n {
+            88 => "broken\n",
+            89 => "import p15\n",
+            _ => "1\n",
+        };
+        files.push((format!("libs/p{n}/a.go"), code));
+    }
+    let files: Vec<_> = files.iter().map(|(name, text)| (&**name, *text)).collect();
+    let repo = Repo::plain(&files);
+    repo.program(
+        "go",
+        "#!/bin/sh\ncase \"$*\" in version | *download) exit ;; -C*test*) ;; *) exit 1 ;; esac\n\
+         cd \"$2\" && cat go.mod ../core/c.go > /dev/null || exit 1\n\
+         case $(cat a.go) in *p15*) cat ../p15/a.go > /dev/null ;; *broken*) exit 1 ;; esac\n",
+    );
+    let Some(said) = drafted(&repo) else { return };
+    assert_eq!(ids(&said), ["go-test-libs", "go-test-libs-p89"]);
+    let row = &said["checks"][0];
+    assert_eq!(row["runs"], "go -C libs/{name} test ./...");
+    assert_eq!(row["packages"], 78);
+    let why = left(&said, "go -C libs/p88 test ./...");
+    assert!(why.contains("fails here"), "{why}");
+    // Each one runs for its own files, and all of them for what they share.
+    assert_eq!(repo.after("libs/p40/a.go", "2\n"), ["go-test-libs/p40"]);
+    repo.git(&["checkout", "-q", "."]);
+    assert_eq!(
+        repo.after("libs/p15/a.go", "2\n"),
+        ["go-test-libs/p15", "go-test-libs-p89"]
+    );
+    repo.git(&["checkout", "-q", "."]);
+    for other in ["libs/p40/docs/a.md", "libs/p88/a.go", "libs/README.md"] {
+        assert_eq!(repo.after(other, "2\n"), [""; 0], "{other}");
+    }
+    repo.git(&["checkout", "-q", "."]);
+    assert_eq!(repo.after("libs/core/c.go", "2\n").len(), 79);
+    repo.git(&["checkout", "-q", "."]);
+    // A new one has its check at once.
+    repo.write("libs/new/go.mod", "module new\n");
+    assert_eq!(repo.after("libs/new/a.go", "1\n"), ["go-test-libs/new"]);
+    // Nobody can ask for files of one package where no check is for it.
+    let plan = fs::read_to_string(repo.root().join("checks.json")).unwrap();
+    repo.write(
+        "checks.json",
+        &plan.replace("\"each\": \"libs/{name}/go.mod\",", ""),
+    );
+    let said = repo.spool(&["--list"]).output().unwrap();
+    let said = String::from_utf8_lossy(&said.stderr).into_owned();
+    assert!(said.contains("so it needs `each`"), "{said}");
+}
+
 #[test]
 fn a_first_plan_list_works_when_a_plan_is_already_there() {
     let repo = Repo::new(
