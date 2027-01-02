@@ -73,15 +73,18 @@ const NOTICES = {
   payment_failed: at => `Your last payment failed. Your hosted factory stops ${at ? `on ${day(at)}` : 'soon'}, unless you pay. Press Manage billing.`,
   payment_grace_ended: () => 'Your last payment failed, so your hosted factory has stopped. Press Manage billing to pay.',
   payment_incomplete: () => 'Your payment is not complete yet. Press Manage billing to finish it.',
-  subscription_ended: () => 'Your subscription has ended. Choose a plan to go on.',
+  subscription_ended: (at, sold) => `Your subscription has ended.${sold ? ' Choose a plan to go on.' : ''}`,
   period_ending: at => `This billing period ends on ${day(at)}.`,
 }
 
 /** What about paying cannot wait, or else the next step of somebody who is new. */
 function notices(body) {
+  const sold = body.plans.some(({ paid }) => paid), next = body.onboarding?.next
+  const closed = !sold && !confirming && !body.plan.subscribed && next === 'choose_plan'
+  show('account-closed', closed)
   if (confirming) return show('account-notices', false)
-  const all = (body.billing_notices ?? []).flatMap(({ kind, at }) => NOTICES[kind]?.(at) ?? [])
-  if (!all.length && body.onboarding && body.onboarding.next !== 'complete') all.push(body.onboarding.explanation)
+  const all = (body.billing_notices ?? []).flatMap(({ kind, at }) => NOTICES[kind]?.(at, sold) ?? [])
+  if (!all.length && next && next !== 'complete' && !closed) all.push(body.onboarding.explanation)
   $('account-notices').replaceChildren(...all.map(text => node('li', text)))
   show('account-notices', all.length > 0)
 }
@@ -235,6 +238,7 @@ const REFUSED = {
   'Sign in required': 'You are not signed in any more. Load this page again.',
   'Invalid request': 'That did not work. Load this page again.',
   'Checkout is unavailable': 'Nothing can be bought right now. Try again in a few minutes.',
+  checkout_closed: 'Spool Cloud is a private beta, and you cannot buy a plan yet. Ask for access at spoolsf.com/contact.',
   checkout_request_conflict: 'This purchase is being opened already. Wait a moment, then press the button again.',
   unavailable: 'The accounts are out of reach right now. Try again in a minute.',
 }

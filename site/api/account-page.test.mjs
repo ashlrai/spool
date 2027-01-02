@@ -21,21 +21,21 @@ import { POST as unlink } from './cloud/unlink.mjs'
 
 const origin = 'https://spoolsf.com', secret = 'session-test-secret-aaaaaaaaaaaaaaaa'
 const env = {
-  SESSION_SECRET: secret, SPOOL_TEST_STORE: 'memory', STRIPE_SECRET_KEY: 'sk_test',
+  SESSION_SECRET: secret, SPOOL_TEST_STORE: 'memory', STRIPE_SECRET_KEY: 'sk_test', SPOOL_CLOUD_CHECKOUT: 'open',
   STRIPE_PRICE_PRO_MONTHLY: 'price_pro', STRIPE_PRICE_TEAM_MONTHLY: 'price_team',
 }
 const pricing = { defaultPlan: 'free', plans: [{ id: 'free', name: 'Free', quotas: { factories: 1 } }] }
 const script = new (Object.getPrototypeOf(async function () {}).constructor)('document', 'location', 'fetch', 'history', 'setTimeout', readFileSync(new URL('../account.js', import.meta.url), 'utf8'))
 
 /** A site with one person. */
-async function world({ signedIn = true, broken = false, plans = pricing } = {}) {
+async function world({ signedIn = true, broken = false, plans = pricing, more = {} } = {}) {
   process.env.SESSION_SECRET = secret
   const store = memoryStore()
   useStore(store)
   await store.upsertUser({ user_id: 'u1', github_id: '1', login: 'octocat', name: 'Octo' })
   await store.createSession({ session_hash: sha256('cookie'), user_id: 'u1', expires_at: Math.floor(Date.now() / 1000) + 600 })
   if (broken) store.ready = async () => { throw new Error('no database') }
-  const options = { env, store, pricing: plans, fetcher: () => assert.fail('nobody asks Stripe here') }
+  const options = { env: { ...env, ...more }, store, pricing: plans, fetcher: () => assert.fail('nobody asks Stripe here') }
   const functions = {
     '/api/account': account(options), '/api/auth/device/approve': approve(options), '/api/auth/device/start': start(options),
     '/api/cloud/device': device, '/api/cloud/device/confirm': device, '/api/cloud/device/token': device,
@@ -256,6 +256,37 @@ test('whoever has linked more than a plan has room for hears what to unlink, or 
   assert.equal(page.at(), null)
 })
 
+test('only whom the site names can buy a plan, and everybody else is shown where to ask', async () => {
+  const sentence = readFileSync(new URL('../account.html', import.meta.url), 'utf8').match(/<p id="account-closed" hidden>(.*)<\/p>/)[1]
+  assert.match(sentence, /cannot buy a plan yet\. <a href="\/contact\?topic=spool-cloud">/)
+  // The person here has the GitHub user ID 1.
+  for (const [setting, may] of [[undefined, false], ['', false], [' , ', false], ['11, 21', false], ['opened', false], ['open', true], ['11, 1', true]]) {
+    const { store, call } = await world({ plans: null, more: { SPOOL_CLOUD_CHECKOUT: setting } })
+    const look = async () => {
+      const page = await open('/account', call), list = page.$('account-notices')
+      return { closed: !page.$('account-closed').hidden, buttons: page.$('account-upgrade').kids.length > 0, notice: list.hidden ? '' : list.kids.map(kid => kid.textContent).join() }
+    }
+    const { closed, buttons, notice } = await look()
+    assert.deepEqual([closed, buttons, /^Choose a plan/.test(notice)], [!may, may, may], String(setting))
+    const { csrf, plans, onboarding } = await (await call('/api/account')).json()
+    assert.equal(plans.some(plan => plan.paid || plan.checkout_available.month), may)
+    assert.equal(/^Choose/.test(onboarding.explanation), may)
+    // Nor does it help to ask without the page. In this test Stripe answers nobody.
+    const answer = await call('/api/billing/checkout', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ plan: 'pro', csrf }) })
+    assert.deepEqual([answer.status, (await answer.json()).error], may ? [503, 'Checkout is unavailable'] : [403, 'checkout_closed'])
+    // Whoever had a plan is not told to choose another one.
+    const had = { user_id: 'u1', plan: 'local', status: 'canceled', stripe_customer_id: 'cus_1', stripe_subscription_id: 'sub_1' }
+    await store.saveEntitlement(had)
+    assert.equal((await look()).notice, may ? 'Your subscription has ended. Choose a plan to go on.' : 'Your subscription has ended.')
+    // Nor is whoever got a plan without paying told to ask for one.
+    await store.saveEntitlement({ user_id: 'u1', plan: 'pro', status: 'active' })
+    assert.deepEqual([(await look()).closed, (await look()).notice.slice(0, 16)], [false, 'Link the factory'])
+    await store.saveEntitlement({ ...had, plan: 'pro', status: 'active', interval: 'month' })
+    const page = await open('/account', call)
+    assert.deepEqual([page.$('account-closed').hidden, page.$('account-upgrade').kids.map(kid => kid.textContent)], [true, ['Manage billing']])
+  }
+})
+
 test('a page that could not sign out a lost computer says so', async () => {
   const { store, call } = await world()
   await store.saveInstallation({ user_id: 'u1', installation_id: 'lost', token_hash: 'h' })
@@ -326,6 +357,6 @@ test('a customer hears that a payment failed before the factory stops', async ()
   assert.match(notices[0], /^Your last payment failed\. Your hosted factory stops on \w+ \d+.*, unless you pay\. Press Manage billing\.$/)
   assert.match((await customer('pro', 'past_due', now() - week)).notices[0], /has stopped/)
   assert.match((await customer('pro', 'canceled', now() - week)).notices[0], /subscription has ended/)
-  // With nothing to say about paying, the page names the next step.
-  assert.match((await customer('pro', 'active', now() + week)).notices[0], /link the one on your computer/)
+  // With nothing to say about paying, the page names the next step. Nobody can create a hosted factory yet.
+  assert.deepEqual((await customer('pro', 'active', now() + week)).notices, ['Link the factory on your computer. Run spool cloud login there, then spool cloud link in its folder.'])
 })

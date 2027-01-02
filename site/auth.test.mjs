@@ -29,7 +29,7 @@ const pricing = {
 }
 const env = {
   SESSION_SECRET: secret, GITHUB_CLIENT_ID: 'github-client', GITHUB_CLIENT_SECRET: 'github-secret',
-  STRIPE_SECRET_KEY: 'sk_test_aaaaaaaa', STRIPE_WEBHOOK_SECRET: 'whsec_test_aaaaaaaa',
+  SPOOL_CLOUD_CHECKOUT: 'open', STRIPE_SECRET_KEY: 'sk_test_aaaaaaaa', STRIPE_WEBHOOK_SECRET: 'whsec_test_aaaaaaaa',
   SPOOL_TEST_STORE: 'memory',
 }
 

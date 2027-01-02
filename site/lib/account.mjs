@@ -25,6 +25,12 @@ export function requireCsrf(request, session, body) {
 const over = new Set(['canceled', 'incomplete_expired', 'inactive'])
 export const subscribed = (subscription, status) => Boolean(subscription) && !over.has(status)
 
+/** Whether this account may buy a plan. The setting is `open` for everybody, or names GitHub user IDs. Without it nobody may. */
+export function mayBuy(user, env) {
+  const named = (env.SPOOL_CLOUD_CHECKOUT ?? '').split(/[\s,]+/).filter(Boolean)
+  return named.includes('open') || named.includes(String(user.github_id))
+}
+
 /** The seats of a plan that this customer pays for, and whether Stripe said how many. Until then it is the least that the plan sells. */
 export function seatsOf(plan, row) {
   if (plan.per_seat !== true) return { seats: 1, known: row?.plan === plan.id && Number(row?.seats) > 0 }

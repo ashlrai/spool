@@ -602,6 +602,7 @@ Nothing below belongs in git.
 | `SESSION_SECRET` | mixed into session hashing |
 | `STRIPE_SECRET_KEY` | Checkout, Portal, meters |
 | `STRIPE_WEBHOOK_SECRET` | Stripe webhook signatures |
+| `SPOOL_CLOUD_CHECKOUT` | who may buy a plan: `open` for everybody, or GitHub user IDs such as `1234, 5678` (`id` at `https://api.github.com/users/NAME`). Missing or empty, nobody can, and the account page shows where to ask |
 | `STRIPE_PRICE_PRO_MONTHLY` | Pro monthly price id |
 | `STRIPE_PRICE_PRO_ANNUAL` | Pro annual price id |
 | `STRIPE_PRICE_TEAM_MONTHLY` | Team monthly seat price id |
