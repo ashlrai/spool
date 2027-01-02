@@ -633,6 +633,16 @@ fn a_second_account_of_a_tool_has_a_sign_in_of_its_own() {
         assert_eq!(tools[name]["state"], state, "{tools}");
         assert_eq!(tools[name]["workers"], json!([worker]), "{tools}");
     }
+    // So the app can say how to sign in to this one, and not to the first one again.
+    let workers = place.cli(&["status"])["workers"].clone();
+    for (name, sign_in) in [
+        ("grok", Value::Null),
+        ("spare", json!("spare")),
+        ("openai", Value::Null),
+    ] {
+        assert!(workers[name].is_object(), "{workers}");
+        assert_eq!(workers[name]["sign_in"], sign_in, "{name}");
+    }
     let entries = place.cli(&["inbox"])["entries"].clone();
     let asks = entries.as_array().unwrap().iter();
     let asks = asks.filter(|entry| entry["kind"] == "signin");

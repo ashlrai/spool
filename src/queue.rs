@@ -1326,7 +1326,7 @@ impl Queue<'_> {
         Ok(view)
     }
     /// Every job with every field, or what somebody needs for the next step.
-    fn summary(&self, all: bool) -> Result<Value> {
+    fn summary(&self, all: bool, pool_path: &Path) -> Result<Value> {
         let edit = if !all && self.dir.is_dir() {
             self.edit().ok()
         } else {
@@ -1364,7 +1364,8 @@ impl Queue<'_> {
             "units":units,"unreadable":unreadable});
         self.tell_hold(&mut report)?;
         report["jobs"] = Value::Array(jobs);
-        advance::inbox::summarize(self, &mut report, |id| {
+        let pool = read::<Pool>(pool_path).and_then(|pool| hash(&pool)).ok();
+        advance::inbox::summarize(self, pool.as_deref(), &mut report, |id| {
             (!all)
                 .then(|| self.get_at(id, Some(&ledger)).ok())
                 .flatten()
@@ -2236,8 +2237,8 @@ pub(crate) fn busy_files(state: &Path) -> BTreeSet<String> {
 }
 
 /// What the inbox says of plans. One that cannot be read says nothing there.
-pub(crate) fn stopped_plans(state: &Path) -> Map<Value> {
-    advance::inbox::stopped(&Queue::new(state)).unwrap_or_default()
+pub(crate) fn stopped_plans(state: &Path, pool: Option<&str>) -> Map<Value> {
+    advance::inbox::stopped(&Queue::new(state), pool).unwrap_or_default()
 }
 
 pub(crate) fn activity(
@@ -2494,7 +2495,7 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
             }
             Ok(json!({"version":1,"paused":pause}))
         }
-        Command::Status { id: None, all } => queue.summary(all),
+        Command::Status { id: None, all } => queue.summary(all, pool_path),
         Command::Status { id: Some(id), .. } => {
             let active = queue.consumer_active()?;
             let mut view = queue.view(&queue.get(&id)?, &Ledger::load(state)?, active)?;
