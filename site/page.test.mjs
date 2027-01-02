@@ -181,7 +181,18 @@ describe('site pages', { concurrency: 6 }, () => {
       const frame = async () => createHash('sha256').update(await page.screenshot()).digest('hex')
       const poster = `/docs/images/story-still${theme}.svg`
       await expect.poll(selected).toBe(poster)
-      const still = await frame()
+      // A picture can be complete before it is painted with its own font. So show both once,
+      // and take the still when two looks at it agree.
+      await page.emulateMedia({ reducedMotion: 'no-preference' })
+      await expect.poll(selected).toBe(`/docs/images/story${theme}.svg`)
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await expect.poll(selected).toBe(poster)
+      let still = await frame()
+      await expect.poll(async () => {
+        const before = still
+        still = await frame()
+        return still === before
+      }, { intervals: [250] }).toBe(true)
       await page.emulateMedia({ reducedMotion: 'no-preference' })
       await expect.poll(selected).toBe(`/docs/images/story${theme}.svg`)
       await expect.poll(frame).not.toBe(await frame())
