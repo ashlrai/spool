@@ -528,6 +528,10 @@ def write_drafts(tasks, args, label, look):
         row, new = known(out, job), origin(task, look, label, blob)
         there = file.read_bytes() if file.exists() else None
         asked = source.stat() if there is not None and source.exists() else None
+        # A yes to the words from before is none to these, so the question gets another name.
+        other = row.get("draft_sha256", new["draft_sha256"]) != new["draft_sha256"]
+        if row.get("edited") or other and not (there and still_says(there, task)):
+            new["edited"] = True
         # A task with two of the labels belongs to the look that found it first.
         others = row.get("label") not in (None, label) and row["label"] in task["labels"]
         if there is None:

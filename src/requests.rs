@@ -377,7 +377,7 @@ impl Ask {
         // Those without an answer follow the mission that they were made from.
         let gone = inbox::gone(state);
         let mut open = waiting(state);
-        open.retain(|draft| !gone.contains(&format!("request-{}", draft.id)));
+        open.retain(|draft| !draft.declined(gone.iter()));
         let open: Vec<_> = open.iter().filter_map(|d| d.mission.file_name()).collect();
         let open = open.iter().map(|name| name.to_string_lossy());
         let open = json!(open.collect::<Vec<_>>()).to_string();
@@ -533,6 +533,33 @@ pub(crate) struct Draft {
     pub more: usize,
     /// What the job gets of a pull request.
     pub note: String,
+    /// Its issue said something else when somebody was asked first.
+    edited: bool,
+    draft_sha256: String,
+}
+
+impl Draft {
+    /// What its question is called. A yes to one is none to other words.
+    pub(crate) fn key(&self) -> String {
+        match self.draft_sha256.get(..8).filter(|_| self.edited) {
+            Some(words) => format!("{}-{words}", self.id),
+            None => self.id.clone(),
+        }
+    }
+
+    /// Whether somebody said no to it, also in other words.
+    pub(crate) fn declined<'a>(&self, mut gone: impl Iterator<Item = &'a String>) -> bool {
+        let asked = format!("request-{}", self.id);
+        gone.any(|id| *id == asked || reworded(&asked, id))
+    }
+}
+
+/// Whether this is the question of that request with other words.
+pub(crate) fn reworded(asked: &str, id: &str) -> bool {
+    let rest = id
+        .strip_prefix(asked)
+        .and_then(|rest| rest.strip_prefix('-'));
+    rest.is_some_and(|rest| rest.len() == 8 && rest.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 pub(crate) fn waiting(state: &Path) -> Vec<Draft> {

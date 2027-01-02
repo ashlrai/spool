@@ -673,19 +673,16 @@ impl<'a> See<'a> {
             if linked {
                 answers.push(Answer::open("", &draft.link, &[]));
             }
+            let key = draft.key();
             Some(Entry {
                 since: draft.at,
                 from: Some(draft.by).filter(|by| !by.is_empty()),
                 answers,
-                ..Entry::new(
-                    "request",
-                    &draft.id,
-                    format!("Give “{title}” to an agent?"),
-                    why,
-                )
+                ..Entry::new("request", &key, format!("Give “{title}” to an agent?"), why)
             })
         };
         let drafts = requests::waiting(self.state).into_iter();
+        let drafts = drafts.filter(|draft| !draft.declined(self.book.gone.keys()));
         let mut all: Vec<_> = drafts.filter_map(entry).collect();
         all.extend(requests::gaps(self.state).into_iter().map(|gap| {
             let there = format!("https://github.com/{}/issues", gap.repo);

@@ -98,8 +98,9 @@ spool requests jira --site example.atlassian.net --project APP --email you@examp
 ```
 
 The question follows its issue. The next look gives it the new words of an issue that somebody
-edited, and takes it away once the issue is closed or has lost the label. A job goes on with what it
-began with. If you changed a draft by hand, Spool says so when its issue says something else by now.
+edited, and takes it away once the issue is closed or has lost the label. With new words it has
+another name in the inbox, so a yes counts only for the words that you read. A no holds for later
+words too. A job goes on with what it began with. If you changed a draft by hand, Spool says so when its issue says something else by now.
 
 Several labels, teams, projects and sites can go on side by side, each with a mission of its own. An
 issue with two of your labels is asked about once.

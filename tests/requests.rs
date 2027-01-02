@@ -677,6 +677,13 @@ fn a_request_from_linear_follows_its_issue_until_it_is_a_job() {
     assert_eq!(f.titles(), ["Give “Export doubles a row” to an agent?"]);
     assert_eq!(f.says(&LINEAR), "Nobody asked for anything new.");
 
+    // A yes to the words from before is none to these.
+    let asks = || f.asked()[0]["id"].as_str().unwrap().to_owned();
+    assert!(asks().starts_with("request-linear-eng-7-"));
+    let why = f.why(&["inbox", "answer", "request-linear-eng-7", "yes"]);
+    assert!(why.contains("has other words by now"), "{why}");
+    assert_eq!(f.json(&["queue", "status"])["jobs"], json!([]));
+
     // What a person changed stays, and the person hears of it.
     let file = f.root().join(".spool/requests/linear-eng-7.json");
     let draft = fs::read_to_string(&file).unwrap();
@@ -691,7 +698,7 @@ fn a_request_from_linear_follows_its_issue_until_it_is_a_job() {
     assert!(f.says(&LINEAR).starts_with("1 new request"));
 
     // A job goes on with what it began with, and its issue is not asked about again.
-    f.json(&["inbox", "answer", "request-linear-eng-7", "yes"]);
+    f.json(&["inbox", "answer", &asks(), "yes"]);
     let goal = f.json(&["queue", "describe", "linear-eng-7"])["goal"].clone();
     assert!(goal.as_str().unwrap().contains("> In the PDF."), "{goal}");
     f.linear(&[issue(seven, "Something else", "", "spool")]);
@@ -699,6 +706,16 @@ fn a_request_from_linear_follows_its_issue_until_it_is_a_job() {
     f.linear(&[]);
     f.json(&LINEAR);
     assert!(file.exists());
+    assert_eq!(f.titles(), Vec::<String>::new());
+
+    // A no holds, whatever the issue says later.
+    for text in ["One.", "Two."] {
+        f.linear(&[issue("ENG-9", "A third", text, "spool")]);
+        f.json(&LINEAR);
+    }
+    f.json(&["inbox", "answer", &asks(), "go"]);
+    f.linear(&[issue("ENG-9", "A third", "Three.", "spool")]);
+    f.json(&LINEAR);
     assert_eq!(f.titles(), Vec::<String>::new());
 }
 
