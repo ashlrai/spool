@@ -502,3 +502,39 @@ fn no_windows_devices_streams_or_ambiguous_names() {
         assert!(windows_component(name), "{name}");
     }
 }
+
+#[test]
+fn only_spools_own_worker_is_known_to_open_the_files_itself() {
+    let files = Map::from([("a.rs".to_owned(), "\"x\"\n".repeat(25_000))]);
+    let mission: Mission = serde_json::from_value(json!({
+        "version":1,"family":"repair","goal":"Fix it.","root":".","files":["a.rs"],
+        "writable":["a.rs"],"verify":["true"],"budget":2,"timeout_ms":1000
+    }))
+    .unwrap();
+    let sizes = InputSizes::minimum(&mission, &files).unwrap();
+    assert_eq!(sizes.text, 25_000 * r#"\"x\"\n"#.len());
+    let told = |command: serde_json::Value| {
+        let worker: Resource = serde_json::from_value(json!({
+            "group":"g","units":1,"context_bytes":32_768,"command":command
+        }))
+        .unwrap();
+        sizes.told(&worker, sizes.writer)
+    };
+    let own = ["python3", "-I", "/s/worker.py", "claude", "--project", "/p"];
+    assert_eq!(told(json!(own)), (sizes.writer - sizes.text, 32_768));
+    for other in [
+        json!(["python3", "-I", "/s/worker.py", "claude"]),
+        json!(["/opt/their-worker", "--project", "/p"]),
+        json!([
+            "python3",
+            "/s/worker.py",
+            "acp",
+            "--",
+            "x",
+            "--project",
+            "/p"
+        ]),
+    ] {
+        assert_eq!(told(other), (sizes.writer, 32_768));
+    }
+}

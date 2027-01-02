@@ -290,10 +290,10 @@ impl Task {
     // of these probes a worker or grants permission to dispatch it.
     fn candidates<'a>(&self, pool: &'a Pool, permissions: &Permissions) -> Result<Vec<&'a Action>> {
         let m = &self.mission;
-        let InputSizes { writer, reader } = InputSizes::minimum(m, &self.files)?;
+        let sizes = InputSizes::minimum(m, &self.files)?;
         let allowed = |key: &String, bytes| {
             let r = &pool.resources[key];
-            r.input_limit() >= bytes
+            r.room(sizes.text) >= bytes
                 && health::authorize(pool, permissions, key).is_ok()
                 && (!permissions.live || r.probe)
                 && (!pool.groups[&r.group].shared || m.shareable())
@@ -315,8 +315,8 @@ impl Task {
             }
             if action.units(pool) <= budget
                 && self.permits(pool, action)
-                && allowed(&action.writer, writer)
-                && action.readers.iter().all(|key| allowed(key, reader))
+                && allowed(&action.writer, sizes.writer)
+                && action.readers.iter().all(|key| allowed(key, sizes.reader))
             {
                 actions.push(action);
             }

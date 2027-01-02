@@ -755,12 +755,18 @@ impl Engine<'_> {
         }
         let told = request(&self.mission.last_time)?;
         // Good to know, but never worth an agent that has no room for it.
-        let fits = |r: &Resource| r.input_limit() < plain.len() || told.len() <= r.input_limit();
+        let text = InputSizes::text(&self.files);
+        let fits = |r: &Resource| r.room(text) < plain.len() || told.len() <= r.room(text);
         Ok(if self.pool.resources.values().all(fits) {
             told
         } else {
             plain
         })
+    }
+
+    /// How large a request may be that this worker gets.
+    fn takes(&self, id: &str) -> usize {
+        self.pool.resources[id].room(InputSizes::text(&self.files))
     }
 
     fn writer_request(
@@ -770,7 +776,7 @@ impl Engine<'_> {
         feedback: &feedback::Feedback,
         extra: Extra,
     ) -> Result<Vec<u8>> {
-        let limit = self.pool.resources[writer].input_limit();
+        let limit = self.takes(writer);
         let most = self.most(&[writer]);
         let mut request = self.request("writer", briefs, &feedback.writer, most, extra)?;
         // A retry can drop previous edits while retaining every approved hint.
@@ -799,12 +805,13 @@ impl Engine<'_> {
             for key in keys {
                 let r = &self.pool.resources[key];
                 self.allowed(key)?;
-                if r.input_limit() < bytes {
+                let (bytes, limit) = sizes.told(r, bytes);
+                if limit < bytes {
                     return Err(InputTooLarge {
                         worker: key.clone(),
                         role,
                         bytes,
-                        limit: r.input_limit(),
+                        limit,
                     }
                     .into());
                 }
@@ -1728,7 +1735,7 @@ impl Engine<'_> {
             self.may_get(key)?;
             let r = &self.pool.resources[key];
             ensure!(
-                input.len() <= r.input_limit(),
+                input.len() <= self.takes(key),
                 "handoff exceeds {key} context"
             );
             units += u64::from(r.units);
