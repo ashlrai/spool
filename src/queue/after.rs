@@ -128,14 +128,7 @@ pub(super) fn wait_for(
         if let Some(whole) = split::whole_of(q, &job) {
             bail!("{name} is one piece of {whole}. Wait for {whole}");
         }
-        let [there, here] = [folder(q, name)?, snapshot.root.clone()];
-        ensure!(
-            there.starts_with(&here) || here.starts_with(&there),
-            "{name} works on the files in {}, and {id} on those in {}, so it cannot start from \
-             that change",
-            there.display(),
-            here.display()
-        );
+        meets(q, name, id, &snapshot.root)?;
         jobs.push(job);
     }
     let ahead = line(q, named)?;
@@ -170,9 +163,22 @@ pub(super) fn wait_for(
 }
 
 /// The folder that the files of a job came from, also if that is not on this computer.
-fn folder(q: &Queue, id: &str) -> Result<PathBuf> {
+pub(super) fn folder(q: &Queue, id: &str) -> Result<PathBuf> {
     let root = read(&q.path(id).join("root.json"));
     root.with_context(|| format!("nobody knows which folder the files of {id} came from"))
+}
+
+/// Whether the files of a job can be among those in the folder of another one.
+fn meets(q: &Queue, name: &str, id: &str, here: &Path) -> Result<()> {
+    let there = folder(q, name)?;
+    ensure!(
+        there.starts_with(here) || here.starts_with(&there),
+        "{name} works on the files in {}, and {id} on those in {}, so it cannot start from that \
+         change",
+        there.display(),
+        here.display()
+    );
+    Ok(())
 }
 
 /// These jobs with all that they began after themselves, each after those.
@@ -450,7 +456,7 @@ fn step(q: &Queue, pool: &Pool, id: &str) -> Result<()> {
         Err(error) => return work::not_as_added(q, &e, &error).map(drop),
     };
     let made = line(q, &jobs)
-        .and_then(|jobs| changed(q, &given, &last_tries(q, jobs.clone(), &jobs)))
+        .and_then(|jobs| changed(q, (&e, &given), &last_tries(q, jobs.clone(), &jobs)))
         .and_then(|files| start(q, pool, &e, jobs, (&given.mission, &files, &verifier)));
     if let Err(error) = made {
         let why = improve::line(&format!("{error:#}"), 600);
@@ -474,7 +480,12 @@ fn look_for_another(q: &Queue, e: &Entry) -> Result<()> {
 }
 
 /// The files that a job came with, and in them the changes of these jobs, one after the other.
-fn changed(q: &Queue, given: &Snapshot, line: &[Entry]) -> Result<Map<String>> {
+fn changed(q: &Queue, (e, given): (&Entry, &Snapshot), line: &[Entry]) -> Result<Map<String>> {
+    // Where it was when they came. It can be gone by now, and a standby never had it.
+    let here = folder(q, &e.id)?;
+    for id in e.ahead() {
+        meets(q, id, &e.id, &here)?;
+    }
     let mut files = given.files.clone();
     let mut by = Map::<&str>::new();
     for job in line.iter().filter(|job| job.status == Status::Verified) {
@@ -484,7 +495,7 @@ fn changed(q: &Queue, given: &Snapshot, line: &[Entry]) -> Result<Map<String>> {
         for (name, text) in after.iter().filter(|(name, text)| before[*name] != **text) {
             // The folder of one job can be inside of that of the other.
             let path = there.join(name);
-            let Some(own) = path.strip_prefix(&given.root).ok().and_then(slashed) else {
+            let Some(own) = path.strip_prefix(&here).ok().and_then(slashed) else {
                 continue;
             };
             let Some(now) = files.get_mut(&own) else {

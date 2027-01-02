@@ -589,3 +589,53 @@ fn a_job_that_waited_takes_the_pool_of_now_and_says_when_its_check_changed() {
     let work = shop.work();
     assert_eq!(work["counts"], json!({"verified":2}), "{work}");
 }
+
+/// A standby has the jobs and not the project, and a project can be moved while they wait.
+#[test]
+fn a_job_starts_from_the_changes_of_others_also_where_the_project_is_not() {
+    let gone = || {
+        let shop = Shop::new();
+        // The check of the second one does not look at what the first one made.
+        shop.mission("new", &["money.txt"], ["cents", "minor"], &[]);
+        shop.mission(
+            "stock",
+            &["stock.txt", "money.txt"],
+            ["cents", "units"],
+            &[],
+        );
+        shop.add("new", "");
+        shop.add("stock", "new");
+        fs::rename(shop.project(), shop.root().join("moved")).unwrap();
+        shop
+    };
+    let minor = START.replace("cents", "minor");
+    let shop = gone();
+    let copy = shop.run(&["peer", "--checkpoint"]);
+    shop.mark("copy.json", &copy.to_string());
+    let standby = Shop::new();
+    fs::remove_dir_all(standby.project()).unwrap();
+    let file = shop.root().join("copy.json");
+    standby.run(&["peer", "--checkpoint", "--restore", file.to_str().unwrap()]);
+    for shop in [&shop, &standby] {
+        assert_eq!(shop.work()["counts"], json!({"verified":2}));
+        assert_eq!(shop.saw("stock")["money.txt"], minor);
+    }
+
+    // The same for one that is sent back there.
+    let shop = gone();
+    shop.mark("bad-new", "");
+    assert_eq!(shop.work()["counts"], json!({"blocked":1,"failed":1}));
+    fs::remove_file(shop.root().join("bad-new")).unwrap();
+    shop.run(&["queue", "revise", "new", "--id", "new-r2", "Add it."]);
+    assert_eq!(shop.work()["counts"], json!({"failed":1,"verified":2}));
+    assert_eq!(shop.saw("stock")["money.txt"], minor);
+
+    // Nothing of a change is left out without a word.
+    let shop = gone();
+    fs::write(shop.job("new").join("root.json"), "\"/elsewhere\"").unwrap();
+    assert_eq!(shop.work()["counts"], json!({"blocked":1,"verified":1}));
+    let why = shop.row("stock")["why"].take();
+    let why = why.as_str().unwrap();
+    assert!(why.contains("it cannot start from that change"), "{why}");
+    assert_eq!(shop.calls(), ["new"]);
+}
