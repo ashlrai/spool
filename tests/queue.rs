@@ -3774,6 +3774,95 @@ fn malformed_receipts_are_isolated_and_never_replaced_by_fresh_work() {
     assert_eq!(q.calls(), "ready a\n");
 }
 
+/// Who may read a folder and not write into it. Nothing is closed to root, so that one gives
+/// this right away first.
+#[cfg(unix)]
+fn as_a_person(mut spool: Command) -> Command {
+    #[cfg(target_os = "linux")]
+    // SAFETY: two system calls with numbers alone, between the start and the program.
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(&mut spool, || {
+            for right in [1, 2] {
+                libc::prctl(libc::PR_CAPBSET_DROP, right, 0, 0, 0);
+            }
+            Ok(())
+        });
+    }
+    spool
+}
+
+#[cfg(unix)]
+fn close(q: &Queue, job: &str, closed: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = fs::Permissions::from_mode(if closed { 0o500 } else { 0o700 });
+    fs::set_permissions(q.root().join(".spool/queue/jobs").join(job), mode).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_job_whose_folder_is_closed_keeps_nobody_else_from_work() {
+    let q = Queue::new();
+    for (id, priority) in [("first", 3), ("closed", 2), ("later", 1)] {
+        q.add(id, &["a"], priority);
+    }
+    let tell = |spool: Command| -> Value {
+        let out = as_a_person(spool).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let told = |args: &[&str]| tell(q.command(args));
+    close(&q, "closed", true);
+    let done = told(&["work"]);
+    assert_eq!(done["counts"], json!({"verified":2}), "{done}");
+    for report in [
+        done,
+        told(&["status"]),
+        told(&["status", "--all"]),
+        told(&["work"]),
+    ] {
+        assert_eq!(report["unreadable"], json!(["closed"]), "{report}");
+    }
+    let mut inbox = Command::new(env!("CARGO_BIN_EXE_spool"));
+    inbox.current_dir(q.root()).env("HOME", q.root());
+    inbox.args(["--pool", "fleet.json", "inbox"]);
+    let inbox = tell(inbox);
+    let asks = inbox["entries"].as_array().unwrap().iter();
+    let mut asks = asks.map(|entry| entry["ask"].as_str().unwrap());
+    assert!(
+        asks.any(|ask| ask == "Look at a job that nobody can read."),
+        "{inbox}"
+    );
+    close(&q, "closed", false);
+    let done = told(&["work"]);
+    assert_eq!(done["counts"], json!({"verified":3}), "{done}");
+    assert_eq!(done["unreadable"], json!([]), "{done}");
+    assert_eq!(q.calls(), "first a\nlater a\nclosed a\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_is_closed_while_its_agent_works_ends_no_shift_and_loses_no_answer() {
+    let q = Queue::new();
+    q.add("hold", &["a"], 1);
+    q.add("next", &["a"], 0);
+    let mut shift = as_a_person(q.command(&["work", "--for-seconds", "30"]));
+    let mut shift = shift.stdout(Stdio::null()).spawn().unwrap();
+    q.wait("hold.started");
+    close(&q, "hold", true);
+    fs::write(q.root().join("release"), "").unwrap();
+    q.until("the end of the next job", || {
+        q.json(&["status", "next"])["status"] == "verified"
+    });
+    close(&q, "hold", false);
+    q.until("the end of the first job", || {
+        q.json(&["status", "hold"])["status"] == "verified"
+    });
+    q.json(&["stop"]);
+    assert!(shift.wait().unwrap().success());
+    q.status("hold", "verified", 1);
+    assert_eq!(q.calls(), "hold a\nnext a\n");
+}
+
 #[test]
 fn latest_possible_expiry_is_reported_and_still_outranks_unmetered_local_work() {
     let q = Queue::new();

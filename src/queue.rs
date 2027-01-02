@@ -968,6 +968,33 @@ impl Queue<'_> {
         }
         Ok(e)
     }
+    /// The same for a list, where an open job counts as one that nobody can read if its folder
+    /// is closed.
+    fn usable(&self, id: &str, snapshot: Option<&Ledger>) -> Result<Entry> {
+        let e = self.get_at(id, snapshot)?;
+        ensure!(!e.open() || !self.shut(id), "its folder is closed");
+        Ok(e)
+    }
+    /// Whether nothing can be written into the folder of this job, as into those of others.
+    fn shut(&self, id: &str) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let closed = |path: &Path| {
+                let path = std::ffi::CString::new(path.as_os_str().as_bytes());
+                let all = libc::W_OK | libc::X_OK;
+                // SAFETY: the path ends with a zero and lives as long as the call.
+                path.is_ok_and(|path| unsafe { libc::access(path.as_ptr(), all) } != 0)
+            };
+            closed(&self.path(id)) && !closed(&self.dir.join("jobs"))
+        }
+        // The rights of a folder do not say that on Windows.
+        #[cfg(not(unix))]
+        {
+            let _ = id;
+            false
+        }
+    }
     fn entries(&self) -> Result<(Vec<Entry>, Vec<String>)> {
         self.entries_at(None)
     }
@@ -1127,7 +1154,7 @@ impl Queue<'_> {
 
     pub(crate) fn active_entries(&self) -> Result<Vec<Entry>> {
         let ids = self.active_ids(true)?;
-        let found = spread(&ids, |id| self.get(id));
+        let found = spread(&ids, |id| self.usable(id, None));
         let mut entries = Vec::new();
         let mut stale = Vec::new();
         for (id, receipt) in ids.into_iter().zip(found) {

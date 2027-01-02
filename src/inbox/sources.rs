@@ -905,7 +905,7 @@ impl<'a> See<'a> {
                         1 => "Look at a job that nobody can read.".into(),
                         n => format!("Look at {n} jobs that nobody can read."),
                     },
-                    "Its files are damaged, so no agent takes it.",
+                    "Its files are damaged or its folder is closed, so no agent takes it.",
                 )
             });
         }
