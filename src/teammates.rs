@@ -3,7 +3,7 @@
 //! they left themselves: a branch, a pull request, a signed comment or a file.
 mod seen;
 mod talk;
-use seen::{Seen, Sign};
+use seen::{Seen, Sign, page, page_of};
 pub(crate) use talk::{TAKEN_BACK, claims, stops};
 
 use crate::{
@@ -263,31 +263,6 @@ fn ask(project: &str, branches: &[&String]) -> Result<Value> {
     let own = (0..branches.len()).map(|n| &said["data"][format!("p{n}")]);
     pulls.context(FAILED)?.extend(own.flat_map(nodes).cloned());
     Ok(found)
-}
-
-/// The page of a project, where GitHub said that it is. A company can have GitHub on a host of
-/// its own, and `gh` asks that one.
-fn page(project: &str, said: &str) -> String {
-    let plain = |b: u8| b.is_ascii_alphanumeric() || b".-".contains(&b);
-    let own = said
-        .strip_prefix("https://")
-        .and_then(|rest| rest.split_once('/'));
-    match own.filter(|(_, name)| name.eq_ignore_ascii_case(project)) {
-        Some((host, _)) if host.bytes().all(plain) => format!("https://{host}/{project}"),
-        _ => format!("https://github.com/{project}"),
-    }
-}
-
-/// The same, where nobody has asked GitHub about the project yet.
-fn page_of(project: &str) -> String {
-    let path = format!("repos/{project}");
-    let ask = ["gh", "api", &path, "--jq", ".html_url"];
-    let said = Hub::call(Whose::Project(project), &ask, &[]).ok();
-    let said = said.filter(|out| out.success).map(|out| out.stdout);
-    page(
-        project,
-        String::from_utf8_lossy(&said.unwrap_or_default()).trim(),
-    )
 }
 
 /// What one of them left in a repository, and what it has open there.

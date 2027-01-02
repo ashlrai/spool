@@ -1659,7 +1659,16 @@ impl Tree {
         out: &BTreeSet<String>,
     ) -> Result<Vec<(String, Option<String>)>> {
         let head = self.head()?;
-        let own = self.made(&format!("{base}..{head}"))?.into_iter();
+        let range = format!("{base}..{head}");
+        // What had arrived with a commit that is not there any more is to do again.
+        let mut own = vec![];
+        for one in self.arrivals(&range)?.iter().rev() {
+            if !self.within(&one.with, base)? {
+                own.extend(self.made(&format!("{}..{}", one.with, one.head))?);
+            }
+        }
+        own.extend(self.made(&range)?);
+        let own = own.into_iter();
         let own = own.filter(|(_, text)| text.contains("\nSpool-Job: "));
         let (mut last, mut moved) = (base.to_owned(), vec![]);
         for (change, text) in own {
