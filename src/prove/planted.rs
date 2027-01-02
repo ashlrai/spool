@@ -1,6 +1,6 @@
 //! Small faults for code that nobody has tested yet. A first test has nothing to compare with.
 //! But tests that pass whatever the code does say nothing, and a fault that they miss shows that.
-use super::marks;
+use super::{inline, marks};
 use std::{collections::BTreeMap, path::Path};
 
 /// So many at most. Each one costs a run of the tests.
@@ -145,6 +145,10 @@ fn places(name: &str, text: &str) -> Vec<Fault> {
         }
         at = end;
     }
+    if kind == "rs" {
+        let tests = inline::apart(text);
+        found.retain(|(at, ..)| !tests.iter().any(|part| part.contains(at)));
+    }
     found
 }
 
@@ -220,6 +224,11 @@ mod tests {
                 "a.rs",
                 "let a = r#\"1 < \" 2\"# ; spawn(move || 'a' != '\\'' && true)",
                 "!=:== &&:|| true:false",
+            ),
+            (
+                "a.rs",
+                "fn a() { b == c }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn d() { assert!(1 == 1) }\n}\n",
+                "==:!=",
             ),
             (
                 "a.go",

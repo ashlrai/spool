@@ -5,12 +5,7 @@ use std::ops::Range;
 /// The file as it was, with the tests that it has now. None if the whole file counts as the test:
 /// there are no such tests in it, or this cannot tell them from the code.
 pub(super) fn with_tests_of(name: &str, was: &str, is: &str) -> Option<String> {
-    let (stem, folders) = {
-        let mut parts: Vec<_> = name.split('/').collect();
-        (parts.pop()?.strip_suffix(".rs")?, parts)
-    };
-    let all_tests = |part: &str| matches!(part, "tests" | "test" | "benches" | "examples");
-    if all_tests(stem) || folders.iter().any(|part| all_tests(part)) {
+    if !is_source(name) {
         return None;
     }
     let (old, new) = (Tests::find(was)?, Tests::find(is)?);
@@ -26,6 +21,19 @@ pub(super) fn with_tests_of(name: &str, was: &str, is: &str) -> Option<String> {
         text.push('\n');
     }
     Some(text)
+}
+
+/// Whether this is a file of Rust with code in it, as far as its name can tell.
+pub(super) fn is_source(name: &str) -> bool {
+    let all_tests = |part: &str| matches!(part, "tests" | "test" | "benches" | "examples");
+    let path = name.strip_suffix(".rs");
+    path.is_some_and(|path| !path.split('/').any(all_tests))
+}
+
+/// Where its tests stand, if it has any.
+pub(super) fn apart(text: &str) -> Vec<Range<usize>> {
+    let found = Tests::find(text).unwrap_or_default();
+    [found.apart, found.inside].concat()
 }
 
 /// Where a file says `#[cfg(test)]`.
