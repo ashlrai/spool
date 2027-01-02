@@ -1234,8 +1234,10 @@ fn a_request_is_merged_while_a_landing_is_checked() {
     // does not always know that yet.
     for (theirs, known, landed, overtaken) in [
         ("", true, 2, 0),
-        ("OTHER = 1\n", true, 1, 1),
-        ("OTHER = 1\n", false, 1, 1),
+        ("ANY = 2\n", true, 1, 1),
+        ("ANY = 2\n", false, 1, 1),
+        // Here both belong there.
+        ("OTHER = 1\n", true, 2, 0),
     ] {
         let f = on_github();
         if !known {
@@ -1276,11 +1278,8 @@ fn a_request_is_merged_while_a_landing_is_checked() {
             "spool/improve",
         ]);
         let code = f.git(&["show", "spool/improve:code_.py"]);
-        assert!(code.starts_with(if overtaken == 0 {
-            "ANY = 1"
-        } else {
-            "OTHER = 1"
-        }));
+        let ours = if overtaken == 0 { "ANY = 1\n" } else { "" };
+        assert!(code.starts_with(&format!("{theirs}{ours}def ")), "{code}");
         // Nothing of a merge that was only tried is left.
         let tree = f.root().join(".spool/improve/main/tree");
         let left = f.git(&["-C", tree.to_str().unwrap(), "status"]);
