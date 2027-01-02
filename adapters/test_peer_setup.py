@@ -1074,6 +1074,14 @@ class PeerSetupTests(unittest.TestCase):
         with patch.object(os, "open", deny):
             self.assertEqual(self.call("unsafe"), ("no_access", "~/spool-home/worker.py"))
 
+    def test_a_full_disk_has_a_word_of_its_own(self):
+        self.prior()
+        for code in (errno.ENOSPC, errno.EDQUOT):
+            with patch.object(os, "fsync", side_effect=OSError(code, "private diagnostic")):
+                self.assertEqual(self.call("unsafe", BEFORE, PAYLOAD), ("full", "~/spool-home"))
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(list(self.folder.iterdir()), [self.worker])
+
     def test_stage_write_failure_leaves_old_worker(self):
         self.prior()
         with patch.object(os, "fsync", side_effect=OSError("private diagnostic")):

@@ -166,8 +166,6 @@ def next_reset(line, zone, now, *, today=None):
         try:
             reset = timestamp(local, zone)
         except ValueError:
-            if offset:
-                raise
             # An earlier skipped or repeated clock time should not block
             # tomorrow's reset. Every real instant must be safely past.
             # A skipped spring-forward label is past once the clock jumps.
@@ -179,6 +177,12 @@ def next_reset(line, zone, now, *, today=None):
                 bounds.append(int(epoch))
                 if datetime.fromtimestamp(epoch, zone).replace(tzinfo=None) == local:
                     real.append(epoch)
+            # An hour that comes twice has this time twice, and the earlier one gives nothing
+            # away. Between them nobody knows which one it is.
+            if len(real) == 2 and now < int(min(real)):
+                return int(min(real))
+            if offset:
+                raise
             if real:
                 if max(real) // 60 < now // 60:
                     continue

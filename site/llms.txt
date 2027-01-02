@@ -9,6 +9,10 @@ When to use it: a person pays for more than one coding agent, runs into limits, 
 proven changes made while they are away. Leave it when you can do the task now, or when
 nothing in the project can fail. https://spoolsf.com/agents.md says more.
 
+For hosted continuity, Spool Cloud is a paid private beta. Public signup is closed.
+Request beta access at https://spoolsf.com/contact?topic=spool-cloud. The local setup
+below does not activate a hosted factory.
+
 Did someone ask you to take jobs? Do step 1, then go on at "Take jobs". Did they ask you to
 set Spool up for their project? Start in the folder that holds the project. Commands are
 indented. None before step 6 starts an agent. Spool answers in JSON. If you get text, your
@@ -85,8 +89,13 @@ shell is a terminal: add --json.
    {"version": 1, "groups": [
      {"id": "tests", "run": ["python3", "-m", "unittest"], "needs": ["**/*.py"]}]}
 
-5. Write `spool-home/improve.json` for one small part of the project. A budget of
-   4 pays for one change. If tests need packages, `test` has to install them.
+5. In `spool-home`, let Spool write `improve.json`. Each source with a test of its own
+   name becomes an area that agents may change. A budget of 4 pays for one change.
+
+   spool improve draft ../my-project --aim "What matters in this project." --budget 4
+
+   "nothing found", or an older Spool that has no such command? Write the file yourself
+   for one small part of the project. If tests need packages, `test` has to install them.
 
    {"version": 1, "repo": "../my-project", "aim": "What matters in this project.",
     "areas": [{"id": "mean", "files": ["mean.py"], "tests": ["test_mean.py"],

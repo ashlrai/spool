@@ -51,6 +51,9 @@ export function randomToken(bytes = 32) {
 export function sha256(text) {
   return createHash('sha256').update(text).digest('hex')
 }
+/** How the store knows the code of a sign-in. Both ways to sign in keep theirs in one table, so
+ *  each hashes its own name with it, and a yes to one never gives the key of the other. */
+export const codeHash = (way, code) => sha256(way + ':' + code)
 export function hmac(secret, text) {
   return createHmac('sha256', secret).update(text).digest('hex')
 }
@@ -143,5 +146,7 @@ export function pkce() {
 export function userCode() {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
   const bytes = randomBytes(8)
-  return Array.from(bytes, b => alphabet[b % alphabet.length]).join('')
+  const code = Array.from(bytes, b => alphabet[b % alphabet.length]).join('')
+  // The other sign-in has small letters, so one with digits alone would count there, too.
+  return /^\d+$/.test(code) ? userCode() : code
 }

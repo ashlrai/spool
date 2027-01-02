@@ -21,8 +21,8 @@ NOW = numbers.seconds("2026-01-05T12:00:00Z")
 PASSED = "2026-01-02T10:00:00Z"
 
 
-def run(name, conclusion="SUCCESS", at=PASSED, workflow=True):
-    return {"name": name, "conclusion": conclusion, "completedAt": at, "checkSuite": {"workflowRun": {"databaseId": 1} if workflow else None}}
+def run(name, conclusion="SUCCESS", at=PASSED, workflow=True, began=PASSED):
+    return {"name": name, "conclusion": conclusion, "startedAt": began, "completedAt": at, "checkSuite": {"workflowRun": {"databaseId": 1} if workflow else None}}
 
 
 def request(number, merge, merged, checks, body="", login="ann"):
@@ -558,6 +558,9 @@ class Parts(unittest.TestCase):
                 ([run("A", "SKIPPED")], (), []), ([run("A", at="2026-01-02T12:00:01Z")], (), []), ([], (), []), (None, (), []),
                 ([old], (), []), ([old], ("ci/other",), ["ci/other"]), ([run("A", workflow=False)], (), []),
                 ([run("A"), run("B", "FAILURE")], ("A",), ["A"]), ([run("A"), run("B")], ("B", "C"), ["B"]),
+                # The merge began this one, such as to clear a cache. Required, it had not passed yet.
+                ([run("A"), run("B", at="2026-01-02T12:01:00Z", began="2026-01-02T12:00:09Z")], (), ["A"]),
+                ([run("A"), run("B", at="2026-01-02T12:01:00Z", began="2026-01-02T12:00:09Z")], ("B",), []),
                 # GitHub shows a hundred of them. One that nobody read can have failed.
                 ([run("A")] * 99 + [run("B")], ("B",), ["B"]), ([run("A")] * 99 + [run("B"), run("B", "FAILURE")], ("B",), []),
                 ([run("A")] * 100 + [run("B", "FAILURE")], ("B",), [])):
@@ -569,6 +572,10 @@ class Parts(unittest.TestCase):
                             ("grokker", "grokker"), ("qwen-code-2", "qwen-code")):
             self.assertEqual(agents.worker(name), agent)
         self.assertEqual(agents.told("grokker", 3), {"id": "grokker", "name": "grokker", "mark": None, "changes": 3})
+        # Anybody can write such a line, and its words go on a page.
+        for name, agent in (("Claude <ann@example.com>", "Claude"), ("Claude <noreply@anthropic.com>", "claude"),
+                            ("ann@example.com", None), ("<ann@example.com>", None), ("[here](https://example.com)", None)):
+            self.assertEqual(agents.worker(name), agent)
         # Codex puts its own address into the commits it makes, and its account has its name.
         for who in ("Codex <codex@openai.com>", "Codex <noreply@openai.com>", "codex", "Codex <7+codex@users.noreply.github.com>"):
             self.assertEqual(agents.signed(who), "codex", who)
@@ -576,6 +583,13 @@ class Parts(unittest.TestCase):
         self.assertIsNone(agents.signed("Claude <claude@example.com>"))
         self.assertIsNone(agents.signed("Codex <codex@example.com>"))
         self.assertIsNone(agents.signed("claude-dupont"))
+
+    def test_a_name_that_cannot_go_on_the_page_is_left_out(self):
+        agents = numbers.Agents(json.loads((HERE / "agents.json").read_text(encoding="utf-8")))
+        rows = {"one": "one\t1\t\t\t\tkim\tcodex", "two": "two\t2\t\t\t\tkim\t-private"}
+        line = [{"commit": "one", "changes": [1]}, {"commit": "two", "changes": [1, 2]}]
+        found = numbers.lenders(rows, line, agents)
+        self.assertEqual(found, [{"login": "kim", "requests": 2, "changes": 3, "agents": ["Codex"]}])
 
     def test_the_curve_has_a_readable_number_of_steps(self):
         start = numbers.seconds("2026-01-01T09:30:00Z")
@@ -637,7 +651,8 @@ class Parts(unittest.TestCase):
 
 def repair(number, opened, closed=None, title="Repair main", **more):
     return {"number": number, "title": title, "created_at": opened, "closed_at": closed,
-            "state": "closed" if closed else "open", **more}
+            "state": "closed" if closed else "open", "user": {"login": "github-actions[bot]"},
+            "author_association": "NONE", **more}
 
 
 class RedMain(unittest.TestCase):
@@ -665,6 +680,16 @@ class RedMain(unittest.TestCase):
         self.assertEqual([one["number"] for one in found["issues"]], [2, 3, 4])
         self.assertEqual(found["issues"][0], {"number": 2, "created_at": "2026-01-02T10:00:00Z",
                                               "closed_at": "2026-01-02T11:00:00Z"})
+
+    def test_only_the_project_itself_says_that_main_is_red(self):
+        issues = [
+            repair(2, "2026-01-02T10:00:00Z", "2026-01-02T11:00:00Z", user={"login": "ann"}, author_association="OWNER"),
+            repair(3, "2026-01-03T01:00:00Z", "2026-01-04T02:00:00Z", user={"login": "stranger"}),
+            repair(4, "2026-01-03T01:00:00Z", "2026-01-04T02:00:00Z", user=None),
+        ]
+        found, days = self.days(issues)
+        self.assertEqual([one["number"] for one in found["issues"]], [2])
+        self.assertEqual(days["2026-01-03"], 0)
 
     def test_an_open_repair_counts_until_the_count_and_a_span_splits_at_midnight(self):
         issues = [repair(5, "2026-01-04T23:00:00Z")]

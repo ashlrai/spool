@@ -105,6 +105,8 @@ export type Job = {
   uses?:Omit<Uses,'from'>|null
   // Agents on a call this moment. Only a live consumer reports it.
   calling?:{workers:string[];role:string;step:number;at:number;uses?:Record<string,Omit<Uses,'from'>>}
+  /** The job that it is a smaller piece of. What counts is the result of that one. */
+  piece?:{of:string;last?:boolean}
   /** Only what a session does on its maker's computers has this, and then few of the fields above. */
   away?:Issue
 }
@@ -136,6 +138,8 @@ export type Snapshot = {
     hold?:{reason:'update'; until:number}
     /** Jobs that ended longer ago than the ten thousand that are listed. */
     older?:number
+    /** Smaller pieces of a job that are over. `jobs` has them, and no count does. */
+    pieces?:number
     // Starts again after each shift, until somebody stops it. The last one can have failed, or
     // another computer that shares the queue works on it now.
     kept?:{error:string|null;waits?:string}|null}
@@ -293,6 +297,7 @@ export type Operation =
   | {op:'signInConsole'}
   | {op:'peerSetup';poolSha256:string;host:string;expect?:string}
   | {op:'team'|'teamSync'|'bus'}
+  | {op:'teamWait';poolSha256:string;after:number}
   | {op:'busDevice';poolSha256:string;head:number;link:DeviceLink}
   | {op:'slackReplies';poolSha256:string;id:string}
   | {op:'slackReview';poolSha256:string;id:string}
@@ -337,6 +342,8 @@ export type Operation =
   | {op:'improve'}
   | {op:'improveIdea';area:string;text:string}
   | {op:'improveHold';paused:boolean}
+  | {op:'improveDraft';aim:string}
+  | {op:'improveStart';seconds:number;keep?:boolean}
   | {op:'work';jobs?:number;seconds:number;keep?:boolean}
   | {op:'note';id:string;text:string}
   | {op:'talk';name:string}

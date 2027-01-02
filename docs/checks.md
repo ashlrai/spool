@@ -19,8 +19,10 @@ It looks for what the project runs as a check already: in the workflows in
 `.github`, in the `Makefile` and in the scripts of `package.json`. Where none of
 these runs the tests of a Cargo project, a Go module, pytest or Python's own `unittest`,
 it adds the usual command. For Python that is pytest where its settings, a `conftest.py`,
-the requirements or a test ask for it. Where nothing at the top runs the tests of a language,
-it looks in the folders below, such as `backend` and `frontend`. Then it tries each one:
+the requirements or a test ask for it. It does the same for Maven, Gradle, sbt, .NET, Swift,
+Elixir, PHPUnit, Pest, RSpec and Rake where the file that begins such a project lies at the
+top. Where nothing there runs the tests of a language, it looks in the folders below, such as
+`backend` and `frontend`. Then it tries each one:
 
 1. It runs with every file, in a folder of its own. The disk notes which files it
    reads and which folders it lists.
@@ -111,9 +113,9 @@ where a sparse checkout left it out. What you ignore in every project, as with
 `core.excludesFile`, stays out. A file that you told Git to take as unchanged counts as Git
 has it. Spool never writes to the index of your project.
 
-What Git keeps in another form, as with Git LFS or git-crypt, a check gets as it lies in your
-folder, also [on another computer](#use-another-computer). With `--commit` it gets what Git
-has, and what Git LFS has fetched for it. The files of a submodule are not there, and Spool
+What Git keeps in another form, as with Git LFS, git-crypt or `eol=crlf`, a check gets as it
+lies in your folder, also [on another computer](#use-another-computer). With `--commit` it
+gets what Git would write into a new folder, and what Git LFS has fetched for it. The files of a submodule are not there, and Spool
 says so. Only its commit counts, so each check that could read them runs again with a new one.
 
 A check runs in a copy of the project. If its Python packages are in `src`, the check imports

@@ -10,7 +10,7 @@ import { Corner, Head } from './LeaderPlace'
 import { LeaderAvatar, LeaderIdentity, leaderName } from './LeaderProfile'
 import { Resize } from './Resize'
 import { useDraft, useLasting } from './lasting'
-import { Empty, IconButton, Mark, WorkerMark } from './ui'
+import { Empty, IconButton, Mark, sends, WorkerMark } from './ui'
 import { find, manner, obstacle, order, Picker, useAsked, Who } from './Picker'
 import { spent } from './Spend'
 import { kinds, openTrace } from './Trace'
@@ -206,10 +206,13 @@ function LeaderPanel({app,state,close,dock,carry,drop,input,setInput,wrote}:Lead
     if(alert){watch.observe(alert);watch.observe(document.documentElement);fit()}
     return()=>{watch.disconnect();panel.style.removeProperty('--leader-alert')}
   },[app.panel,ready,app.error,app.sheet,state.layout,state.mini])
+  // Cells of a spreadsheet and passages of a document often come with a picture of themselves. Their text is what was copied.
+  const passage=(data:DataTransfer)=>!!data.getData('text/plain').trim()&&(data.types.includes('text/rtf')||
+    !!new DOMParser().parseFromString(data.getData('text/html'),'text/html').body.textContent?.trim())
   // A copied picture can also carry text. Don't let that text silently replace part of a draft.
   function textOnly(e:ClipboardEvent|DragEvent){
     const data='clipboardData' in e?e.clipboardData:e.dataTransfer
-    if(!data?.types.includes('Files'))return
+    if(!data?.types.includes('Files')||'clipboardData' in e&&passage(data))return
     e.preventDefault()
     if(e.type!=='dragover')setFileNotice(true)
   }
@@ -307,7 +310,7 @@ function LeaderPanel({app,state,close,dock,carry,drop,input,setInput,wrote}:Lead
           onPaste={textOnly} onDragOver={textOnly} onDrop={textOnly}
           onFocus={revealComposer}
           readOnly={app.sending} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{
-            if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send()}
+            if(sends(e)){e.preventDefault();void send()}
           }}/>
         <div className="between">
           <button className="whoButton" id="leader-model" title="Who answers" aria-label={'Who answers: '+(who?[who.m.name,manner(who.way)].filter(Boolean).join(', '):'Auto')} aria-haspopup="dialog" aria-expanded={!!picking} aria-keyshortcuts="Meta+J Control+J" onClick={e=>setPicking(e.currentTarget)}>

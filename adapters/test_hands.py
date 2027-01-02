@@ -1,4 +1,5 @@
 """An agent works in a copy with its own tools. Only a proposal comes out."""
+import io
 import json
 import os
 from pathlib import Path
@@ -14,7 +15,8 @@ from unittest.mock import patch
 import storage
 from test_fence import FENCE, LOCAL, MAC, NO_FENCE
 import together
-from worker import COUNTS, QuotaPaused, Refusal, Steps, acp_allows, claude_result, filled, shows_only
+from worker import (COUNTS, QuotaPaused, Refusal, Steps, acp_allows, acp_reply, claude_result, filled,
+                    shows_only, total)
 
 WORKER = Path(__file__).with_name("worker.py")
 
@@ -132,6 +134,16 @@ class HandsTests(unittest.TestCase):
         self.assertEqual((self.repo / "sum.py").read_text(), "old\n")
         self.assertEqual(self.git("log", "--format=%s").split(), ["First"])
 
+    def test_a_file_that_the_agent_deletes_is_gone_in_its_proposal(self):
+        # One that it may write and deletes is gone. Of any other it can only say so.
+        code, reply = self.work("os.remove('sum.py'); os.rename('tool.py', 'new.py')")
+        self.assertEqual((code, reply["edits"]), (0, {"sum.py": None, "new.py": "helper\n"}))
+        self.assertTrue(reply["brief"].endswith("Also changed, but not kept: tool.py"), reply)
+        # What nobody took is told to the next one, whoever that is.
+        said = dict(version=1, stage="retry", hints=[], previous_edits={"sum.py": None})
+        self.work("pass", feedback=json.dumps(said))
+        self.assertIn("'rejected_edits': {'sum.py': None}", self.seen["said"])
+
     def test_a_project_of_somebody_else_is_copied_when_this_person_trusts_it(self):
         # Git's own tests say with this variable that a folder belongs to somebody else.
         # The copy belongs to whoever makes it.
@@ -152,6 +164,21 @@ exec {shutil.which("git")} "$@"
                 done = self.start("pathlib.Path('sum.py').write_text('a + b\\n')", env=env)
                 self.assertEqual(done.returncode == 0, copied, done.stderr)
                 self.assertEqual(bool(self.seen), copied)
+
+    def test_a_clone_without_all_files_gives_no_copy_with_holes(self):
+        whole, self.repo = self.repo, self.home / "partial"
+        subprocess.run(["git", "-C", whole, "config", "uploadpack.allowFilter", "true"], check=True)
+        clone = ["git", "clone", "-q", "--filter=blob:none", "--no-checkout", f"file://{whole}", self.repo]
+        subprocess.run(clone, check=True)
+        commit = self.git("rev-parse", "HEAD").strip()
+        bring = f"git -C {self.repo} archive {commit} > /dev/null"
+        done = self.start("pass")
+        self.assertEqual((done.returncode, self.seen), (68, None))
+        self.assertEqual(done.stderr.splitlines()[-1],
+                         f"The project is a clone without all of its files, as after git clone --filter. This brings them: {bring}")
+        subprocess.run(bring, shell=True, check=True)
+        self.assertEqual(self.work("pathlib.Path('sum.py').write_text('a + b\\n')")[0], 0)
+        self.assertEqual(self.seen["tool"], "helper\n")
 
     def test_every_agent_stays_in_its_sandbox_without_connectors(self):
         wanted = {
@@ -305,9 +332,9 @@ exec {shutil.which("git")} "$@"
         self.assertEqual((code, reply["edits"], reply["brief"]), (0, {}, "Fixed the sum. Ran the tests."))
         self.assertIn("Change nothing", self.seen["said"])
         self.assertNotIn("edit files in place", self.seen["said"].lower())
-        self.assertEqual(log.read_text().count(" ls-files "), 0)
+        self.assertEqual(log.read_text().count(" --others "), 0)
         self.assertEqual(self.work("pathlib.Path('tool.py').write_text('mine')")[0], 65)
-        self.assertEqual(log.read_text().count(" ls-files "), 1)
+        self.assertEqual(log.read_text().count(" --others "), 1)
 
     def test_reads_are_traced_without_keeping_them_as_edits(self):
         with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
@@ -532,6 +559,163 @@ for result in (dict(protocolVersion=1), dict(sessionId="s"), dict(stopReason="en
                     if stop == "max_tokens":
                         self.assertIn("cut off", reply["brief"])
 
+    @unittest.skipIf(MAC and not LOCAL, "no fence starts inside another")
+    def test_acp_counts_what_the_end_of_a_turn_says(self):
+        # As Gemini CLI 0.74.1 ends a turn. It names its setting for each request but the first.
+        usage = dict(inputTokens=10000, outputTokens=80, cachedReadTokens=4000, thoughtTokens=20, totalTokens=10080)
+        models = [dict(model=name, token_count=dict(input_tokens=5000, output_tokens=40)) for name in ("gemini-9-pro", "auto")]
+        meta = dict(quota=dict(token_count=dict(input_tokens=10000, output_tokens=80), model_usage=models))
+        session = dict(sessionId="s", models=dict(currentModelId="auto", availableModels=[]))
+        agent = f"""
+import json, pathlib
+for result in (dict(protocolVersion=1), {session}, dict(stopReason="end_turn", usage={usage}, _meta={meta})):
+    request = json.loads(input())
+    if request["method"] == "session/prompt":
+        pathlib.Path("new.py").write_text("x")
+    print(json.dumps(dict(jsonrpc="2.0", id=request["id"], result=result)), flush=True)
+"""
+        for trace in ("0", "1"):
+            for stop in ("end_turn", "max_tokens"):
+                with self.subTest(trace=trace, stop=stop):
+                    options = ("--", sys.executable, "-c", agent.replace("end_turn", stop))
+                    done = self.start("pass", "acp", options=options, env={"LC_SPOOL_TRACE": trace})
+                    self.assertEqual(json.loads(done.stdout).get("tokens"), 10100, done.stderr)
+                    lines = [json.loads(line) for line in done.stderr.splitlines() if line.startswith("{")]
+                    used = [line["used"] for line in lines if "used" in line]
+                    row = dict(model="gemini-9-pro", input=6000, cached=4000, output=100, thinking=20)
+                    self.assertEqual(used, [[row]] if trace == "1" else [])
+                    told = [line["model"] for line in lines if "from" in line]
+                    self.assertEqual(told, ["auto", "gemini-9-pro"] if trace == "1" else [])
+
+    @unittest.skipIf(MAC and not LOCAL, "no fence starts inside another")
+    def test_an_acp_agent_that_may_not_work_is_told_from_one_that_fails(self):
+        agent = """
+import json, pathlib
+end, words = json.loads(ENDS), json.loads(WORDS)
+for result in (dict(protocolVersion=1), dict(sessionId="s"), None):
+    request = json.loads(input())
+    if request["method"] == "session/prompt":
+        pathlib.Path("new.py").write_text("x")
+        for text in words:
+            update = dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text=text))
+            print(json.dumps(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId="s", update=update))))
+    print(json.dumps(dict(jsonrpc="2.0", id=request["id"], **(dict(result=result) if result else end))), flush=True)
+"""
+        paused, out, other, broke = (75, None), (68, "signed_out"), (68, "no_model"), (68, "transport")
+
+        def error(code, message="Internal error", **data):
+            return dict(error=dict(code=code, message=message, data=data or None))
+
+        done = dict(result=dict(stopReason="end_turn"))
+        for end, words, expected in (
+            # Gemini CLI 0.74.1 gives the status of its provider, but for a model that is not there.
+            (error(429, "Rate limit exceeded."), [], paused),
+            (error(402, '{"error":{"code":402,"message":"No credits"}}'), [], paused),
+            (error(401, '{"error":{"code":401,"message":"No key"}}'), [], out),
+            (error(400, "API key not valid. Please pass a valid API key."), [], out),
+            (error(500, "models/x is not found for API version v1beta"), [], other),
+            (error(503, "Overloaded"), [], broke),
+            # Crush 1.2.1 says it in words.
+            (error(-32603, error="Too Many Requests: Failed after 4 attempts. Slow down."), [], paused),
+            (error(-32603, error="Payment Required: No credits."), [], paused),
+            (error(-32603, error="Unauthorized: Incorrect API key provided."), [], out),
+            (error(-32603, error="Not Found: The model x does not exist."), [], other),
+            (error(-32603, error="Bad Request: Too long"), [], broke),
+            # Qwen Code 0.36.0 passes on what its provider said.
+            (error(-32603, details="402 Insufficient credits."), [], paused),
+            (error(-32603, details="401 Incorrect API key provided."), [], out),
+            # Mistral Vibe 3.2.10 has a number of its own.
+            (error(-31001, "Rate limit exceeded for mistral (model: x).", provider="mistral"), [], paused),
+            (error(-32603, "Client error '404 Not Found' for url 'https://api.example.com'"), [], other),
+            (error(-32000, "Authentication required"), [], out),
+            # Copilot CLI 1.0.129 ends the turn as if all was well, and says it in place of an answer.
+            (done, ["I begin. ", "Error: 402 You have no credits."], paused),
+            (done, ["Error: You've reached your weekly rate limit. Please wait for your limit to reset."], paused),
+            (done, ["Error: You've run out of your included AI credits for the month."], paused),
+            (done, ["Error: Copilot received too many requests from your account in a short time."], paused),
+            (done, ["Error: Authentication failed with provider at https://api.example.com (HTTP 401)."], out),
+            (done, ["Error: Model 'x' not found on provider at https://api.example.com (HTTP 404).\n  Check it."], other),
+            (done, ["Error: 503 Overloaded"], broke),
+            # Words of a model about an error are no error.
+            (done, ["Error: 429 is handled now.", " It waits."], (0, None)),
+            (done, ["Error", ": 429 is handled now."], (0, None)),
+            (done, ["It says: Error: 429 Slow down."], (0, None)),
+        ):
+            with self.subTest(end=end, words=words):
+                script = f"ENDS, WORDS = {json.dumps(json.dumps(end))}, {json.dumps(json.dumps(words))}\n" + agent
+                made = self.start("pass", "acp", options=("--", sys.executable, "-c", script))
+                self.assertEqual((made.returncode, json.loads(made.stdout).get("stage")), expected, made.stderr)
+
+    def test_an_agent_that_would_wait_for_hours_gives_its_place_back(self):
+        # As Qwen Code 0.36.0 says it.
+        def turn(seconds):
+            at = int(time.time()) + seconds
+            told = dict(v=1, sessionId="s", active=True, attempt=1, maxRetries=7, delayMs=seconds * 1000, retryAt=at * 1000,
+                        statusCode=429, phase="http", errorMessage="HTTP 429: Slow down.")
+            chunk = dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text="Done."))
+            lines = [dict(id=0, result=dict(protocolVersion=1)), dict(id=1, result=dict(sessionId="s")),
+                     dict(method="qwen/notify/session/retry-status", params=told),
+                     dict(method="session/update", params=dict(update=chunk)), dict(id=2, result=dict(stopReason="end_turn"))]
+            lines = iter([json.dumps(dict(jsonrpc="2.0", **line)).encode() + b"\n" for line in lines])
+            return at, lambda: acp_reply(io.BytesIO(), lines, "", self.repo, self.repo)
+
+        self.assertEqual(turn(30)[1](), ("Done.", False))
+        at, go = turn(3600)
+        with self.assertRaises(QuotaPaused) as paused:
+            go()
+        self.assertEqual(paused.exception.until, at)
+
+    def test_what_an_acp_agent_says_about_another_try_is_no_part_of_the_answer(self):
+        chunk = dict(sessionUpdate="agent_message_chunk")
+        copilot = [dict(chunk, content=dict(type="text", text=text)) for text in (
+            "Info: Request failed due to a transient API error. Retrying...", "Fixed ", "the sum.")]
+        gemini = [dict(chunk, content=dict(type="text", text="Fixed th")),
+                  dict(chunk, content=dict(type="text", text="Fixed "), _meta=dict(retry=True, reset=True)),
+                  dict(chunk, content=dict(type="text", text="the sum."))]
+        for updates in copilot, gemini:
+            lines = [dict(id=0, result=dict(protocolVersion=1)), dict(id=1, result=dict(sessionId="s")),
+                     *(dict(method="session/update", params=dict(update=update)) for update in updates),
+                     dict(id=2, result=dict(stopReason="end_turn"))]
+            lines = iter([json.dumps(dict(jsonrpc="2.0", **line)).encode() + b"\n" for line in lines])
+            with self.subTest(updates=updates):
+                self.assertEqual(acp_reply(io.BytesIO(), lines, "", self.repo, self.repo), ("Fixed the sum.", False))
+
+    def test_no_token_of_an_acp_agent_counts_twice(self):
+        def used(result=None, update=None):
+            with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+                steps = Steps()
+            if update:
+                steps.spend(dict(jsonrpc="2.0", method="session/update", params=dict(update=update)))
+            if result:
+                steps.spend(dict(jsonrpc="2.0", id=2, result=dict(stopReason="end_turn", **result)))
+            return steps.used()
+
+        # In the newer drafts the cache is a part of the input, and what the model thought one of
+        # the output. In older agents one or both stand beside that.
+        for given, said in (117, 5), (10, 5), (10, 2):
+            usage = dict(inputTokens=given, outputTokens=said, cachedReadTokens=100, cachedWriteTokens=7, thoughtTokens=3, totalTokens=122)
+            row = dict(input=10, cached=100, written=7, output=5, thinking=3)
+            with self.subTest(given=given, said=said):
+                self.assertEqual(used(dict(usage=usage)), [row])
+                self.assertEqual(used(update=dict(sessionUpdate="token_usage", usage=usage)), [row])
+        # Qwen Code tells it beside its words, and the end of a turn replaces what came before.
+        update = dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text=""),
+                      _meta=dict(usage=dict(inputTokens=9, outputTokens=2, totalTokens=11, cachedReadTokens=0)))
+        self.assertEqual(used(update=update), [dict(input=9, cached=0, output=2)])
+        self.assertEqual(used(dict(usage=dict(inputTokens=4, outputTokens=1, totalTokens=5)), update), [dict(input=4, output=1)])
+        self.assertEqual(used({}, update), [dict(input=9, cached=0, output=2)])
+
+    def test_several_models_of_one_turn_keep_all_of_its_tokens(self):
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+            steps = Steps()
+        names = dict(big=(900, 40), small=(100, 10))
+        models = [dict(model=name, token_count=dict(input_tokens=a, output_tokens=b)) for name, (a, b) in names.items()]
+        usage = dict(inputTokens=1000, outputTokens=50, cachedReadTokens=300, thoughtTokens=5, totalTokens=1050)
+        steps.spend(dict(jsonrpc="2.0", id=2, result=dict(stopReason="end_turn", usage=usage, _meta=dict(quota=dict(model_usage=models)))))
+        big = dict(model="big", input=600, cached=300, output=45, thinking=5)
+        self.assertEqual(steps.used(), [big, dict(model="small", input=100, output=10)])
+        self.assertEqual(total(steps.used()), 1055)
+
     def test_the_trace_skips_json_decoding_on_plain_progress_lines(self):
         event = dict(type="turn.completed", usage=dict(input_tokens=5, output_tokens=2))
         for windows in (False, True):
@@ -712,6 +896,14 @@ sys.exit()
                 self.assertIn("The sum is wrong.", self.seen["said"])
                 self.assertEqual("The last attempt was not accepted" in self.seen["said"], not first)
                 self.assertEqual("before anything is changed" in self.seen["said"], first)
+
+    def test_what_the_map_answers_is_not_called_a_refusal(self):
+        said = "The map answers what you asked. Answer now. You cannot ask again. []"
+        for more, refused in (("", False), ("Previous proposal rejected. It was cut off. ", True)):
+            with self.subTest(more):
+                self.work("pass", feedback=more + said)
+                self.assertIn(more + said, self.seen["said"])
+                self.assertEqual("The last attempt was not accepted" in self.seen["said"], refused)
 
     def test_an_agent_that_needs_a_person_can_ask_and_leave_all_as_it_is(self):
         ask = "**Ask the operator:** May it be negative? I would say no.\n- yes\n- no"
@@ -1106,7 +1298,7 @@ pathlib.Path('new.py').write_text('x')
     def test_project_subagents_are_disabled_only_when_requested(self):
         flags = {
             "claude": ["--disallowedTools", "Agent", "Task"],
-            "codex": ["--disable", "multi_agent", "--disable", "multi_agent_v2"],
+            "codex": ["-c", "agents.enabled=false", "--disable", "multi_agent", "--disable", "multi_agent_v2"],
             "grok": ["--no-subagents"],
         }
         for agent, disabled in flags.items():
@@ -1115,11 +1307,20 @@ pathlib.Path('new.py').write_text('x')
                     code, reply = self.work("pathlib.Path('new.py').write_text('x')", agent, options=options)
                     self.assertEqual((code, reply["edits"]), (0, {"new.py": "x"}))
                     argv = self.seen["argv"]
+                    # Codex has other settings too.
+                    mark = disabled[1] if agent == "codex" else disabled[0]
                     if options:
-                        at = argv.index(disabled[0])
+                        at = argv.index(mark) - disabled.index(mark)
                         self.assertEqual(argv[at:at + len(disabled)], disabled)
                     else:
-                        self.assertNotIn(disabled[0], argv)
+                        self.assertNotIn(mark, argv)
+
+    def test_a_codex_that_does_not_know_the_new_switch_for_subagents_works_without_it(self):
+        # Codex before 0.145 takes it for the name of an agent, and ends before it asks a model.
+        old = "if 'agents.enabled=false' in sys.argv: sys.exit('Error loading config.toml: invalid type: boolean')\n"
+        code, reply = self.work(old + "pathlib.Path('new.py').write_text('x')", "codex", options=("--no-subagents",))
+        self.assertEqual((code, reply["edits"]), (0, {"new.py": "x"}))
+        self.assertEqual(self.seen["argv"].count("--disable"), 2)
 
     def test_no_subagents_rejects_missing_project_and_unsupported_project_workers(self):
         why = "--no-subagents needs --project with Claude Code, Codex or Grok\n"

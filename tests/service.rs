@@ -714,6 +714,47 @@ fn it_goes_on_after_a_restart_and_the_next_sign_in() {
     place.end();
 }
 
+/// `spool service status` says to give such a line to `spool service start`.
+#[test]
+fn a_kept_command_is_shown_as_somebody_would_type_it() {
+    let place = Place::new();
+    fs::write(place.at("my loop.json"), "{}").unwrap();
+    // It fails, because that file is no program, and is kept all the same.
+    place.run(&["service", "start", "improve", "run", "my loop.json"]);
+    let row = place.status()["commands"]["improve"].clone();
+    assert_eq!(row["command"], "spool improve run 'my loop.json'");
+    place.end();
+}
+
+/// The folder of a factory was copied, and the first one was stopped for good.
+#[test]
+fn a_copy_of_a_factory_starts_nothing_in_the_first_one() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    place.system("power-off");
+    let record = place.at(".spool/service.json");
+    let mut book: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    let first = tempfile::tempdir().unwrap();
+    fs::copy(place.at("pool.json"), first.path().join("pool.json")).unwrap();
+    let order = &mut book["commands"]["usage"];
+    order["folder"] = json!(first.path());
+    order["pool"] = json!(first.path().join("pool.json"));
+    fs::write(&record, book.to_string()).unwrap();
+    place.system("sign-in");
+    let says = || place.status()["commands"]["usage"]["error"].clone();
+    place.until("the reason", || says().is_string());
+    let why = format!(
+        "it is of the factory in {}. To keep it going in this one too: \
+         spool service start usage --watch 60",
+        first.path().display()
+    );
+    assert_eq!(says(), json!(why));
+    assert!(!first.path().join(".spool").exists());
+    place.start("usage --watch 60");
+    place.until_status("usage", "running");
+    place.end();
+}
+
 #[test]
 fn a_command_that_cannot_do_its_work_waits_longer_each_time() {
     let place = Place::new();
@@ -997,6 +1038,89 @@ fn the_next_round_begins_although_an_older_shift_still_has_a_job() {
     fs::write(place.at("go-2"), "").unwrap();
     place.until("the job", || place.job() == "verified");
     assert!(!place.at("call-3").exists(), "it began anew");
+    place.end();
+}
+
+/// What the system starts has none of the variables of a terminal.
+#[test]
+fn a_kept_shift_reaches_what_the_terminal_reached() {
+    let place = Place::new();
+    let told = "names = 'HTTPS_PROXY NO_PROXY HTTP_PROXY XDG_CONFIG_HOME'.split()\n\
+         import os\n(root / 'told').write_text(json.dumps([os.environ.get(n) for n in names]))\n";
+    let helper = HELPER.replace(
+        "json.load(sys.stdin)\n",
+        &format!("json.load(sys.stdin)\n{told}"),
+    );
+    executable(&place.0.path().join("agents/helper"), &helper);
+    let mut pool: Value =
+        serde_json::from_slice(&fs::read(place.at("pool.json")).unwrap()).unwrap();
+    pool["resources"]["solo"]["env"] = json!(["XDG_CONFIG_HOME"]);
+    fs::write(place.at("pool.json"), pool.to_string()).unwrap();
+    place.json(&["queue", "add", "m.json", "--id", "job"]);
+
+    let settings = place.0.path().join("home/settings");
+    let proxy = "http://proxy.example:3128";
+    let mut start = place.command(
+        &place.program(),
+        &["service", "start", "queue", "work", "--all-in"],
+    );
+    start
+        .env("XDG_CONFIG_HOME", &settings)
+        .env("HTTPS_PROXY", proxy)
+        .env("NO_PROXY", "localhost")
+        // A model on this computer would be asked through it.
+        .env("HTTP_PROXY", proxy);
+    let out = place.output(start);
+    assert!(out.status.success(), "{out:?}");
+    place.until("answer", || place.job() == "verified");
+    let told = fs::read(place.at("told")).unwrap();
+    let told: Value = serde_json::from_slice(&told).unwrap();
+    assert_eq!(told, json!([proxy, "localhost", null, settings]));
+    place.end();
+}
+
+/// As a version manager does with each new version of Node.
+#[test]
+fn a_kept_shift_whose_agents_moved_says_how_it_finds_them() {
+    let place = Place::new();
+    place.start("queue work --all-in");
+    assert!(!says(&place.status(), "summary", "does not find"));
+    let (old, new) = (place.0.path().join("agents"), place.0.path().join("newer"));
+    fs::rename(&old, &new).unwrap();
+    place.json(&["queue", "add", "m.json", "--id", "job"]);
+    // The terminal of this test does not find it either, so it has nothing to say.
+    assert!(!says(&place.status(), "summary", "does not find"));
+
+    let path = place.command(&place.program(), &[]);
+    let path = path.get_envs().find(|(name, _)| *name == "PATH").unwrap().1;
+    let path = path.unwrap().to_str().unwrap();
+    let path = path.replace(old.to_str().unwrap(), new.to_str().unwrap());
+    let there = |args: &[&str]| -> Value {
+        let mut command = place.command(&place.program(), args);
+        command.env("PATH", &path);
+        let out = place.output(command);
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let again = "spool service start --name queue queue work --all-in";
+    let status = there(&["service", "status"]);
+    assert!(says(&status, "summary", "queue does not find helper"));
+    assert!(says(&status, "summary", again), "{status}");
+    assert_eq!(status["commands"]["queue"]["finds_no"], json!(["helper"]));
+    let waits = there(&["inbox"]);
+    let waits = waits["entries"].as_array().unwrap();
+    let entry = waits.iter().find(|entry| entry["kind"] == "blind").unwrap();
+    assert!(says(entry, "why", again), "{entry}");
+
+    there(&[
+        "service", "start", "--name", "queue", "queue", "work", "--all-in",
+    ]);
+    place.until("answer", || place.job() == "verified");
+    assert!(!says(
+        &there(&["service", "status"]),
+        "summary",
+        "does not find"
+    ));
     place.end();
 }
 
@@ -2181,9 +2305,18 @@ fn started_commands_are_recorded_even_when_a_later_begin_fails() {
     let place = Place::new();
     fs::create_dir(place.at(".spool")).unwrap();
     let vanish = place.tools().join("vanish");
+    // The temporary folder is still there then, but nobody can write into it. The name of the
+    // link changes its meaning in one step: the first `mv` is for Linux, the other for a Mac.
+    let nobodys = ["/proc", "/"]
+        .into_iter()
+        .find(|dir| Path::new(dir).is_dir());
+    let nobodys = nobodys.unwrap();
     executable(
         &vanish,
-        "#!/bin/sh\nmv \"$TMPDIR\" \"$TMPDIR.gone\" 2>/dev/null\n",
+        &format!(
+            "#!/bin/sh\nln -s {nobodys} \"$TMPDIR.$$\"\nmv -fT \"$TMPDIR.$$\" \"$TMPDIR\" 2>/dev/null \
+             || mv -fh \"$TMPDIR.$$\" \"$TMPDIR\"\n"
+        ),
     );
     let mut commands = serde_json::Map::new();
     for i in 0..100 {
@@ -2206,7 +2339,7 @@ fn started_commands_are_recorded_even_when_a_later_begin_fails() {
     fs::write(place.at(".spool/service.json"), record.to_string()).unwrap();
 
     let tmp = place.0.path().join("vanish-tmp");
-    fs::create_dir(&tmp).unwrap();
+    std::os::unix::fs::symlink(std::env::temp_dir(), &tmp).unwrap();
     let out = place
         .command(&place.program(), &["service", "run"])
         .env("TMPDIR", &tmp)

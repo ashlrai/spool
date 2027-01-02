@@ -324,3 +324,146 @@ fn an_organization_is_no_computer_without_a_bill() {
         assert_eq!(account["cost"], "What a job costs is not known yet.");
     }
 }
+
+/// Two plans of one maker can have other models.
+#[cfg(unix)]
+#[test]
+fn each_plan_offers_the_models_that_its_own_tool_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = "import json, os, sys, time\n\
+        own = os.environ.get('CODEX_HOME', '')\n\
+        models = ['gpt-7-codex'] if own == '/second' else ['gpt-6-codex']\n\
+        offer = lambda id: dict(model=id, effort='low', efforts=['low'])\n\
+        listed = dict({id: offer(id) for id in models}, default=offer(models[0]))\n\
+        window = dict(remaining_bps=9000, reset_at=int(time.time()) + 9999)\n\
+        print(json.dumps(dict(version=1, observed_at=int(time.time()), windows={sys.argv[1]: window},\n\
+                              models=dict(codex=listed))))\n";
+    let file = root.join("source.py");
+    fs::write(&file, source).unwrap();
+    let file = file.to_str().unwrap();
+    let of = |words: &[&str]| words.iter().map(|word| json!(word)).collect::<Vec<_>>();
+    let mut pool = pool();
+    pool["windows"]["codex-week"] = json!({"kind":"observed","limit":100,"max_age_seconds":300});
+    pool["windows"]["codex-2-week"] = json!({"kind":"observed","limit":100,"max_age_seconds":300});
+    pool["groups"]["codex"] =
+        json!({"billing":"subscription","slots":1,"limit":100,"windows":["codex-week"]});
+    pool["groups"]["codex-2"] =
+        json!({"billing":"subscription","slots":1,"limit":100,"windows":["codex-2-week"]});
+    for (name, week, folder) in [
+        ("codex", "codex-week", None),
+        ("codex-2", "codex-2-week", Some("CODEX_HOME=/second")),
+    ] {
+        let mut command = of(&["python3", "-I", "-S", "worker.py", "codex"]);
+        if let Some(folder) = folder {
+            command.splice(0..0, of(&["env", folder]));
+        }
+        pool["resources"][name] =
+            json!({"command":command,"group":name,"units":1,"context_bytes":8192});
+        pool["actions"][name] = json!({"writer":name});
+        let mut collector = of(&["python3", "-I", "-S", file, week]);
+        if let Some(folder) = folder {
+            collector.splice(0..0, of(&["env", folder]));
+        }
+        pool["collectors"][name] = json!({"command":collector,"windows":[week]});
+    }
+    fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+    fs::write(root.join("worker.py"), "print('{}')\n").unwrap();
+    for last in ["codex", "codex-2"] {
+        for name in ["codex", "codex-2", last] {
+            spool(
+                root,
+                &["usage", "--refresh", "--collector", name],
+                &Value::Null,
+            )
+            .unwrap();
+        }
+        let said = spool(root, &["models"], &Value::Null).unwrap();
+        let rows = said["offered"].as_array().unwrap().iter();
+        let mut rows: Vec<_> = rows
+            .filter(|row| row["account"] != "claude")
+            .map(|row| (row["account"].clone(), row["model"].clone()))
+            .collect();
+        rows.sort_by_key(|row| row.0.to_string());
+        assert_eq!(
+            rows,
+            [
+                (json!("codex"), json!("GPT-6-Codex")),
+                (json!("codex-2"), json!("GPT-7-Codex"))
+            ],
+            "{said}"
+        );
+    }
+}
+
+#[test]
+fn one_subscription_reading_does_not_fill_the_other_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut pool = pool();
+    for (id, title, window) in [
+        ("grok", "Grok Personal", "grok-week"),
+        ("grok-team", "Grok Team", "grok-team-week"),
+    ] {
+        pool["windows"][window] = json!({"kind":"observed","limit":100,"max_age_seconds":300});
+        pool["groups"][id] =
+            json!({"name":title,"billing":"subscription","slots":1,"limit":100,"windows":[window]});
+        pool["resources"][id] =
+            json!({"group":id,"command":["false"],"units":1,"context_bytes":4096});
+    }
+    fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+    let at = now();
+    let reset = at + 2 * 86400;
+    let other_reset = at + 5 * 86400;
+    let read = |body: Value| spool(root, &["observe"], &body).unwrap();
+    let accounts = |report: &Value, name: &str, id: &str, window: &str| {
+        let matches: Vec<_> = report["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["id"] == id)
+            .collect();
+        assert_eq!(matches.len(), 1, "{report}");
+        let row = matches[0];
+        assert_eq!(row["name"], name);
+        assert_eq!(row["groups"], json!([id]));
+        let limits = row["limits"].as_array().unwrap();
+        let limit = limits
+            .iter()
+            .find(|reading| reading["id"] == window)
+            .unwrap();
+        assert!(
+            limits
+                .iter()
+                .all(|reading| reading["id"] == window || reading["id"] == "own")
+        );
+        limit.clone()
+    };
+    read(json!({"version":1,"observed_at":at,"windows":{
+        "grok-week":{"remaining_bps":0,"reset_at":reset}
+    }}));
+    let before = spool(root, &["usage"], &Value::Null).unwrap();
+    let personal = accounts(&before, "Grok Personal", "grok", "grok-week");
+    let team = accounts(&before, "Grok Team", "grok-team", "grok-team-week");
+    assert_eq!(personal["state"], "used_up");
+    assert_eq!(personal["percent_left"].as_f64(), Some(0.0));
+    assert_eq!(personal["resets_at"], reset);
+    assert_eq!(team["state"], "unread");
+    assert!(team["percent_left"].is_null());
+    assert!(team["resets_at"].is_null());
+
+    read(json!({"version":1,"observed_at":at,"windows":{
+        "grok-team-week":{"remaining_bps":8800,"reset_at":other_reset}
+    }}));
+    for command in ["usage", "status"] {
+        let after = spool(root, &[command], &Value::Null).unwrap();
+        let personal = accounts(&after, "Grok Personal", "grok", "grok-week");
+        let team = accounts(&after, "Grok Team", "grok-team", "grok-team-week");
+        assert_eq!(personal["state"], "used_up");
+        assert_eq!(personal["percent_left"].as_f64(), Some(0.0));
+        assert_eq!(personal["resets_at"], reset);
+        assert_eq!(team["state"], "current");
+        assert_eq!(team["percent_left"].as_f64(), Some(88.0));
+        assert_eq!(team["resets_at"], other_reset);
+    }
+}

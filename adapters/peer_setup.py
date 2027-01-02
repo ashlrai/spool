@@ -22,7 +22,7 @@ LIMIT = 1024 * 1024
 DIGEST = re.compile("[a-f0-9]{64}")
 TOKEN = re.compile(r"\.worker-(?:stage|prune)-[a-f0-9]{32}")
 # What can be wrong with a path. The coordinator says what helps.
-WHY = ("others_can_write", "not_yours", "link", "no_access", "other")
+WHY = ("others_can_write", "not_yours", "link", "no_access", "full", "other")
 RENAME = {}
 
 
@@ -460,6 +460,7 @@ def main(worker_sha256, expected, payload_hex):
     except (OSError, ValueError, ImportError, AttributeError, NotImplementedError,
             subprocess.SubprocessError) as error:
         status, installed, backup = "unsafe", None, None
-        word, at = error.args if isinstance(error, Unsafe) else ("other", place())
+        full = getattr(error, "errno", None) in (errno.ENOSPC, errno.EDQUOT)
+        word, at = error.args if isinstance(error, Unsafe) else ("full" if full else "other", place())
         why = dict(why=word, at=at)
     print(json.dumps(dict(version=1, status=status, installed_sha256=installed, backup_sha256=backup, **why)))

@@ -5,7 +5,7 @@
 //! and can be remembered for as long as they stay the same. Every agent,
 //! worktree and branch shares that memory.
 use crate::{
-    cores,
+    cores, show,
     spec::{self, Map, command_ok, hash, read, source_path},
     storage::{Folder, reopen, wipe},
     store::{cache, held, lock, lock_file, now, save, wait},
@@ -24,9 +24,12 @@ use std::{
     time::{Instant, SystemTime},
 };
 
+mod alone;
 mod away;
 mod draft;
+pub(crate) use alone::alone;
 pub(crate) use away::{Said, There, elsewhere, serve, there};
+pub(crate) use draft::{aside, begins, language, one_of, page};
 
 pub(crate) const FILE: &str = "checks.json";
 const DAY: u64 = 86_400;
@@ -413,7 +416,7 @@ impl Plan {
             tools: self.tools.clone(),
         })
     }
-    fn parse(raw: &[u8]) -> Result<Self> {
+    pub(crate) fn parse(raw: &[u8]) -> Result<Self> {
         let raw = crate::spec::unmarked(raw).context("invalid checks.json")?;
         let plan: Self = serde_json::from_slice(raw).context("invalid checks.json")?;
         let ids: BTreeSet<_> = plan.groups.iter().map(|g| &g.id).collect();
@@ -541,6 +544,20 @@ fn ignored(repo: &Path) -> Result<Option<PathBuf>> {
     Ok(config.map(|at| at.join("git").join("ignore")))
 }
 
+/// This one folder, where Git reads a list of them. In its name can stand what parts such a list,
+/// as in `Shop:2026`, which the Finder shows as `Shop/2026`.
+fn in_list(folder: &Path) -> std::ffi::OsString {
+    let folder = transport::for_git(folder);
+    let parts = if cfg!(windows) { ';' } else { ':' };
+    match folder.to_str() {
+        Some(name) if name.contains(parts) || name.starts_with('"') => {
+            let name = name.replace('\\', r"\\").replace('"', r#"\""#);
+            format!("\"{name}\"").into()
+        }
+        _ => folder.into(),
+    }
+}
+
 /// What Git says when this fails, to put behind a sentence.
 fn complaint(command: std::process::Command) -> Option<String> {
     let mut log = tempfile::tempfile().ok()?;
@@ -550,7 +567,11 @@ fn complaint(command: std::process::Command) -> Option<String> {
     let mut said = vec![];
     log.rewind().ok()?;
     log.take(1 << 16).read_to_end(&mut said).ok()?;
-    let said = String::from_utf8_lossy(&said).into_owned();
+    gist(&String::from_utf8_lossy(&said))
+}
+
+/// What matters in that, or nothing if it gives no reason.
+pub(crate) fn gist(said: &str) -> Option<String> {
     // With an error of a file, the last word only says that it stopped.
     let lines = |begin: &str| {
         let lines = said.lines().filter_map(|line| line.strip_prefix(begin));
@@ -560,6 +581,9 @@ fn complaint(command: std::process::Command) -> Option<String> {
     let why = if error.is_empty() { fatal } else { error };
     (!why.is_empty()).then(|| format!(": {why}"))
 }
+
+/// What makes Git write a file in another form than it keeps it in, besides a filter.
+const OTHER_FORM: &[&str] = &["eol=crlf", "working-tree-encoding=", "ident"];
 
 impl Source<'_> {
     fn git(&self, args: &[&str], input: &[u8], limit: usize) -> Result<Vec<u8>> {
@@ -581,10 +605,7 @@ impl Source<'_> {
                 "GIT_OBJECT_DIRECTORY",
                 transport::for_git(&self.memory.join("objects")),
             );
-            cmd.env(
-                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-                transport::for_git(&self.objects),
-            );
+            cmd.env("GIT_ALTERNATE_OBJECT_DIRECTORIES", in_list(&self.objects));
             Ok::<_, anyhow::Error>(cmd)
         };
         let out = transport::run(command()?, input, 300_000, limit)?;
@@ -696,30 +717,81 @@ impl Source<'_> {
         let info = self.objects.with_file_name("info").join("attributes");
         let lists = files.keys().filter(|path| path.ends_with(".gitattributes"));
         let mut lists = lists.map(|path| self.repo.join(path)).chain([info]);
-        if !lists.any(|at| fs::read_to_string(at).is_ok_and(|text| text.contains("filter="))) {
+        let words = [&["filter="], OTHER_FORM].concat();
+        let odd = |text: String| words.iter().any(|word| text.contains(word));
+        if !lists.any(|at| fs::read_to_string(at).is_ok_and(odd)) {
             return Ok(files);
         }
-        let asked = files
-            .keys()
-            .map(|path| format!("{path}\0"))
-            .collect::<String>();
-        let said = self.git(
-            &["check-attr", "-z", "--stdin", "filter"],
-            asked.as_bytes(),
-            256 << 20,
-        )?;
-        let said = String::from_utf8(said)?;
-        let said: Vec<_> = said.split('\0').collect();
         let mut own = BTreeMap::new();
-        for [path, _, filter] in said.as_chunks::<3>().0 {
-            let at = self.repo.join(path);
-            if !["unspecified", "unset", "set"].contains(filter)
-                && source_path(path)
-                && at.symlink_metadata().is_ok_and(|about| about.is_file())
-            {
-                own.insert((*path).to_owned(), at);
+        for path in self.in_another_form(&files, None)? {
+            let at = self.repo.join(&path);
+            if at.symlink_metadata().is_ok_and(|about| about.is_file()) {
+                own.insert(path, at);
             }
         }
+        let new = self.with(&files, &own)?;
+        self.remember(&files, &new, own);
+        Ok(new)
+    }
+
+    /// The files that Git writes into a folder in another form than it keeps them in. With an
+    /// index only by what that says, and without those of a filter, which is a program.
+    fn in_another_form(&self, files: &Files, index: Option<&Path>) -> Result<BTreeSet<String>> {
+        let asked: String = files.keys().map(|path| format!("{path}\0")).collect();
+        let mut args = vec!["check-attr", "-z", "--stdin"];
+        args.extend(index.map(|_| "--cached"));
+        args.extend(["eol", "working-tree-encoding", "ident"]);
+        args.extend(index.is_none().then_some("filter"));
+        let own = self.memory.join("index");
+        let index = index.unwrap_or(&own);
+        let said = self.git_on(index, &[], &args, asked.as_bytes(), 1 << 30)?;
+        let said = String::from_utf8(said)?;
+        let said: Vec<_> = said.split('\0').collect();
+        let mut all = BTreeSet::new();
+        for [path, name, value] in said.as_chunks::<3>().0 {
+            let other = match *name {
+                "eol" => *value == "crlf",
+                "ident" => *value == "set",
+                _ => !["unspecified", "unset", "set"].contains(value),
+            };
+            if other && source_path(path) {
+                all.insert((*path).to_owned());
+            }
+        }
+        Ok(all)
+    }
+
+    /// The files of a commit as Git writes them into a new folder.
+    fn as_written(&mut self, files: Files, tree: &str) -> Result<Files> {
+        let lists = files.iter().filter(|(path, _)| {
+            let name = path.rsplit('/').next();
+            name == Some(".gitattributes")
+        });
+        let lists = lists.map(|(_, file)| file.0.as_str()).collect();
+        let odd = |text: &Vec<u8>| {
+            let text = String::from_utf8_lossy(text);
+            OTHER_FORM.iter().any(|word| text.contains(word))
+        };
+        if !self.contents(lists)?.values().any(odd) {
+            return Ok(files);
+        }
+        let room = tempfile::tempdir()?;
+        let index = room.path().join("index");
+        self.git_on(&index, &[], &["read-tree", tree], &[], 1 << 16)?;
+        let own = self.in_another_form(&files, Some(&index))?;
+        let folder = room.path().join("files");
+        let folder = transport::for_git(&folder);
+        let folder = folder.to_str().context("expected a UTF-8 path")?;
+        let prefix = format!("--prefix={folder}/");
+        let asked: String = own.iter().map(|path| format!("{path}\0")).collect();
+        let args = ["checkout-index", "-q", "-z", "--stdin", &prefix];
+        self.git_on(&index, &[], &args, asked.as_bytes(), 1 << 16)?;
+        let own = own.into_iter().map(|path| {
+            let at = Path::new(folder).join(&path);
+            (path, at)
+        });
+        let own = own.filter(|(_, at)| at.symlink_metadata().is_ok_and(|about| about.is_file()));
+        let own = own.collect();
         let new = self.with(&files, &own)?;
         self.remember(&files, &new, own);
         Ok(new)
@@ -1470,7 +1542,9 @@ impl Room<'_> {
         } else {
             "✗"
         };
-        eprintln!("{mark} {id} {:.1} s", began.elapsed().as_secs_f64());
+        // It can be the name of a file that somebody else sent.
+        let (id, seconds) = (show::plain(id), began.elapsed().as_secs_f64());
+        eprintln!("{mark} {id} {seconds:.1} s");
         if let Err(error) = &out {
             let mut file = File::options().append(true).open(log)?;
             writeln!(file, "\nspool: {error}")?;
@@ -1593,7 +1667,7 @@ impl Room<'_> {
     /// was not brought to its end.
     fn broke(&self, id: String, why: &anyhow::Error, second: bool, began: Instant) -> Outcome {
         let (log, seconds) = (self.log(&id), began.elapsed().as_secs_f64());
-        eprintln!("✗ {id} {seconds:.1} s");
+        eprintln!("✗ {} {seconds:.1} s", show::plain(&id));
         // Before a second try, it has what the first one said.
         let file = File::options()
             .create(true)
@@ -2158,6 +2232,24 @@ impl Kept {
         Ok(())
     }
 
+    /// The same for one more run of the same tests. What the one before left here would decide
+    /// how this one ends: Python keeps what it made of a file, and `mkdir` fails the second time.
+    /// What a build tool marked as its cache stays, because it knows when that is too old.
+    pub(crate) fn lay_again(&mut self, source: &Source, files: &Files) -> Result<()> {
+        let (dir, laid) = (&self.dir, &self.laid);
+        self.was.retain(|path, _| {
+            let at = stamp(&dir.join(path));
+            at.is_some() && laid.get(path) == Some(&at)
+        });
+        let mut keep = self.keep.clone();
+        caches(dir, Path::new(""), &mut keep)?;
+        let was = &self.was;
+        Self::clear(dir, Path::new(""), &keep, &mut |name| {
+            was.contains_key(name)
+        })?;
+        self.lay(source, files)
+    }
+
     /// Take note of all that `first` made here, so that it can stay.
     fn note(&mut self) -> Result<()> {
         let mut made = Map::new();
@@ -2241,6 +2333,30 @@ impl Kept {
         }
         Ok(())
     }
+}
+
+/// Whether a tool such as Cargo marked this folder as its own.
+pub(crate) fn built(at: &Path) -> bool {
+    const TAG: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
+    fs::read(at.join("CACHEDIR.TAG")).is_ok_and(|text| text.starts_with(TAG))
+}
+
+/// The folders below this one that a build tool filled, beside those that are known already.
+fn caches(top: &Path, at: &Path, known: &mut Vec<String>) -> Result<()> {
+    for item in fs::read_dir(top.join(at))? {
+        let item = item?;
+        let path = at.join(item.file_name());
+        let name = path.to_string_lossy().replace('\\', "/");
+        if !item.file_type()?.is_dir() || known.contains(&name) {
+            continue;
+        }
+        if built(&item.path()) {
+            known.push(name);
+        } else {
+            caches(top, &path, known)?;
+        }
+    }
+    Ok(())
 }
 
 /// A folder in which `first` ran once for several checks.
@@ -2594,10 +2710,14 @@ pub(crate) fn run_all(
     }
     let memory = &memory.canonicalize()?;
     let mut source = source(repo, memory)?;
-    let mut files = source.files(&source.tree(commit)?)?;
+    let tree = source.tree(commit)?;
+    let mut files = source.files(&tree)?;
     files = match commit {
         None => source.as_they_lie(files)?,
-        Some(_) => source.fetched_by_lfs(files)?,
+        Some(_) => {
+            let files = source.as_written(files, &tree)?;
+            source.fetched_by_lfs(files)?
+        }
     };
     let own;
     let plan = match plan {
@@ -2815,7 +2935,7 @@ fn run_on(
         .map(|(p, _)| p.as_str());
     let modules = Vec::from_iter(modules.collect::<BTreeSet<_>>()).join(", ");
     if !modules.is_empty() && hear.is_none() {
-        eprintln!("{MODULES}: {modules}");
+        eprintln!("{MODULES}: {}", show::plain(&modules));
     }
 
     // Longest first, so nothing long is left for the end. New ones count as long.
@@ -3433,6 +3553,28 @@ pub(crate) fn committed_plan(source: &Source, files: &Files) -> Result<Option<Pl
     Plan::parse(&source.plan(id)?).map(Some)
 }
 
+/// The variables that the checks of this project get, as far as they read one of these files.
+pub(crate) fn variables<'a>(
+    repo: &Path,
+    files: impl IntoIterator<Item = &'a String>,
+) -> Vec<String> {
+    // Without readable checks nothing is promised, and whoever runs them says what is wrong.
+    let plan = std::fs::read(repo.join(FILE)).ok();
+    let Some(plan) = plan.and_then(|raw| Plan::parse(&raw).ok()) else {
+        return vec![];
+    };
+    let files = files.into_iter().map(|name| (name.clone(), <_>::default()));
+    let files: Files = files.collect();
+    let reads = |group: &&Group| !select(&files, &group.needs).is_empty();
+    let names: BTreeSet<_> = plan
+        .groups
+        .iter()
+        .filter(reads)
+        .flat_map(|g| &g.env)
+        .collect();
+    names.into_iter().cloned().collect()
+}
+
 /// One memory per repository, shared by all of its worktrees.
 pub(crate) fn home(repo: &Path) -> Result<PathBuf> {
     let objects = objects(&repo.canonicalize()?)?;
@@ -3477,21 +3619,29 @@ pub fn run(opts: Options, pool: &Path, person: bool) -> Result<Value> {
     Ok(out)
 }
 
-/// Why Git shows no project here. It also says so of one that belongs to another user or
-/// whose settings it cannot read, and names the way out.
+/// Why Git shows no project here.
 fn no_repository(repo: &Path) -> Result<String> {
+    let why = unreadable(repo)?;
+    Ok(why.unwrap_or_else(|| "not inside a Git repository".into()))
+}
+
+/// Why Git shows nothing of the project that is here: it belongs to another user, or its settings
+/// cannot be read. Git names the way out. None if there is no project.
+pub(crate) fn unreadable(repo: &Path) -> Result<Option<String>> {
     let mut log = tempfile::tempfile()?;
     let ask = transport::project_command(repo, &["rev-parse", "--show-toplevel"])?;
-    transport::run_logged(ask, 10_000, log.try_clone()?)?;
+    if transport::run_logged(ask, 10_000, log.try_clone()?)? {
+        return Ok(None);
+    }
     log.rewind()?;
     let mut said = vec![];
     log.take(1 << 12).read_to_end(&mut said)?;
     let said = String::from_utf8_lossy(&said);
     let said = said.trim().trim_start_matches("fatal: ");
     if said.is_empty() || said.starts_with("not a git repository") {
-        return Ok("not inside a Git repository".into());
+        return Ok(None);
     }
-    Ok(format!("Git cannot read this project: {said}"))
+    Ok(Some(format!("Git cannot read this project: {said}")))
 }
 
 fn run_now(opts: Options, pool: &Path) -> Result<Value> {

@@ -790,8 +790,11 @@ class Email:
             self.subjects[key] = re.sub(r"[\r\n]+", " ", subject)[:200]
             if len(self.subjects) > 64:
                 self.subjects.pop(next(iter(self.subjects)))
-        return dict(id=key, sender=self.me, chat=self.me, at=at,
-                    text=self.fresh(text) or subject)
+        text = self.fresh(text)
+        # Nobody wrote the subject of a reply. Without any words the engine says so.
+        if not text and not m["In-Reply-To"] and not subject.lower().startswith("re:"):
+            text = subject
+        return dict(id=key, sender=self.me, chat=self.me, at=at, text=text)
 
     @staticmethod
     def fresh(text):
@@ -821,7 +824,7 @@ class Email:
                 if line.startswith(stop):
                     break
             # Mail apps wrap a long "On ... wrote:" onto a second line.
-            intro = line.startswith("On ")
+            intro, below = line.startswith("On "), cut + 1
             if intro:
                 intro = line.rstrip().endswith("wrote:")
                 if not intro and cut < end:
@@ -829,6 +832,11 @@ class Email:
                     if more < 0:
                         more = end
                     intro = text[cut + 1:more].replace("\r", "").rstrip().endswith("wrote:")
+                    below = more + 1
+            # Some put the answer below what they quote.
+            if not kept and (line.startswith(">") or intro and text[below:below + 9].lstrip().startswith(">")):
+                start = below
+                continue
             # Outlook and some phones copy the thread unmarked below this line.
             copied = re.fullmatch(r"\s*-{2,} ?original message ?-{2,}\s*", line, re.IGNORECASE)
             if line.rstrip() == "--" or intro or copied:
@@ -1002,6 +1010,9 @@ def serve(setup):
             arrived = deliver(link, row, ended)
             if arrived:
                 works("send")
+                if "notice" in row:
+                    # Without this the engine says it again later.
+                    say(event="arrived", notice=row["notice"])
             elif arrived is False:
                 down.add("send")
 

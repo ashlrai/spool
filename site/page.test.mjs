@@ -10,8 +10,10 @@ import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
+import { inline } from '../desktop/src/markdown.mjs'
 import { persistentReceipts } from './persistent-receipts.mjs'
 import { starSnapshot } from './latest-numbers.mjs'
+import { overnight } from './overnight.mjs'
 import './pace.test.mjs'
 import './stars.test.mjs'
 import './contact.test.mjs'
@@ -146,7 +148,6 @@ const moving = page => page.evaluate(async () => {
     return bottom > 40 && top < innerHeight - 40 ? el.toDataURL() : undefined
   })
   const wait = ms => new Promise(done => setTimeout(done, ms))
-  // The plans, proof and phone now sit between the first two pictures.
   // Take three samples per picture, keeping all twelve stops on the drawings.
   for (const hole of story.querySelectorAll('.hole')) for (const at of [.75, .5, .25]) {
     const { top, height } = hole.getBoundingClientRect()
@@ -160,6 +161,53 @@ const moving = page => page.evaluate(async () => {
 })
 
 describe('site pages', { concurrency: 6 }, () => {
+  for (const [width, colorScheme] of [[320, 'light'], [390, 'dark'], [1280, 'light']]) test(`The README story can play from its still at ${width}px`, async () => {
+    const intro = readFileSync(at('../README.md'), 'utf8').split('\n# Spool\n')[0]
+    const [picture, action] = intro.slice(intro.lastIndexOf('<picture>')).trim().split('\n\n')
+    const [play] = inline(action ?? '')
+    assert.equal(play?.to, 'https://spoolsf.com/docs/images/story.svg')
+    assert.deepEqual(play.children, ['Play the 21-second story'])
+    const page = await browser.newPage({ viewport: { width, height: 844 }, isMobile: width < 600, hasTouch: width < 600, colorScheme, reducedMotion: 'reduce' })
+    try {
+      // Use the README picture and the site's own files. Neither step fetches from a live server.
+      await page.route('**/*', route => {
+        const { origin, pathname } = new URL(route.request().url())
+        if (origin !== 'https://spoolsf.com' || !/^\/docs\/images\/story(-still)?(-dark)?\.svg$/.test(pathname)) return route.abort()
+        return route.fulfill({ path: join(out, pathname), headers: { [policy.key]: policy.value } })
+      })
+      await page.setContent(`<meta name="viewport" content="width=device-width"><base href="https://spoolsf.com/">${picture}<p><a href="${play.to}">${play.children[0]}</a></p>`)
+      const image = page.locator('picture img'), theme = colorScheme === 'dark' ? '-dark' : ''
+      const selected = () => image.evaluate(img => img.complete && img.naturalWidth > 0 && new URL(img.currentSrc).pathname)
+      const frame = async () => createHash('sha256').update(await page.screenshot()).digest('hex')
+      const poster = `/docs/images/story-still${theme}.svg`
+      await expect.poll(selected).toBe(poster)
+      // A picture can be complete before it is painted with its own font. So show both once,
+      // and take the still when two looks at it agree.
+      await page.emulateMedia({ reducedMotion: 'no-preference' })
+      await expect.poll(selected).toBe(`/docs/images/story${theme}.svg`)
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await expect.poll(selected).toBe(poster)
+      let still = await frame()
+      await expect.poll(async () => {
+        const before = still
+        still = await frame()
+        return still === before
+      }, { intervals: [250] }).toBe(true)
+      await page.emulateMedia({ reducedMotion: 'no-preference' })
+      await expect.poll(selected).toBe(`/docs/images/story${theme}.svg`)
+      await expect.poll(frame).not.toBe(await frame())
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await expect.poll(selected).toBe(poster)
+      await expect.poll(frame).toBe(still)
+      await page.getByRole('link', { name: 'Play the 21-second story' }).press('Enter')
+      await expect(page).toHaveURL(play.to)
+      await expect(page.locator('svg:root')).toBeVisible()
+      await expect.poll(frame).not.toBe(await frame())
+    } finally {
+      await page.close()
+    }
+  })
+
   for (const [width, colorScheme] of [[250, 'light'], [320, 'dark'], [351, 'light'], [390, 'light'], [1280, 'dark']]) test(`The GitHub star link and dated count fit at ${width}px without scripts`, () => withPage({ viewport:{width,height:844}, colorScheme, javaScriptEnabled:false }, async page => {
     const star = page.locator('.star-cta')
     await expect(star).toHaveAttribute('href', 'https://github.com/ashlrai/spool')
@@ -403,37 +451,70 @@ describe('site pages', { concurrency: 6 }, () => {
     }))
   }
 
-  test('The desktop loop leaves the headline clear and rests behind the plan chart', () => withPage({
+  // Read the actual drawing, including the first frame painted before a canvas is attached.
+  const providerFrames = `
+    const proto = CanvasRenderingContext2D.prototype
+    const {clearRect, drawImage, fillText} = proto
+    proto.clearRect = function (...args) {
+      this.canvas.frame = {number: (this.canvas.frame?.number ?? 0) + 1, tilted: 0, marks: 0, labels: 0}
+      this.canvas.firstFrame ??= this.canvas.frame
+      return clearRect.apply(this, args)
+    }
+    proto.drawImage = function (image, ...args) {
+      if (this.canvas.frame && image instanceof HTMLCanvasElement && args.length === 8) {
+        this.canvas.frame.marks++
+        if (Math.abs(this.getTransform().b) > .1) this.canvas.frame.tilted++
+      }
+      return drawImage.call(this, image, ...args)
+    }
+    proto.fillText = function (text, ...args) {
+      if (text === 'Agents') this.canvas.frame.labels = this.globalAlpha
+      if (/merged$/i.test(text)) this.canvas.frame.graph = this.globalAlpha
+      if (text === 'Models') this.canvas.frame.modelsEnd = args[0] + this.measureText(text).width
+      if (text === 'Your computers') this.canvas.frame.computersStart = args[0]
+      return fillText.call(this, text, ...args)
+    }`
+
+  const advance = (page, screens) => page.evaluate(n => scrollBy({ top: innerHeight * n, behavior: 'instant' }), screens)
+  const loopDrawn = canvas => canvas.evaluate(({ frame }) => frame.marks > 20 && !frame.tilted && !frame.labels && !frame.graph)
+
+  test('The desktop draws the map, the night and the loop before the plan chart', () => withPage({
     viewport: { width: 1440, height: 900 }, reducedMotion: 'no-preference',
   }, async page => {
-    const draws = () => page.evaluate(() => window.draws)
+    const canvas = page.locator('.stage canvas')
+    const draws = () => canvas.evaluate(el => el.frame?.number)
     await expect.poll(draws).toBeGreaterThan(2)
     await expect(page.locator('.hole:visible')).toHaveCount(0)
-    const loop = await page.locator('.stage canvas').evaluate(canvas => {
-      const ctx = canvas.getContext('2d')
-      const left = Math.ceil(document.querySelector('h1').getBoundingClientRect().right * canvas.width / innerWidth)
-      const middle = (left + canvas.width) / 2
-      const painted = (...box) => ctx.getImageData(...box).data.some(Boolean)
-      return {
-        clear: !painted(0, 0, left, canvas.height),
-        crossing: painted(middle - 50, canvas.height / 2 - 30, 100, 100),
-      }
-    })
-    assert.deepEqual(loop, { clear: true, crossing: true })
+    assert.ok(await canvas.evaluate(el => {
+      const left = Math.ceil(document.querySelector('h1').getBoundingClientRect().right * el.width / innerWidth)
+      return !el.getContext('2d').getImageData(0, 0, left, el.height).data.some(Boolean)
+    }), 'the headline stays clear')
+    assert.ok(await canvas.evaluate(el => el.frame.tilted > 20 && el.frame.labels === 0))
     const visit = selector => page.locator(selector).first().evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }))
+    await advance(page, .5)
+    await expect.poll(() => canvas.evaluate(el => el.frame.labels > 0 && el.frame.labels < 1)).toBe(true)
+    await visit('.words .step')
+    await expect.poll(() => canvas.evaluate(el => el.frame.labels)).toBe(1)
+    // Scroll by distance so that jumping to a heading cannot skip an intervening panel.
+    await advance(page, .5)
+    await expect.poll(() => canvas.evaluate(el => el.frame.labels > 0 && el.frame.graph > 0)).toBe(true)
+    await advance(page, .5)
+    await expect.poll(() => canvas.evaluate(el => el.frame.graph)).toBe(1)
+    await expect(page.getByRole('heading', { name: 'A good night’s work' })).toBeInViewport({ ratio: 1 })
+    await advance(page, .5)
+    await expect.poll(() => canvas.evaluate(el => el.frame.graph > 0 && el.frame.marks > 10)).toBe(true)
+    await advance(page, .5)
+    await expect.poll(() => loopDrawn(canvas)).toBe(true)
+    await expect(page.getByRole('heading', { name: 'Then round the loop again' })).toBeInViewport({ ratio: 1 })
     await visit('.spools')
     await expect(page.locator('.spools')).toBeInViewport()
+    await expect(canvas).not.toBeInViewport()
     const covered = await draws()
     await page.waitForTimeout(200)
     assert.equal(await draws(), covered)
     await visit('.words .step')
     await expect.poll(draws).toBeGreaterThan(covered)
-  }, `window.draws = 0
-      const clear = CanvasRenderingContext2D.prototype.clearRect
-      CanvasRenderingContext2D.prototype.clearRect = function (...args) {
-        if (this.canvas.matches('.stage canvas')) window.draws++
-        return clear.apply(this, args)
-      }`))
+  }, providerFrames))
 
   for (const width of [390, 1440]) test(`Section headings enter once and respect motion changes at ${width}px`, () => withPage({
     viewport: { width, height: 844 }, reducedMotion: 'no-preference',
@@ -463,23 +544,23 @@ describe('site pages', { concurrency: 6 }, () => {
         return motion
       }`))
 
-  for (const width of [320, 390, 768, 1111, 1440]) test(`Plans and models lead to proof, phone and timeline at ${width}px`, () => withPage({
+  for (const width of [320, 390, 768, 1111, 1440]) test(`The workflow finishes before plans, proof and phone at ${width}px`, () => withPage({
     viewport: { width, height: 844 }, javaScriptEnabled: false,
   }, async page => {
     const order = await page.locator('main h1, main h2').allTextContents()
     assert.deepEqual(order.slice(0, 13).map(t => t.replace(/\s+/g, ' ')), [
-      'Every tool in one loop', 'Every plan in one pool', 'A good model for each job',
-      '1,423 verified changes overnight', 'Check in from your phone', 'Room for all of them',
-      'A good night’s work', 'Then round the loop again', 'Look in whenever you like',
+      'Every tool in one loop', 'Room for all of them', 'A good night’s work', 'Then round the loop again',
+      'Every plan in one pool', 'A good model for each job',
+      '1,423 verified changes overnight', 'Check in from your phone', 'Look in whenever you like',
       'Get Spool', 'Use keys without holding them', 'The engineering flywheel', 'Find your tools',
     ])
-    const sections = await page.locator('#story > .step, .pool, #change, .words .step, #app, #get, .keys, .flywheel, #tools').evaluateAll(nodes =>
+    const sections = await page.locator('#story .step, .pool, #change, #app, #get, .keys, .flywheel, #tools').evaluateAll(nodes =>
       nodes.map(node => ({ name: node.id || node.classList[0], top: node.getBoundingClientRect().top, bottom: node.getBoundingClientRect().bottom })))
-    assert.deepEqual(sections.map(s => s.name), ['step', 'pool', 'change', 'step', 'step', 'step', 'app', 'get', 'capabilities', 'flywheel', 'tools'])
+    assert.deepEqual(sections.map(s => s.name), ['step', 'step', 'step', 'step', 'pool', 'change', 'app', 'get', 'capabilities', 'flywheel', 'tools'])
     for (const [i, section] of sections.entries()) if (i) assert.ok(section.top >= sections[i - 1].bottom, section.name)
     const gaps = await page.evaluate(() => {
       const box = selector => document.querySelector(selector).getBoundingClientRect()
-      return [box('.pool h2').top - box('#story > .step').bottom,
+      return [box('.pool h2').top - box('#story').bottom,
         box('.spools + .beside').top - box('.spools').bottom,
         box('#change h2').top - box('#change').top,
         box('#tools h2').top - box('.flywheel').bottom]
@@ -492,7 +573,10 @@ describe('site pages', { concurrency: 6 }, () => {
     assert.ok(width > 900 ? phone.x >= chart.x + chart.width : phone.y >= chart.y + chart.height && examples.y >= phone.y + phone.height)
     const tab = browser.browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab'
     const next = async locator => { await page.keyboard.press(tab); await expect(locator).toBeFocused() }
-    await page.locator('.pool a[href="/docs/all-in#who-gets-the-next-job"]').focus()
+    await page.locator('.words summary').first().focus()
+    await next(page.locator('.step:has(.night) p a'))
+    await next(page.locator('details[aria-label="Spool graph"] summary'))
+    await next(page.locator('.pool a[href="/docs/all-in#who-gets-the-next-job"]'))
     const rail = page.getByRole('group', { name: 'Example resource sidebar' })
     const rings = rail.locator('summary')
     await expect(rings).toHaveCount(8)
@@ -701,6 +785,31 @@ describe('site pages', { concurrency: 6 }, () => {
     assert.equal(await frame.evaluate(el => el.getAnimations({ subtree: true }).length), 0)
   }))
 
+  test('The phone demo waits for the new theme when it changes during a tab switch', () => withPage({
+    viewport: { width: 390, height: 844 }, reducedMotion: 'reduce', colorScheme: 'light',
+  }, async page => {
+    const frame = page.locator('.phone-device'), image = frame.locator('img')
+    const tab = name => frame.getByRole('button', { name, exact: true })
+    const shown = () => image.evaluate(el => el.complete && el.naturalWidth && new URL(el.currentSrc).pathname)
+    let light, dark
+    await page.route('**/images/phone-inbox.webp', route => { light = route })
+    await page.route('**/images/phone-inbox-dark.webp', route => { dark = route })
+    await frame.scrollIntoViewIfNeeded()
+    await tab('Home').press('ArrowRight')
+    await expect.poll(() => Boolean(light)).toBe(true)
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await expect.poll(shown).toBe('/images/phone-dark.webp')
+    await light.fulfill({ path: join(out, 'images/phone-inbox.webp') })
+    await expect.poll(() => Boolean(dark)).toBe(true)
+    assert.equal(await tab('Home').getAttribute('aria-pressed'), 'true')
+    await expect(image).toHaveAttribute('alt', /^Home:/)
+    await dark.fulfill({ path: join(out, 'images/phone-inbox-dark.webp') })
+    await expect.poll(shown).toBe('/images/phone-inbox-dark.webp')
+    await expect(tab('Inbox')).toHaveAttribute('aria-pressed', 'true')
+    await expect(tab('Inbox')).toBeFocused()
+    await expect(image).toHaveAttribute('alt', /^Inbox:/)
+  }))
+
   test('The phone demo reveals keyboard focus but keeps the page still on a tap', () => withPage({
     viewport: { width: 320, height: 568 }, hasTouch: true, isMobile: true, reducedMotion: 'reduce',
   }, async page => {
@@ -867,37 +976,330 @@ describe('site pages', { concurrency: 6 }, () => {
     assert.ok(name < (await page.locator('.top .button').boundingBox()).x)
   }))
 
-  test('The thumb puts a picture in order, and where it rests that is finished', () => withPage(phone, async page => {
+  for (const [width, height] of [[430, 390]]) test(`The provider map follows scrolling only while in view at ${width} by ${height}`, () => withPage({
+    viewport: { width, height }, reducedMotion: 'no-preference', hasTouch: true,
+  }, async page => {
     await expect(page.locator('.hole.live')).toHaveCount(4)
-    // The middle of the map is covered by Spool's mark once all threads lead there.
-    await page.evaluate(() => {
-      window.ordered = () => {
-        const el = document.querySelector('.map canvas')
-        const { data } = el.getContext('2d').getImageData(el.width / 2 - 20, el.height / 2 - 20, 40, 40)
-        return data.every((value, i) => i % 4 < 3 || value === 255)
-      }
+    const map = page.locator('.map canvas')
+    const start = await map.evaluate(el => el.getBoundingClientRect().top + scrollY)
+    const go = offset => page.evaluate(top => scrollTo({ top, behavior: 'instant' }), start + offset)
+    const labels = () => map.evaluate(el => el.frame.labels)
+    await go(60 - height)
+    await page.waitForTimeout(1100) // A pause as the first sliver enters must not finish the map.
+    assert.equal(await labels(), 0)
+    await go(-height * .1)
+    await expect(map).toBeInViewport({ ratio: 1 })
+    assert.ok(await loopDrawn(map))
+    await go(height * .34)
+    await expect.poll(labels).toBeGreaterThan(0)
+    const midway = await labels()
+    assert.ok(midway < 1)
+    await expect(map).toBeInViewport({ ratio: 1 })
+    await page.waitForTimeout(500)
+    assert.equal(await labels(), midway)
+    await go(height * .7)
+    await expect.poll(labels).toBe(1)
+    await expect(map).toBeInViewport({ ratio: 1 })
+    assert.ok(await map.evaluate(el => el.frame.modelsEnd < el.frame.computersStart), 'the group names stay apart')
+    await go(height * .34)
+    await expect.poll(labels).toBe(midway)
+    await go(-height * .1)
+    await expect.poll(labels).toBe(0)
+    await page.locator('.words summary').first().focus()
+    await page.keyboard.press(browser.browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab')
+    await expect(page.locator('.step:has(.night) p a')).toBeFocused()
+  }, providerFrames))
+
+  for (const [width,height] of [[320,568],[390,844],[430,932]]) test(`One mobile stage keeps its words with the visual through the loop at ${width}px`, () => withPage({
+    viewport:{width,height},reducedMotion:'no-preference',hasTouch:true,
+  }, async page => {
+    const canvas=page.locator('.stage canvas'),visual=page.locator('.stage-visual')
+    await expect(page.locator('.story')).toHaveClass(/continuous/)
+    await expect(page.locator('.stage canvas')).toHaveCount(1)
+    await expect(page.locator('.words .hole canvas')).toHaveCount(0)
+    await expect(page.locator('.hole canvas')).toHaveCount(1)
+    await expect(page.getByRole('heading',{name:'Story details'})).toBeVisible()
+    // The original semantic headings and lead paragraphs remain accessible,
+    // but don't repeat the promotional chapters visually after the animation.
+    assert.ok(await page.locator('.words .step').evaluateAll(steps=>steps.every(step=>
+      ['h2','p'].every(sel=>{
+        const el=step.querySelector(sel), r=el.getBoundingClientRect(), s=getComputedStyle(el)
+        return r.width<=1&&r.height<=1&&s.position==='absolute'&&s.clipPath!=='none'&&!el.closest('[aria-hidden=true]')&&s.display!=='none'
+      }))))
+    await expect(page.locator('.step:has(.night) p a')).toBeHidden()
+    await expect(page.locator('.step:has(.night) .key')).toBeHidden()
+    for (const name of ['Room for all of them','A good night’s work','Then round the loop again'])
+      await expect(page.getByRole('heading',{name,exact:true})).toHaveCount(1)
+    assert.ok(await page.locator('.words .step').evaluateAll(steps=>{
+      const a=steps[0].querySelector('h3').getBoundingClientRect(), b=steps[1].querySelector('summary').getBoundingClientRect()
+      return b.bottom-a.top<210&&[...steps.slice(0,2)].every(step=>{
+        const r=step.querySelector('summary').getBoundingClientRect()
+        return r.height>=44&&r.left>=0&&r.right<=innerWidth+1
+      })
+    }), 'only the compact evidence controls remain visually after the rail')
+    const hero=page.locator('.story > .step .hole canvas')
+    await expect(hero).toBeVisible()
+    await expect(page.locator('.story canvas')).toHaveCount(2)
+    await expect.poll(()=>loopDrawn(hero)).toBe(true)
+    await expect(page.locator('.story > .step .hole svg')).toBeHidden()
+    const firstHero=await hero.evaluate(el=>el.toDataURL())
+    await expect.poll(()=>hero.evaluate(el=>el.toDataURL())).not.toBe(firstHero)
+    await expect(hero).toBeInViewport({ratio:1})
+    assert.ok(await hero.evaluate(el=>el.parentElement.getBoundingClientRect().width>el.parentElement.getBoundingClientRect().height))
+    // The same atlas supplying the real provider marks must be ready, not just empty beads.
+    assert.ok(await hero.evaluate(el=>{
+      const c=el.getContext('2d'),pixels=c.getImageData(0,0,el.width,el.height).data
+      let colorful=0
+      for(let i=0;i<pixels.length;i+=4) if(pixels[i+3]>200 && pixels[i]>pixels[i+2]+35 && pixels[i+1]<pixels[i]-25) colorful++
+      return colorful>10
+    }))
+    const afterHero=()=>canvas.evaluate(el=>el.getBoundingClientRect().top>=document.querySelector('.story > .step').getBoundingClientRect().bottom)
+    assert.ok(await afterHero())
+    const anchors=await page.locator('.track').evaluate(el=>{
+      const top=el.getBoundingClientRect().top+scrollY-document.querySelector('.top').getBoundingClientRect().bottom
+      const travel=el.clientHeight-el.querySelector('.stage').clientHeight
+      return Array.from({length:4},(_,i)=>top+i*travel/3)
     })
-    const ordered = () => page.evaluate(() => window.ordered())
-    assert.ok(await ordered(), 'a picture is finished before anybody comes')
-    // Says whether the picture was on its way. Once the thumb rests, it is finished by
-    // itself, and on a busy computer that can be before anybody asks from here.
-    const hold = (share, ms) => page.evaluate(async ([share, ms]) => {
-      const top = document.querySelector('.map').getBoundingClientRect().top + scrollY - innerHeight * (1 - share), until = performance.now() + ms
-      let onItsWay = false
-      while (performance.now() < until) {
-        scrollTo({ top: top + Math.random() * 2, behavior: 'instant' })
-        await new Promise(requestAnimationFrame)
-        onItsWay ||= !window.ordered()
+    const captions=await page.locator('.step').evaluateAll(steps=>steps.map(step=>[step.querySelector('h1,h2').textContent,step.querySelector('p').textContent]))
+    const caption=page.locator('.stage-caption')
+    const scroll=async y=>page.evaluate(y=>scrollTo({top:y,behavior:'instant'}),y)
+    const frame=()=>canvas.evaluate(el=>el.frame)
+    let visualTop
+    const at=async i=>{
+      await scroll(anchors[i]);await expect(visual).toBeInViewport({ratio:1})
+      await expect(caption.locator(':scope > h2')).toHaveText(captions[i][0])
+      await expect(caption.locator(':scope > p')).toHaveText(captions[i][1])
+      await expect(caption).toBeInViewport({ratio:1})
+      assert.ok(await caption.evaluate((el,terminal)=>{
+        const box=el.getBoundingClientRect(), visual=el.previousElementSibling.getBoundingClientRect(), stage=el.parentElement.getBoundingClientRect()
+        const header=document.querySelector('.top').getBoundingClientRect(), first=document.querySelector('.words').getBoundingClientRect()
+        const center=(visual.top+box.bottom)/2
+        return box.top>=visual.bottom-1&&header.top>=-1&&stage.top>=header.bottom-1&&
+          (terminal?stage.bottom<innerHeight-50:stage.bottom>=innerHeight-2)&&box.bottom<=innerHeight&&first.top>=stage.bottom-1&&
+          Math.abs(center-(stage.top+stage.bottom)/2)<16
+      },i===3), 'header, whole chapter and next section never overlap')
+      await expect(page.locator('.top .button')).toBeInViewport({ratio:1})
+      const y=await visual.evaluate(el=>el.getBoundingClientRect().top-el.parentElement.getBoundingClientRect().top)
+      visualTop ??= y
+      if(i!==3)assert.ok(Math.abs(y-visualTop)<=1,`chapter copy never shifts the picture: ${y} vs ${visualTop}`)
+    }
+    await scroll(anchors[0]-height*.25)
+    await expect(page.locator('.top .button')).toBeInViewport({ratio:1})
+    assert.ok(await page.locator('.stage').evaluate(el=>el.getBoundingClientRect().top>document.querySelector('.top').getBoundingClientRect().bottom))
+    await at(0)
+    await expect(hero).not.toBeInViewport()
+    const restingHero=await hero.evaluate(el=>el.toDataURL())
+    await expect.poll(()=>canvas.evaluate(el=>el.frame?.tilted)).toBeGreaterThan(10)
+    await page.waitForTimeout(250)
+    assert.equal(await hero.evaluate(el=>el.toDataURL()),restingHero,'the hero stops painting outside the viewport')
+    await at(1)
+    await expect.poll(async()=> (await frame()).labels).toBe(1)
+    assert.ok(!(await frame()).graph)
+    assert.ok(await canvas.evaluate(el=>el.frame.modelsEnd < el.frame.computersStart))
+    // Sample both sides of the morph, and never draw both label systems together.
+    const mid=anchors[1]+(anchors[2]-anchors[1])*.68
+    await scroll(mid)
+    await expect.poll(async()=>{const f=await frame();return !f.graph&&!f.labels}).toBe(true)
+    const partial=await canvas.evaluate(el=>el.toDataURL())
+    await page.waitForTimeout(700)
+    assert.equal(await canvas.evaluate(el=>el.toDataURL()),partial)
+    await expect(caption.locator(':scope > h2')).toHaveText(captions[2][0])
+    await expect(caption).toBeInViewport({ratio:1})
+    await at(2);await expect.poll(async()=> (await frame()).graph).toBe(1)
+    assert.ok(!(await frame()).labels)
+    const travel=await page.locator('.track').evaluate(el=>el.clientHeight-el.querySelector('.stage').clientHeight)
+    await scroll(anchors[2]+(anchors[3]-anchors[2])*.85)
+    await expect(caption.locator(':scope > h2')).toHaveText(captions[3][0])
+    await expect.poll(()=>loopDrawn(canvas)).toBe(true)
+    const crop=async()=>canvas.evaluate(el=>{
+      const r=el.getBoundingClientRect(),v=el.parentElement.getBoundingClientRect(),scale=el.height/r.height
+      const data=el.getContext('2d').getImageData(0,0,el.width,el.height).data
+      let outside=0
+      for(let y=0;y<el.height;y++)for(let x=0;x<el.width;x++)if(data[(y*el.width+x)*4+3]>16&&(y<Math.floor((v.top-r.top)*scale)-1||y>Math.ceil((v.bottom-r.top)*scale)+1))outside++
+      return {outside,scene:v.height,backing:r.height,travel:document.querySelector('.track').clientHeight-document.querySelector('.stage').clientHeight}
+    })
+    const winding=await crop()
+    assert.ok(winding.outside===0&&winding.scene<winding.backing&&Math.abs(winding.travel-travel)<=1)
+    await at(3);await expect.poll(()=>loopDrawn(canvas)).toBe(true)
+    const finalCrop=await crop()
+    assert.ok(finalCrop.outside===0&&finalCrop.scene<winding.scene&&Math.abs(finalCrop.travel-travel)<=1)
+    assert.ok(await canvas.evaluate(el=>{
+      // Read actual painted pixels, not the larger backing canvas's box:
+      // compacting the empty margins must never cut any bead or thread.
+      const r=el.getBoundingClientRect(), v=el.parentElement.getBoundingClientRect(),scale=el.height/r.height
+      const data=el.getContext('2d').getImageData(0,0,el.width,el.height).data
+      let bottom=0,outside=0
+      for(let y=0;y<el.height;y++) for(let x=0;x<el.width;x++) if(data[(y*el.width+x)*4+3]>16){
+        bottom=Math.max(bottom,y)
+        if(y<Math.floor((v.top-r.top)*scale)-1||y>Math.ceil((v.bottom-r.top)*scale)+1)outside++
       }
-      return onItsWay
-    }, [share, ms])
-    assert.ok(await hold(.3, 800), 'the thumb is on its way')
-    await hold(.75, 800)
-    assert.ok(await ordered(), 'the thumb has come far enough')
-    await hold(0, 300)
-    await hold(.3, 300)
-    await expect.poll(ordered).toBe(true)
-  }))
+      const caption=document.querySelector('.stage-caption').getBoundingClientRect(), details=document.querySelector('.words h3').getBoundingClientRect()
+      return outside===0&&caption.top-(r.top+bottom/scale)<60&&details.top-caption.bottom<65&&details.top<innerHeight&&
+        Number.parseFloat(getComputedStyle(document.querySelector('.stage-caption p')).fontSize)>=16
+    }), 'terminal loop, larger readable card and evidence are close together without clipping')
+    await scroll(anchors[3]+height*.55)
+    assert.ok(await page.locator('.stage').evaluate(el=>{
+      const r=el.getBoundingClientRect()
+      return r.bottom<innerHeight&&document.querySelector('.words').getBoundingClientRect().top>=r.bottom
+    }), 'the rail releases naturally before the real chapter details')
+    await expect(page.locator('.top .button')).toBeInViewport({ratio:1})
+    await at(2);await expect.poll(async()=> (await frame()).graph).toBe(1)
+    await scroll(mid);await expect.poll(()=>canvas.evaluate(el=>el.toDataURL())).toBe(partial)
+    await at(1);await expect.poll(async()=> (await frame()).labels).toBe(1)
+    await at(0);await expect.poll(async()=> (await frame()).tilted).toBeGreaterThan(10)
+    await scroll(0);await expect.poll(afterHero).toBe(true)
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1))
+    const disclosure=page.locator('.words summary').first()
+    await disclosure.focus()
+    await expect(disclosure).toBeInViewport({ratio:1})
+    assert.ok(await disclosure.evaluate(el=>{
+      const r=el.getBoundingClientRect()
+      return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))&&
+        r.top>=document.querySelector('.top').getBoundingClientRect().bottom-1
+    }), 'focused disclosure is unobscured after the story')
+    const tab=browser.browserType().name()==='webkit'?'Alt+Tab':'Tab'
+    await page.keyboard.press(tab)
+    const night=page.locator('details[aria-label="Spool graph"]'),nightSummary=night.locator('summary')
+    await expect(nightSummary).toBeFocused()
+    await nightSummary.press('Enter')
+    await expect(night).toHaveAttribute('open','')
+    await expect(night.locator('.key')).toBeVisible()
+    const link=night.locator('p a')
+    await expect(link).toBeVisible()
+    await page.keyboard.press(tab);await expect(link).toBeFocused()
+    await expect(night.locator('tbody tr')).toHaveCount(35)
+    await nightSummary.focus();await nightSummary.press('Enter')
+    await expect(night).not.toHaveAttribute('open','')
+    await page.keyboard.press(tab)
+    await expect(page.locator('.pool a[href="/docs/all-in#who-gets-the-next-job"]')).toBeFocused()
+    await page.emulateMedia({reducedMotion:'reduce'});await expect(page.locator('.hole.live')).toHaveCount(4)
+    await expect(page.locator('.stage canvas')).not.toBeVisible()
+    await expect(page.locator('.top')).toHaveCSS('position','absolute')
+    await expect(page.locator('.step').nth(1).locator('h2')).toHaveCSS('position','static')
+    await expect(page.locator('.step:has(.night) > p a')).toBeVisible()
+    await expect(page.getByRole('heading',{name:'Story details'})).toBeHidden()
+  },providerFrames))
+
+  for (const [width,height] of [[320,568],[390,844],[430,932]]) test(`Chapter words fly into the picture and return with reversible scroll at ${width}px`,()=>withPage({
+    viewport:{width,height},hasTouch:true,reducedMotion:'no-preference',
+  },async page=>{
+    const caption=page.locator('.stage-caption'),heading=caption.locator(':scope > h2')
+    await expect(page.locator('.story > .step .hole canvas')).toBeVisible()
+    const headings=await page.locator('.step').evaluateAll(steps=>steps.map(step=>step.querySelector('h1,h2').textContent))
+    const copies=await page.locator('.step').evaluateAll(steps=>steps.map(step=>step.querySelector('p').textContent))
+    const rail=await page.locator('.track').evaluate(el=>{
+      const head=document.querySelector('.top').getBoundingClientRect().bottom
+      return {start:el.getBoundingClientRect().top+scrollY-head,travel:el.clientHeight-el.querySelector('.stage').clientHeight}
+    })
+    const reading=()=>caption.evaluate(el=>{
+      const card=el.getBoundingClientRect(), stage=el.parentElement.getBoundingClientRect(), head=document.querySelector('.top').getBoundingClientRect().bottom
+      const old=el.querySelector('.caption-flight'), wash=el.querySelector('.caption-wash')
+      const read=sel=>[...el.querySelectorAll(sel)].map(word=>{
+        const r=word.getBoundingClientRect(), s=getComputedStyle(word)
+        return {text:word.textContent,alpha:Number(s.opacity),y:s.transform==='none'?0:new DOMMatrixReadOnly(s.transform).m42,top:r.top,bottom:r.bottom,left:r.left,right:r.right}
+      })
+      return {title:el.querySelector(':scope > h2').textContent,copy:el.querySelector(':scope > p').textContent,
+        oldTitle:old?.querySelector('h2')?.textContent??'',oldCopy:old?.querySelector('p')?.textContent??'',
+        fresh:read(':scope > h2 span,:scope > p span'),old:old&&getComputedStyle(old).display!=='none'?read('.caption-flight span'):[],
+        wash:wash?Number(getComputedStyle(wash).opacity):1,top:card.top,bottom:card.bottom,left:card.left,right:card.right,stage:stage.bottom,head,
+        mask:getComputedStyle(el).overflow,aria:old?.getAttribute('aria-hidden'),track:el.closest('.track').getAttribute('aria-hidden')}
+    })
+    const go=async phase=>{
+      await page.evaluate(y=>scrollTo({top:y,behavior:'instant'}),rail.start+rail.travel*phase/3)
+      const whole=Math.floor(phase), f=phase-whole, flying=whole<3&&f>.22&&f<.82, p=Math.min(1,Math.max(0,(f-.22)/.60))
+      const chapter=flying?whole+1:Math.round(phase)
+      await expect(heading).toHaveText(headings[chapter])
+      await expect.poll(async()=>Math.abs((await reading()).wash-(flying?1-.85*Math.sin(Math.PI*p):1))).toBeLessThan(.02)
+      const r=await reading(), old=r.old.filter(w=>w.alpha>.12), fresh=r.fresh.filter(w=>w.alpha>.12)
+      assert.equal(r.copy,copies[chapter])
+      assert.equal(r.fresh.length,(headings[chapter]+' '+copies[chapter]).match(/\S+/g).length)
+      assert.equal(r.track,'true');assert.equal(r.aria,'true')
+      if(flying){assert.equal(r.oldTitle,headings[whole]);assert.equal(r.oldCopy,copies[whole]);assert.ok(r.mask==='visible')}
+      else assert.equal(r.old.length,0)
+      for(const word of [...old,...fresh])assert.ok(word.top>=r.head-1&&word.bottom<=r.stage+1&&word.left>=0&&word.right<=width+1,'no visible word runs into nav or next section')
+      assert.ok(!old.some(a=>fresh.some(b=>a.bottom>b.top&&a.top<b.bottom&&a.right>b.left&&a.left<b.right)),'outgoing and incoming words never ghost over one another')
+      assert.ok(Math.max(...[...old,...fresh].map(w=>w.alpha))>.3,'there is no blank transition dwell')
+      return r
+    }
+    const first=await go(0)
+    for(const chapter of [0,1,2]){
+      const early=await go(chapter+.26), rise=await go(chapter+.42), cross=await go(chapter+.50), incoming=await go(chapter+.58), later=await go(chapter+.74), settled=await go(chapter+1)
+      assert.ok(early.old.some(w=>w.alpha>.8))
+      // The old words must actually leave the former card, not just change
+      // a CSS property while remaining inside it. This fails the old design.
+      assert.ok([rise,cross,incoming].some(r=>r.old.some(w=>w.alpha>.18&&w.y<-36&&w.bottom<r.top-8)), 'visible words fly behind the picture beyond the old card boundary')
+      assert.ok(incoming.fresh.some(w=>w.alpha>.12&&w.y>12)&&later.fresh.some(w=>w.alpha>.8&&w.y<8))
+      assert.ok(cross.wash<.3,'the rigid card deliberately lets go during the crossing')
+      assert.equal(settled.wash,1);assert.equal(settled.old.length,0)
+      assert.ok(settled.fresh.every(w=>w.alpha===1&&Math.abs(w.y)<.1))
+      assert.ok(Math.abs(settled.bottom-settled.top-(first.bottom-first.top))<2)
+      const again=await go(chapter+.58)
+      assert.deepEqual([again.old.map(w=>[w.text,w.alpha,w.y]),again.fresh.map(w=>[w.text,w.alpha,w.y])],[incoming.old.map(w=>[w.text,w.alpha,w.y]),incoming.fresh.map(w=>[w.text,w.alpha,w.y])])
+      const backwards=await go(chapter+.42)
+      assert.deepEqual([backwards.old.map(w=>[w.text,w.alpha,w.y]),backwards.fresh.map(w=>[w.text,w.alpha,w.y])],[rise.old.map(w=>[w.text,w.alpha,w.y]),rise.fresh.map(w=>[w.text,w.alpha,w.y])])
+    }
+    await go(0);const last=await go(3);assert.ok(last.fresh.every(w=>w.alpha===1)&&last.old.length===0)
+    await expect(page.locator('.top .button')).toBeInViewport({ratio:1})
+    await page.emulateMedia({reducedMotion:'reduce'})
+    await expect(caption).not.toBeVisible()
+    await expect(page.locator('.words .step h2').first()).toHaveCSS('opacity','1')
+  },providerFrames))
+
+  test('The mobile rail still fits after the visible viewport changes', () => withPage({
+    viewport:{width:320,height:568},reducedMotion:'no-preference',hasTouch:true,
+  },async page=>{
+    const stage=page.locator('.stage'),caption=page.locator('.stage-caption'),hero=page.locator('.story > .step .hole canvas')
+    await expect(hero).toBeVisible()
+    for (const height of [660,568]) {
+      await page.setViewportSize({width:320,height})
+      await expect.poll(()=>stage.evaluate(el=>Math.abs(el.clientHeight+document.querySelector('.top').getBoundingClientRect().height-innerHeight))).toBeLessThan(2)
+      await stage.evaluate(el=>{
+        const track=el.parentElement,r=track.getBoundingClientRect(),head=document.querySelector('.top').getBoundingClientRect().bottom
+        scrollTo({top:r.top+scrollY-head+(track.clientHeight-el.clientHeight)*2/3,behavior:'instant'})
+      })
+      await expect(caption.locator(':scope > h2')).toHaveText('A good night’s work')
+      await expect(caption).toBeInViewport({ratio:1})
+      await expect(page.locator('.top .button')).toBeInViewport({ratio:1})
+      assert.ok(await caption.evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight&&el.previousElementSibling.getBoundingClientRect().bottom<=el.getBoundingClientRect().top+1))
+    }
+  },providerFrames))
+
+  test('A late script resumes the same stage without changing the scroll distance', () => withPage({
+    viewport: { width: 390, height: 844 }, reducedMotion: 'no-preference',
+  }, async page => {
+    let story
+    await page.route('**/story.*.js', route => { story = route })
+    await page.goto('about:blank')
+    await page.goto('/', { waitUntil: 'commit' })
+    await expect.poll(() => Boolean(story)).toBe(true)
+    const map = page.locator('.map')
+    await page.evaluate(() => document.fonts.ready)
+    await map.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }))
+    await expect.poll(() => map.locator('img').evaluate(img => img.naturalWidth)).toBeGreaterThan(0)
+    await expect(map).toBeInViewport({ ratio: 1 })
+    const proof = () => page.locator('#change').evaluate(el => el.getBoundingClientRect().top + scrollY)
+    const before = await proof()
+    await story.fallback()
+    const canvas = page.locator('.stage canvas')
+    await expect(canvas).toBeInViewport({ ratio: 1 })
+    await expect.poll(()=>canvas.evaluate(el=>el.firstFrame?.marks)).toBeGreaterThan(10)
+    await expect(page.locator('.stage canvas')).toHaveCount(1)
+    await expect(page.locator('.words .hole canvas')).toHaveCount(0)
+    await expect(page.locator('.story > .step .hole canvas')).toHaveCount(1)
+    assert.ok(Math.abs(await proof() - before) <= 1, 'reserve the scroll distance before the script arrives')
+  }, providerFrames))
+
+  test('The tablet map keeps both rows of groups even when the loop uses fewer marks', () => withPage({
+    viewport: { width: 768, height: 1024 }, reducedMotion: 'reduce',
+  }, async page => {
+    await expect(page.locator('.hole.live')).toHaveCount(4)
+    const map = page.locator('.map canvas')
+    await map.scrollIntoViewIfNeeded()
+    const full = await page.locator('[data-mark]').count()
+    assert.equal(await map.evaluate(el => el.frame.marks), full)
+    assert.equal(await map.evaluate(el => el.frame.labels), 1)
+    assert.equal(await page.locator('.hole canvas').last().evaluate(el => el.frame.marks), full / 2)
+  }, providerFrames))
 
   for (const [what, options, first] of [
     ['a phone', { viewport: { width: 390, height: 844 } }],
@@ -905,8 +1307,19 @@ describe('site pages', { concurrency: 6 }, () => {
     ['a phone with the letters at 150 %', { viewport: { width: 260, height: 480 } }],
     ['a phone that does not get the marks', { viewport: { width: 390, height: 844 }, missing: /logos|mark/ }],
     ['a phone from before round corners', { viewport: { width: 390, height: 844 } }, 'delete CanvasRenderingContext2D.prototype.roundRect'],
-  ]) test(`The story moves wherever the thumb rests, on ${what}`, () => withPage(options, async page => {
-    assert.deepEqual(await moving(page), [true, true, true, true])
+  ]) test(`The single stage moves with scroll on ${what}`, () => withPage(options, async page => {
+    const canvas=page.locator('.stage canvas')
+    await expect(page.locator('.story')).toHaveClass(/continuous/)
+    const before=await canvas.evaluate(el=>el.toDataURL())
+    await page.locator('.track').evaluate(el=>scrollTo({top:el.getBoundingClientRect().bottom+scrollY-innerHeight,behavior:'instant'}))
+    await expect.poll(()=>canvas.evaluate(el=>el.toDataURL())).not.toBe(before)
+    await expect(page.locator('.stage-visual')).toBeInViewport({ratio:1})
+    await expect(page.locator('.stage canvas')).toHaveCount(1)
+    await expect(page.locator('.words .hole canvas')).toHaveCount(0)
+    if (options.missing) {
+      await expect(page.locator('.story > .step .hole canvas')).toHaveCount(0)
+      await expect(page.locator('.story > .step .hole svg')).toBeVisible()
+    } else await expect(page.locator('.story > .step .hole canvas')).toHaveCount(1)
   }, first))
 
   for (const [width, colorScheme] of [[320, 'light'], [390, 'dark'], [1280, 'light'], [1280, 'dark']]) test(`Persistent agents share one neutral group at ${width}px in ${colorScheme}`, () => withPage({ viewport: { width, height: 844 }, colorScheme }, async page => {
@@ -948,12 +1361,26 @@ describe('site pages', { concurrency: 6 }, () => {
     else { await claude.hover(); await expect(tip).toHaveCSS('opacity', '1') }
   }))
 
+  test('Tab shows the focused agent’s setup even with the pointer on another agent', () => withPage({
+    viewport: { width: 1280, height: 844 }, reducedMotion: 'reduce',
+  }, async page => {
+    const agents = page.locator('.works section').first().getByRole('link')
+    const first = agents.first(), next = agents.nth(1)
+    await first.hover()
+    await expect(first.locator('.work-tip')).toHaveCSS('opacity', '1')
+    await first.focus()
+    await page.keyboard.press(browser.browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab')
+    await expect(next).toBeFocused()
+    await expect(next.locator('.work-tip')).toHaveCSS('opacity', '1')
+    await expect(first.locator('.work-tip')).toHaveCSS('opacity', '0')
+  }))
+
   test('Less motion means none, until somebody asks for it', () => withPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' }, async page => {
     await expect(page.locator('.story canvas.seen').first()).toHaveCSS('opacity', '1')
     await expect(page.locator('html')).toHaveCSS('scroll-behavior', 'auto')
     assert.deepEqual(await moving(page), [false, false, false, false])
     await page.getByRole('button', { name: 'Show it moving' }).click()
-    assert.deepEqual(await moving(page), [true, true, true, true])
+    assert.deepEqual(await moving(page), [true, true, false, true])
   }))
 
   test('A phone can say what it does with the page', () => withPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' }, async page => {
@@ -976,12 +1403,12 @@ describe('site pages', { concurrency: 6 }, () => {
     for (const hole of await page.locator('.hole').all()) {
       assert.ok(await hole.isVisible())
       await hole.scrollIntoViewIfNeeded()
-      const { width, height } = await hole.locator('svg, img').boundingBox()
+      const { width, height } = await hole.locator('noscript img, :scope > svg, :scope > picture img').last().boundingBox()
       assert.ok((viewport.width === 390 ? width === 390 : width >= 480) && height > 150, `${width} by ${height}`)
     }
     for (const img of await page.locator('.hole img').all()) await expect.poll(() => img.evaluate(el => el.naturalWidth)).toBeGreaterThan(700)
     // A <use> can have a full-size box but no painted strokes in its shadow tree.
-    for (const loop of await page.locator('.hole svg').all()) {
+    for (const loop of await page.locator('.words .hole svg, .story > .step .hole noscript img').all()) {
       const blue = await page.evaluate(async png => {
         const picture = await createImageBitmap(new Blob([Uint8Array.from(png)], {type: 'image/png'}))
         const ctx = document.createElement('canvas').getContext('2d')
@@ -1237,8 +1664,8 @@ describe('site pages', { concurrency: 6 }, () => {
 
   // The build fixture above deliberately has a different date and count. A
   // historical example must stay on its own public receipt through refreshes.
-  for (const width of [320, 1280]) test(`The overnight evidence fits at ${width}px and keeps its own date`, () => withPage({
-    viewport: { width, height: 800 }, reducedMotion: 'reduce', javaScriptEnabled: width > 320,
+  for (const width of [320, 390, 430, 1280]) for (const script of [false, true]) test(`The overnight evidence fits at ${width}px with script ${script} and keeps its own date`, () => withPage({
+    viewport: { width, height: 800 }, reducedMotion: 'reduce', javaScriptEnabled: script,
   }, async page => {
     const night = page.locator('#change'), proof = night.locator('details')
     await expect(night.locator('.beside h2')).toHaveText('1,423 verified changes overnight')
@@ -1255,21 +1682,41 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect.poll(() => picture.evaluate(img => img.complete && img.naturalWidth > 0)).toBe(true)
     const hours = [118, 122, 47, 106, 73, 94, 282, 103, 50, 95, 283, 50]
     const marked = [113, 115, 28, 78, 0, 0, 172, 0, 0, 0, 172, 0]
+    const prs = [6, 9, 9, 13, 30, 36, 46, 35, 34, 30, 30, 22]
     const alt = await picture.getAttribute('alt')
-    assert.ok(alt.includes(hours.join(', ')) && alt.includes(marked.join(', ')))
+    assert.ok(alt.includes(hours.join(', ')) && alt.includes(marked.join(', ')) && alt.includes(prs.join(', ')))
+    assert.equal(readFileSync(at('../docs/images/overnight-throughput.svg'), 'utf8'), overnight(true).svg)
+    assert.equal(prs.reduce((sum, count) => sum + count, 0), 300)
+    // Measure labels in the browser's own SVG text layout at the same scale as the image.
+    assert.deepEqual(await picture.evaluate((image, svg) => {
+      const node = new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement
+      const chart = document.importNode(node, true)
+      Object.assign(chart.style, { position: 'fixed', left: '-10000px', width: '720px', height: '665px' })
+      document.body.append(chart)
+      try {
+        const labels = [...chart.querySelectorAll('text')].map(text => text.getBBox())
+        const inside = labels.every(box => box.x >= 0 && box.y >= 0 && box.x + box.width <= 720 && box.y + box.height <= 665)
+        const overlap = labels.some((a, i) => labels.slice(i + 1).some(b =>
+          a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height))
+        return { inside, overlap, readable: 28 * image.getBoundingClientRect().width / 720 >= 10 }
+      } finally {
+        chart.remove()
+      }
+    }, overnight().svg), { inside: true, overlap: false, readable: true })
     // Count the actual marks, including partial rows, independently of the labels.
     assert.deepEqual(await picture.evaluate(async img => {
       await img.decode()
       const canvas = document.createElement('canvas')
-      canvas.width = 720; canvas.height = 304
+      canvas.width = 720; canvas.height = 665
       const ctx = canvas.getContext('2d')
-      ctx.drawImage(img, 0, 0, 720, 304)
-      const pixels = ctx.getImageData(0, 0, 720, 304).data
+      ctx.drawImage(img, 0, 0, 720, 665)
+      const pixels = ctx.getImageData(0, 0, 720, 665).data
       return Array.from({ length: 12 }, (_, i) => {
-        let dots = 0, white = 0
-        for (let y = 250; y >= 40; y -= 6) {
+        let dots = 0, white = 0, green = 0
+        const base = i < 6 ? 168 : 559, center = 120 * (i % 6) + 60
+        for (let y = base; y >= base - 220; y -= 6) {
           const before = dots
-          for (let x = i * 60 + 9; x <= i * 60 + 51; x += 6) {
+          for (let x = center - 21; x <= center + 21; x += 6) {
             const at = 4 * (720 * y + x)
             if (pixels[at + 3] < 220) continue
             dots++
@@ -1277,15 +1724,19 @@ describe('site pages', { concurrency: 6 }, () => {
           }
           if (before === dots) break // Clear space before the printed number.
         }
-        return [dots, white]
+        for (let x = center - 46; x < center + 46; x++) {
+          const at = 4 * (720 * (base + 20) + x)
+          if (pixels[at + 3] > 220 && pixels[at + 1] > 210 && pixels[at] < 150) green++
+        }
+        return [dots, white, green]
       })
-    }), hours.map((count, i) => [count, marked[i]]))
+    }), hours.map((count, i) => [count, marked[i], 2 * prs[i]]))
 
     await proof.locator('summary').press('Enter')
     await expect(proof).toHaveAttribute('open', '')
     const receipt = 'https://github.com/ashlrai/spool/blob/8a207767daf3aef9b9e6c990b1b7d9fe543beb8f'
     await expect(proof.locator('a[href*="numbers.json"]')).toHaveAttribute('href', receipt + '/numbers.json#L353-L430')
-    await expect(proof.locator('a[href*="verified.tsv"]')).toHaveAttribute('href', receipt + '/verified.tsv?plain=1#L49-L349')
+    await expect(proof.locator('a[href*="verified.tsv"]')).toHaveAttribute('href', receipt + '/verified.tsv?plain=1#L49-L348')
     await expect(night.locator('.beside figcaption')).toContainText('678')
     await expect(proof).toContainText('300 pull requests')
     await expect(proof).toContainText('72 commits')
@@ -1371,6 +1822,55 @@ describe('site pages', { concurrency: 6 }, () => {
     }
   `))
 
+  test('The Spool graph keeps lane names apart when a phone turns or zooms in', () => withPage({
+    viewport: { width: 320, height: 568 }, deviceScaleFactor: 2, reducedMotion: 'reduce',
+  }, async page => {
+    const graph = page.locator('.hole.night'), canvas = graph.locator('canvas')
+    await graph.scrollIntoViewIfNeeded()
+    for (const [width, height] of [[320, 568], [568, 320], [430, 390], [260, 480], [480, 260], [390, 844]]) {
+      await page.setViewportSize({ width, height })
+      await expect.poll(() => canvas.evaluate(el => el.header?.width === el.clientWidth && el.header.names.length)).toBe(4)
+      const { names, width: room } = await canvas.evaluate(el => el.header)
+      assert.ok(await canvas.evaluate(el => el.clientHeight <= innerHeight), 'the whole graph fits on screen')
+      assert.deepEqual(names.map(n => n.word), ['Antigravity', 'Devin', 'Devin', 'Grok'])
+      for (const [i, name] of names.entries()) {
+        assert.ok(name.left >= 0 && name.right <= room, `${name.word} must fit in ${room}px`)
+        if (i) assert.ok(name.left - names[i - 1].right >= 3, `${room}px: ${names[i - 1].word} and ${name.word} need a gap`)
+      }
+    }
+  }, `
+    const fill = CanvasRenderingContext2D.prototype.fillText
+    CanvasRenderingContext2D.prototype.fillText = function(word, x, ...rest) {
+      if (word === 'Spool graph') this.canvas.header = { width: this.canvas.width / this.getTransform().a, names: [] }
+      if (this.canvas.header && /^(Antigravity|Devin|Grok)$/.test(word)) {
+        const ink = this.measureText(word)
+        this.canvas.header.names.push({ word, left: x - ink.actualBoundingBoxLeft, right: x + ink.actualBoundingBoxRight })
+      }
+      return fill.call(this, word, x, ...rest)
+    }
+  `))
+
+  test('The night table stays under a finger as the graph loads', () => withPage({
+    viewport: { width: 430, height: 390 }, hasTouch: true,
+  }, async page => {
+    const hole = page.locator('.hole.night'), table = page.locator('details[aria-label="Spool graph"]')
+    const summary = table.locator('summary')
+    let story
+    await page.route('**/story.*.js', route => { story = route })
+    // A reload would restore its own scroll position after the script runs.
+    await page.goto('about:blank')
+    await page.goto('/', { waitUntil: 'commit' })
+    await expect.poll(() => Boolean(story)).toBe(true)
+    await hole.scrollIntoViewIfNeeded()
+    await expect.poll(() => hole.locator('img').evaluate(img => img.naturalWidth)).toBeGreaterThan(0)
+    await summary.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }))
+    const { x, y, width, height } = await summary.boundingBox()
+    await story.fallback()
+    await expect(hole.locator('canvas')).toBeVisible()
+    await page.touchscreen.tap(x + width / 2, y + height / 2)
+    await expect(table).toHaveAttribute('open', '')
+  }))
+
   test('Without script, the night keeps its original picture and accessible evidence', () => withPage({
     viewport: { width: 320, height: 568 }, javaScriptEnabled: false,
   }, async page => {
@@ -1411,12 +1911,15 @@ describe('site pages', { concurrency: 6 }, () => {
     })
     const page = await context.newPage()
     await page.goto('/', { waitUntil: 'networkidle' })
-    await expect(page.locator('.hole.live')).toHaveCount(4)
+    await expect(page.locator('.stage canvas')).toHaveCount(1)
+    await expect(page.locator('.words .hole canvas')).toHaveCount(0)
+    await expect(page.locator('.story > .step .hole canvas')).toHaveCount(1)
     await context.close()
     const size = names => names.reduce((sum, name) => sum + gzipSync(readFileSync(join(out, name))).length, 0) / 1000
     const story = files.findIndex(name => name.startsWith('story.')), loaded = files.filter(name => name !== 'text.woff2') // The tests' own.
     assert.ok(story > 0 && !files.slice(0, story).includes('logos.svg') && !files.slice(0, story).includes('story-logos.67746f1c.webp'), files.join())
     assert.ok(!loaded.includes('logos.svg'), 'load individual marks, not the entire vector sheet')
+    assert.ok(!loaded.some(name=>/^images\/loop(?:-dark)?\.webp$/.test(name)), 'the static loop is only for scriptless readers')
     assert.ok(!loaded.some(name => name.startsWith('images/workshop/')), loaded.join())
     assert.ok(!loaded.some(name => name.startsWith('images/workspaces/')), loaded.join())
     assert.ok(!loaded.some(name => /^(phone-preview\.|images\/phone)/.test(name)), loaded.join())
@@ -1438,7 +1941,8 @@ describe('site pages', { concurrency: 6 }, () => {
 
   test('The night opens as a table over the page', () => withPage({ viewport: { width: 390, height: 780 } }, async page => {
     const night = page.locator('details', { hasText: 'The night as a table' })
-    await expect(page.locator('.hole.live')).toHaveCount(4)
+    await expect(page.locator('.stage canvas')).toHaveCount(1)
+    await expect(page.locator('.words .hole canvas')).toHaveCount(0)
     await night.locator('summary').scrollIntoViewIfNeeded()
     const before = await page.evaluate(() => scrollY)
     for (const close of [() => night.getByText('The night as a table').click(), () => page.mouse.click(195, 60)]) {
@@ -1453,6 +1957,19 @@ describe('site pages', { concurrency: 6 }, () => {
       await close()
       await expect(night).not.toHaveAttribute('open')
     }
+  }))
+
+  for (const width of [320, 1024]) test(`Pricing terms open and close from the edge of the shaded row at ${width}px`, () => withPage({
+    viewport: { width, height: 800 }, hasTouch: width === 320, isMobile: width === 320, javaScriptEnabled: false, reducedMotion: 'reduce',
+  }, async page => {
+    await page.goto('/pricing')
+    const terms = page.locator('main details')
+    const row = await terms.boundingBox()
+    const toggle = position => width === 320 ? terms.tap({ position }) : terms.click({ position })
+    await toggle({ x: 8, y: 8 })
+    await expect(terms).toHaveAttribute('open')
+    await toggle({ x: row.width - 8, y: row.height - 8 })
+    await expect(terms).not.toHaveAttribute('open')
   }))
 
   for (const [width, jump] of [[320, 'usage rates'], [1440, 'Cloud plans']]) test(`Pricing leads back to the download and both inquiries at ${width}px`, () => withPage({
@@ -1954,7 +2471,7 @@ describe('site pages', { concurrency: 6 }, () => {
     const model = await group('Models').locator('img').first().boundingBox()
     await expect(places.getByRole('link', { name: /^Claude Cloud/ })).toHaveCount(1)
     await expect(chat.locator('p')).toContainText('You choose whether it can start jobs or ask the leader.')
-    await expect(places.locator('p').first()).toContainText('Spool Cloud is available with GitHub sign-in.')
+    await expect(places.locator('p').first()).toHaveText('Spool Cloud is a paid private beta. Public signup is closed. Sign in with GitHub if invited.')
     await expect(places.getByRole('link', { name: 'Sign in', exact: true })).toHaveAttribute('href', '/account')
     await expect(places.locator('.hosts a')).toHaveCount(17)
     await expect(places.locator('.guides')).toHaveCount(0)
@@ -1980,7 +2497,7 @@ describe('site pages', { concurrency: 6 }, () => {
         assert.equal(lines, 1, name)
         assert.ok(fits, name + ' must fit a tap target without a visible caption')
         await expect(section.getByRole('link', { name, exact: true })).toHaveAccessibleDescription(tip)
-        assert.ok(plain.includes('- ' + name + ': ' + (name === 'Spool Cloud' ? 'Sign in. ' : '') + tip), name)
+        assert.ok(plain.includes('- ' + name + ': ' + tip), name)
         assert.deepEqual(readFileSync(join(out, mark)), readFileSync(at('../desktop/public/brands/' + mark.split('/').pop())))
         const [file, id] = target.split('#')
         assert.ok(file.startsWith('/docs/'))
@@ -1998,7 +2515,7 @@ describe('site pages', { concurrency: 6 }, () => {
         ['Slack channels', 'slack', '/docs/bus#write-to-a-slack-channel', /Review.*replies/],
         ['iMessage', 'apple', '/docs/bus#send-through-imessage', /Mac shortcut.*reviewed.*one way/],
       ] : [
-        ['Spool Cloud', 'spool', '/docs/hosted#spool-cloud', /Sign in.*hosted Spool factory/],
+        ['Spool Cloud', 'spool', '/docs/hosted#spool-cloud', /^Sign in with GitHub if invited\.$/],
         ['NVIDIA GPUs', 'ollama', '/docs/providers#local-models', /Ollama.*compatible.*untested/],
         ['Compute pool', 'spool', '/docs/three-macs#see-how-busy-each-one-is', /CPU, memory and disk.*approved SSH peers/],
         ['Hosted agents', 'github', '/docs/hosted#sessions-in-the-cloud', /Authorize.*improvement loop/],
@@ -2099,7 +2616,7 @@ describe('site speed', { skip: browser.browserType().name() !== 'chromium' && 'o
     let most = Infinity
     for (let i = 0; i < 5 && most > 50; i++) {
       await withPage(phone, async page => {
-        most = Math.min(most, await longest(page, await page.locator('.story').evaluate(el => el.offsetHeight)))
+        most = Math.min(most, await longest(page, await page.locator('#app').evaluate(el => el.offsetTop)))
       }, watch)
     }
     assert.ok(most <= 50, `the longest task takes ${most} ms`)

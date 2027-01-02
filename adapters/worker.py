@@ -28,6 +28,7 @@ LIMIT = 2 * 1024 * 1024
 BRIEF = 4096  # Bytes of an answer that Spool keeps.
 MAX_REPLACEMENTS = 32
 LOCAL = {"local": 8000, "ollama": 11434}
+CONTEXT = 65536  # Tokens, for the Ollama that is started here.
 # A proxy on this computer can send the job away and incur charges.
 LOOPBACK = {**LOCAL, "litellm": 4000}
 HTTPS = {
@@ -38,7 +39,12 @@ API = (*HTTPS, "litellm")
 GATEWAYS = ("openrouter", "litellm")
 ANY = ("acp", "command")
 CLI = ("agy", "codex", "claude", "glm", "grok", "devin", *ANY)
-CODEX_NO_SUBAGENTS = ("--disable", "multi_agent", "--disable", "multi_agent_v2")
+# The newest models get subagents whatever the features say. Only this setting takes them away.
+CODEX_SWITCH = "agents.enabled=false"
+# Codex before 0.145 reads it as an agent of this name, and says so before its first event. After
+# any other end a second try without the switch could start subagents.
+OLD_CODEX = re.compile(rb"agents\.enabled|Error loading config")
+CODEX_NO_SUBAGENTS = ("-c", CODEX_SWITCH, "--disable", "multi_agent", "--disable", "multi_agent_v2")
 WINDOWS = os.name == "nt"
 KEYS = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|PASSPHRASE|_PASS|_PWD|_AUTH|_PAT)$", re.IGNORECASE)
 # A pool can name a link to the newest folder. A call that runs keeps the files it began with.
@@ -117,6 +123,14 @@ class Refusal(Exception):
 class SignedOut(Refusal):
     """The provider does not take this sign-in or key any more."""
 
+    stage = "signed_out"
+
+
+class NoModel(Refusal):
+    """The provider does not offer the model of this worker to this account."""
+
+    stage = "no_model"
+
 
 class Ended(Exception):
     """The call is over without a usable answer. Its exit code and receipt tell
@@ -194,8 +208,9 @@ def table(value):
     return value if isinstance(value, dict) else {}
 
 
-def string_map(data):
-    return isinstance(data, dict) and all(isinstance(v, str) for v in data.values())
+def string_map(data, gone=False):
+    """Names with a text for each. With `gone`, one can have None in place of it."""
+    return isinstance(data, dict) and all(isinstance(v, str) or gone and v is None for v in data.values())
 
 
 def strings(data):
@@ -338,6 +353,51 @@ def at_the_end(event):
     return list(filter(None, rows if any(rows) else [counts(event.get("usage"))]))
 
 
+def acp_model(name):
+    """The ID in what an agent of the protocol calls its model. Qwen Code puts around it where it
+    found the model and how it signs in: `$runtime|openai|ID(openai)`."""
+    found = re.fullmatch(r"(?:\$runtime\|[\w-]+\|)?(\S+)\([\w-]+\)", name or "")
+    return found[1] if found else name
+
+
+def acp_usage(usage):
+    """What an agent of the protocol used. In its newer drafts the cache is a part of the input,
+    and what the model thought one of the output. Some older agents have them beside these two.
+    The total tells which."""
+    usage = {name: n for name, n in usage.items() if n is not None}
+    cache = usage.get("cachedReadTokens", 0) + usage.get("cachedWriteTokens", 0)
+    thought = usage.get("thoughtTokens", 0)
+    beside = usage.get("totalTokens", 0) - usage.get("inputTokens", 0) - usage.get("outputTokens", 0)
+    if beside > 0 and beside in (cache + thought, cache):
+        usage["inputTokens"] += cache
+    if beside > 0 and beside in (cache + thought, thought) and beside != cache:
+        usage["outputTokens"] += thought
+    return usage
+
+
+def acp_end(end, setting=None):
+    """What the answer that ends a turn says was used: a row for each model that it names. Gemini
+    CLI names its `setting` in place of the model for each request but the first."""
+    usage, quota = end.get("usage") or {}, (end.get("_meta") or {}).get("quota") or {}
+    rows = {row["model"]: counts(row["token_count"], model=row["model"]) for row in quota.get("model_usage") or ()}
+    if quota and usage.get("thoughtTokens"):  # It leaves these out of the output and of the total.
+        usage = {**usage, "outputTokens": usage["outputTokens"] + usage["thoughtTokens"]}
+        usage["totalTokens"] = usage["inputTokens"] + usage["outputTokens"]
+    # Which of them read from the cache or thought, it does not say. Most of that is of the one
+    # with the most tokens, and so no token is lost.
+    rows = {name: row for name, row in rows.items() if row}
+    main = max((name for name in rows if name != setting), key=lambda name: total([rows[name]]), default=None)
+    whole = counts(acp_usage(usage), model=main)
+    others = [row for name, row in rows.items() if name not in (main, setting)]
+    for part, kinds in ("output", ["output"]), ("input", ["input", "cached", "written"]):
+        theirs = sum(row.get(part, 0) for row in others)
+        for kind in kinds:
+            if kind in whole:
+                n = min(whole[kind], theirs)
+                whole[kind], theirs = whole[kind] - n, theirs - n
+    return list(filter(None, [whole, *others]))
+
+
 def total(rows):
     """All tokens, or None when nobody told any."""
     return sum(row.get(part, 0) for row in rows for part in ("input", "cached", "written", "output")) or None
@@ -355,7 +415,7 @@ class Steps:
         self.on = os.environ.pop("LC_SPOOL_TRACE", None) == "1"
         self.talks, self.words = os.environ.pop("LC_SPOOL_TEXT", None) == "1" and self.on, []
         self.spent, self.said, self.recount = {}, [], False
-        self.sums = None
+        self.sums = self.setting = None
         self.start, self.room = time.monotonic(), os.sep
         self.count, self.open, self.changed, self.edits, self.calls, self.model = 0, {}, [], set(), {}, None
         # The first line also says that this worker ends once nobody waits, see watch().
@@ -395,7 +455,13 @@ class Steps:
         """Keep what the agent says it used. Each of its answers counts for itself,
         until the end of the call counts all of them again. A stopped call has no end."""
         change = event.get("step_update") or event.get("params", {}).get("update") or {}
-        if event.get("type") in ("result", "turn.completed", "turn.failed") or event.get("event") == "result":
+        end, usage = event.get("result"), change.get("usage") or (change.get("_meta") or {}).get("usage")
+        if "jsonrpc" in event and isinstance(end, dict):
+            self.setting = acp_model((end.get("models") or {}).get("currentModelId")) or self.setting
+            if rows := acp_end(end, self.setting):
+                self.tell(model=rows[0].get("model"))
+                self.spent, self.sums, self.recount = dict(enumerate(rows)), None, True
+        elif event.get("type") in ("result", "turn.completed", "turn.failed") or event.get("event") == "result":
             rows = at_the_end(event if "type" in event else event["result"])
             if not rows:
                 return
@@ -412,9 +478,10 @@ class Steps:
             if not message.get("stop_reason"):  # Until it is complete, these two only hold a place.
                 row = {k: v for k, v in row.items() if k not in ("output", "thinking")}
             self.record(message.get("id"), row)
-        elif change.get("usage"):
+        elif usage:
             index = change.get("step_index")
-            self.record(index if index is not None else object(), counts(change["usage"], model=change.get("model")))
+            usage = acp_usage(usage) if "jsonrpc" in event else usage
+            self.record(index if index is not None else object(), counts(usage, model=change.get("model")))
 
     def add_usage(self, row):
         sums = self.sums.setdefault((row.get("model"), row.get("fast")), {})
@@ -592,6 +659,8 @@ class Steps:
                     self.say("thought" if name == "reasoning" else "text", "\n\n" + item.get("text", ""))
                     self.did("thinking" if name == "reasoning" else "replying")
                 return
+            if name == "tool_call" and item.get("tool") in ("exec", "wait"):
+                return  # Each command in such a program is an item of its own.
             if item["id"] not in self.open:
                 given = item if "command" in item else item.get("arguments") or {}
                 if item.get("changes"):
@@ -672,11 +741,23 @@ def model_feedback(request):
     if "proposal_rejections" in info:
         require(strings(info["proposal_rejections"]))
         feedback["proposal_rejections"] = info["proposal_rejections"]
+    if "hints_for_original_files" in info:
+        require(strings(info["hints_for_original_files"]))
+        feedback["verifier_hints_for_original_files"] = info["hints_for_original_files"]
     if request["role"] == "writer" and info["stage"] == "retry":
+        edits = lambda each: string_map(each, gone=True) and each.keys() <= set(request["writable"])
         if "previous_edits" in info:
-            previous = info["previous_edits"]
-            require(string_map(previous) and previous.keys() <= set(request["writable"]))
-            feedback["rejected_edits"] = previous
+            require(edits(info["previous_edits"]))
+            feedback["rejected_edits"] = info["previous_edits"]
+        if "previous_edits_omitted" in info:
+            require(strings(info["previous_edits_omitted"]))
+            feedback["rejected_files"] = info["previous_edits_omitted"]
+        if "earlier_edits" in info:
+            # Each is whole, or its diff, or only the names of its files.
+            earlier = info["earlier_edits"]
+            named = lambda each: isinstance(each, dict) and [*each] == ["earlier_failed_files"] and strings(*each.values())
+            require(isinstance(earlier, list) and all(isinstance(each, str) or named(each) or edits(each) for each in earlier))
+            feedback["earlier_rejected_edits"] = earlier
         for name, shown in (("previous_diff", "rejected_diff"), ("message", "message")):
             if name in info:
                 require(isinstance(info[name], str))
@@ -750,6 +831,10 @@ def expand_replacements(request, operations):
 def bare(text):
     """An answer without the lines of three backticks around it and without what is said
     beside them. With more than one block nobody can tell which of them it is."""
+    # Some servers leave what the model thought in front, often without its first mark.
+    thought, end, answer = text.partition("</think>")
+    if end and not thought.lstrip().startswith(("{", "```")):
+        text = answer
     parts = re.split(r"(?m)^[ \t]*```[\w-]*[ \t]*\r?$", text)
     return parts[1] if len(parts) == 3 else text
 
@@ -775,7 +860,7 @@ def proposal(request, content, tokens, *, replace=False, hands=False):
         changes = result.pop(field)
         result["edits"] = {} if question and changes == [] else expand_replacements(request, changes)
     edits = result["edits"]
-    require(string_map(edits))
+    require(string_map(edits, gone=hands))
     # Whoever worked in the files and left them all as they are says why, and Spool keeps that.
     require(not edits if request["role"] == "reader" else edits or question or hands)
     require(edits.keys() <= set(request["writable"]), "edit outside writable set")
@@ -904,13 +989,29 @@ def spending_limit(said):
         return until and calendar.timegm(time.strptime(" ".join(until.groups()), "%Y-%m-%d %H:%M"))
 
 
+def own_words(event):
+    """What a tool says in an error event of its own. No model can write one."""
+    error = event.get("error")
+    said = event.get("message") or (error.get("message") if isinstance(error, dict) else None)
+    return said if isinstance(said, str) else ""
+
+
+def hear_refusal(event):
+    """Raise if Codex says in an error of its own that somebody has to sign in again, or that
+    this account may not use the model."""
+    said = own_words(event)
+    if re.match(r"Your access token could not be refreshed\b|unexpected status 401 Unauthorized\b", said):
+        raise SignedOut("the agent is not signed in")
+    if re.match(r"""(?:\{"detail": ?")?The '[^']*' model is not supported when using Codex\b"""
+                r"|The (?:requested )?model [`'][^`']*[`'] does not exist\b", said):
+        raise NoModel("the provider does not offer this model to this account")
+
+
 def hear_limit(event):
     """Raise QuotaPaused if a tool says in an error of its own that its plan is used up or
-    that no money is left. No model can write such an event."""
-    error = table(event.get("error"))
+    that no money is left."""
+    error, said = table(event.get("error")), own_words(event)
     data = table(error.get("data"))
-    said = event.get("message") or error.get("message")
-    said = said if isinstance(said, str) else ""
     full = r"You['\u2019]ve (?:hit|reached|used|run out of)\b.*\b(?:usage|credits|quota|(?:rate|hourly|daily|weekly|monthly) limit)\b"
     if data.get("statusCode") in (402, 429) or re.match(full + r"|Quota exceeded\b", said):
         raise QuotaPaused(try_again(said), "usage limit for " in said)
@@ -973,7 +1074,7 @@ def serve(args):
         # Another server may use the same folder, so this one tidies nothing in it.
         OLLAMA_NOPRUNE="1", OLLAMA_NUM_PARALLEL="1", OLLAMA_MAX_LOADED_MODELS="1", OLLAMA_KEEP_ALIVE="5m",
         # Room for a task of 128 KB and its answer. Its own choice can take several times the memory.
-        OLLAMA_CONTEXT_LENGTH="65536",
+        OLLAMA_CONTEXT_LENGTH=str(CONTEXT),
     )
     quiet = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.DEVNULL)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
@@ -989,18 +1090,38 @@ def serve(args):
         server.wait()
 
 
-def holds_model(port):
-    """Whether Ollama has a model in memory. When it does not say, it is busy."""
+def loaded(port):
+    """The models that Ollama has in memory, or None when it does not say."""
     import http.client
 
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
     try:
         conn.request("GET", "/api/ps")
-        return decode(conn.getresponse().read(LIMIT))["models"] != []
+        models = decode(conn.getresponse().read(LIMIT))["models"]
+        require(isinstance(models, list) and all(isinstance(model, dict) for model in models))
+        return models
     except (OSError, ValueError, KeyError, TypeError, Refusal, http.client.HTTPException):
-        return True
+        return None
     finally:
         conn.close()
+
+
+def holds_model(port):
+    """Whether Ollama has a model in memory. When it does not say, it is busy."""
+    return loaded(port) != []
+
+
+def context(args, text):
+    """The context that Ollama needs for this request and its answer. By itself it often takes
+    4,096 tokens and drops what is longer. Another number loads the model again, so it grows
+    in large steps, and a model that is in memory with more stays as it is."""
+    # Nobody tells how many tokens a text has. This is a little more than the usual ones count.
+    need = len(re.findall(r"\s?[A-Za-z]{1,6}|\s+|\S", text)) + args.max_tokens
+    room = max(-(-need // 8192) * 8192, CONTEXT if args.models_in else 0)
+    name = args.model if ":" in args.model.rsplit("/", 1)[-1] else args.model + ":latest"
+    held = [model.get("context_length") for model in loaded(args.port or LOOPBACK["ollama"]) or ()
+            if name in (model.get("name"), model.get("model"))]
+    return max([room, *(length for length in held if type(length) is int)])
 
 
 def on_disk(args):
@@ -1042,7 +1163,8 @@ def api_request(args, task, role):
         payload["max_tokens"] = args.max_tokens
     elif provider == "ollama":
         path = "/api/chat"
-        payload.update(format="json", options={"num_predict": args.max_tokens})
+        # A newer Ollama then says that a request is too long, in place of cutting it.
+        payload.update(format="json", truncate=False, shift=False, options={"num_predict": args.max_tokens})
         if args.no_think:
             payload["think"] = False
         if args.response_schema:
@@ -1064,6 +1186,8 @@ def api_request(args, task, role):
 
     if provider in LOCAL:
         wake(args)
+    if provider == "ollama":
+        payload["options"]["num_ctx"] = context(args, "".join(said["content"] for said in payload["messages"]))
     if provider in LOOPBACK:
         conn = http.client.HTTPConnection(
             "127.0.0.1", args.port or LOOPBACK[provider], timeout=args.timeout
@@ -1081,11 +1205,15 @@ def api_request(args, task, role):
             raise QuotaPaused(int(time.time()) + int(wait) + 1 if wait.isdecimal() else None)
         if provider in HTTPS and response.status == 401:
             raise SignedOut("the provider does not take this key")
-        if provider == "anthropic" and response.status == 400:
-            with suppress(ValueError, KeyError, TypeError, RecursionError):
-                until = spending_limit(json.loads(response.read(LIMIT))["error"]["message"])
-                if until is not None:
-                    raise QuotaPaused(until or None)
+        if provider in HTTPS and response.status == 404:  # The path is fixed, so it means the model.
+            raise NoModel("the provider does not offer this model to this account")
+        if response.status in (400, 413):
+            said = turned_down(response.read(LIMIT))
+            until = spending_limit(said) if provider == "anthropic" else None
+            if until is not None:
+                raise QuotaPaused(until or None)
+            if response.status == 413 or too_long(said):
+                raise ProposalRejected("context")
         require(response.status == 200, f"provider HTTP {response.status}")
         raw = response.read(LIMIT + 1)
         require(len(raw) <= LIMIT, "provider output too large")
@@ -1094,9 +1222,26 @@ def api_request(args, task, role):
         # Before the answer is checked. A useless one costs as much.
         usage, tier = data if provider == "ollama" else data.get("usage"), data.get("service_tier")
         args.steps.record(0, counts(usage, model=data.get("model"), fast=tier in ("priority", "fast"), requests=1))
-        return api_result(provider, data, strict=provider in GATEWAYS or args.replace and role == "writer")
+        strict = provider in GATEWAYS or args.replace and role == "writer"
+        return api_result(provider, data, strict=strict, most=args.max_tokens)
     finally:
         conn.close()
+
+
+def turned_down(raw):
+    """Why a server turned a request down, in its own words."""
+    with suppress(ValueError, RecursionError):
+        event = json.loads(raw)
+        if isinstance(event, dict):
+            said = event.get("error")
+            return said if isinstance(said, str) else own_words(event)
+    return ""
+
+
+def too_long(said):
+    """Whether it is because the model cannot hold that much. The same request would never pass."""
+    # The start is enough, and some repeat the request behind it.
+    return bool(re.search(r"\bcontext (?:length|size|window|limit)\b|\btoo long\b", said[:500]))
 
 
 def usage_total(usage, a, b):
@@ -1119,16 +1264,20 @@ def validate_usage(usage):
             require(type(usage[key]) is int and 0 <= usage[key] < 2**64, "invalid token usage")
 
 
-def ended_early(end, refused=None):
+def ended_early(end, refused=None, used=None, most=None):
     """Whether its provider says that the answer was cut at its limit or refused. That is no
-    broken connection: it was paid, and the same question would end the same way."""
+    broken connection: it was paid, and the same question would end the same way. An answer
+    that was cut long before the `most` tokens it may have shares a context that is full."""
     if end in ("length", "max_tokens"):
-        raise ProposalRejected("reply_size")
+        full = type(used) is int and most and used < most * 9 // 10
+        raise ProposalRejected("context" if full else "reply_size")
+    if end == "model_context_window_exceeded":
+        raise ProposalRejected("context")
     if refused or end in ("refusal", "content_filter"):
         raise ProposalRejected("refused")
 
 
-def api_result(provider, data, *, strict=False):
+def api_result(provider, data, *, strict=False, most=None):
     require("error" not in data)
     if strict:
         validate_usage(data if provider == "ollama" else data.get("usage", {}))
@@ -1150,7 +1299,7 @@ def api_result(provider, data, *, strict=False):
         return content, tokens
     if provider == "ollama":
         require(data["done"] is True)
-        ended_early(data.get("done_reason"))
+        ended_early(data.get("done_reason"), used=data.get("eval_count"), most=most)
         require(data.get("done_reason", "stop") == "stop")
         message = data["message"]
         tokens = usage_total(data, "prompt_eval_count", "eval_count")
@@ -1159,7 +1308,9 @@ def api_result(provider, data, *, strict=False):
         if strict:
             require("error" not in choice)
         message = table(choice.get("message"))
-        ended_early(choice["finish_reason"], message.get("refusal"))
+        ended_early(
+            choice["finish_reason"], message.get("refusal"), (data.get("usage") or {}).get("completion_tokens"), most
+        )
         require(choice["finish_reason"] == "stop")
         tokens = (data.get("usage") or {}).get("total_tokens")
     require(not message.get("tool_calls") and not message.get("refusal"))
@@ -1282,7 +1433,13 @@ def claude_error(events):
                 until, model = limit.get("resetsAt"), True
     if error in ("authentication_failed", "oauth_org_not_allowed"):
         raise SignedOut("the agent is not signed in")
+    if error == "model_not_found":
+        raise NoModel("the provider does not offer this model to this account")
     return error, until, model
+
+
+# Why Claude Code tries an older model, where the newer one had not begun.
+NOT_BEGUN = ("model_not_found", "last_resort")
 
 
 def shows_only(event):
@@ -1332,7 +1489,7 @@ def claude_result(text, code, *, reading=None, expected_model=None):
     for line in lines:
         if not shows_only(line):
             events.append(line)
-        elif events and line.get("subtype") != "status":
+        elif events and line.get("subtype") != "status" and line.get("trigger") not in NOT_BEGUN:
             shown = True
     reading.stage = "stream_decode"
     require(2 <= len(events) <= 256)
@@ -1658,11 +1815,18 @@ def claude_env(args):
     return env
 
 
+def network():
+    """How this computer reaches the internet, where that is only through a proxy or with
+    certificates of its own. Spool passes on these, see `network` in src/transport.rs."""
+    names = "HTTPS_PROXY ALL_PROXY NO_PROXY https_proxy all_proxy no_proxy SSL_CERT_FILE SSL_CERT_DIR NODE_EXTRA_CA_CERTS"
+    return {name: os.environ[name] for name in names.split() if os.environ.get(name)}
+
+
 def cli_env(provider):
     """What every CLI gets. Dedicated local sign-ins only: no ambient API credentials or
     provider URL overrides for a subscription command. A second account of a tool has a
     settings folder of its own. The variable for it is here only if the pool names it."""
-    env = {"HOME": key("HOME"), "PATH": key("PATH"), "LC_ALL": "en_US.UTF-8"}
+    env = {"HOME": key("HOME"), "PATH": key("PATH"), "LC_ALL": "en_US.UTF-8", **network()}
     folder = {"codex": "CODEX_HOME", "claude": "CLAUDE_CONFIG_DIR", "grok": "GROK_HOME"}.get(provider)
     if os.environ.get(folder or ""):
         env[folder] = key(folder)
@@ -2060,6 +2224,7 @@ def stream_reply(provider, output, reading=None, code=0):
             raise SignedOut("the agent is not signed in")
         if wrong.get("quota"):
             raise QuotaPaused((wrong["quota"].get("resetsAtMs") or 0) // 1000 or None)
+        hear_refusal(wrong)
         hear_limit(wrong)
         output.seek(0)
         error, until, model = claude_error(decode(line) for line in output if looks_like_json(line))
@@ -2205,15 +2370,24 @@ def run_cli(args, argv, prompt, cwd, env, tmp, errors=subprocess.DEVNULL):
         old = Path(key("HOME"), ".local/share/claude/versions", args.release)
         argv = [str(old), *argv[1:]] if os.access(old, os.X_OK) else argv
     # Stay in Spool's process group so the supervisor can terminate descendants.
-    with tempfile.TemporaryFile(dir=tmp) as output:
-        how = dict(stdout=output, stderr=errors, cwd=cwd, env=env)
-        with args.steps.follow(output, cwd):
+    with tempfile.TemporaryFile(dir=tmp) as output, tempfile.TemporaryFile(dir=tmp) as why:
+        how = dict(stdout=output, stderr=why if CODEX_SWITCH in argv else errors, cwd=cwd, env=env)
+
+        def run():
             if args.project:
-                code = to_its_end(args, cli_argv(argv), prompt, how)
-            else:
-                # The alarm has to come first. It also ends what the agent started.
-                wait = args.timeout if WINDOWS else 2 * args.timeout
-                code = subprocess.run(cli_argv(argv), input=prompt, timeout=wait, check=False, **how).returncode
+                return to_its_end(args, cli_argv(argv), prompt, how)
+            # The alarm has to come first. It also ends what the agent started.
+            wait = args.timeout if WINDOWS else 2 * args.timeout
+            return subprocess.run(cli_argv(argv), input=prompt, timeout=wait, check=False, **how).returncode
+
+        with args.steps.follow(output, cwd):
+            code = run()
+            why.seek(0)
+            if (code == 1 and CODEX_SWITCH in argv and not os.fstat(output.fileno()).st_size
+                    and OLD_CODEX.search(why.read(LIMIT))):
+                at = argv.index(CODEX_SWITCH)
+                argv = argv[:at - 1] + argv[at + 1:]
+                code = run()
         # A stream repeats the assistant reply in the final result.
         limit = 3 * LIMIT if args.quota_events else LIMIT
         output.seek(0)
@@ -2387,6 +2561,10 @@ def project_copy(args, request, room, agent_env):
     git(args.project, "clone", "--quiet", "--shared", "--no-checkout", *source, str(room))
     git(room, "remote", "remove", "origin")
     git(room, "checkout", "--quiet", "--detach", commit)
+    # A clone made with --filter has not all files. Git leaves out what it cannot get here, and ends well.
+    if git(room, "ls-files", "-z", "--deleted"):
+        raise Refusal("The project is a clone without all of its files, as after git clone --filter. This brings them: "
+                      f"git -C {shlex.quote(str(args.project))} archive {commit} > {os.devnull}")
     if args.carry:
         # Cargo and make build again what is newer than their last build. So a file
         # that is the same in the original gets its time, and a carried build counts.
@@ -2453,7 +2631,7 @@ def hands_prompt(request, args, apps):
     parts = [request["goal"].strip(), HANDS, *([apps] if apps else []), *([SHELL] if args.shell else [])]
     if request["role"] == "writer":
         names = "\n".join(f"- {name}" for name in request["writable"])
-        parts.append(f"Edit files in place. Only changes to these files are kept:\n{names}")
+        parts.append(f"Edit files in place, and delete one that should go. Only changes to these files are kept:\n{names}")
         end = "Finish with a few plain sentences: what you changed, why, and how you know it works."
     else:
         end = "Change nothing. Finish with what you found, naming files and lines."
@@ -2463,7 +2641,9 @@ def hands_prompt(request, args, apps):
         said = model_feedback(request)
         first = isinstance(said, dict) and said["stage"] == "baseline" and not said.get("proposal_rejections")
         what = "What the checks say before anything is changed" if first else "The last attempt was not accepted. What the checks said"
-        parts.append(f"{what}:\n{said}")
+        # A leader gets here what it looked up.
+        answers = isinstance(said, str) and said.startswith("The map answers ")
+        parts.append(said if answers else f"{what}:\n{said}")
     return "\n\n".join([*parts, end, ASK]).encode()
 
 
@@ -2582,6 +2762,7 @@ def hands_request(args, request, tmp):
     for name in writable:
         path = room / name
         if not os.path.lexists(path):
+            edits[name] = None
             continue
         require(not path.is_symlink() and path.resolve() == room.resolve() / name and path.is_file(), "the agent left a link")
         require(path.stat().st_size <= LIMIT, "changed file too large")
@@ -2730,10 +2911,11 @@ def acp_step(steps, message):
     anything, so only its kind, a file and what command_step keeps are told."""
     given = message.get("result") or message.get("params", {}).get("update") or {}
     for option in given.get("configOptions") or ():
-        part = {"model": "model", "thought_level": "effort"}.get(option.get("category"))
-        if part:
-            steps.tell(**{part: option.get("currentValue")})
-    steps.tell(model=(given.get("models") or {}).get("currentModelId"))
+        if option.get("category") == "model":
+            steps.tell(model=acp_model(option.get("currentValue")))
+        elif option.get("category") == "thought_level":
+            steps.tell(effort=option.get("currentValue"))
+    steps.tell(model=acp_model((given.get("models") or {}).get("currentModelId")))
     if message.get("method") != "session/update":
         return
     change = message["params"]["update"]
@@ -2771,10 +2953,42 @@ def acp_allows(call, *folders):
     return all({*folders} & {path, *path.parents} for path in paths) and (paths or call.get("kind", "other") != "other")
 
 
+# What an agent of the protocol says in an error of its own, and the status that this stands for:
+# Crush, which names the status of its provider in words, Gemini CLI, and Copilot CLI, which ends
+# the turn as if all was well and says it in place of an answer.
+ACP_SAID = (
+    (401, r"Unauthorized: |API key not valid\b|Error: You are not licensed\b"),
+    (429, r"Payment Required: |Too Many Requests: |Error: (?:Copilot received too many requests\b"
+          r"|You['\u2019]ve (?:hit|reached|run out of) (?:the|your)\b.*\b(?:limit|credits)\b)"),
+    (404, r"Not Found: |models/\S+ is not found\b"),
+)
+# Qwen Code, Copilot CLI and Mistral Vibe pass a status on in their words.
+ACP_STATUS = re.compile(r"(?:Error: )?(\d{3}) |Error: .*\(HTTP (\d{3})\)|Client error '(\d{3}) ")
+
+
+def acp_refuses(code, *said):
+    """Raise for an error of an agent of the protocol: that nobody is signed in, that its plan is
+    used up, that it gets no such model, or that something broke."""
+    said = [text for text in said if isinstance(text, str)]
+    # Gemini CLI gives the status of its provider, and Mistral Vibe has a number for a limit.
+    status = {-32000: 401, -31001: 429}.get(code, code)
+    for text in said:
+        given = ACP_STATUS.match(text)
+        status = int(next(filter(None, given.groups()))) if given else status
+        status = next((status for status, words in ACP_SAID if re.match(words, text)), status)
+    if status == 401:
+        raise SignedOut("the agent is not signed in")
+    if status in (402, 429):
+        raise QuotaPaused(None, any("limit for this model" in text for text in said))
+    if status == 404:
+        raise NoModel("the provider does not offer this model to this account")
+    raise Refusal("the agent reported an error")
+
+
 def acp_reply(stdin, lines, task, room, scratch, *, steps=None):
     """One turn. The agent gets no servers, and no methods for files or
     terminals: it has tools of its own, and those run inside the fence."""
-    said, before, calls = "", "", {}
+    said, before, calls, broke = "", "", {}, None
 
     def send(**message):
         with suppress(BrokenPipeError):  # The missing answer tells.
@@ -2782,10 +2996,19 @@ def acp_reply(stdin, lines, task, room, scratch, *, steps=None):
             stdin.flush()
 
     def update(change):
-        nonlocal said, before
+        nonlocal said, before, broke
         kind = change["sessionUpdate"]
+        if kind in ("agent_message_chunk", "agent_thought_chunk", "tool_call"):
+            broke = None
+        if (change.get("_meta") or {}).get("reset"):  # Gemini CLI, after an answer that broke off.
+            said = ""
         if kind == "agent_message_chunk":
-            said += (change.get("content") or {}).get("text") or ""
+            text = (change.get("content") or {}).get("text") or ""
+            if re.match(r"Info: .*\bRetrying\.\.\.$", text):  # Copilot CLI, about a try of its own.
+                return
+            # It says so in one piece. What a model says comes in many.
+            broke = text if re.match(r"Error: \S", text) else None
+            said += text
         elif kind == "tool_call":
             said, before = "", said if said.strip() else before
         if kind in ("tool_call", "tool_call_update"):
@@ -2808,23 +3031,26 @@ def acp_reply(stdin, lines, task, room, scratch, *, steps=None):
                 message = decode(line)
             if not isinstance(message, dict) or "jsonrpc" not in message:
                 continue  # A notice of the tool, or of what it runs in.
+            if steps and not steps.on:  # With a trace, follow() counts these already.
+                with suppress(Exception):
+                    steps.spend(message)
             method = message.get("method")
             if method == "session/update":
-                if steps and not steps.on:  # With a trace, follow() counts these already.
-                    with suppress(Exception):
-                        steps.spend(message)
                 update(message["params"]["update"])
+            elif method == "qwen/notify/session/retry-status":
+                # Qwen Code waits as long as its provider says, and that can be hours.
+                told = message["params"]
+                if told.get("active") and told.get("statusCode") in (402, 429) and told.get("delayMs", 0) > 120_000:
+                    raise QuotaPaused(int(told["retryAt"] / 1000))
             elif method == "session/request_permission":
                 send(id=message["id"], result={"outcome": permit(message["params"])})
             elif method and "id" in message:
                 send(id=message["id"], error={"code": -32601, "message": "Method not found"})
             elif not method and message["id"] == number:
-                error = message.get("error")
-                if error and error["code"] == -32000:
-                    raise SignedOut("the agent is not signed in")
-                if error and error["code"] == 429:  # As Gemini CLI says it.
-                    raise QuotaPaused
-                require(not error, "the agent reported an error")
+                if error := message.get("error"):
+                    data = error.get("data")
+                    more = map(data.get, ("error", "message", "details")) if isinstance(data, dict) else ()
+                    acp_refuses(error["code"], error.get("message"), *more)
                 return message["result"]
 
     offers = {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False, "session": {"tokenUsage": {}}}
@@ -2832,6 +3058,8 @@ def acp_reply(stdin, lines, task, room, scratch, *, steps=None):
     require(about["protocolVersion"] == 1, "the agent speaks another version of the protocol")
     session = ask(1, "session/new", cwd=str(room), mcpServers=[])
     end = ask(2, "session/prompt", sessionId=session["sessionId"], prompt=[{"type": "text", "text": task}])
+    if broke:
+        acp_refuses(None, broke)
     words, why = said if said.strip() else before, end["stopReason"]
     if why in ("refusal", "max_tokens", "max_turn_requests"):
         raise Unfinished("the agent did not finish", {"refusal": "refused", "max_tokens": "reply_size"}.get(why), words)
@@ -3136,7 +3364,7 @@ def console_signed_out(args):
     """Without a paid call, Claude Code says who is signed in to a folder. A plan is no organization."""
     result = sign_in_output(
         cli_argv(["claude", "auth", "status"]),
-        env={"HOME": key("HOME"), "PATH": key("PATH"), "LC_ALL": "en_US.UTF-8", **claude_env(args)},
+        env={"HOME": key("HOME"), "PATH": key("PATH"), "LC_ALL": "en_US.UTF-8", **network(), **claude_env(args)},
     )
     said = json.loads(result)
     return not said["loggedIn"] or said["authMethod"] == "claude.ai"
@@ -3454,8 +3682,8 @@ def main():
         stage = args.reading.stage
         if isinstance(error, (TimeoutError, subprocess.TimeoutExpired)):
             stage = "deadline"
-        if isinstance(error, SignedOut):
-            stage = "signed_out"
+        if isinstance(error, (SignedOut, NoModel)):
+            stage = error.stage
         # Spool up to 0.1.8 refuses a receipt with a stage. Only pools made for it have this option.
         raise WorkerStopped(None if args.stop_events else stage) from error
     finally:

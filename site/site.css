@@ -90,7 +90,6 @@ path.on{stroke:var(--bead);stroke-width:12.8;stroke-linecap:round;stroke-dasharr
 @media (min-width:901px){
   .story:not(.ready) .hole{display:block;position:absolute;left:110%;width:100%;height:70vh;max-width:none}
 }
-.play{align-self:start;border:1.5px solid var(--line);background:var(--paper);color:var(--dye)}
 .proven svg{display:inline-block;margin-right:10px;vertical-align:-.2em;fill:none;stroke:var(--dye);stroke-width:3.5;stroke-linecap:round;stroke-linejoin:round}
 .proven circle{fill:var(--dye);stroke:none}
 .key{display:flex;flex-wrap:wrap;gap:8px 22px;margin:0;padding:0;color:var(--soft);font-size:15px;list-style:none}
@@ -125,6 +124,13 @@ td:nth-child(n + 2){min-width:130px;color:var(--soft)}
   .track{display:none}
   .step{display:block;width:auto;min-height:0;margin:0 var(--edge);padding:0}
   .words .step{margin-top:var(--section-gap)}
+  .pin{display:block}
+  .pin .step{position:sticky;top:6vh;top:clamp(6svh,50svh - 52vw - 5em,16svh)}
+  .pin::after{content:"";display:block;height:80vh;height:80svh}
+  @media (scripting:none),(prefers-reduced-motion:reduce){
+    .pin:not(.moving)::after{display:none}
+    .pin:not(.moving) .step{position:relative;top:auto}
+  }
   .story > .step{padding-top:92px}
   .step > * + *{margin-top:14px}
   .words .step > *{max-width:34em}
@@ -144,7 +150,7 @@ td:nth-child(n + 2){min-width:130px;color:var(--soft)}
   .words details[open] summary::before{content:"";position:fixed;inset:0 0 80vh;touch-action:none}
   html:has(.words details[open]){overflow:hidden}
   .wide{max-height:none;margin:0;overflow:visible;border:0;border-radius:0}
-  .step:has(.night ~ details[open]){z-index:9}
+  .step:has(details[open]){z-index:9}
   #night,#night tbody,#night tr,#night td{display:block}
   #night thead{display:none}
   #night tr{padding:12px 0;border-top:1px solid var(--line)}
@@ -159,12 +165,25 @@ td:nth-child(n + 2){min-width:130px;color:var(--soft)}
   .story > .step .hole{max-height:25vh}
   .key{gap:4px 16px;font-size:13px}
 }
+@media (max-width:900px) and (orientation:portrait) and (prefers-reduced-motion:no-preference) and (scripting:enabled){
+  .story .words .hole{height:70svh;max-height:none}
+  .pin .step{position:relative;top:auto}
+  .pin::after{height:var(--tail,36svh)}
+}
 @media (max-width:900px) and (orientation: landscape){
   h1{font-size:60px}
   h2{font-size:clamp(28px,4.5vw,52px)}
-  .step,.words .step,.words .step:last-child{position:relative;min-height:88vh;padding-right:50%}
-  .step .hole,.step .hole:is(.map,.night){position:absolute;inset:0 calc(-1 * var(--edge)) auto 52%;height:88vh;max-height:none;margin:0}
+  .step{min-height:88vh;padding-right:50%}
+  .step .hole{position:absolute;inset:0 calc(-1 * var(--edge)) auto 52%;height:88vh;max-height:none;margin:0}
   .story > .step .hole{top:60px;height:calc(88vh - 60px);max-height:none}
+  @media (max-width:599px){
+    .pin .step{padding:0}
+    .step .map{position:relative;inset:auto}
+  }
+  @media (max-width:499px){
+    .step:has(.night){padding:0}
+    .step .night{inset:auto;position:relative;max-width:100svh;height:100svh;margin:auto}
+  }
 }
 @media (min-width:600px) and (max-width:900px) and (orientation: portrait){.words .step{font-size:20px;line-height:1.5}}
 @media (max-width:520px){.top nav{gap:12px}}
@@ -231,8 +250,7 @@ figcaption{margin-top:14px;color:var(--soft);font-size:16px}
 .works a .work-tip{position:absolute;right:0;bottom:6px;left:12px;color:var(--soft);font-size:15px;font-weight:400;opacity:0;white-space:normal;pointer-events:none;transition:opacity .15s}
 .works a:hover,.works a:focus-visible{background:var(--wash)}
 .works p a{display:inline-flex;padding:0;font-size:inherit;text-decoration:underline;color:var(--dye);text-underline-offset:3px}
-.works a:hover .work-tip,.works a:focus-visible .work-tip{opacity:1}
-.works ul:hover a:focus-visible:not(:hover) .work-tip{opacity:0}
+.works a:focus-visible .work-tip,.works ul:not(:has(:focus-visible)) a:hover .work-tip{opacity:1}
 .works a.persistent-agent{white-space:normal}
 .works a.grok-family{min-width:0}
 .works h4{font-size:16px;margin:0 0 4px}

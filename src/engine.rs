@@ -225,6 +225,8 @@ fn goal<'a>(mission: &'a Mission, last_time: &str, extra: Extra) -> Cow<'a, str>
 const NO_PROPOSAL: &str = "The worker did not return a usable proposal.";
 const NO_EDITS: &str = "The proposal did not include any edits.";
 const CUT: &str = "The answer was cut off, because it was longer than --max-tokens allows.";
+const FULL: &str = "The files and the answer together did not fit into the context of this model. \
+                    Its server needs a larger one, or the job fewer files.";
 const REFUSED: &str = "The model refused to answer.";
 const GIVEN_UP: &str = "The other computer that shares this queue can be at this job by now, so \
                         the call was ended.";
@@ -265,6 +267,8 @@ impl Outcome {
             Self::Rejected(_, Some(("said", _))) => Some(true),
             // Somebody has to sign in, see `sign_ins`.
             Self::Rejected(..) if self.signed_in() == Some(false) => None,
+            // This computer had no place for it.
+            Self::Rejected("worker_stopped", Some(("not_started", _))) => None,
             Self::Rejected("worker_stopped", _) | Self::Unknown(..) => Some(false),
             _ => None,
         }
@@ -273,9 +277,16 @@ impl Outcome {
     /// Whether it stopped and nobody knows why, or its answer could not be read.
     fn unexplained(&self) -> bool {
         match self {
+            Self::Rejected("worker_stopped", Some(("not_started", _))) => false,
             Self::Rejected("worker_stopped", Some(("stage", stage))) => !matches!(
                 stage.as_str(),
-                "deadline" | "silent" | "setup" | "reply_size" | "no_answer" | "signed_out"
+                "deadline"
+                    | "silent"
+                    | "setup"
+                    | "reply_size"
+                    | "no_answer"
+                    | "no_model"
+                    | "signed_out"
             ),
             Self::Rejected("worker_stopped" | "dispatch_declined", _) => true,
             _ => false,
@@ -613,19 +624,21 @@ fn nobody(
             text.push_str(&reason);
         }
     }
+    let mut unread = false;
     for (id, why) in &on {
         // The app knows them by these names.
         let why = crate::meter::plain(pool, ledger, why);
+        unread |= (why.contains("nobody has read yet") || why.ends_with("could not be read"))
+            && !why.contains("spool credit ");
         text += &format!("\n  {id}: {why}");
     }
     if text.contains("resource disabled") {
         text += &format!("\n{switch}");
     }
     // A reason that is known follows right behind.
-    if text.contains("observation for")
-        || text
-            .lines()
-            .any(|why| why.contains("nobody has read yet") || why.ends_with("could not be read"))
+    if unread
+        || text.contains("observation for")
+        || text.lines().any(|why| why.ends_with("could not be read"))
     {
         text += "\nspool usage --refresh says why a reading is missing.";
     }
@@ -876,7 +889,7 @@ impl Engine<'_> {
     }
 
     /// The ledger and, when all plans are to be used up, which of them end too early.
-    fn ledger(&self, at: u64) -> Result<Ledger> {
+    pub(crate) fn ledger(&self, at: u64) -> Result<Ledger> {
         let mut ledger = self.books()?;
         ledger.crowded = crate::compute::History::all_crowded(self.state, self.pool, at);
         if self.permissions.all_in {
@@ -1284,21 +1297,31 @@ impl Engine<'_> {
         self.route(forced, policy, planner, ledger, (cache, true), at)
     }
 
+    /// Who would get the job. With `probe`, one whose calls broke off is asked first, as a
+    /// shift does before it sends a job there again.
     pub(crate) fn preview(
         &self,
         forced: Option<&str>,
         policy: Option<&Policy>,
         planner: bool,
-        snapshot: Option<(&Ledger, u64)>,
+        (ledger, at): (&Ledger, u64),
+        probe: bool,
     ) -> Result<Choice> {
-        let (ledger, at) = if let Some(snapshot) = snapshot {
-            snapshot
-        } else {
-            let at = now();
-            let ledger = self.ledger(at)?;
-            return self.preview_on(forced, policy, planner, &ledger, &mut Map::new(), at);
-        };
-        self.preview_on(forced, policy, planner, ledger, &mut Map::new(), at)
+        let mut cache = Map::new();
+        let mut route =
+            |ledger: &Ledger| self.route(forced, policy, planner, ledger, (&mut cache, probe), at);
+        if ledger.last.is_empty() {
+            return route(ledger);
+        }
+        // As a job in the queue finds it, if nobody puts that first.
+        let mut kept = ledger.clone();
+        kept.leaves_last = true;
+        route(&kept).or_else(|_| {
+            let mut choice = route(ledger)?;
+            choice.why += " In a queue only a job with a `--priority` gets it now, because the \
+                last tenth of a plan is for judges and second tries.";
+            Ok(choice)
+        })
     }
 
     pub(crate) fn preview_on(
@@ -1364,7 +1387,7 @@ impl Engine<'_> {
             let input = serde_json::to_vec(
                 &json!({"family":self.mission.family,"goal":self.mission.goal}),
             )?;
-            let wd = tempfile::tempdir()?;
+            let wd = tempfile::tempdir_in(crate::storage::temp())?;
             let out = invoke(&pool.planner, wd.path(), &input, 30_000, 4096, &[])?;
             ensure!(out.success, "external planner failed");
             #[derive(serde::Deserialize)]
@@ -1510,6 +1533,9 @@ impl Engine<'_> {
             Err(why) if why.is::<crate::transport::Silent>() => {
                 Outcome::Rejected("worker_stopped", Some(("stage", "silent".into())))
             }
+            Err(why) if over && why.is::<crate::transport::NotStarted>() => {
+                Outcome::Rejected("worker_stopped", Some(("not_started", format!("{why:#}"))))
+            }
             Err(why) if over => Outcome::Rejected("worker_stopped", Some(("why", why.to_string()))),
             Err(why) => Outcome::Unknown(why, None),
         }
@@ -1569,6 +1595,7 @@ impl Engine<'_> {
             let how = said.stage.map(|stage| match (kind, stage.as_str()) {
                 // The next attempt hears it too, see `proposal_rejections`.
                 ("proposal_rejected", "reply_size") => ("why", CUT.to_owned()),
+                ("proposal_rejected", "context") => ("why", FULL.to_owned()),
                 ("proposal_rejected", "refused") => ("why", REFUSED.to_owned()),
                 _ => ("stage", stage),
             });
@@ -1595,6 +1622,12 @@ impl Engine<'_> {
             }
             return unusable(&why);
         };
+        let had = |path: &str, key: &str| self.files.get(path).is_some_and(|old| old.contains(key));
+        if let Some((name, path)) = reply.keep_keys(r, had) {
+            return unusable(&format!(
+                "It wrote the value of {name} into {path}. A file must name the variable instead."
+            ));
+        }
         let found = Question::find(id, &reply.brief);
         let question = found.map(|(question, before)| (question, compact(before.into())));
         reply.brief = compact(reply.brief);
@@ -1617,10 +1650,12 @@ impl Engine<'_> {
             return unusable("The proposal edits a file that is not writable.");
         } else {
             // Nobody could ever take it, however well it does in the check.
-            let mut files = self.files.clone();
-            files.extend(reply.edits.clone());
-            if !crate::patch::room(&files) {
+            if !crate::patch::room(&with_edits(&self.files, &reply.edits)) {
                 return unusable("The files would be larger than 2 MiB together.");
+            }
+            let gone = reply.edits.iter().find(|(_, text)| text.is_none());
+            if let Some(((name, _), why)) = gone.zip(self.needs_all()) {
+                return unusable(&format!("It deleted {name}. {why}"));
             }
         }
         Ok(Outcome::Reply(reply, question))
@@ -1866,7 +1901,7 @@ impl Engine<'_> {
                 .iter()
                 .map(|key| {
                     let news = news.clone();
-                    scope.spawn(move || {
+                    crate::transport::beside(scope, move || {
                         // Time each call separately, including parallel readers.
                         let started = Instant::now();
                         let said = Arc::default();
@@ -1970,6 +2005,10 @@ impl Engine<'_> {
                     // Keep the local attempt charge without pausing an account.
                     let mut detail = json!({"worker":key,"step":step,"role":role});
                     if let Some((name, text)) = how {
+                        if name == "not_started" {
+                            detail["stage"] = json!(name);
+                        }
+                        let name = if name == "not_started" { "why" } else { name };
                         detail[name] = json!(text);
                     }
                     if kind == "proposal_rejected" && detail["why"].is_null() {
@@ -2240,6 +2279,35 @@ impl Engine<'_> {
         (own, own && proof && (!project || *files != self.files))
     }
 
+    /// Why no file of this job can go, or nothing.
+    fn needs_all(&self) -> Option<&'static str> {
+        let guards = self.mission.guards.iter().map(|guard| &guard.verify);
+        let mut all = std::iter::once(&self.mission.verify).chain(guards);
+        let own = |command: &&Vec<String>| crate::upkeep::ours(&command[0]);
+        let proof = |command: &Vec<String>| command.get(1).is_some_and(|name| name == "prove");
+        if all.clone().filter(own).any(|command| !proof(command)) {
+            return Some("The check reads all files of this job, so each has to stay.");
+        }
+        self.pool.check_inside.as_ref()?;
+        // The Spool in there can be an older one, and would take the file for one that stays.
+        let asks = |command: &Vec<String>| {
+            let ask = [&*command[0], "prove", "--gone=it", "--help"].map(str::to_owned);
+            let dir = crate::storage::Folder::new()?;
+            sandbox::run(self.pool, &ask, dir.path(), 30_000, &[])
+        };
+        let old = |command| !asks(command).is_ok_and(|out| out.success);
+        all.find(own).filter(|command| old(command)).map(|_| {
+            "The check runs in a sandbox with an older Spool, which cannot tell that a file is \
+             gone. So leave it in its place."
+        })
+    }
+
+    /// The files of this job that are not there any more.
+    fn gone<'a>(&'a self, files: &'a Map<String>) -> impl Iterator<Item = &'a String> {
+        let all = self.files.keys().chain(&self.mission.gone);
+        all.filter(|name| !files.contains_key(*name))
+    }
+
     /// Room for a check on this computer. Those of Spool only read the answer,
     /// except for the proof of a change, which runs tests. A factory in a temp folder leaves
     /// all others alone.
@@ -2257,8 +2325,9 @@ impl Engine<'_> {
         command: &[String],
     ) -> Result<Option<cores::Turn>, (String, crate::checks::Said)> {
         let hosts = crate::fleet::checkers(self.pool);
-        let alone = hosts.is_empty() || self.pool.check_inside.is_some();
-        if alone || !self.proves(files, command).1 {
+        let whole = self.gone(files).next().is_none();
+        let alone = hosts.is_empty() || self.pool.check_inside.is_some() || !whole;
+        if alone || self.mission.began.is_some() || !self.proves(files, command).1 {
             return Ok(self.turn(files, command));
         }
         crate::checks::elsewhere(hosts, command, files).map(Some)
@@ -2303,6 +2372,19 @@ impl Engine<'_> {
         if proves && self.pool.check_inside.is_none() {
             own.insert(2, format!("--within={}", timeout_ms / 1000));
         }
+        // Without it, what an earlier job made would count as proof of this one.
+        let began = self.mission.began.as_ref().filter(|_| proves);
+        let began = began.map(|files| {
+            let dir = crate::storage::Folder::new()?;
+            self.mission.place(dir.path(), files)?;
+            Ok::<_, anyhow::Error>(dir)
+        });
+        let began = began.transpose()?;
+        if let Some(dir) = &began {
+            own.insert(2, "--began".into());
+            let dir = dir.path().to_str().context("expected a UTF-8 path")?;
+            own.insert(3, dir.into());
+        }
         if proves
             && !own
                 .iter()
@@ -2310,11 +2392,22 @@ impl Engine<'_> {
         {
             own.insert(2, "--part".into());
         }
+        // The project has these still, and the folder alone does not say that they were here.
+        if proves {
+            for name in self.gone(files) {
+                own.insert(2, format!("--gone={name}"));
+            }
+        }
+        // What the project's checks get, its tests need here too.
+        let project = crate::prove::project(command).filter(|_| proves);
+        let env = project.map_or_else(Vec::new, |project| {
+            crate::checks::variables(&project, &self.mission.writable)
+        });
         let once = || {
             let dir = crate::storage::Folder::new()?;
             self.mission.place(dir.path(), files)?;
             admitted()?;
-            let out = sandbox::run(self.pool, &own, dir.path(), timeout_ms)?;
+            let out = sandbox::run(self.pool, &own, dir.path(), timeout_ms, &env)?;
             Ok::<_, anyhow::Error>((dir, out))
         };
         let (mut dir, mut out) = once()?;
@@ -2656,8 +2749,7 @@ impl Engine<'_> {
                 crate::lead::look(self, &mut rec, attempt, &asked)?;
                 continue;
             }
-            let mut files = self.files.clone();
-            files.extend(reply.edits);
+            let files = with_edits(&self.files, &reply.edits);
             let sha = hash(&files)?;
             // The change that was sent back passes the checks. It is still not
             // what the operator asked for, whichever agent makes it again.
@@ -2948,6 +3040,7 @@ mod tests {
             "deadline",
             "transport",
             "signed_out",
+            "no_model",
             "no_answer",
             "stream_decode",
             "session",
@@ -2959,6 +3052,7 @@ mod tests {
             "proposal_json",
             "proposal_shape",
             "reply_size",
+            "context",
             "refused",
         ] {
             let raw = serde_json::to_vec(&json!({"version":1,"status":"uncertain","stage":stage}))

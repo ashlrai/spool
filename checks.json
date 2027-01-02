@@ -41,7 +41,7 @@
     {
       "id": "docs",
       "run": ["python3", "-B", "tests/docs.py", "target/debug/spool"],
-      "needs": ["tests/*.py", "**/*.md", "*.json", "LICENSE", ".github/workflows/*", "docs/images/*", "brand/readme_factory_loop.py", "site/images/*", "site/llms.txt", "site/install.*", "desktop/tests/design.spec.ts", "desktop/src-tauri/*.plist", "src/**", "adapters/**", "!adapters/test_*", "release/**", "!release/test_*", "examples/**", "bench/**", "action.yml", "action/**", "desktop/public/brands/NOTICE.txt"],
+      "needs": ["tests/*.py", "**/*.md", "*.json", "LICENSE", ".github/workflows/*", "docs/images/*", "brand/readme_factory_loop.py", "site/images/*", "site/images/workshop/fleet*.webp", "site/images/workshop/live*.webp", "site/images/workshop/changes*.webp", "site/llms.txt", "site/install.*", "desktop/tests/design.spec.ts", "desktop/src-tauri/*.plist", "src/**", "adapters/**", "!adapters/test_*", "release/**", "!release/test_*", "examples/**", "bench/**", "action.yml", "action/**", "desktop/public/brands/NOTICE.txt"],
       "from": "engine"
     },
     {
@@ -146,7 +146,7 @@
     {
       "id": "site",
       "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "brand"],
-      "needs": ["site/**", "brand/**", "desktop/src-tauri/icons/**", "desktop/src-tauri/dmg/**", "desktop/src-tauri/tauri.macos.conf.json", "desktop/public/spool.svg", "docs/**", "adapters/*.json", "desktop/src/brands/catalog.ts", "desktop/public/brands/**", "desktop/public/fonts/**", "desktop/src/fonts.css", "desktop/src/Loop.tsx", "desktop/src/markdown.mjs", "skills/spool/**", "release/newcomer.py", "*.md"]
+      "needs": ["site/**", "brand/**", "desktop/src-tauri/icons/**", "desktop/src-tauri/dmg/**", "desktop/src-tauri/tauri.conf.json", "desktop/src-tauri/tauri.macos.conf.json", "desktop/public/spool.svg", "docs/**", "adapters/*.json", "desktop/src/brands/catalog.ts", "desktop/public/brands/**", "desktop/public/fonts/**", "desktop/src/fonts.css", "desktop/src/Loop.tsx", "desktop/src/markdown.mjs", "skills/spool/**", "release/newcomer.py", "*.md"]
     },
     {
       "id": "page",
@@ -192,7 +192,7 @@
       "id": "ui",
       "each": "desktop/tests/{name}.spec.ts",
       "naming": "desktop/tests/native.ts",
-      "run": ["sh", "-c", "cd desktop && NODE_COMPILE_CACHE=$PWD/../target/node npx playwright test tests/{name}.spec.ts --workers 3 --output test-results/{name}"],
+      "run": ["sh", "-c", "cd desktop && NODE_COMPILE_CACHE=$PWD/../target/node ./node_modules/.bin/playwright test tests/{name}.spec.ts --workers 3 --output test-results/{name}"],
       "needs": ["Cargo.*", "src/**", "adapters/agents.json", "adapters/workbenches.json", "adapters/*.swift", "adapters/browser/*", "adapters/claude-usage/*", "adapters/access.py", "adapters/answers.py", "adapters/chat.py", "adapters/cloud_inventory.py", "adapters/colab_inventory.py", "adapters/compute.py", "adapters/dashboard.py", "adapters/desktop.py", "adapters/duet_web.py", "adapters/devin_inventory.py", "adapters/diff_notes.py", "adapters/fence.py", "adapters/github_requests.py", "adapters/glm_usage.py", "adapters/grok.py", "adapters/hosted.py", "adapters/integrations.py", "adapters/news.py", "adapters/offers.py", "adapters/outside_devin.py", "adapters/peer_setup.py", "adapters/pr_check_repairs.py", "adapters/pr_review_repairs.py", "adapters/project_workspace.py", "adapters/template_packs.py", "adapters/public_numbers.py", "adapters/push.py", "adapters/recurring_missions.py", "adapters/rehearse.py", "adapters/repo_groups.py", "adapters/runtime.py", "adapters/screen_usage.py", "adapters/slack_bus.py", "adapters/slack_requests.py", "adapters/storage.py", "adapters/team_mcp.py", "adapters/tracker_tasks.py", "adapters/upkeep.py", "adapters/usage.py", "adapters/vault.py", "adapters/visible.py", "adapters/watch.py", "adapters/worker.py", "brand/**", "release/**", "!release/test_*", "examples/**", "bench/**", "skills/**", "docs/*.md", "CHANGELOG.md", "desktop/**", "!desktop/README.md", "tests/characters/*"],
       "first": ["sh", "-c", "cd desktop && (cmp -s package-lock.json node_modules/.spool-lock || (npm ci --ignore-scripts --no-audit --no-fund && cp package-lock.json node_modules/.spool-lock)) && npm run pretest"],
       "keep": ["target", "desktop/node_modules", "desktop/dist", "desktop/src-tauri/target", "desktop/src-tauri/binaries", "desktop/src-tauri/gen"],
@@ -203,7 +203,7 @@
       "id": "screens",
       "each": "desktop/tests/{name}.spec.ts",
       "naming": "!desktop/tests/native.ts",
-      "run": ["sh", "-c", "cd desktop && NODE_COMPILE_CACHE=$PWD/../target/node npx playwright test tests/{name}.spec.ts --workers 3 --output test-results/{name}"],
+      "run": ["sh", "-c", "cd desktop && NODE_COMPILE_CACHE=$PWD/../target/node ./node_modules/.bin/playwright test tests/{name}.spec.ts --workers 3 --output test-results/{name}"],
       "needs": ["adapters/agents.json", "adapters/workbenches.json", "desktop/**", "!desktop/*.md", "!desktop/src-tauri/**", "desktop/src-tauri/tauri.conf.json", "src/remote/page/companion.*"],
       "first": ["sh", "-c", "cd desktop && (cmp -s package-lock.json node_modules/.spool-lock || (npm ci --ignore-scripts --no-audit --no-fund && cp package-lock.json node_modules/.spool-lock)) && npx vite build"],
       "keep": ["target/node", "desktop/node_modules", "desktop/dist"],

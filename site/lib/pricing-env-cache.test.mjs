@@ -93,7 +93,7 @@ const config = open => JSON.stringify({
 function env(extra = {}) {
   return {
     SESSION_SECRET: secret, GITHUB_CLIENT_ID: 'github-client', GITHUB_CLIENT_SECRET: 'github-secret',
-    STRIPE_SECRET_KEY: 'sk_test_aaaaaaaa', SPOOL_TEST_STORE: 'memory',
+    SPOOL_CLOUD_CHECKOUT: 'open', STRIPE_SECRET_KEY: 'sk_test_aaaaaaaa', SPOOL_TEST_STORE: 'memory',
     STRIPE_PRICE_CLOUD_MONTHLY: 'price_cloud_one',
     ...extra,
   }

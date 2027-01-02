@@ -31,6 +31,15 @@ function check(value) {
   if (!value) throw new Error("No reliable Claude usage observation");
 }
 
+// How this computer reaches the internet, where that is only through a proxy or with certificates
+// of its own. Spool passes on these, see `network` in src/transport.rs.
+const NETWORK = Object.fromEntries(
+  [
+    ...["HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "all_proxy", "no_proxy"],
+    ...["SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS"],
+  ].flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : [])),
+);
+
 const empty = (v) => v && typeof v === "object" && !Array.isArray(v) && !Object.keys(v).length;
 const none = (v) => Array.isArray(v) && !v.length;
 
@@ -510,7 +519,9 @@ async function main() {
   try {
     USER = userInfo().username;
   } catch {}
-  const env = { HOME, PATH: directories.join(delimiter), ...(USER && { USER }) };
+  const env = { HOME, PATH: directories.join(delimiter), ...NETWORK, ...(USER && { USER }) };
+  // The settings folder of a second account. It is here only if the pool names it.
+  if (process.env.CLAUDE_CONFIG_DIR) env.CLAUDE_CONFIG_DIR = process.env.CLAUDE_CONFIG_DIR;
   if (windows) {
     if (!SYSTEMROOT || !isAbsolute(SYSTEMROOT)) {
       throw told(

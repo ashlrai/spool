@@ -356,6 +356,73 @@ fn an_agent_joins_a_factory_that_is_already_there() {
     assert_eq!(desk.pool(), pool);
 }
 
+#[test]
+fn a_no_to_what_can_cost_money_can_become_a_yes() {
+    let desk = Desk::new(&["pi", "goose"], &[".pi", ".config/goose"]);
+    // Nobody is there to ask.
+    let (done, said) = desk.spool("init new --connect pi,goose --project repo");
+    assert!(done, "{said}");
+    let later = "spool pool --connect pi,goose --may-cost-money";
+    assert!(
+        said.contains(later) && !said.contains("pool.json."),
+        "{said}"
+    );
+    let (_, doctor) = desk.spool("--pool new/pool.json doctor --all-in");
+    assert!(doctor.contains("requires --allow api"), "{doctor}");
+
+    let before = desk.text();
+    let told = desk.does("pool --connect pi --may-cost-money");
+    let told = told["summary"].as_str().unwrap();
+    assert!(
+        told.contains("Work goes to Pi until its provider"),
+        "{told}"
+    );
+    // One word is another one. Every other letter stays.
+    let groups = before.find("\"groups\"").unwrap();
+    let at = groups + before[groups..].find("\"pi\": {").unwrap();
+    let after = before[at..].replacen("\"api\"", "\"subscription\"", 1);
+    assert_eq!(desk.text(), before[..at].to_owned() + &after);
+    assert_eq!(desk.pool()["groups"]["goose"]["billing"], "api");
+    let (_, doctor) = desk.spool("--pool new/pool.json doctor --all-in");
+    let doctor: Value = serde_json::from_str(&doctor).expect(&doctor);
+    let blocked = |id: &str| doctor["resources"][id]["blocked"].clone();
+    assert_eq!(blocked("goose"), "requires --allow api");
+    assert!(!blocked("pi").to_string().contains("--allow"), "{doctor}");
+
+    desk.does("pool --connect pi --may-cost-money");
+    desk.keeps(
+        "pool --connect goose --project repo",
+        "goose is already in the pool. `spool pool --connect goose --may-cost-money` lets it",
+    );
+    desk.keeps(
+        "pool --connect aider --may-cost-money",
+        "aider is not in the pool yet, so name its --project too",
+    );
+    desk.keeps(
+        "pool --connect codex --may-cost-money",
+        "--may-cost-money is for agents whose bill nobody can see, not for codex",
+    );
+}
+
+#[test]
+fn all_in_asks_for_no_plan_where_none_is_read() {
+    let desk = Desk::new(&["pi"], &[".pi"]);
+    for more in ["", " --connect codex", " --connect codex,pi --project repo"] {
+        desk.refuses(
+            &format!("init new --all-in{more}"),
+            "--all-in needs --track or --limit",
+        );
+    }
+    desk.refuses(
+        "init new --all-in --connect pi",
+        "--connect pi needs --project REPOSITORY",
+    );
+    assert!(!desk.0.path().join("new").exists());
+    let (done, said) = desk.spool("init new --all-in --connect pi --project repo");
+    assert!(done, "{said}");
+    assert_eq!(desk.pool()["groups"]["pi"]["billing"], "api");
+}
+
 /// The question can stand there for a while, and other windows change the pool.
 #[test]
 fn what_changed_in_the_pool_while_a_person_answers_stays() {
@@ -648,6 +715,70 @@ fn a_factory_gets_a_plan_later_as_if_it_had_been_made_with_it() {
         assert_eq!(now, read(&whole), "{first}");
         assert_eq!(files(&desk), files(&whole));
     }
+    // More models of a plan that works already, which goes on.
+    let whole = made("--all-in --track claude-cli,fable --connect claude,opus,fable");
+    let desk = made("--all-in --track claude-cli --connect claude");
+    for add in [
+        "--connect opus --track claude-cli",
+        "--connect fable --track claude-cli,fable",
+    ] {
+        let (done, said) = desk.spool(&format!("--pool new/pool.json pool {add}"));
+        assert!(done, "{said}");
+    }
+    assert_eq!(read(&desk), read(&whole));
+    let (done, said) = desk.spool("--pool new/pool.json pool --connect opus --track claude-cli");
+    assert!(
+        !done && said.contains("opus is connected already"),
+        "{said}"
+    );
+    // The new model keeps the folder of the plan that already works.
+    let desk = made("--all-in --track claude-cli --connect claude");
+    let path = desk.0.path().join("new/pool.json");
+    let mut pool = desk.pool();
+    pool["resources"]["claude"]["env"] = json!(["HOME", "CLAUDE_CONFIG_DIR"]);
+    pool["collectors"]["claude"]["env"] = json!(["HOME", "CLAUDE_CONFIG_DIR"]);
+    fs::write(&path, pool.to_string()).unwrap();
+    let (done, said) = desk.spool("--pool new/pool.json pool --connect opus --track claude-cli");
+    assert!(done, "{said}");
+    let pool = desk.pool();
+    assert_eq!(
+        pool["resources"]["opus"]["env"],
+        json!(["HOME", "CLAUDE_CONFIG_DIR"])
+    );
+    assert_eq!(
+        pool["collectors"]["claude"]["env"],
+        json!(["HOME", "CLAUDE_CONFIG_DIR"])
+    );
+    // An absolute `env` still names the folder of that plan.
+    let desk = made("--all-in --track claude-cli --connect claude");
+    let path = desk.0.path().join("new/pool.json");
+    let mut pool = desk.pool();
+    let folder = desk.0.path().join("home/second");
+    fs::create_dir_all(&folder).unwrap();
+    let mut command = vec![
+        json!("/usr/bin/env"),
+        json!(format!("CLAUDE_CONFIG_DIR={}", folder.display())),
+    ];
+    command.extend(
+        pool["resources"]["claude"]["command"]
+            .as_array()
+            .unwrap()
+            .clone(),
+    );
+    pool["resources"]["claude"]["command"] = json!(command);
+    pool["resources"]["claude"]["env"] = json!(["HOME", "CLAUDE_CONFIG_DIR"]);
+    pool["collectors"]["claude"]["env"] = json!(["HOME", "CLAUDE_CONFIG_DIR"]);
+    fs::write(&path, pool.to_string()).unwrap();
+    let (done, said) = desk.spool("--pool new/pool.json pool --connect opus --track claude-cli");
+    assert!(done, "{said}");
+    let pool = desk.pool();
+    let command = pool["resources"]["opus"]["command"].as_array().unwrap();
+    assert_eq!(command[0], "/usr/bin/env", "{command:?}");
+    assert_eq!(
+        command[1],
+        format!("CLAUDE_CONFIG_DIR={}", folder.display()),
+        "{command:?}"
+    );
 }
 
 #[test]

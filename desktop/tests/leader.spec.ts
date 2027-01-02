@@ -83,6 +83,8 @@ test('system dictation guidance leaves inserted text in the draft until a delibe
   await page.keyboard.insertText(text)
   await expect(message).toHaveValue(text)
   await message.dispatchEvent('keydown',{key:'Enter',bubbles:true,isComposing:true})
+  // A Mac says it so, once the word is done.
+  await message.dispatchEvent('keydown',{key:'Enter',bubbles:true,keyCode:229})
   await expect(message).toHaveValue(text)
   await expect(panel(page).locator('.question')).toHaveCount(0)
   await send.click()

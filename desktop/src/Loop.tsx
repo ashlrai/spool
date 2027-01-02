@@ -85,9 +85,35 @@ function currentLimit(l:Limit|undefined,now:number){
   return !!l&&['current','used_up'].includes(l.state)&&
     (l.resets_at??l.ends_at??Infinity)>now&&(l.read_at==null||l.read_at<=now)
 }
-function ringPercent(l:Limit|undefined,now:number){
-  const p=l?.percent_left
-  return currentLimit(l,now)&&typeof p==='number'&&Number.isFinite(p)&&p>=0&&p<=100?p:undefined
+function ringPercent(l:Limit|undefined,now:number,updating?:Set<Limit>){
+  if(!l||!currentLimit(l,now)&&!updating?.has(l))return
+  const p=l.percent_left
+  return typeof p==='number'&&Number.isFinite(p)&&p>=0&&p<=100?p:undefined
+}
+/** A queue read can age a limit while the live request is still out. Remember only which
+ * readings we drew. The engine must still supply that very reading on this account. */
+function useUpdatingRings(app:App,shown:Set<Account>){
+  const s=app.snapshot!,previous=useRef<{session:App['session'];samples:Set<string>}|null>(null)
+  const samples=new Set<string>(),updating=new Set<Limit>()
+  useLayoutEffect(()=>{previous.current={session:app.session,samples}})
+  if(app.readError||!app.session?.access.trusted||!s.pool_sha256)return updating
+  const pending=app.refreshing&&s.live===false&&previous.current?.session===app.session
+  for(const a of shown){
+    if(!a.id||!['ready','old','used_up'].includes(a.state))continue
+    for(const l of drawn(a)){
+      const end=l.resets_at??l.ends_at,read=l.read_at,w=s.windows[l.id]
+      if(!l.id||!read||!Number.isSafeInteger(read)||read<0||read>app.now||read>s.as_of||
+        !end||!Number.isSafeInteger(end)||end<=app.now||w?.expired||w?.doubt||l.tried_at!=null&&l.tried_at>=read)continue
+      const key=JSON.stringify([s.pool_sha256,s.all_in,a.id,a.name,a.kind,a.mark,a.workers,a.groups,
+        l.id,l.only_for,w?.grant_check?.binding_sha256,read,l.resets_at,l.ends_at,l.percent_left])
+      if(ringPercent(l,app.now)!=null)samples.add(key)
+      else if(pending&&l.state==='old'&&!l.note&&previous.current?.samples.has(key)){
+        samples.add(key)
+        updating.add(l)
+      }
+    }
+  }
+  return updating
 }
 function accountFacts(account:Account,limits:ReturnType<typeof drawn>,now:number){
   const state=stateOf(account,now)||pretty(account.state).toLowerCase()
@@ -180,6 +206,7 @@ export function Loop({app,agents,all,local,outside,cloudReports,reported,stale}:
     if(account)shown.add(account)
     return [{row,account}]
   }),rows=Math.ceil(rest.length*39/width)||1
+  const updating=useUpdatingRings(app,shown)
   return <div className="loop">
     <div className="loopTrack" ref={ref} role="group" aria-label="Agents at work">
       <svg viewBox="190 50 198 104" aria-hidden="true"><mask id={mask} maskUnits="userSpaceOnUse" x="190" y="50" width="198" height="104">
@@ -212,12 +239,14 @@ export function Loop({app,agents,all,local,outside,cloudReports,reported,stale}:
     {!!outside.length&&<p className="caption localActivityLegend">Dotted marks: observed outside Spool, not observed jobs.</p>}
     {!!cloudReports.length&&<p className="caption localActivityLegend">Double-ring marks: {cloudReports.length} owner-local external cloud activity {cloudReports.length===1?'report':'reports'}. Provider sessions unverified; not observed jobs.{hiddenCloud>0&&' '+hiddenCloud+' more in the activity reports below.'}</p>}
     {!!reported.length&&<div className="reportedActivity"><span className="caption">Reported evidence, not live sessions</span><ul className="standing" aria-label="Reported persistent agents">{reported.map(a=><li key={a.id}><button className="ring reportedRing" title={a.name+', recent reported evidence; live session unconfirmed'} aria-label={a.name+', recent reported evidence; live session unconfirmed. Show resource pool'} onClick={()=>app.navigate('usage')}><Brand id={a.mark??'local'} size={16}/></button></li>)}</ul></div>}
+    {!!updating.size&&<p className="caption usageUpdate">Updating usage (last readings)</p>}
     <ul className="standing" aria-label="Agents beside it" style={{maxWidth:Math.ceil(rest.length/rows)*39}}>{rest.map(({row,account})=>{
       const left=row.left, limits=account?drawn(account):[], [first,second]=limits
-      const remaining=account?ringPercent(first,app.now):left?left.share:100, idle=account?appearanceResting(account,app.now):stale||row.mode!=='ready'&&row.mode!=='busy'
+      const remaining=account?ringPercent(first,app.now,updating):left?left.share:100, idle=account?appearanceResting(account,app.now):stale||row.mode!=='ready'&&row.mode!=='busy'
       const facts=account?accountFacts(account,limits,app.now):[loopName(row),stale?'last queue reading; current status unknown':row.state.toLowerCase(),left&&left.text+(left.share===null?'':' left')].filter(Boolean)
+      if(limits.some(l=>updating.has(l)))facts.push('Updating usage')
       return <li key={row.key}><button className={'ring'+(idle?' resting':'')} title={facts.join('\n')} aria-label={facts.join(', ')} onClick={()=>app.open({type:'agent',id:row.worker!})}>
-        <RingThread left={remaining} second={ringPercent(second,app.now)} showSecond={!!second}/><Brand id={account?account.mark??'local':row.mark} size={16}/></button></li>})}</ul>
+        <RingThread left={remaining} second={ringPercent(second,app.now,updating)} showSecond={!!second}/><Brand id={account?account.mark??'local':row.mark} size={16}/></button></li>})}</ul>
     <Week app={app}/>
   </div>
 }

@@ -102,6 +102,44 @@ fn an_unsteady_test_proves_nothing_by_failing_once_without_the_change() {
 }
 
 #[test]
+fn first_tests_have_to_find_half_of_the_faults_that_spool_puts_into_the_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git_repo(&root.join("app"));
+    // One fault in it makes a loop that never ends.
+    let code = "def low(n):\n    at = 0\n    while at < n:\n        at += 2\n    return at == n\n";
+    for side in ["original", "changed"] {
+        put(&root.join(side), &[("low.py", code), ("check.py", "")]);
+    }
+    let changed = root.join("changed");
+    let ways = ["--test-file", "check.py", "--planted", "--seconds", "2"];
+    let says = |test: &str| {
+        fs::write(changed.join("check.py"), test).unwrap();
+        // Python may keep what it made of a file, as it does by itself.
+        in_project(root, &[&ways[..], &["--", "python3", "check.py"]].concat())
+    };
+    let failed = |why: &str| json!({"version":1,"failed":[why]});
+    assert_eq!(says(""), failed("no-new-test"));
+    assert_eq!(
+        says("from low import low\nassert low(3)\n"),
+        failed("tests-fail")
+    );
+    assert_eq!(says("import low\n"), failed("misses-faults"));
+    let good = "from low import low\nassert low(4) and not low(3)\n";
+    assert_eq!(says(good), json!({"version":1,"status":"proven"}));
+    // It leaves the code as it is, and there has to be something to find.
+    fs::write(changed.join("low.py"), code.replace("2", "1")).unwrap();
+    assert_eq!(says(good), failed("changes-code"));
+    for side in ["original", "changed"] {
+        put(&root.join(side), &[("low.py", "NAME = 'low'\n")]);
+    }
+    assert_eq!(
+        says("from low import NAME\nassert NAME == 'low'\n"),
+        failed("misses-faults")
+    );
+}
+
+#[test]
 fn a_change_that_holds_only_a_test_proves_nothing_whatever_that_test_says() {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let dir = tempfile::tempdir().unwrap();
@@ -212,6 +250,143 @@ fn less_code_leaves_the_tests_beside_it_alone() {
     assert_eq!(says(&format!("{broken}{quiet}"))["failed"], changes);
 }
 
+/// No line there says that it is a test.
+#[test]
+fn less_code_leaves_the_cases_and_scripts_of_its_tests_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let cases = ("tests/cases.json", "[\n  [1, 2],\n  [2, 3]\n]\n");
+    let script = ("tests/all.sh", "sh one\nsh two\n");
+    put(&root.join("original"), &[("code", "a\nb\n"), cases, script]);
+    for (name, text, result) in [
+        (cases.0, "[\n  [1, 2]\n]\n", "changes-tests"),
+        (script.0, "sh two\n", "changes-tests"),
+        // One that is gone is in neither list of names.
+        (script.0, "", "changes-tests"),
+        (script.0, "sh one\nsh two\n\nsh three\n", "not-shorter"),
+        (script.0, "sh one\n\nsh two\n", "proven"),
+    ] {
+        let changed = root.join("changed");
+        put(&changed, &[("code", "a\n"), cases, script, (name, text)]);
+        if text.is_empty() {
+            fs::remove_file(changed.join(name)).unwrap();
+        }
+        let args = ["--original", "../original", "--shorter", "--", "true"];
+        let out = said(&prove(&changed, &args));
+        let told = match &out["failed"][0] {
+            Value::String(why) => why.as_str(),
+            _ => out["status"].as_str().unwrap(),
+        };
+        assert_eq!(told, result, "{name}: {text}");
+    }
+}
+
+/// The run with the change and the one without it have one folder after the other. In this test
+/// a file stands for what Python keeps of a source file, which still fits by size and second.
+#[test]
+fn nothing_that_the_first_run_made_decides_the_second() {
+    for (test, code, result) in [
+        (
+            "test -e kept || cp code kept; grep -q new kept",
+            "new",
+            None,
+        ),
+        ("mkdir build", "same", Some("test-proves-nothing")),
+        // What a tool marked as its own stays.
+        (
+            "if test -e made; then grep -q new code; else mkdir made && printf '%s' \
+             'Signature: 8a477f597d28d172789f06886806bc55' > made/CACHEDIR.TAG; fi",
+            "new",
+            None,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git_repo(&root.join("app"));
+        put(&root.join("original"), &[("code", "same\n")]);
+        put(&root.join("changed"), &[("code", code), ("check", test)]);
+        let done = in_project(root, &["--test-file", "check", "--", "sh", "check"]);
+        match result {
+            None => assert_eq!(done["status"], "proven", "{test}: {done}"),
+            Some(why) => assert_eq!(done["failed"], json!([why]), "{test}: {done}"),
+        }
+    }
+}
+
+/// Without `--project` the tests run without the change in a copy, which lies elsewhere.
+#[test]
+fn tests_that_pass_only_in_this_folder_prove_nothing() {
+    for (test, part) in [
+        ("grep -q shared ../shared", false),
+        // A server that the first run started still has its port.
+        ("mkdir PLACE/running", false),
+        ("mkdir PLACE/running", true),
+        // A further working copy has an empty folder for a submodule.
+        ("cat lib/a", false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let test = test.replace("PLACE", root.to_str().unwrap());
+        put(&root, &[("shared", "shared")]);
+        put(&root.join("original"), &[("code", "old")]);
+        fs::create_dir(root.join("original/lib")).unwrap();
+        if test.contains("lib") {
+            let module = [("lib/.git", "gitdir: elsewhere"), ("lib/a", "a")];
+            put(&root.join("changed"), &module);
+        }
+        put(&root.join("changed"), &[("code", "new"), ("check", &test)]);
+        let mut args = vec!["--original", "../original", "--test-file", "check"];
+        if part {
+            args.push("--part");
+        }
+        args.extend(["--", "sh", "check"]);
+        let out = prove(&root.join("changed"), &args);
+        held(&out, "prerequisites", "shared");
+        let why = String::from_utf8_lossy(&out.stderr);
+        let wanted = if test.contains("lib") {
+            "It has no lib."
+        } else {
+            "fail in a copy of this folder"
+        };
+        assert!(why.contains(wanted), "{test}: {why}");
+    }
+}
+
+/// With a `main` of its own it may know none of the names that Cargo passes on.
+#[test]
+fn a_test_program_that_takes_no_names_proves_nothing_by_that() {
+    use std::os::unix::fs::PermissionsExt;
+    for (code, result) in [("same\n", "test-proves-nothing"), ("new\n", "proven")] {
+        for parallel in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            git_repo(&root.join("app"));
+            let test = "#[test]\nfn works() {}\n";
+            put(&root.join("original"), &[("code", "same\n"), ("more", "a")]);
+            put(&root.join("changed"), &[("code", code), ("more", "b")]);
+            put(&root.join("changed"), &[("tests/own.rs", test)]);
+            let needs = if code == "new\n" {
+                "grep -q new code\n"
+            } else {
+                ""
+            };
+            let own = "#!/bin/sh\nfor word; do test \"$word\" != -- || exit 1; done\n";
+            put(root, &[("cargo", &format!("{own}{needs}"))]);
+            let cargo = root.join("cargo");
+            fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+            let mut args = vec!["--test-file", "tests/own.rs"];
+            if parallel {
+                args.extend(["--parallel", "--seconds", "20"]);
+            }
+            let cargo = cargo.to_str().unwrap();
+            args.extend(["--", cargo, "test", "--test", "own"]);
+            let done = in_project(root, &args);
+            let told = done["failed"][0].as_str().or(done["status"].as_str());
+            assert_eq!(told, Some(result), "{parallel}: {done}");
+        }
+    }
+}
+
 #[test]
 fn what_looks_like_a_comment_elsewhere_is_code_in_c() {
     let dir = tempfile::tempdir().unwrap();
@@ -257,6 +432,22 @@ fn prove(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
         .args(args)
         .output()
         .unwrap()
+}
+
+/// The change in `changed` inside the project `app`, with two halves of the processor.
+fn in_project(root: &std::path::Path, args: &[&str]) -> Value {
+    let within = ["--original", "../original", "--project", "../app"];
+    let at = ["--at", "main", "--memory", "../memory"];
+    let out = spool()
+        .current_dir(root.join("changed"))
+        .env("XDG_CACHE_HOME", root.join("cache"))
+        .env("SPOOL_CORES", "2")
+        .arg("prove")
+        .args([&within[..], &at, args].concat())
+        .output()
+        .unwrap();
+    assert!(!out.stdout.is_empty(), "{out:?}");
+    said(&out)
 }
 
 fn said(out: &std::process::Output) -> Value {
@@ -914,9 +1105,11 @@ fn the_tests_as_they_were_are_tried_once_on_the_new_code() {
             assert_eq!(said["status"], "proven", "{name} {way}: {out:?}");
             let fails = fails.map_or(Value::Null, |test| json!([test]));
             assert_eq!(said["old_tests_that_fail"], fails, "{name} {way}: {out:?}");
-            // Once with the change, twice without it because that fails, and once more.
+            // Once with the change, twice without it because that fails, and once more. From its
+            // files alone they also run with the change in the copy, or that could be to blame.
             let runs = fs::read_to_string(&log).unwrap().lines().count();
-            assert_eq!(runs, 4, "{name} {way}");
+            let wanted = if way % 3 == 0 { 5 } else { 4 };
+            assert_eq!(runs, wanted, "{name} {way}");
             // Nobody writes into the folders of a person.
             let here = fs::read_to_string(root.join("changed/test_code.py")).unwrap();
             assert_eq!(here, files[0].1);
@@ -954,11 +1147,30 @@ fn what_tools_and_git_put_beside_the_code_makes_it_no_longer() {
     put(&root.join("changed"), &[("build/own", long)]);
     let out = prove(&root.join("changed"), &args);
     assert_eq!(said(&out)["failed"], json!(["not-shorter"]), "{out:?}");
+    // What was built of them does not, in either folder.
+    let build = [(".gitignore", "/build\n")];
+    put(&root.join("changed"), &build);
+    put(&root.join("original"), &build);
+    let out = prove(&root.join("changed"), &args);
+    assert_eq!(said(&out)["status"], "proven", "{out:?}");
+    let mut git = Command::new("git");
+    let git = git.args(["init", "-q"]).current_dir(root.join("original"));
+    assert!(git.status().unwrap().success());
+    put(&root.join("original"), &[("build/own", long)]);
+    put(&root.join("changed"), &[("code", &format!("{long}{long}"))]);
+    let out = prove(&root.join("changed"), &args);
+    assert_eq!(said(&out)["failed"], json!(["not-shorter"]), "{out:?}");
 }
 
 /// A job in a project with all of these files, whose agent gets some of them and answers with
 /// `edits`. Its tests are what `check` says, and `other` if that is there.
 fn job_in(project: &[(&str, &str)], files: &[&str], edits: Value) -> Value {
+    job_with(project, files, edits, &[])
+}
+
+/// The same with the sandbox of a pool around its check. Its row also has why an answer was
+/// turned down before that.
+fn job_with(project: &[(&str, &str)], files: &[&str], edits: Value, inside: &[&str]) -> Value {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     put(&root.join("project"), project);
@@ -974,6 +1186,10 @@ fn job_in(project: &[(&str, &str)], files: &[&str], edits: Value) -> Value {
             "probe":true,"command":["python3","-I","-S",root.join("worker.py")]}},
         "actions":{"write":{"writer":"writer"}}
     });
+    let mut pool = pool;
+    if !inside.is_empty() {
+        pool["check_inside"] = json!(inside);
+    }
     // As a person writes it down, with the name of the program alone.
     let mission = json!({
         "version":1,"family":"proof","goal":"Prove the change.","root":"project",
@@ -1009,7 +1225,13 @@ fn job_in(project: &[(&str, &str)], files: &[&str], edits: Value) -> Value {
     };
     run(&["add", "m.json", "--id", "proof"]);
     run(&["work"]);
-    run(&["status", "proof"])
+    let mut row = run(&["status", "proof"]);
+    let record = fs::read(root.join(".spool/runs/q-proof/record.json")).unwrap();
+    let record: Value = serde_json::from_slice(&record).unwrap();
+    let mut events = record["events"].as_array().unwrap().iter();
+    let turned = events.find(|event| event["event"] == "proposal_rejected");
+    row["turned_down"] = turned.map_or(Value::Null, |event| event["detail"]["why"].clone());
+    row
 }
 
 #[test]
@@ -1027,6 +1249,58 @@ fn a_job_is_proven_with_its_own_files_when_another_test_of_the_project_fails() {
     let real = json!({"code":"new\n","check":"grep -q new code\n"});
     let job = job_in(&project, &files, real);
     assert_eq!(job["status"], "verified", "{job}");
+}
+
+/// What is not in the folder of a job can still be in the project, and there it has to go too.
+#[test]
+fn a_change_can_take_a_file_away_but_not_the_test_that_it_has_to_bring() {
+    let project = [("code", "old\n"), ("unused", "x\n"), ("check", "true\n")];
+    let files = ["code", "unused", "check"];
+    let test = "test ! -e unused\n";
+    let job = job_in(&project, &files, json!({"unused":null,"check":test}));
+    assert_eq!(job["status"], "verified", "{job}");
+    // That is no reason to wait, and the next try can do better.
+    let job = job_in(&project, &files, json!({"code":"new\n","check":null}));
+    assert_eq!(job["status"], "failed", "{job}");
+    // The Spool in a sandbox can be one that knows nothing of this.
+    let old = "case \"$*\" in *--gone*) exit 2;; esac; exec \"$@\"";
+    for (inside, status) in [
+        (&["env"][..], "verified"),
+        (&["sh", "-c", old, "sh"], "failed"),
+    ] {
+        let edits = json!({"unused":null,"check":test});
+        let job = job_with(&project, &files, edits, inside);
+        assert_eq!(job["status"], status, "{job}");
+        let why = job["turned_down"].as_str().unwrap_or_default();
+        let told = why.contains("It deleted unused.") && why.contains("an older Spool");
+        assert_eq!(told, status == "failed", "{job}");
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let app = root.join("app");
+    git_repo(&app);
+    put(&app, &project);
+    let git = |args: &str| {
+        let mut git = Command::new("git");
+        git.current_dir(&app).args(args.split(' '));
+        assert!(git.status().unwrap().success(), "{args}");
+    };
+    git("add --all");
+    git("-c user.name=t -c user.email=t@example.test commit --quiet --message more");
+    put(&root.join("original"), &project);
+    put(&root.join("changed"), &[("code", "old\n"), ("check", test)]);
+    for more in ["--part", "--project ../app --at main --memory ../memory"] {
+        let args = format!(
+            "prove --original ../original --gone unused --test-file check {more} -- sh check"
+        );
+        let mut prove = spool();
+        prove
+            .current_dir(root.join("changed"))
+            .env("XDG_CACHE_HOME", root.join("cache"));
+        let out = prove.args(args.split(' ')).output().unwrap();
+        assert_eq!(said(&out)["status"], "proven", "{more}: {out:?}");
+    }
 }
 
 #[test]
@@ -1050,4 +1324,42 @@ fn a_job_whose_tests_need_more_than_its_files_waits_before_an_agent_is_asked() {
         json!({"code":"new\n","check":"grep new code\n"}),
     );
     assert_eq!(job["status"], "verified", "{job}");
+}
+
+/// A job that waited for others begins with what they made, and the original does not have that.
+#[test]
+fn what_a_job_began_with_is_no_part_of_its_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git_repo(&root.join("app"));
+    let earlier = [("code", "old\nearlier\n"), ("check", "grep earlier code\n")];
+    put(&root.join("original"), &[("code", "old\n"), ("check", "")]);
+    put(&root.join("began"), &earlier);
+    let changed = root.join("changed");
+    let says = |change: &[(&str, &str)], args: &str| {
+        let _ = fs::remove_dir_all(&changed);
+        put(&changed, &earlier);
+        put(&changed, change);
+        let args = format!("prove --original ../original --began ../began {args}");
+        let mut prove = spool();
+        prove
+            .current_dir(&changed)
+            .env("XDG_CACHE_HOME", root.join("cache"));
+        said(&prove.args(args.split(' ')).output().unwrap())
+    };
+    let why = |why| json!({"version":1,"failed":[why]});
+    for more in ["--part", "--project ../app --at main --memory ../memory"] {
+        let args = format!("--test-file check {more} -- sh check");
+        let code = [("code", "old\nearlier\nnew\n")];
+        assert_eq!(says(&code, &args), why("no-new-test"), "{more}");
+        let test = [("check", "grep old code\n")];
+        assert_eq!(says(&test, &args), why("nothing-to-prove"), "{more}");
+        let both = [("code", "earlier\n"), ("check", "! grep old code\n")];
+        assert_eq!(says(&both, &args)["status"], "proven", "{more}");
+    }
+    // Less code than it began with, though still no less than in the project.
+    let less = [("code", "earlier\n")];
+    assert_eq!(says(&less, "--shorter -- true")["status"], "proven");
+    let original = fs::read_to_string(root.join("original/check")).unwrap();
+    assert_eq!(original, "", "nobody writes into the folders of a person");
 }

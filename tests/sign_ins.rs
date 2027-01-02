@@ -50,9 +50,10 @@ case "$*" in
   --version) echo '2.0.0 (Claude Code)';;
   --help) printf 'Usage: claude [options]\nCommands:\n  auth  Sign in\n';;
   "auth --help") printf 'Usage: claude auth\nCommands:\n  status  Show it\n';;
-  "auth login") mv "$HOME/next" "$HOME/says";;
+  "auth login") cd "${CLAUDE_CONFIG_DIR:-$HOME}" && mv next says;;
   "auth login --console") echo "$CLAUDE_CONFIG_DIR $ANTHROPIC_CONFIG_DIR" > "$HOME/folders";;
-  "auth status") cat "$HOME/says";;
+  "auth status") cd "$CLAUDE_CONFIG_DIR" 2> /dev/null; [ -e says ] || cd "$HOME"
+    cat says && ! grep -q '"loggedIn":false' says;;
   *) exit 5;;
 esac
 "#;
@@ -72,6 +73,7 @@ printf '%s\n' "$@" > "$HOME/there"
 
 const STOPPED: &str = r#"68 {"version":1,"status":"worker_stopped","stage":"transport"}"#;
 const REFUSED: &str = r#"68 {"version":1,"status":"worker_stopped","stage":"signed_out"}"#;
+const NO_MODEL: &str = r#"68 {"version":1,"status":"worker_stopped","stage":"no_model"}"#;
 const ANSWER: &str = r#"0 {"brief":"done","edits":{"code":"fixed"}}"#;
 
 struct Place {
@@ -443,6 +445,28 @@ fn a_waiting_job_says_that_somebody_has_to_sign_in() {
     assert_eq!(job(&place).0, "verified");
 }
 
+#[test]
+fn a_model_that_its_maker_does_not_offer_costs_the_job_nothing() {
+    let mut place = Place::new();
+    // It writes the mission. The job may make one call and has one attempt.
+    place.run("grok");
+    place.says("grok", NO_MODEL);
+    let (calls, asked) = (place.calls(), place.asked());
+    place.cli(&["queue", "add", "mission.json", "--id", "waits"]);
+    let status = || {
+        place.cli(&["queue", "work", "--live", "--all-in"]);
+        let job = place.cli(&["queue", "status", "waits"]);
+        (job["status"].clone(), job["reason"].clone())
+    };
+    assert_eq!(status(), (json!("held"), json!("lost_calls")));
+    // Its tool said why, so nobody has to look at its sign-in.
+    assert_eq!((place.calls() - calls, place.asked()), (1, asked));
+    // The pool names another model now.
+    place.says("grok", ANSWER);
+    place.cli(&["queue", "retry", "waits"]);
+    assert_eq!(status().0, "verified");
+}
+
 /// The program of `spare` is none that Spool knows by name.
 #[test]
 fn a_sign_in_that_ends_in_a_call_costs_the_job_nothing() {
@@ -595,7 +619,7 @@ fn a_second_account_of_a_tool_has_a_sign_in_of_its_own() {
     place.later();
     place.run("spare");
     let out = |place: &Place| place.ledger()["signed_out"]["local"].clone();
-    assert!(out(&place)["grok:GROK_HOME"].is_object(), "{}", out(&place));
+    assert!(out(&place)["grok:spare"].is_object(), "{}", out(&place));
     assert_eq!(place.run("grok")["status"], "verified");
     assert_eq!(place.state("spare"), "signed_out");
     assert_ne!(place.state("grok"), "signed_out");
@@ -604,7 +628,7 @@ fn a_second_account_of_a_tool_has_a_sign_in_of_its_own() {
     let tools = place.cli(&["access", "--refresh"])["machines"]["local"]["providers"].clone();
     for (name, state, worker) in [
         ("grok", "signed_in", "grok"),
-        ("grok:GROK_HOME", "signed_out", "spare"),
+        ("grok:spare", "signed_out", "spare"),
     ] {
         assert_eq!(tools[name]["state"], state, "{tools}");
         assert_eq!(tools[name]["workers"], json!([worker]), "{tools}");
@@ -613,8 +637,8 @@ fn a_second_account_of_a_tool_has_a_sign_in_of_its_own() {
     let asks = entries.as_array().unwrap().iter();
     let asks = asks.filter(|entry| entry["kind"] == "signin");
     let asks: Vec<_> = asks.map(|entry| (&entry["id"], &entry["ask"])).collect();
-    let id = "signin-grok-GROK_HOME-local";
-    let ask = "Sign in to Grok Build (GROK_HOME) on this computer.";
+    let id = "signin-grok-spare-local";
+    let ask = "Sign in to Grok Build (spare) on this computer.";
     assert_eq!(asks, [(&json!(id), &json!(ask))]);
 
     // The press signs in the account that is out.
@@ -830,4 +854,197 @@ fn the_doctor_says_why_a_worker_in_the_cloud_can_start_no_session() {
     // A value that is there is never said.
     let home = place.root().display().to_string();
     assert!(!sessions.to_string().contains(&home), "{sessions}");
+}
+
+/// Two plans of one maker, the second with its settings in a folder of its own.
+fn two_plans() -> Place {
+    let mut place = Place::new();
+    let own = place.root().join("second");
+    fs::create_dir(&own).unwrap();
+    let mut second = place.pool["resources"]["grok"].clone();
+    second["command"][4] = json!("claude");
+    place.pool["resources"]["grok"] = second.clone();
+    let folder = format!("CLAUDE_CONFIG_DIR={}", own.display());
+    let words = second["command"].as_array_mut().unwrap();
+    words.splice(0..0, [json!("env"), json!(folder)]);
+    second["group"] = json!("spare");
+    place.pool["resources"]["second"] = second;
+    place.pool["actions"]["second"] = json!({"writer":"second"});
+    place.says("claude", ANSWER);
+    place.says("says", r#"{"loggedIn":true}"#);
+    place.says("second/says", r#"{"loggedIn":false}"#);
+    place.says("second/next", r#"{"loggedIn":true}"#);
+    place
+}
+
+#[test]
+fn the_ended_sign_in_of_one_plan_stops_no_other_plan_of_its_maker() {
+    let mut place = two_plans();
+    let said = place.cli(&["access", "--refresh"]);
+    let here = &said["machines"]["local"];
+    let first = &here["providers"]["claude"];
+    assert_eq!(
+        (&first["state"], &first["workers"]),
+        (&json!("signed_in"), &json!(["grok"])),
+        "{here}"
+    );
+    let second = &here["providers"]["claude:second"];
+    assert_eq!(
+        (&second["state"], &second["workers"]),
+        (&json!("signed_out"), &json!(["second"])),
+        "{here}"
+    );
+    place.says("claude", STOPPED);
+    place.run("second");
+    place.says("claude", ANSWER);
+    let why = place.run("second").to_string();
+    assert!(why.contains("nobody is signed in for second"), "{why}");
+    let why = place
+        .cli(&["doctor", "--json", "--live", "--all-in"])
+        .to_string();
+    let how = "nobody is signed in for second. `spool access --sign-in second` opens the sign-in";
+    assert!(why.contains(how), "{why}");
+    assert_eq!(place.calls(), 1);
+    assert_eq!(place.run("grok")["status"], "verified");
+
+    let entries = place.cli(&["inbox"])["entries"].take();
+    let entries = entries.as_array().unwrap().iter();
+    let asks: Vec<_> = entries.filter(|entry| entry["kind"] == "signin").collect();
+    assert_eq!(asks.len(), 1, "{asks:?}");
+    let ask = "Sign in to Claude Code (second) on this computer.";
+    assert_eq!(asks[0]["ask"], ask);
+    let id = asks[0]["id"].as_str().unwrap();
+    let said = place.cli(&["inbox", "answer", id, "signin"]);
+    assert_eq!(said["version"], 1, "{said}");
+    assert!(!place.root().join("second/next").exists());
+    assert_eq!(place.run("second")["status"], "verified");
+}
+
+#[test]
+fn a_plan_whose_folder_nobody_names_here_is_not_the_first_one() {
+    let mut place = two_plans();
+    let mut second = place.pool["resources"]["grok"].clone();
+    second["env"] = json!(["HOME", "CLAUDE_CONFIG_DIR"]);
+    place.pool["resources"]["second"] = second;
+    let why = place.run("second").to_string();
+    assert!(
+        why.contains("`CLAUDE_CONFIG_DIR` is not set where Spool runs"),
+        "{why}"
+    );
+    assert_eq!(place.calls(), 0);
+}
+
+#[test]
+fn a_later_folder_assignment_is_the_one_the_sign_in_opens() {
+    let mut place = two_plans();
+    let first = place.root().join("first-again");
+    fs::create_dir(&first).unwrap();
+    let words = place.pool["resources"]["second"]["command"]
+        .as_array_mut()
+        .unwrap();
+    let earlier = format!("CLAUDE_CONFIG_DIR={}", first.display());
+    words.insert(1, json!(earlier));
+    fs::write(place.root().join("person"), "").unwrap();
+    let said = place.cli(&["access", "--sign-in", "second"]);
+    assert_eq!(said["state"], "signed_in", "{said}");
+    assert!(!place.root().join("second/next").exists());
+    assert!(!first.join("says").exists());
+}
+
+#[test]
+fn a_sign_in_keeps_the_folder_the_command_already_names() {
+    let mut place = two_plans();
+    place.pool["resources"]["second"]["env"] = json!(["HOME", "CLAUDE_CONFIG_DIR"]);
+    let said = place.cli(&["access", "--sign-in", "second"]);
+    assert_eq!(said["tool"], "second", "{said}");
+    assert!(!place.root().join("second/next").exists());
+}
+
+#[test]
+fn a_worker_named_like_its_tool_still_signs_in_to_its_own_folder() {
+    let mut place = Place::new();
+    let root = place.root().to_owned();
+    fs::create_dir(root.join("its home")).unwrap();
+    place.pool["resources"]["grok"]["env"] = json!(["HOME", "PATH", "GROK_HOME"]);
+    fs::write(root.join("signed-in"), "").unwrap();
+    fs::write(root.join("person"), "").unwrap();
+    let said = place.cli(&["access", "--sign-in", "grok"]);
+    assert_eq!(said["tool"], "grok", "{said}");
+    assert!(root.join("its home/signed-in").exists());
+}
+
+/// As `spool init` names them, a worker here is called like its tool.
+#[test]
+fn the_name_of_a_tool_means_the_first_account_of_the_computer_that_was_named() {
+    let mut place = Place::new();
+    place.pool["resources"]["spare"]["command"][4] = json!("grok");
+    place.pool["resources"]["spare"]["host"] = json!("other");
+    place.pool["resources"]["openai"]["host"] = json!("third");
+    let said = place.cli(&["access", "--sign-in", "grok", "--host", "other"]);
+    assert_eq!(said["host"], "other", "{said}");
+    let there = fs::read_to_string(place.root().join("there")).unwrap();
+    assert!(there.contains("grok login --device-auth"), "{there}");
+
+    // Where nobody uses the tool, a person hears where its worker is.
+    let said = place.cli(&["access", "--sign-in", "grok", "--host", "third"]);
+    let why = "grok works on local. Add --host local";
+    assert_eq!(said["error"], why, "{said}");
+
+    // Here two accounts, and the one that is not the first has the worker called like the tool.
+    let root = place.root().to_owned();
+    fs::create_dir(root.join("its home")).unwrap();
+    fs::write(root.join("person"), "").unwrap();
+    let resources = place.pool["resources"].as_object_mut().unwrap();
+    resources["spare"].as_object_mut().unwrap().remove("host");
+    resources["grok"]["env"] = json!(["HOME", "PATH", "GROK_HOME"]);
+    place.cli(&["access", "--refresh"]);
+    let in_at = |folder: &str| root.join(folder).join("signed-in").exists();
+    let said = place.cli(&["inbox", "answer", "signin-grok-local", "signin"]);
+    assert_eq!(said["version"], 1, "{said}");
+    assert!(in_at("") && !in_at("its home"));
+
+    let doctor = place.cli(&["doctor", "--json", "--live", "--all-in"]);
+    let how = "`spool access --sign-in grok:grok` opens the sign-in";
+    assert!(doctor.to_string().contains(how), "{doctor}");
+    let said = place.cli(&["inbox", "answer", "signin-grok-grok-local", "signin"]);
+    assert_eq!(said["version"], 1, "{said}");
+    assert!(in_at("its home"));
+}
+
+#[test]
+fn each_organization_has_a_sign_in_of_its_own() {
+    let mut place = Place::new();
+    let worker = place.root().join("worker.py");
+    for (id, name) in [("openai", "acme"), ("spare", "claude-console")] {
+        let folder = place.root().join(name);
+        fs::create_dir(&folder).unwrap();
+        let said = r#"{"loggedIn":true,"authMethod":"claude.ai"}"#;
+        fs::write(folder.join("says"), said).unwrap();
+        let command = json!(["python3", "-I", "-S", worker, "claude", "--console", folder]);
+        let mut resource = place.pool["resources"][id].clone();
+        resource["command"] = command;
+        place.pool["resources"][name] = resource;
+        place.pool["actions"][name] = json!({"writer":name});
+    }
+    place.says("acme/says", r#"{"loggedIn":true,"authMethod":"console"}"#);
+    let said = place.cli(&["access", "--refresh"]);
+    let providers = &said["machines"]["local"]["providers"];
+    let state = |name: &str| providers[format!("claude-console:{name}")]["state"].clone();
+    assert_eq!(state("acme"), "signed_in", "{said}");
+    assert_eq!(state("claude-console"), "signed_out", "{said}");
+
+    let folders = |place: &Place| fs::read_to_string(place.root().join("folders")).unwrap();
+    for name in ["claude-console", "acme"] {
+        place.cli(&["access", "--sign-in", name]);
+        let folder = place.root().join(name).display().to_string();
+        assert_eq!(folders(&place).trim(), format!("{folder} {folder}"));
+    }
+    let resources = place.pool["resources"].as_object_mut().unwrap();
+    let own = resources.remove("claude-console").unwrap();
+    resources.insert("own".into(), own);
+    let actions = place.pool["actions"].as_object_mut().unwrap();
+    actions.remove("claude-console");
+    let said = place.cli(&["access", "--sign-in", "claude-console"]);
+    let each = "Say which one: --sign-in acme or --sign-in own";
+    assert!(said["error"].as_str().unwrap().contains(each), "{said}");
 }

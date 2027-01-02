@@ -2,7 +2,7 @@
 //! provider tells a program what is left of one. So Spool takes off what its own calls
 //! cost, and sends one only if the credit covers the most that it can cost.
 use crate::{
-    holdings, integrations, meter,
+    holdings, integrations, leftover, meter,
     prices::{Used, cost, day},
     quota::month,
     report::countdown,
@@ -68,6 +68,16 @@ struct Ended {
     left: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     used: Option<u64>,
+}
+
+/// Whether only a person can say what is left of this one.
+pub(crate) fn by_hand(pool: &Pool, id: &str) -> bool {
+    meter::is_observed(pool, id) && !meter::collected(pool, id) && holdings::is_credit(pool, id)
+}
+
+/// The command with which a person says it.
+pub(crate) fn enter(id: &str) -> String {
+    format!("spool credit --left LEFT --of ALL --ends DAY -- {id}")
 }
 
 /// The most that a call can cost: all the text that it may have, of which each token is
@@ -246,7 +256,13 @@ impl Credit {
 
 /// Whether nobody took a call, by the event that says how it ended. Then it cost nothing.
 pub(crate) fn refused(event: &str, stage: Option<&str>) -> bool {
-    matches!(event, "quota_paused" | "dispatch_declined") || stage == Some("signed_out")
+    matches!(event, "quota_paused" | "dispatch_declined") || unasked(stage)
+}
+
+/// Whether somebody has to sign in first, name another model or start Spool where it finds the
+/// agent, so that no model worked.
+pub(crate) fn unasked(stage: Option<&str>) -> bool {
+    matches!(stage, Some("signed_out" | "no_model" | "not_started"))
 }
 
 /// What a call cost, from the event that says how it ended.
@@ -276,6 +292,30 @@ fn moment(text: &str) -> Result<u64, String> {
     at.ok_or_else(|| "expected a day such as 2027-01-20, or a UNIX time".into())
 }
 
+/// The same day of a later month, the first one after now. Nobody may have said it for some
+/// months. A shorter month has its last day for it.
+fn month_on(comes: u64, at: u64) -> Result<u64> {
+    let (first, mut next) = month(comes)?;
+    loop {
+        let (begin, end) = month(next)?;
+        let same = (begin + comes - first).min(end - DAY + comes % DAY);
+        if same > at {
+            return Ok(same);
+        }
+        next = end;
+    }
+}
+
+/// The name of the day. One that somebody wrote as a day begins in UTC.
+fn on(at: u64) -> String {
+    let at = if at.is_multiple_of(DAY) {
+        at
+    } else {
+        leftover::wall(at)
+    };
+    leftover::date(at / DAY)
+}
+
 #[derive(clap::Args)]
 pub struct Options {
     /// The organization, such as `anthropic` or `openai`, or the window in the pool.
@@ -303,7 +343,7 @@ pub struct Options {
     /// What blocks it, in a few words.
     #[arg(long, value_name = "WORDS", requires = "blocked_until")]
     because: Option<String>,
-    /// The next monthly credit is there, as much as was expected and for another 30 days.
+    /// The next monthly credit is there, as much as was expected and for another month.
     #[arg(long, conflicts_with_all = ["left", "of", "ends", "monthly", "blocked_until"])]
     came: bool,
     /// Say what was left of those that have ended, and what Spool's own calls used.
@@ -347,9 +387,7 @@ pub fn run(options: Options, pool: &Pool, state: &Path) -> Result<Value> {
         came,
         ended,
     } = options;
-    let credits = pool.windows.keys().filter(|id| {
-        meter::is_observed(pool, id) && !meter::collected(pool, id) && holdings::is_credit(pool, id)
-    });
+    let credits = pool.windows.keys().filter(|id| by_hand(pool, id));
     let credits: Vec<_> = credits.map(String::as_str).collect();
     let id = credits
         .iter()
@@ -376,9 +414,7 @@ pub fn run(options: Options, pool: &Pool, state: &Path) -> Result<Value> {
             .context("no next one is known")?;
         let over = last.is_some_and(|last| last.left == 0) || comes <= at;
         ensure!(over, "the last one is not used up. Enter what is left");
-        // Nobody may have said it for some months.
-        let months = at.saturating_sub(comes) / (30 * DAY) + 1;
-        (next, Some(next), Some(comes + months * 30 * DAY), true)
+        (next, Some(next), Some(month_on(comes, at)?), true)
     } else {
         (left.context("--left is missing")?, of, ends, monthly)
     };
@@ -421,10 +457,11 @@ pub fn run(options: Options, pool: &Pool, state: &Path) -> Result<Value> {
     );
     let end = ends.map(|end| countdown(end - at));
     text += &match end {
-        Some(end) if left > 0 => format!(", ends in {end}."),
+        Some(end) if left > 0 => format!(", ends on {}, in {end}.", on(ends.unwrap_or(0))),
         Some(end) if monthly => format!(
-            ". The next one is {} and comes in {end}.",
-            usd(next.unwrap_or(of))
+            ". The next one is {} and comes on {}, in {end}.",
+            usd(next.unwrap_or(of)),
+            on(ends.unwrap_or(0))
         ),
         _ => ".".into(),
     };
@@ -448,6 +485,28 @@ pub fn run(options: Options, pool: &Pool, state: &Path) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_monthly_credit_comes_on_the_same_day_of_each_month() {
+        let at = |date: &str| day(date).unwrap() * DAY;
+        for (comes, now, next) in [
+            ("2027-02-20", "2027-02-20", "2027-03-20"),
+            ("2027-01-31", "2027-01-31", "2027-02-28"),
+            ("2028-01-31", "2028-02-01", "2028-02-29"),
+            ("2026-12-15", "2026-12-16", "2027-01-15"),
+            // Nobody said it for some months.
+            ("2027-02-20", "2027-05-20", "2027-06-20"),
+            // It was used up, and the next one came early.
+            ("2027-02-20", "2027-02-10", "2027-03-20"),
+        ] {
+            assert_eq!(month_on(at(comes), at(now)).unwrap(), at(next), "{comes}");
+        }
+        assert_eq!(
+            month_on(at("2027-02-20") + 60, 0).unwrap(),
+            at("2027-03-20") + 60
+        );
+        assert_eq!(on(at("2027-02-28")), "February 28");
+    }
 
     #[test]
     fn a_new_look_at_the_page_meets_a_call_that_runs() {

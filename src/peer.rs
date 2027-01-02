@@ -23,7 +23,7 @@ const FENCE: &[u8] = include_bytes!("../adapters/fence.py");
 const PATH: &str = "spool-home/worker.py";
 
 /// What can be wrong with a path there, in a word that a script can compare, and what helps.
-const REPAIRS: [(&str, &str); 5] = [
+const REPAIRS: [(&str, &str); 6] = [
     (
         "others_can_write",
         "Others can write to {path}. Run there: chmod go-w {path}",
@@ -42,6 +42,10 @@ const REPAIRS: [(&str, &str); 5] = [
          its place. To see that, run there: readlink -f {path}",
     ),
     (
+        "full",
+        "The disk of that computer is full. To see how much is free, run there: df -h ~",
+    ),
+    (
         "other",
         "Spool cannot use {path} as it is. To look at it, run there: ls -la {path}",
     ),
@@ -52,6 +56,7 @@ const REPAIRS: [(&str, &str); 5] = [
 // to one of them leaves these lists alone.
 // Locally modified, unrecognized and custom-path adapters remain untouched.
 const PREVIOUS: &[&str] = &[
+    "fa45abd53616ce6e611377413c2bf2016cc61c50509a9c838c4ceb0834805f4e", // v0.1.61
     "3597c19dcaed6af5b1d7dc16405b1b9ae32c19af2975ecc12a8735226193d21b", // v0.1.60
     "9456878c7ac254eb15fa4eebddf55181d89538abbacf0b4ea5417d453ef9e479", // v0.1.55
     "afc92b82b24c2f080a410eae330557912629bb62b8d2ba4eea564db01d5de430", // v0.1.27
@@ -190,7 +195,7 @@ impl Receipt {
         let row = REPAIRS
             .iter()
             .find(|(why, _)| self.why.as_deref() == Some(why));
-        let (why, help) = row.unwrap_or(&REPAIRS[4]);
+        let (why, help) = row.unwrap_or(&REPAIRS[5]);
         (why, help.replace("{path}", at.unwrap_or(&"~/spool-home")))
     }
 }

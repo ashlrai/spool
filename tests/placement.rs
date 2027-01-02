@@ -93,6 +93,25 @@ impl Fleet {
 }
 
 #[test]
+fn a_turned_off_peer_does_not_keep_an_empty_account_waiting() {
+    let mut f = Fleet::new();
+    f.pool["groups"]["a"]["expires_at"] = json!(4_102_444_800_u64);
+    f.pool["groups"]["b"]["expires_at"] = json!(4_102_445_100_u64);
+    f.pool["resources"]["a2"] = f.pool["resources"]["a"].clone();
+    f.pool["actions"]["a2"] = json!({"writer":"a2"});
+    f.add("flex", &[]);
+    f.submit("narrow", json!({"allow_resources":["a2"]}));
+    f.cli(&["pool", "--off", "a2"]);
+    let report = f.drain();
+    assert_eq!(report["jobs"][0]["id"], "flex");
+    assert_eq!(
+        report["jobs"][0]["writer"], "a",
+        "flex should take the empty account; the peer that needs it is off"
+    );
+    assert_eq!(f.cli(&["queue", "status", "narrow"])["status"], "blocked");
+}
+
+#[test]
 fn a_tied_writer_keeps_a_constrained_sibling_runnable_without_reordering() {
     for fields in [
         json!({"allow_resources":["a"]}),
@@ -117,6 +136,41 @@ fn a_tied_writer_keeps_a_constrained_sibling_runnable_without_reordering() {
         assert_eq!(calls.lines().count(), 2);
         assert!(calls.contains("flex=b"));
         assert!(calls.contains("narrow=a"));
+    }
+}
+
+#[test]
+fn nobody_counts_on_an_agent_that_cannot_take_the_next_job() {
+    for why in ["off", "rests", "shared", "share"] {
+        let mut f = Fleet::new();
+        for part in ["groups", "resources", "actions"] {
+            f.pool[part]["c"] = f.pool[part]["b"].clone();
+        }
+        f.pool["resources"]["c"]["group"] = json!("c");
+        f.pool["actions"]["c"]["writer"] = json!("c");
+        f.pool["groups"]["c"]["shared"] = json!(why == "shared");
+        f.add("flex", &["a", "b"]);
+        f.add("narrow", &["a", "c"]);
+        match why {
+            "off" => drop(f.cli(&["pool", "--off", "c"])),
+            // Nobody reads its plan, so nobody can keep a part of it.
+            "share" => drop(f.cli(&["pool", "--use", "c=80%"])),
+            "rests" => {
+                let at = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+                let rest = json!({"calls":3,"since":at - 60,"family":"fix","others":true,
+                    "by":["a"],"until":at + 900,"seconds":600,"lately":[3,100]});
+                let ledger = json!({"spent":{},"pending":{},"rests":{"c":rest}});
+                fs::write(
+                    f.dir.path().join(".spool/capacity.json"),
+                    ledger.to_string(),
+                )
+                .unwrap();
+            }
+            _ => {}
+        }
+        let jobs = f.drain()["jobs"].take();
+        let writers = [&jobs[0]["writer"], &jobs[1]["writer"]];
+        assert_eq!(writers, ["b", "a"], "{why}: {jobs}");
     }
 }
 

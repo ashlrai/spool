@@ -192,9 +192,11 @@ def _row_cells(first, second, third):
     require(all(v.isprintable() for v in row))
     row = [v.strip() for v in row]
     require(row[0] in {"This week", "Claude Duet credit", "24-hour limit", "Fable", "Claude Fable"})
-    # A blank Duet or Fable cell must not hide the separate weekly meter.
-    require(row[0] != "This week" or all(row[:2]))
     return tuple(row)
+
+
+class IncompleteWeeklyRow(ValueError):
+    pass
 
 
 def parse(panel, now):
@@ -204,7 +206,7 @@ def parse(panel, now):
     require(type(tz) is str and 1 <= len(tz) <= 96)
     zone = _zone(tz)
     rows = panel["rows"]
-    require(isinstance(rows, list) and 1 <= len(rows) <= 5)
+    require(isinstance(rows, list) and len(rows) <= 5)
     keys = {}
     for row in rows:
         require(isinstance(row, list) and len(row) == 3)
@@ -212,13 +214,16 @@ def parse(panel, now):
         row = list(_row_cells(*row))
         require(row[0] not in keys)
         keys[row[0]] = row
-    require("This week" in keys)
-    weekly = keys["This week"]
+    weekly = keys.get("This week")
+    if weekly is None or not weekly[1]:
+        raise IncompleteWeeklyRow
     require(weekly[1].endswith("% used"))
     bps = _claude_meter(weekly[1])
     require(bps is not None)
     # Its time starts with the first use, as with Duet's day below.
-    reset = next_reset(weekly[2], zone, now) if weekly[2] or bps != 10000 else now + 900
+    if not weekly[2] and bps != 10000:
+        raise IncompleteWeeklyRow
+    reset = next_reset(weekly[2], zone, now) if weekly[2] else now + 900
     require(all(type(panel[k]) is str for k in ["weekly_reset", "boost_until", "claim_by"]))
     expires = end_time(panel["weekly_reset"], zone, now) if panel["weekly_reset"] else None
     boost = deadline = None
@@ -322,6 +327,10 @@ if __name__ == "__main__":
             sys.exit("Claude offer labels were not valid UTF-8. "
                      "Encode the Usage dialog object as UTF-8 and run the command again.")
         sys.exit("Claude offer labels arrived empty or cut short. Read the Usage dialog again.")
+    except IncompleteWeeklyRow:
+        sys.exit('The "This week" row is missing or incomplete. '
+                 "Send the full row from the Claude Usage dialog, "
+                 "including the percentage used and reset time when shown.")
     except ZoneInfoNotFoundError:
         sys.exit("Claude offer time zone was not found. Send a name such as America/New_York, "
                  "or install this computer's time zone data.")

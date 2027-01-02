@@ -32,11 +32,12 @@ STAR_DAYS = 256
 HEAD = "merge\tpull request\tmerged\tchecked commit\tpassed\tlent by\tagent"
 # `spool contribute` writes this at the top of a request, and below it who did the work.
 LENT = re.compile(r"<!-- spool-contribution -->\n(?:.*?^Agent: ([\w.-]{1,40})\s*$)?", re.S | re.M)
+NAMED = re.compile(r"\w[\w .+-]{0,63}")
 REQUESTS = """query($owner: String!, $name: String!, $after: String) {repository(owner: $owner, name: $name) {
   pullRequests(states: MERGED, first: 50, after: $after, orderBy: {field: UPDATED_AT, direction: DESC}) {
     pageInfo {hasNextPage endCursor} nodes {number updatedAt mergedAt body author {login} mergeCommit {oid} commits(last: 1) {nodes {commit {oid
       statusCheckRollup {contexts(first: 100) {pageInfo {hasNextPage} nodes {
-        ... on CheckRun {name conclusion completedAt checkSuite {workflowRun {databaseId}}}
+        ... on CheckRun {name conclusion startedAt completedAt checkSuite {workflowRun {databaseId}}}
         ... on StatusContext {context state createdAt}}}}}}}}}}}"""
 
 
@@ -159,6 +160,11 @@ class Agents:
 
     def worker(self, name):
         """A worker of Spool has the name of its agent, and maybe more after it."""
+        if "@" in name and self.signed(name):
+            return self.signed(name)
+        name = name.partition("<")[0].strip()
+        if not NAMED.fullmatch(name):  # Anybody can write one, and it goes on a page. No address does.
+            return None
         found = [key for key in self.rows if f"{name}-".startswith(f"{key}-")]
         key = max(found, key=len, default=name)
         row = self.rows.get(key, {})
@@ -201,16 +207,17 @@ def steps(ref, agents):
 def passed(request, required):
     """The checks that prove a request, or nothing. They ran on its last commit and had passed
     when it was merged. Those that the project requires decide. Where there is none of them,
-    every workflow of the project does that ran."""
+    every workflow of the project does that ran. One that the merge itself began proves nothing."""
     rollup = request["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
     if rollup and rollup["contexts"]["pageInfo"]["hasNextPage"]:
         return []  # One of those that were not read can have failed.
     checks = [(one.get("name") or one.get("context"), one.get("conclusion") or one.get("state"),
-               one.get("completedAt") or one.get("createdAt"), (one.get("checkSuite") or {}).get("workflowRun"))
+               one.get("completedAt") or one.get("createdAt"), (one.get("checkSuite") or {}).get("workflowRun"),
+               one.get("startedAt") or "")
               for one in (rollup["contexts"]["nodes"] if rollup else [])]
-    count = [one for one in checks if one[0] in required] or [one for one in checks if one[3]]
-    fine = all(state in ("SUCCESS", "NEUTRAL", "SKIPPED") and at and at <= request["mergedAt"] for _, state, at, _ in count)
-    return sorted({name for name, state, _, _ in count if state == "SUCCESS"}) if fine else []
+    count = [one for one in checks if one[0] in required] or [one for one in checks if one[3] and one[4] <= request["mergedAt"]]
+    fine = all(state in ("SUCCESS", "NEUTRAL", "SKIPPED") and at and at <= request["mergedAt"] for _, state, at, *_ in count)
+    return sorted({name for name, state, *_ in count if state == "SUCCESS"}) if fine else []
 
 
 def proven(repo, required, now):
@@ -244,8 +251,9 @@ def lenders(rows, line, agents):
             one = people.setdefault(login, {"login": login, "requests": 0, "changes": 0, "agents": []})
             one["requests"] += 1
             one["changes"] += brought[merge]
-            name = agent and agents.told(agents.worker(agent), 0)["name"]
-            one["agents"] = sorted({*one["agents"], name} - {""})
+            key = agent and agents.worker(agent)
+            name = key and agents.told(key, 0)["name"]
+            one["agents"] = sorted({*one["agents"], name or ""} - {""})
     return sorted(people.values(), key=lambda one: (-one["changes"], one["login"]))
 
 
@@ -408,11 +416,19 @@ def release_downloads(releases, observed):
             "platforms": by_system, "assets": [assets[aid] for aid in sorted(assets)]}
 
 
+RIGHTS = ("OWNER", "MEMBER", "COLLABORATOR")
+
+
 def red_main(issues, start, now):
-    """Seconds each UTC day that `main` was red, from issues titled Repair main."""
+    """Seconds each UTC day that `main` was red, from issues titled Repair main that a workflow
+    of the project or somebody with rights in it opened."""
     kept, spans = [], []
     for issue in issues:
         if not isinstance(issue, dict) or issue.get("pull_request") or issue.get("title") != "Repair main":
+            continue
+        # Anybody can open an issue with this title.
+        by = issue.get("user") or {}
+        if by.get("login") != "github-actions[bot]" and issue.get("author_association") not in RIGHTS:
             continue
         try:
             opened = seconds(issue["created_at"])

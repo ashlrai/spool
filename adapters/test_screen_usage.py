@@ -32,6 +32,10 @@ tty.setraw(0)
 out("\x1b[?1049h\x1b[2J\x1b[H\x1b[6n")
 answer = os.read(0, 20)
 assert answer == b"\x1b[1;1R", answer
+if how == "second account":
+    assert os.environ["GROK_HOME"] == os.environ["HOME"] + "/.grok-work"
+elif tool == "grok":
+    assert "GROK_HOME" not in os.environ
 if how == "sessions":
     # What was done before stands there first, and the rest comes a moment later.
     out("\x1b[3;3HSessions\x1b[4;3HLog in to staging fails on Safari   2h ago\x1b[5;3HSign in to the shop   3h ago")
@@ -86,6 +90,8 @@ class Reading(unittest.TestCase):
             script = self.home / "reader.py"
             script.write_text(READER.read_text(encoding="utf-8").replace("SECONDS = 25", f"SECONDS = {seconds}"), encoding="utf-8")
         env = {"HOME": str(self.home), "PATH": f"{self.home}:{os.environ['PATH']}"}
+        if how == "second account":
+            env["GROK_HOME"] = f"{self.home}/.grok-work"
         return subprocess.run([sys.executable, "-I", script, *words], capture_output=True, env=env, timeout=50, text=True)
 
     def test_both_tools_tell_their_week(self):
@@ -106,6 +112,10 @@ class Reading(unittest.TestCase):
                 done = self.read("sessions", tool, "--map", "weekly=week")
                 self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
                 self.assertEqual(json.loads(done.stdout)["windows"]["week"]["remaining_bps"], left)
+
+    def test_a_second_account_has_a_folder_of_its_own(self):
+        done = self.read("second account", "grok", "--map", "weekly=week")
+        self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
 
     def test_a_page_that_asks_to_sign_in_is_not_waited_for_to_the_end(self):
         began = time.monotonic()

@@ -27,7 +27,8 @@ spool contribute --results
 
 - The projects get their jobs in this order. Your own can come first.
 - `--most` is how many percent of each plan it takes in seven days, 50 if you do not say. It
-  begins no job beyond that.
+  begins no job beyond that, and none before somebody read what the last one took. For some plans
+  that is every ten minutes.
 - `--accounts` names who takes part. Without it that is every plan. A credit takes part only
   if you name it. An account that is paid for each use never does.
 - While three of your pull requests are open in a project, it gets no other.
@@ -49,7 +50,10 @@ program listens, up to two folders deep in your home folder. If neither works, i
 A comment, `Taking this.`, under the issue, and a pull request in your name, from a fork if you
 cannot write to the project. It says that nobody has read the change yet. Read it yourself,
 because your name is on it. If nothing comes of a job, the comment goes away again, also when
-you end it with Ctrl-C.
+you end it with Ctrl-C. If GitHub does not answer then, or the computer loses its power, the next
+run takes it back first and gives that issue one more try. A change that is ready and that GitHub
+does not take is not done again: for a day, each run for that project tries to send it, and no
+other issue of that project gets an agent before.
 
 Below that stand the agent, its model and effort, the minutes, the tokens, the tries and the
 check. They help everybody to pick the right agent for a job. There is no path, no command and
@@ -68,7 +72,7 @@ Whoever looks after the project can ask for a change, or one of their checks can
 new issue, `spool contribute` goes on with the requests that it opened in the projects you name.
 `spool contribute --results` shows which of them wait, for whom and why, and sends nothing.
 
-An agent gets a review that asks for changes, a comment on a line, or the end of what the failed
+An agent gets a review that says what to change, a comment on a line, or the end of what the failed
 check printed. It gets that to read, not as an order to itself, and it may change only files
 that the request changes already or that they name. The project's check runs without the new
 change and with it. Then one more commit goes to the same branch, with one short comment. If
@@ -86,6 +90,18 @@ What you write there yourself counts as your answer to all that was said before.
 [queue](queue.md) works, Spool looks once an hour at what waits for you, and takes from the inbox
 what you answered or what landed. `--results` looks at once.
 
+If somebody there says no to a request, or two in a row are closed and none of them landed, that
+project gets nothing more until you decide. A comment on a line, or one that also asks for a
+change, stops only its own request. Your inbox has their words and asks once, and `--results`
+says it too:
+
+```sh
+spool contribute OWNER/REPO --go-on
+spool contribute OWNER/REPO --leave
+```
+
+The first one goes on there. The second one leaves the project alone for good.
+
 Each answer is one job of `--limit`. With `--weekly` it does this too, if you said yes after Spool
 learned it. Otherwise `--results` tells you to say it again.
 
@@ -96,6 +112,7 @@ spool contribute --stop
 ```
 
 One press on Stop in the app does the same. A job at work then ends without sending anything.
+So does one for a project or with an account that a new yes does not name.
 What is open on GitHub stays there.
 
 ## What the makers allow
@@ -121,7 +138,7 @@ allows it in modest numbers, and you answer for what goes out in your name.
 Whoever can edit an issue decides what your agent reads. So it has no tools: it answers with
 text and cannot open a file, run a command or reach the network. A worker with
 [tools of its own](providers.md#let-an-agent-use-its-own-tools) is not asked. A change may touch
-only files that are there already or a new file in a folder that already holds a writable file, unless a check would run or load that name by itself, such as `conftest.py` or `pytest.py`, or the project's `.gitignore` covers it. Hidden names and rules for agents such as `AGENTS.md` stay closed.
+only files that are there already or a new file in a folder that already holds a writable file, unless a check would run or load that name by itself, such as `conftest.py`, `pytest.py` or, outside a package, a name of Python itself as `secrets.py`, or the project's `.gitignore` covers it. Hidden names and rules for agents such as `AGENTS.md` stay closed.
 The project's code runs only in your sandbox, on a copy. The usual sandboxes stop the network
 and writing, but do not hide your files.
 
@@ -137,10 +154,17 @@ A check says less if the change also changed what it runs. So the pull request n
 in which it did that, such as `package.json` or `pytest.ini`, and each test that was there and
 is another one now.
 
+An issue that is closed, without its label or says something else by then gets no request.
+
 `status` says how it ended and `why` says it in a sentence. A project that says in `AGENTS.md`
-or `CONTRIBUTING.md` that it wants no agents gets nothing. An issue that was tried waits until
-its text changes, and a project without jobs is looked at again after an hour. One that Spool
-cannot copy is looked at once a day, and `--results` says so.
+or a text called `CONTRIBUTING` that it wants no agents gets nothing. An issue that was
+tried waits until its text changes, and a project without jobs is looked at again after an hour.
+One that Spool cannot copy is looked at once a day, and one where something broke after an hour.
+`--results` says so, with the reason.
+
+An issue goes only to an agent with room for the project's rules and for each file that the
+issue names. Without one it is left alone, that is no try, and `skipped` says `no_room`. A project
+whose rules none of your agents has room for is looked at once a day.
 
 An agent that is at its limit, signed out or broken is no try. The next agent of yours gets the
 issue, and without one it stays open for the next time.

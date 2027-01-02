@@ -457,6 +457,8 @@ spool doctor --all-in
 spool doctor --all-in --live
 spool queue add mission.json --id first
 spool queue add mission.json --id first --workspace ../try
+spool queue add mission.json --id second --after first
+spool queue add plan.json --limits limits.json --id big
 spool queue add --group change.json
 spool queue work --all-in --live
 spool queue status
@@ -468,6 +470,7 @@ spool queue add mission.json --id urgent --priority 20
 spool queue first fix-1
 spool queue work --all-in --live --for-seconds 28800
 spool queue inspect mission.json
+spool queue inspect plan.json --limits limits.json
 spool queue advance plan.json --id bounds --enqueue
 spool queue discover profile.json --id checks --plan
 spool queue schedule schedules.json
@@ -636,14 +639,17 @@ spool hands close Demo --worker maker --in .
 spool hands stop
 spool hands resume
 spool hands serve --worker maker --in .
+spool improve draft ../my-project --aim "Small, exact sums"
 spool improve run improve.json --plan
 spool improve repairs improve.json
 spool improve status
+spool improve idea "Say amount in place of cents everywhere"
 spool improve idea parser "Read each file once"
 spool improve run improve.json --for-seconds 21600
 spool improve pause
 spool improve continue
 spool improve anew
+spool improve ended 41
 spool check
 spool check --write
 spool check --write --list
@@ -727,6 +733,7 @@ spool bus device --agent room --hosted linux
 spool bus share --owner room --agent codex
 spool bus --expect-pool=DIGEST relay --source MESSAGE --agent desk
 spool bus claim --id ask --expect DIGEST
+spool bus unclaim --id ask --expect DIGEST
 spool bus pending --id ask
 spool bus deliver --id ask --expect DIGEST < receipt.json
 spool bus thread --id ask
@@ -810,6 +817,7 @@ mod tests {
             "context",
             "feed",
             "find",
+            "gone",
             "hint",
             "improve-test",
             "pin",

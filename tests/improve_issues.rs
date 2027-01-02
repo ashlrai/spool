@@ -45,6 +45,35 @@ fn an_issue_about_a_break_gets_a_try_of_its_own_after_the_one_of_the_loop() {
     assert!(goal.as_str().unwrap().contains("Repair main"), "{goal}");
 }
 
+#[test]
+#[cfg(unix)]
+fn a_repair_for_the_old_text_of_an_issue_does_not_close_the_new_one() {
+    let f = with_issues(&[]);
+    f.fails("Nothing here helps.");
+    f.turns(1);
+    f.breaks();
+    f.git(&["push", "-q", "origin", "main"]);
+    f.issues(&[issue(14, "Repair main", &["mean"])]);
+    f.mends();
+    let done = f.pass();
+    assert_eq!(done["open"][0]["issue"], 14, "{done}");
+
+    // Somebody wants more now, and sets the label again.
+    let mut more = issue(14, "Repair main", &["mean"]);
+    more["bodyText"] = json!("Also say in the test why it broke.");
+    f.issues(&[more]);
+    for _ in 0..2 {
+        let done = f.pass();
+        assert!(
+            done["open"][0].get("issue").is_none_or(Value::is_null),
+            "{done}"
+        );
+    }
+    f.round();
+    f.until("merged", json!(1));
+    assert_eq!(f.still_open(), [14]);
+}
+
 /// The project divides by zero, and its own test says so.
 #[cfg(unix)]
 const RED: &str = "from code_ import mean\nassert mean([1, 3]) == 2\nassert mean([]) == 0\n";
@@ -957,6 +986,70 @@ fn hosted_stops_stay_serial_while_other_sessions_are_polled() {
     assert_eq!(fs::read_to_string(calls).unwrap(), "stop 2\n");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_maker_that_is_slow_to_answer_keeps_no_other_one_waiting() {
+    let f = hosted_offer("devin", "https://github.com/acme/app.git");
+    with_words_on_issues(&f);
+    let root = f.root();
+    // The slow one answers only once the other one was asked too.
+    fs::write(
+        root.join("two.py"),
+        r#"
+import json, sys, time
+from pathlib import Path
+root, name, action = Path(__file__).parent, sys.argv[1], sys.argv[-1]
+if action == "--probe":
+    print(json.dumps(dict(version=1, state="available", evidence="worker_ready", billing_class="subscription",
+        target=dict(kind="hosted_session", provider="devin"))))
+    sys.exit(0)
+(root / f"{name}-{action}").write_text("asked")
+other, end = root / f"quick-{action}", time.monotonic() + 30
+while not other.exists() and time.monotonic() < end:
+    time.sleep(0.02)
+said = dict(start="started", stop="stopped")[action] if other.exists() else "unknown"
+print(json.dumps(dict(version=1, state=said, id=name)))
+"#,
+    )
+    .unwrap();
+    edit(&root.join("pool.json"), |pool| {
+        for id in ["slow", "quick"] {
+            pool["groups"][id] = json!({"billing":"subscription","slots":1});
+            pool["resources"][id] = json!({"group":id,"units":1,"context_bytes":65536,"probe":true,
+                "target":{"kind":"hosted_session","provider":"devin"},
+                "command":[PYTHON,"-I","-S","-B",root.join("two.py"),id]});
+        }
+    });
+    f.program(
+        json!({"issues":"agent ready","ship":{"every_minutes":0},"budget":10,
+        "offer":2,"cloud":["slow","quick"]}),
+    );
+    f.issues(&[12, 13].map(|n| issue(n, "Hosted work", &[])));
+    f.remember(|old| {
+        let jobs = &mut old["tracker"]["offers"]["jobs"];
+        jobs["13"] = jobs["12"].clone();
+        jobs["13"]["job"] = json!("offer-13");
+    });
+
+    f.hosted_pass();
+    f.remember(|old| {
+        for (n, worker) in [("12", "slow"), ("13", "quick")] {
+            let job = &mut old["tracker"]["offers"]["jobs"][n];
+            assert_eq!(job["session"]["worker"], worker, "{n}");
+            assert_eq!(job["session"]["id"], worker, "{n}");
+            job["over"] = job["at"].clone();
+        }
+    });
+    // It is the same when both are to stop.
+    f.hosted_pass();
+    f.remember(|old| {
+        for n in ["12", "13"] {
+            let session = &old["tracker"]["offers"]["jobs"][n]["session"];
+            assert_eq!(session["over"], true, "{n}");
+        }
+    });
+}
+
 /// Here GitHub takes a word about an issue while `online` is there.
 #[cfg(unix)]
 fn with_words_on_issues(f: &Factory) {
@@ -1053,6 +1146,64 @@ fn a_hosted_session_that_failed_does_not_use_up_the_other_jobs() {
 
 #[cfg(unix)]
 #[test]
+fn a_start_that_is_refused_beside_a_running_session_is_tried_again_soon() {
+    let f = hosted_offer("devin", "https://github.com/acme/app.git");
+    with_words_on_issues(&f);
+    let root = f.root();
+    // Its maker lets no other session begin.
+    fs::write(
+        root.join("hosted-fixture.py"),
+        r#"
+import json, sys
+from pathlib import Path
+root, action = Path(__file__).parent, sys.argv[-1]
+if action == "--probe":
+    print(json.dumps(dict(version=1, state="available", evidence="worker_ready", billing_class="subscription",
+        target=dict(kind="hosted_session", provider="devin"))))
+    sys.exit(0)
+with (root / "hosted-calls").open("a") as log:
+    print(action, file=log)
+print(json.dumps(dict(version=1, state="refused", why="All places are taken.")))
+"#,
+    )
+    .unwrap();
+    edit(&root.join("pool.json"), |pool| {
+        pool["groups"]["cloud"] = json!({"billing":"subscription","slots":3});
+    });
+    f.program(
+        json!({"issues":"agent ready","ship":{"every_minutes":0},"budget":10,
+        "offer":2,"cloud":["cloud"]}),
+    );
+    f.issues(&[12, 13].map(|n| issue(n, "Hosted work", &[])));
+    f.remember(|old| {
+        let jobs = &mut old["tracker"]["offers"]["jobs"];
+        jobs["13"] = jobs["12"].clone();
+        jobs["13"]["job"] = json!("offer-13");
+    });
+    // One works, and then it is over.
+    for (over, later) in [(false, &["start"][..]), (true, &[])] {
+        f.remember(|old| {
+            let offers = &mut old["tracker"]["offers"];
+            let at = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+            offers["jobs"]["12"]["session"] = json!({"worker":"cloud","units":1,"at":at,"looked":at,
+                "id":"session-12","waits":false,"over":over});
+            offers["resting"] = json!({});
+        });
+        assert_eq!(hosted_asks(&f), ["start"]);
+        assert_eq!(hosted_asks(&f), [""; 0]);
+        let said = f.json(&["improve", "status"])["issues"]["why"].to_string();
+        assert!(said.contains("cloud: All places are taken."), "{said}");
+        // Five minutes later.
+        f.remember(|old| {
+            let until = &mut old["tracker"]["offers"]["resting"]["cloud"][0];
+            *until = json!(until.as_u64().unwrap() - 300);
+        });
+        assert_eq!(hosted_asks(&f), later, "over: {over}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_hosted_session_that_does_not_stop_is_told_again_and_then_left_to_a_person() {
     let f = hosted_offer("devin", "https://github.com/acme/app.git");
     with_words_on_issues(&f);
@@ -1110,6 +1261,182 @@ fn a_hosted_session_that_does_not_stop_is_told_again_and_then_left_to_a_person()
     assert_eq!(hosted_asks(&f), ["stop"]);
     assert_eq!(over(), true);
     assert!(!status().contains("session-12"));
+}
+
+/// The status says it too, but nobody looks there every hour.
+#[cfg(unix)]
+#[test]
+fn what_only_a_person_can_do_about_a_hosted_session_is_in_the_inbox() {
+    let f = hosted_offer("claude", "https://github.com/acme/app.git");
+    let at = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() - 600;
+    let page = "https://example.com/sessions/12";
+    let with = |more: Value| {
+        f.remember(|old| {
+            let mut session = json!({"worker":"cloud","units":1,"at":at,"looked":at,
+                "id":"session-12","url":page,"waits":false,"over":false});
+            for (key, value) in more.as_object().unwrap() {
+                session[key] = value.clone();
+            }
+            old["tracker"]["offers"]["jobs"]["12"]["session"] = session;
+        });
+        let inbox = f.json(&["inbox"]);
+        let all = inbox["entries"].as_array().unwrap().iter();
+        let mut own = all.filter(|e| e["kind"] == "session").cloned();
+        let first = own.next();
+        assert_eq!(own.next(), None, "{inbox}");
+        first
+    };
+    assert_eq!(with(json!({})), None);
+    let asks = with(json!({"waits":true})).unwrap();
+    assert_eq!(asks["ask"], "Answer the cloud session for issue 12.");
+    assert_eq!(asks["due"], at + 6 * 3600);
+    // Its page is on the web, so it opens on a phone too.
+    let open = &asks["answers"][0];
+    assert_eq!((&open["open"], &open["away"]), (&json!(page), &json!(true)));
+    for (more, word) in [
+        (
+            json!({"by_hand":true,"waits":true}),
+            "Spool cannot stop cloud",
+        ),
+        (json!({"over":true,"stops":12}), "nobody said that it did"),
+    ] {
+        let stop = with(more).unwrap();
+        assert_eq!(stop["ask"], "Stop the cloud session for issue 12.");
+        assert!(stop["why"].as_str().unwrap().contains(word), "{stop}");
+        // It is another question than the one before, and is left for itself.
+        f.json(&["inbox", "answer", stop["id"].as_str().unwrap(), "go"]);
+        assert!(
+            !f.json(&["inbox"])["entries"]
+                .to_string()
+                .contains("Stop the cloud")
+        );
+    }
+    // Its time is over, and it was stopped.
+    assert_eq!(with(json!({"waits":true,"at":at - 6 * 3600})), None);
+    assert_eq!(with(json!({"over":true})), None);
+}
+
+/// Its maker has no way to stop it, so more would run than the pool allows.
+#[cfg(unix)]
+#[test]
+fn a_hosted_session_that_only_a_person_can_stop_keeps_its_place_while_it_may_run() {
+    let f = hosted_offer("claude", "https://github.com/acme/app.git");
+    with_words_on_issues(&f);
+    let root = f.root();
+    fs::write(
+        root.join("hosted-fixture.py"),
+        r#"
+import json, sys
+from pathlib import Path
+root, action = Path(__file__).parent, sys.argv[-1]
+if action == "--probe":
+    print(json.dumps(dict(version=1, state="available", evidence="worker_ready", billing_class="subscription",
+        target=dict(kind="hosted_session", provider="claude"))))
+    sys.exit(0)
+with (root / "hosted-calls").open("a") as log:
+    print(action, file=log)
+said = dict(start="started", stop="by_hand").get(action) or (root / "look").read_text()
+print(json.dumps(dict(version=1, state=said, id="session-13")))
+"#,
+    )
+    .unwrap();
+    edit(&root.join("pool.json"), |pool| {
+        pool["groups"]["cloud"] = json!({"billing":"subscription","slots":1});
+    });
+    f.program(
+        json!({"issues":"agent ready","ship":{"every_minutes":0},"budget":10,
+        "offer":2,"cloud":["cloud"]}),
+    );
+    let at = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let page = "https://example.com/sessions/12";
+    let capacity = root.join(".spool/capacity.json");
+    // One of two jobs has a session, which takes the only place.
+    let begin = |more: Value| {
+        f.remember(|old| {
+            let free = json!({
+                "job":"offer-13","area":"mean","angle":"simplify","source":"","at":at - 600,
+                "title":"Hosted work","heard":0,"pulls":{},"withdrawn":false,"judged":0
+            });
+            let mut has = free.clone();
+            has["job"] = json!("offer-12");
+            has["session"] = json!({"worker":"cloud","units":1,"at":at - 600,"looked":at,
+                "id":"session-12","url":page,"waits":false,"over":false,
+                "pull":"https://github.com/acme/app/pull/55"});
+            for (key, value) in more.as_object().unwrap() {
+                has[key] = value.clone();
+            }
+            old["tracker"]["offers"]["jobs"] = json!({"12":has,"13":free});
+        });
+        let held = json!({"offer-12":["cloud",at + 20_000]});
+        let held = json!({"spent":{"cloud":1},"pending":{},"sessions":held});
+        fs::write(&capacity, held.to_string()).unwrap();
+    };
+    let session = |key: &str, value: Value| {
+        f.remember(|old| {
+            old["tracker"]["offers"]["jobs"]["12"]["session"][key] = value;
+        });
+    };
+    let why = || f.json(&["improve", "status"])["issues"]["why"].to_string();
+    f.issues(&[issue(13, "Hosted work", &[])]);
+
+    // Somebody closed the issue of a session that nobody can look at.
+    fs::write(root.join("look"), "unknown").unwrap();
+    begin(json!({}));
+    assert_eq!(hosted_asks(&f), ["stop"]);
+    assert_eq!(hosted_asks(&f), [""; 0], "its place is still taken");
+    session("looked", json!(0));
+    assert_eq!(hosted_asks(&f), ["look"]);
+    let said = why();
+    assert!(
+        said.contains("Nobody needs session session-12 any more"),
+        "{said}"
+    );
+    assert!(said.contains(page), "{said}");
+    // It works for six hours at most.
+    session("at", json!(at - 6 * 3600));
+    assert_eq!(hosted_asks(&f), ["stop"]);
+    assert!(!why().contains("session-12"));
+    assert_eq!(hosted_asks(&f), ["start"]);
+
+    // The request of somebody else was merged, and the maker says when this one ends.
+    fs::write(root.join("look"), "ended").unwrap();
+    begin(json!({"done":56,"over":at}));
+    assert_eq!(hosted_asks(&f), ["stop"]);
+    assert_eq!(hosted_asks(&f), [""; 0]);
+    assert!(why().contains("session-12"));
+    session("looked", json!(0));
+    assert_eq!(hosted_asks(&f), ["look"]);
+    assert!(!why().contains("session-12"));
+    assert_eq!(hosted_asks(&f), ["start"]);
+
+    // Its own was merged, so it has nothing left to do.
+    begin(json!({"done":55,"over":at}));
+    assert_eq!(hosted_asks(&f), ["stop"]);
+    assert!(!why().contains("session-12"));
+    assert_eq!(hosted_asks(&f), ["start"]);
+
+    // A person saw it end, and nobody else can know.
+    fs::write(root.join("look"), "unknown").unwrap();
+    begin(json!({}));
+    assert_eq!(hosted_asks(&f), ["stop"]);
+    let asks = || {
+        let inbox = f.json(&["inbox"]);
+        let mut all = inbox["entries"].as_array().unwrap().iter();
+        all.find(|e| e["kind"] == "session").cloned()
+    };
+    let id = asks().unwrap()["id"].take();
+    f.json(&["inbox", "answer", id.as_str().unwrap(), "ended"]);
+    assert_eq!(asks(), None, "it is heard only with the next look");
+    assert_eq!(hosted_asks(&f), ["start"]);
+    assert!(!why().contains("session-12"));
+
+    // So it is for one that has a job still, and came to nothing.
+    f.issues(&[12, 13].map(|n| issue(n, "Hosted work", &[])));
+    begin(json!({}));
+    assert_eq!(hosted_asks(&f), [""; 0]);
+    assert!(!f.run(&["improve", "ended", "14"]).status.success());
+    f.json(&["improve", "ended", "12"]);
+    assert_eq!(hosted_asks(&f), ["start"]);
 }
 
 #[cfg(unix)]
@@ -1459,6 +1786,291 @@ fn an_issue_without_a_usable_answer_is_asked_about_once_more() {
     assert_eq!(f.asked_for("An empty list fails"), 2);
     let left = "No change for it landed. Edit it, then set the label again.";
     assert_eq!(f.waits(12), left);
+}
+
+/// A project of four areas with this issue, and how a worker splits it. What the loop asks for
+/// by itself comes to nothing.
+#[cfg(unix)]
+fn split(asked: &Value, parts: Value) -> Factory {
+    let f = four_parts("");
+    f.connect();
+    let program = fs::read(f.root().join("improve.json")).unwrap();
+    let areas = serde_json::from_slice::<Value>(&program).unwrap()["areas"].take();
+    f.program(
+        json!({"areas":areas,"backlog":4,"issues":"agent ready","attempts":1,
+        "ship":{"every_minutes":0}}),
+    );
+    f.ci("SUCCESS");
+    f.issues(std::slice::from_ref(asked));
+    let said = json!({"parts":parts}).to_string();
+    let answer = json!({"brief":"Split.","edits":{"area.json":said}});
+    fs::write(f.root().join("area"), answer.to_string()).unwrap();
+    fs::rename(f.root().join("change"), f.root().join("part")).unwrap();
+    f.fails("Nothing here helps.");
+    f
+}
+
+/// Goes on until changes for this issue are under way in these areas, and no others.
+#[cfg(unix)]
+fn until_out(f: &Factory, number: u64, areas: &[&str]) {
+    let mut out = vec![];
+    for _ in 0..6 {
+        let done = f.pass();
+        let rows = done["open"].as_array().unwrap().iter();
+        let rows = rows.filter(|row| row["issue"] == number);
+        out = rows
+            .map(|r| r["area"].as_str().unwrap().to_owned())
+            .collect();
+        out.sort_unstable();
+        if out == areas {
+            return;
+        }
+        f.json(&["queue", "work", "--live"]);
+    }
+    panic!("{out:?} and not {areas:?}: {}", f.waits(number));
+}
+
+/// What agents were asked for a part in this file.
+#[cfg(unix)]
+fn parts_asked(f: &Factory, file: &str) -> Vec<String> {
+    let asked = f
+        .asked(false)
+        .into_iter()
+        .filter(|r| r["files"].get(file).is_some());
+    let goals = asked.map(|r| r["goal"].as_str().unwrap().to_owned());
+    goals.filter(|goal| goal.contains("split into")).collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn an_issue_for_several_areas_becomes_one_change_after_the_other() {
+    let mut asked = issue(12, "Count from one", &[]);
+    asked["bodyText"] = json!("Let `value` and ownName say one. See 2026.");
+    let f = split(
+        &asked,
+        json!([
+            {"area":"a","what":"Let value return one in a.py."},
+            {"area":"b","what":"Let value return one in b.py.","after":[1]},
+            {"area":"c","what":"Let value return one in c.py.","after":[1]}
+        ]),
+    );
+    until_out(&f, 12, &["a"]);
+    let sorted = f.requests("area").remove(0);
+    // Whoever splits it hears where its names are. All four have that one, and none the other.
+    let names = sorted["files"]["names.json"].as_str().unwrap();
+    let names: Value = serde_json::from_str(names).unwrap();
+    assert_eq!(names, json!({"value":["a","b","c","d"]}));
+
+    // Only the first one can begin. Its agent hears what the others do.
+    assert_eq!(f.waits(12), "It is being worked on. 0 of 3 parts landed.");
+    f.json(&["queue", "work", "--live"]);
+    let goal = parts_asked(&f, "a.py").remove(0);
+    let own = "Yours is part 1: \"Let value return one in a.py.\"";
+    assert!(goal.contains(own), "{goal}");
+    assert!(goal.contains("Part 3 is still to come, in c"), "{goal}");
+    assert!(parts_asked(&f, "b.py").is_empty());
+
+    // The judge does not refuse it for what the others do.
+    f.pass();
+    f.json(&["queue", "work", "--live"]);
+    let judged = f.asked(true);
+    let judged = judged
+        .iter()
+        .find(|r| r["files"]["request.txt"] == goal)
+        .unwrap();
+    let rule = judged["goal"].as_str().unwrap();
+    assert!(
+        rule.contains("not for what belongs to another one"),
+        "{rule}"
+    );
+
+    // Once it has landed, both others begin, beside each other.
+    until_out(&f, 12, &["b", "c"]);
+    assert_eq!(f.waits(12), "It is being worked on. 1 of 3 parts landed.");
+    let first = f.request()["body"].as_str().unwrap().to_owned();
+    assert!(first.contains("\n\nPart of #12\n\n### "), "{first}");
+    assert!(!first.contains("Closes"), "{first}");
+    assert_eq!(f.still_open(), [12]);
+
+    // The request with the last of them closes the issue.
+    f.json(&["improve", "pause"]);
+    for _ in 0..8 {
+        if f.still_open().is_empty() {
+            break;
+        }
+        f.turns(1);
+    }
+    assert_eq!(f.still_open(), [0; 0], "{}", f.request()["body"]);
+    let last = f.request()["body"].as_str().unwrap().to_owned();
+    assert_eq!(last.matches("Closes #12").count(), 1, "{last}");
+    assert_eq!(f.requests("area").len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_part_that_came_to_nothing_holds_back_only_what_needs_it() {
+    let f = split(
+        &issue(12, "Count from one", &[]),
+        json!([
+            {"area":"a","what":"Let value return one in a.py."},
+            {"area":"b","what":"Let value return one in b.py.","after":[1]},
+            {"area":"c","what":"Let value return one in c.py."}
+        ]),
+    );
+    // Nobody can do the first one.
+    let file = f.root().join("part");
+    let mut part: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    part["edits"].as_object_mut().unwrap().remove("check_a.py");
+    fs::write(&file, part.to_string()).unwrap();
+    f.turns(5);
+    f.pass();
+    let said = f.waits(12);
+    assert_eq!(
+        said,
+        "No change landed for part 1 of 3, in a. 1 of 3 parts landed. Edit it, then set the label again."
+    );
+    let parts = |file| parts_asked(&f, file).len();
+    assert_eq!((parts("a.py"), parts("b.py"), parts("c.py")), (1, 0, 1));
+    assert_eq!(f.still_open(), [12]);
+}
+
+/// Your ideas that are not done, as the status has them.
+#[cfg(unix)]
+fn ideas(f: &Factory) -> Vec<Value> {
+    let status = f.json(&["improve", "status"]);
+    status["ideas"].as_array().cloned().unwrap_or_default()
+}
+
+#[cfg(unix)]
+#[test]
+fn your_own_idea_needs_no_area() {
+    let f = with_issues(&[]);
+    f.sorts("mean");
+    let text = "Give zero for an empty list.";
+    let said = f.json(&["improve", "idea", text]);
+    assert_eq!(
+        (&said["noted"], &said["waiting"]),
+        (&Value::Null, &json!(1))
+    );
+    f.pass();
+    assert_eq!(
+        ideas(&f)[0]["status"],
+        "A worker has to find its area first."
+    );
+    assert_eq!(f.json(&["improve", "status"])["waiting"], 1);
+    for _ in 0..4 {
+        f.turns(1);
+    }
+    assert_eq!(f.requests("area").len(), 1);
+    assert_eq!(f.asked_for(text), 1);
+    assert!(ideas(&f).is_empty(), "{:?}", ideas(&f));
+}
+
+#[cfg(unix)]
+#[test]
+fn your_own_idea_for_several_areas_lands_part_by_part() {
+    let f = split(
+        &issue(12, "Something else", &["d"]),
+        json!([
+            {"area":"a","what":"Let value return one in a.py."},
+            {"area":"b","what":"Let value return one in b.py.","after":[1]}
+        ]),
+    );
+    f.issues(&[]);
+    f.json(&["improve", "idea", "Let value say one everywhere."]);
+    let mut seen = vec![];
+    for _ in 0..12 {
+        f.turns(1);
+        let Some(idea) = ideas(&f).pop() else {
+            break;
+        };
+        seen.push(idea["status"].as_str().unwrap().to_owned());
+    }
+    assert!(ideas(&f).is_empty(), "{seen:?}");
+    let half = "It is being worked on. 1 of 2 parts landed.".to_owned();
+    assert!(seen.contains(&half), "{seen:?}");
+    for (file, number) in [("a.py", 1), ("b.py", 2)] {
+        let asked = parts_asked(&f, file);
+        assert_eq!(asked.len(), 1, "{file}");
+        assert!(asked[0].contains("Let value say one everywhere."));
+        assert!(
+            asked[0].contains(&format!("Yours is part {number}:")),
+            "{}",
+            asked[0]
+        );
+    }
+    // It is from no issue, so no request speaks of one.
+    let body = f.request()["body"].as_str().unwrap().to_owned();
+    assert!(!body.contains('#') || !body.contains("Part of"), "{body}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_idea_that_fits_nowhere_asks_where_it_belongs() {
+    let f = with_issues(&[]);
+    f.sorts("none");
+    f.json(&["improve", "idea", "Paint the door."]);
+    f.json(&["improve", "idea", "Paint the window."]);
+    f.turns(3);
+    f.pass();
+    let waits = || {
+        let inbox = f.json(&["inbox"]);
+        let all = inbox["entries"].as_array().unwrap().iter();
+        all.filter(|e| e["kind"] == "idea")
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let asked = waits();
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    let door = asked
+        .iter()
+        .find(|e| e["ask"].as_str().unwrap().contains("door"));
+    let door = door.unwrap();
+    assert_eq!(
+        door["ask"],
+        "Where does your idea belong? “Paint the door.”"
+    );
+    let answers: Vec<_> = door["answers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].clone())
+        .collect();
+    assert_eq!(answers, ["mean", "drop"]);
+    // Nobody asks an agent again.
+    assert_eq!(f.requests("area").len(), 2);
+
+    f.json(&["inbox", "answer", door["id"].as_str().unwrap(), "mean"]);
+    let window = asked.iter().find(|e| *e != door).unwrap();
+    f.json(&["inbox", "answer", window["id"].as_str().unwrap(), "drop"]);
+    for _ in 0..3 {
+        f.turns(1);
+    }
+    assert!(waits().is_empty(), "{:?}", waits());
+    assert_eq!(
+        (
+            f.asked_for("Paint the door."),
+            f.asked_for("Paint the window.")
+        ),
+        (1, 0)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_split_that_makes_no_sense_is_asked_for_again() {
+    for parts in [
+        json!([{"area":"a","what":"Let value return one."}, {"area":"x","what":"Let value return one."}]),
+        json!([{"area":"a","what":"Let value return one.","after":[2]}, {"area":"b","what":"Let value return one.","after":[1]}]),
+        json!([{"area":"a","what":"Let value return one."}]),
+    ] {
+        let f = split(&issue(12, "Count from one", &[]), parts);
+        f.turns(1);
+        f.pass();
+        // It was told so, and could try once more.
+        assert_eq!(f.requests("area").len(), 2);
+        assert_eq!(f.waits(12), "A worker has to find its area first.");
+    }
 }
 
 #[cfg(unix)]

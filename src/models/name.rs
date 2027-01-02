@@ -180,8 +180,18 @@ pub fn tool(r: &Resource) -> Option<&str> {
     r.tool().filter(|_| r.host.is_none())
 }
 
+/// The name of that list. Each account of a tool has its own.
+pub fn list(r: &Resource) -> Option<String> {
+    let tool = tool(r)?;
+    let tool = match r.own().iter().any(|word| word == "--console") {
+        true => "claude-console",
+        false => tool,
+    };
+    Some(crate::sign_ins::list(&r.command, &r.env, tool))
+}
+
 pub(super) fn listed<'a>(r: &Resource, ledger: &'a Ledger) -> Option<&'a Listed> {
-    ledger.listed.get(tool(r)?)
+    ledger.listed.get(&list(r)?)
 }
 
 /// Write down with a call what it worked with.
@@ -449,7 +459,11 @@ pub fn id(said: &str) -> Option<String> {
 /// model's fast mode.
 pub fn key(id: &str) -> (String, bool) {
     let name = read(id);
-    let text = name.text.replace(" Preview", "");
+    // Gemini CLI asks for the same model at another address, `-customtools`, for the same price.
+    let text = name
+        .text
+        .replace(" Preview", "")
+        .replace(" Customtools", "");
     ((text + " " + &name.packed).trim_end().to_owned(), name.fast)
 }
 
@@ -677,6 +691,7 @@ mod tests {
             ("claude-opus-5-6[1m]", "anthropic/Claude-Opus-5.6-high"),
             ("gpt-6-3-astra-xhigh-fast", "gpt-6.3-astra-fast"),
             ("gemini-3.1-pro-preview", "gemini-3.1-pro"),
+            ("gemini-3.1-pro-preview-customtools", "gemini-3.1-pro"),
         ] {
             assert_eq!(key(id), key(other));
         }

@@ -54,6 +54,9 @@ struct Paired {
     wins: u64,
     losses: u64,
     ties: u64,
+    /// Whether the new choice wins here. The sum of all kinds of jobs decides nothing.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    promoted: bool,
 }
 
 impl Paired {
@@ -101,6 +104,18 @@ fn has_result(r: &Record) -> bool {
     matches!(r.status.as_str(), "verified" | "failed")
 }
 
+/// A name that only the runs of this experiment have. Its folder keeps it, so a new one in a
+/// folder of the same name does not find the old runs.
+const NAME: &str = "name";
+
+/// A new folder for the results, and its name.
+fn begin(out: &Path, what: &'static str) -> Result<()> {
+    fs::create_dir(out).context(what)?;
+    let at = std::time::UNIX_EPOCH.elapsed()?.as_nanos();
+    let name = hash(&(out.canonicalize()?, at, std::process::id()))?;
+    Ok(fs::write(out.join(NAME), &name[..12])?)
+}
+
 /// The runs of one experiment. The folder of its results gives them their names, so the
 /// same command finds what it has paid for already.
 struct Runs<'a> {
@@ -112,7 +127,11 @@ impl<'a> Runs<'a> {
     /// Before it has begun its folder is not there, and neither is a run.
     fn new(state: &'a Path, out: &Path) -> Result<Self> {
         let prefix = match out.symlink_metadata() {
-            Ok(_) => Some(hash(&out.canonicalize()?)?[..12].to_string()),
+            Ok(_) => Some(match fs::read_to_string(out.join(NAME)) {
+                Ok(name) => name.trim().to_owned(),
+                // An older Spool made it.
+                Err(_) => hash(&out.canonicalize()?)?[..12].to_string(),
+            }),
             Err(_) => None,
         };
         Ok(Self { state, prefix })
@@ -352,8 +371,14 @@ fn check_panel(
         live: false,
         allow: permissions.allow.clone(),
     };
-    let choice =
-        engine(pool, state, &offline, task).preview(Some(&pool.default), None, false, None)?;
+    let (e, at) = (engine(pool, state, &offline, task), now());
+    let choice = e.preview(
+        Some(&pool.default),
+        None,
+        false,
+        (&e.ledger(at)?, at),
+        false,
+    )?;
     ensure!(
         choice.excluded.is_empty(),
         "incomplete panel for {}: {:?}",
@@ -376,11 +401,14 @@ fn check_work(
         live: false,
         allow: permissions.allow.clone(),
     };
-    let e = engine(pool, state, &offline, task);
+    let (e, at) = (engine(pool, state, &offline, task), now());
+    let ledger = e.ledger(at)?;
+    let can = |name: &String| {
+        e.preview(Some(name), None, false, (&ledger, at), false)
+            .is_ok()
+    };
     ensure!(
-        pool.actions
-            .keys()
-            .any(|name| e.preview(Some(name), None, false, None).is_ok()),
+        pool.actions.keys().any(can),
         "no action can take work {}",
         task.path.display()
     );
@@ -585,7 +613,7 @@ fn trial(
     }
     let peak = preflight(pool, state, permissions, &base, &round, out, checked)?;
     if !resumed {
-        fs::create_dir(out).context("use a fresh experiment output directory")?;
+        begin(out, "use a fresh experiment output directory")?;
     }
     let _held = lock(&out.join("lock"))?;
     save(&out.join("incumbent.json"), &base)?;
@@ -662,8 +690,17 @@ fn trial(
             "challenger":{"run":b.id,"action":b.action,"status":b.status,"units":b.units}}),
         );
     }
-    let promoted = total.losses == 0 && total.challenger.better(&total.control);
-    let chosen = if promoted { &candidate } else { &base };
+    // Each kind of job for itself. The gain of one pays for no other, and the loss of one takes
+    // no gain from another.
+    let mut chosen = base.clone();
+    for (family, pair) in &mut by_family {
+        pair.promoted = pair.losses == 0 && pair.challenger.better(&pair.control);
+        if pair.promoted {
+            let route = candidate.routes[family].clone();
+            chosen.routes.insert(family.clone(), route);
+        }
+    }
+    let promoted = by_family.values().any(|pair| pair.promoted);
     let report = json!({
         "control":total.control, "challenger":total.challenger, "regressions":total.losses,
         "wins":total.wins, "losses":total.losses, "ties":total.ties, "by_family":by_family,
@@ -675,9 +712,9 @@ fn trial(
         "training_units":training_units, "peak_requested_parallelism":peak,
         // Nobody knows how long the part took that broke off.
         "elapsed_ms":(!resumed).then(|| start.elapsed().as_millis()), "promoted":promoted,
-        "active_sha256":hash(chosen)?, "training":scores, "pairs":pairs, "minimum_per_family":floor
+        "active_sha256":hash(&chosen)?, "training":scores, "pairs":pairs, "minimum_per_family":floor
     });
-    save(&out.join("active.json"), chosen)?;
+    save(&out.join("active.json"), &chosen)?;
     save(&out.join(REPORT), &report)?;
     Ok(report)
 }
@@ -975,7 +1012,7 @@ pub fn cycle(
         }
     }
     if out.symlink_metadata().is_err() {
-        fs::create_dir(out).context("use a fresh cycle output directory")?;
+        begin(out, "use a fresh cycle output directory")?;
     }
     let mut history = vec![];
     for (index, tasks) in rounds.into_iter().enumerate() {
@@ -983,8 +1020,8 @@ pub fn cycle(
         let report = match trial(pool, state, permissions, tasks, &round, policy, true) {
             Ok(report) => report,
             Err(err) => {
-                if index == 0 {
-                    let _ = fs::remove_dir(out);
+                if index == 0 && !round.exists() {
+                    let _ = fs::remove_file(out.join(NAME)).and_then(|()| fs::remove_dir(out));
                 }
                 return Err(err);
             }

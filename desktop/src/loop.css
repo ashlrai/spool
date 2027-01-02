@@ -23,6 +23,9 @@
 /* Whoever waits stands still. The thread round an agent is as long as what is left of its limit. */
 .standing{list-style:none;display:flex;flex-wrap:wrap;justify-content:center;gap:4px;margin:16px auto 0;padding:0}
 .standing:empty{display:none}
+/* Use the gap above the rings without moving them while a reading is pending. */
+.loop .usageUpdate{text-align:center;font-size:12px;line-height:16px;margin:0 auto}
+.usageUpdate+.standing{margin-top:0}
 .ring{position:relative;width:34px;height:34px;border-radius:50%}
 .ringThread{position:absolute;inset:0;fill:none;stroke-width:var(--thread-width);transform:rotate(-90deg)}
 .ring circle{stroke:var(--thread-used)}

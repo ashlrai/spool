@@ -294,7 +294,7 @@ fn answer(bytes: &[u8]) -> Option<Answer> {
 
 /// What a leader asks the map instead of answering.
 pub(crate) fn asks(reply: &Reply) -> Option<Vec<String>> {
-    let said: Answer = object(reply.edits.get("answer.json")?.as_bytes())?;
+    let said: Answer = object(reply.edits.get("answer.json")?.as_ref()?.as_bytes())?;
     let mut ask = said.ask?;
     ask.truncate(QUESTIONS);
     let fits = |q: &String| q.len() <= 300 && !q.chars().any(char::is_control);
@@ -977,6 +977,8 @@ impl Snapshot {
             allow_resources: self.resources.clone(),
             public: false,
             piece_of: None,
+            began: None,
+            gone: vec![],
             last_time: String::new(),
             limits: Map::new(),
             revision: None,
@@ -1102,7 +1104,7 @@ fn receipt(record: &Record, dir: &Path, mut files: Map<String>) -> Result<Value>
         let key = format!("{step}-writer-{}", writer.context("leader reply missing")?);
         let reply = record.replies.get(&key).context("missing private reply")?;
         ensure!(
-            reply.edits.len() == 1 && reply.edits.get("answer.json") == Some(&body),
+            reply.edits.len() == 1 && reply.edits.get("answer.json") == Some(&Some(body.clone())),
             "leader reply changed"
         );
         files.insert("answer.json".into(), body);
@@ -1371,6 +1373,8 @@ pub(crate) fn repeats(pool: &Pool, state: &Path, facts: &Facts, job: &Mission) -
         allow_resources: resources,
         public: false,
         piece_of: None,
+        began: None,
+        gone: vec![],
         last_time: String::new(),
         limits: Map::new(),
         revision: None,
@@ -1618,6 +1622,8 @@ fn ask((pool, state, path): Place<'_>, open: Vec<(String, inbox::Question)>) -> 
         allow_resources: resources,
         public: false,
         piece_of: None,
+        began: None,
+        gone: vec![],
         last_time: String::new(),
         limits: Map::new(),
         revision: None,

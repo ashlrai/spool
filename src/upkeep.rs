@@ -63,7 +63,7 @@ pub enum Action {
         #[arg(long)]
         expect_available: String,
         /// Restart an app that has its update ready, though it is in use. What works
-        /// in it ends.
+        /// in it ends. This also tries an update again that broke off or that you took back.
         #[arg(long)]
         now: bool,
     },
@@ -331,13 +331,17 @@ impl Policy {
         Ok(read(&path).ok())
     }
     fn next(&self, state: &Path) -> Result<u64> {
-        Ok(self.last(state)?.map_or(0, |last| {
-            last.at.saturating_add(if last.retry {
-                900
-            } else {
-                u64::from(self.interval_hours) * 3600
-            })
-        }))
+        // One from a clock that was ahead says nothing about the next.
+        Ok(self
+            .last(state)?
+            .filter(|last| last.at <= now())
+            .map_or(0, |last| {
+                last.at.saturating_add(if last.retry {
+                    900
+                } else {
+                    u64::from(self.interval_hours) * 3600
+                })
+            }))
     }
 }
 

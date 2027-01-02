@@ -142,7 +142,9 @@ class UsageTests(unittest.TestCase):
 from pathlib import Path
 home = Path(os.environ["HOME"])
 assert os.environ["PATH"] == str(home)
-assert not any(key in os.environ for key in ("OPENAI_API_KEY", "CODEX_HOME", "SSH_AUTH_SOCK"))
+assert not any(key in os.environ for key in ("OPENAI_API_KEY", "SSH_AUTH_SOCK"))
+# The folder of a second account comes along for its own program only.
+assert os.environ.get("CODEX_HOME") == ("PRIVATE_PROVIDER_VALUE" if sys.argv[1:] == ["app-server"] else None)
 assert not list(Path.cwd().iterdir())
 assert not sys.stdin.isatty()
 (home / "called").write_text(str(Path.cwd()))
@@ -784,6 +786,12 @@ print(json.dumps(%r))
         # The fake CLI checks that PATH contains only its own directory.
         home = self.fake_cli("agy", f"print(json.dumps({agy()!r}))")
         self.env["PATH"] = pathsep.join((str(home), "", ".", "bin"))
+        self.check(PRIVATE, *AGY, "--fetch", short=9876)
+
+    def test_fetch_tells_the_cli_how_this_computer_reaches_the_internet(self):
+        network = {"HTTPS_PROXY": "http://proxy.example:3128", "SSL_CERT_FILE": "/etc/company.pem"}
+        self.fake_cli("agy", f"assert {network!r}.items() <= os.environ.items() and 'HTTP_PROXY' not in os.environ\nprint(json.dumps({agy()!r}))")
+        self.env.update(network, HTTP_PROXY="http://proxy.example:3128")
         self.check(PRIVATE, *AGY, "--fetch", short=9876)
 
     def test_posix_fetch_never_launches_a_cli_from_a_relative_path(self):

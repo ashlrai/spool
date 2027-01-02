@@ -24,14 +24,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs,
     io::{BufRead, BufReader, ErrorKind, IsTerminal, Read, Write},
     net::{Ipv4Addr, TcpListener},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicUsize, Ordering},
         mpsc,
     },
@@ -603,6 +603,8 @@ struct Server {
     lines: chat::Lines,
     /// What a number means in each chat, by the device.
     numbers: Mutex<chat::Numbers>,
+    /// The same of a word that is on its way there. Until it arrives, the ones before hold.
+    coming: Mutex<chat::Numbers>,
     open: AtomicUsize,
     /// The name that a page tells this factory from another one by, which the same address
     /// can lead to later.
@@ -688,6 +690,7 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
         asking: Mutex::new(None),
         lines: Default::default(),
         numbers: Mutex::new(chat::numbers(state)),
+        coming: Default::default(),
         open: AtomicUsize::new(0),
         factory: named(state)?,
         joined: Mutex::new(None),
@@ -700,7 +703,7 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
     chat::watch(&server);
     push::watch(&server);
     if attached {
-        thread::spawn(|| {
+        crate::transport::apart(|| {
             let mut rest = Vec::new();
             let _ = std::io::stdin().read_to_end(&mut rest);
             // Every write is atomic, so there is nothing to finish. A shift
@@ -719,7 +722,7 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
             http::write(&mut stream, &fail(503, "Too many connections"));
             continue;
         }
-        thread::spawn(move || {
+        crate::transport::apart(move || {
             let reply = match http::read(&mut stream) {
                 Ok(request) => slot.0.handle(&request),
                 Err(Some(408)) => fail(408, "The request took too long to arrive"),
@@ -1233,7 +1236,7 @@ impl Server {
             totals["counts"]["verified"] = verified.clone();
         }
         Ok(json!({
-            "version":1, "as_of":report["as_of"], "name":name, "elsewhere":elsewhere,
+            "version":1, "page":page(), "as_of":report["as_of"], "name":name, "elsewhere":elsewhere,
             "factory":self.factory,
             "queue":totals,
             "still":stills(&report["still"]), "inbox":self.away(&report),
@@ -1456,7 +1459,7 @@ impl Server {
         }
         self.permit(&mut command);
         self.log(&device.id, "start", None);
-        let before = self.waiting()?;
+        let before = self.jobs()?;
         // It says so if it cannot run.
         let out = command.stdin(Stdio::null()).output()?;
         if !out.status.success() {
@@ -1477,38 +1480,39 @@ impl Server {
             thread::sleep(Duration::from_millis(50) + began.elapsed() / 20);
         }
         if hours == 0 && !self.working()? {
-            let after = self.waiting()?;
-            ensure!(
-                !(before.is_empty() && after.is_empty()),
-                "Nothing waits for an agent. Add a job on your computer"
-            );
-            let left: BTreeSet<_> = after.iter().map(|(id, _)| id).collect();
-            let done = before.iter().any(|(id, _)| !left.contains(id));
-            if let (false, Some((_, why))) = (done, after.first()) {
-                let jobs = match after.len() {
+            let after = self.jobs()?;
+            if !worked(&before, &after) {
+                let waits = self.waiting(after)?;
+                ensure!(
+                    !waits.is_empty(),
+                    "Nothing waits for an agent. Add a job on your computer"
+                );
+                let jobs = match waits.len() {
                     1 => "the job that waits".to_owned(),
                     n => format!("any of the {n} jobs that wait"),
                 };
-                bail!("Nobody can take {jobs}: {why}{}", self.left_out(&[]));
+                bail!("Nobody can take {jobs}: {}{}", waits[0], self.left_out(&[]));
             }
         }
         Ok(json!({"started":true}))
     }
 
-    /// Each open job and why it waits, in words that fit on a line. The one that changed last
-    /// comes first.
-    fn waiting(&self) -> Result<Vec<(String, &'static str)>> {
-        let pool = json!(spec::hash(&spec::read::<Pool>(&self.pool)?)?);
+    /// The open jobs and what ended in the last minute.
+    fn jobs(&self) -> Result<BTreeMap<String, Value>> {
+        let pool = spec::hash(&spec::read::<Pool>(&self.pool)?)?;
         let ledger = Ledger::load(&self.state)?;
-        let (mut queue, _) = queue::activity(
-            &self.state,
-            &ledger,
-            pool.as_str().unwrap(),
-            Some(now()),
-            false,
-        )?;
+        let since = Some(now().saturating_sub(60));
+        let (mut queue, _) = queue::activity(&self.state, &ledger, &pool, since, false)?;
         let jobs = queue["jobs"].as_array_mut().map(std::mem::take);
-        let mut open = jobs.unwrap_or_default();
+        let named = |job: Value| (job["id"].as_str().unwrap_or_default().to_owned(), job);
+        Ok(jobs.into_iter().flatten().map(named).collect())
+    }
+
+    /// Why each open job of these waits, in words that fit on a line. The one that changed last
+    /// comes first.
+    fn waiting(&self, jobs: BTreeMap<String, Value>) -> Result<Vec<&'static str>> {
+        let pool = json!(spec::hash(&spec::read::<Pool>(&self.pool)?)?);
+        let mut open: Vec<_> = jobs.into_values().collect();
         open.retain(|job| !queue::finished(job));
         open.sort_by_key(|job| std::cmp::Reverse(job["updated_at"].as_u64()));
         let why = |job: Value| {
@@ -1516,8 +1520,7 @@ impl Server {
                 true => job["reason"].as_str().and_then(crate::words::waiting),
                 false => Some("It was approved for the pool as it was before an edit"),
             };
-            let id = job["id"].as_str().unwrap_or_default().to_owned();
-            (id, said.unwrap_or("No agent has room for it"))
+            said.unwrap_or("No agent has room for it")
         };
         Ok(open.into_iter().map(why).collect())
     }
@@ -1527,6 +1530,25 @@ impl Server {
         let out = transport::run(command, b"", 10_000, 4 << 20)?;
         let report: Value = transport::object(&out.stdout).context("Leader history unavailable")?;
         Ok(report["turns"].clone())
+    }
+
+    /// The leader knows the project. What a phone or a chat is shown names no file.
+    /// What the person wrote themselves stays as it is.
+    fn shown(&self, mut turns: Value) -> Value {
+        let clean = |row: &mut Value, keys: &[&str]| {
+            for key in keys {
+                if let Some(text) = row[key].as_str() {
+                    row[key] = json!(inbox::unnamed(&self.state, None, text));
+                }
+            }
+        };
+        for turn in turns.as_array_mut().into_iter().flatten() {
+            clean(turn, &["answer"]);
+            for step in turn["steps"].as_array_mut().into_iter().flatten() {
+                clean(step, &["says", "text", "why", "asks", "failed"]);
+            }
+        }
+        turns
     }
 
     fn leader(&self) -> Result<Value> {
@@ -1540,7 +1562,7 @@ impl Server {
             last.map(|q| json!({"id":q.id, "message":q.message, "at":q.at}))
         };
         let asking = last(false);
-        let mut turns = self.turns()?;
+        let mut turns = self.shown(self.turns()?);
         // What begins work needs the same yes from the computer as "Start work".
         if !self.options.start {
             for turn in turns.as_array_mut().into_iter().flatten() {
@@ -1549,8 +1571,8 @@ impl Server {
                 }
             }
         }
-        // A turn has the names as the project writes them. A phone whose line broke
-        // finds its message by the words that it sent.
+        // A turn has the words of the person as they wrote them. A phone whose line broke
+        // finds its message by what it sent.
         Ok(json!({"turns":turns, "asking":asking, "asked":last(true)}))
     }
 
@@ -1776,6 +1798,18 @@ fn brand(name: &str) -> Option<&'static [u8]> {
     })
 }
 
+/// Which page this program has. One that is open since before an update sees another one here.
+fn page() -> &'static str {
+    static PAGE: OnceLock<String> = OnceLock::new();
+    PAGE.get_or_init(|| {
+        let mut all = Sha256::new();
+        for path in ["/", "/app.js", "/markdown.mjs", "/app.css"] {
+            all.update(asset(path).expect("a part of the page").body);
+        }
+        format!("{:x}", all.finalize())[..16].to_owned()
+    })
+}
+
 fn asset(path: &str) -> Option<Reply> {
     let (kind, body): (_, &[u8]) = match path {
         "/" => (
@@ -1865,9 +1899,44 @@ mod view {
     }
 }
 
+/// Whether agents did anything between two looks at the jobs. One that asked something leaves its
+/// job where it was, and another job can have come and gone meanwhile. So what counts is what was
+/// done, not which names are left.
+fn worked(before: &BTreeMap<String, Value>, after: &BTreeMap<String, Value>) -> bool {
+    let ended = |job: &Value| queue::finished(job) || job["status"] == "held";
+    let units = |job: &Value| job["units"].as_u64().unwrap_or(0);
+    after.iter().any(|(id, now)| {
+        let old = before.get(id);
+        units(now) > old.map_or(0, units) || ended(now) && !old.is_some_and(ended)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shift_worked_if_a_job_moved_even_if_all_of_them_still_wait() {
+        let jobs = |rows: &[(&str, &str, u64)]| -> BTreeMap<String, Value> {
+            let row = |&(id, status, units): &(&str, &str, u64)| {
+                (id.to_owned(), json!({"status":status, "units":units}))
+            };
+            rows.iter().map(row).collect()
+        };
+        let before = jobs(&[("one", "queued", 0), ("stuck", "held", 2)]);
+        let then = |rows| worked(&before, &jobs(rows));
+        // Nobody took one.
+        assert!(!then(&[("one", "queued", 0), ("stuck", "held", 2)]));
+        assert!(!then(&[("one", "blocked", 0), ("stuck", "held", 2)]));
+        // Somebody withdrew one meanwhile, and another one was added.
+        assert!(!then(&[("stuck", "held", 2), ("two", "queued", 0)]));
+        // An agent asks something, or hands it back for another try.
+        assert!(then(&[("one", "held", 1), ("stuck", "held", 2)]));
+        assert!(then(&[("one", "queued", 1), ("stuck", "held", 2)]));
+        // One that came later is done already.
+        assert!(then(&[("one", "blocked", 0), ("two", "verified", 1)]));
+        assert!(then(&[("one", "verified", 1)]));
+    }
 
     #[test]
     fn a_follow_up_from_away_knows_only_what_somebody_asked_and_who_wrote_it() {

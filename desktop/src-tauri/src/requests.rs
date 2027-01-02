@@ -379,6 +379,10 @@ pub enum Request {
         expect: Option<String>,
     },
     Team {},
+    TeamWait {
+        pool_sha256: String,
+        after: u64,
+    },
     ProposalList {
         pool_sha256: String,
     },
@@ -681,5 +685,13 @@ pub enum Request {
     },
     ImproveHold {
         paused: bool,
+    },
+    ImproveDraft {
+        aim: String,
+    },
+    ImproveStart {
+        seconds: u64,
+        #[serde(default)]
+        keep: bool,
     },
 }

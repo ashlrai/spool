@@ -267,6 +267,30 @@ class Site(unittest.TestCase):
         self.assertTrue(all("form-action 'none'" in value or "form-action 'self'" in value for value in policies))
         self.assertTrue(all("form-action 'none'" in value for r in json.loads((SITE / "vercel.json").read_text())["headers"] if r.get("source") not in ("/account", "/account/device", "/cloud/device") for h in r["headers"] if h["key"] == "Content-Security-Policy" for value in [h["value"]]))
 
+    def test_cloud_account_guest_explains_the_private_beta(self):
+        page = PAGES["/account"]
+        guest = page.source.split('<div id="account-guest">', 1)[1].split('<div id="account-user"', 1)[0]
+        self.assertIn("Spool Cloud is a paid private beta. Public signup is closed.", guest)
+        self.assertIn('<a href="/contact?topic=spool-cloud">Request beta access</a>', guest)
+        self.assertIn('<a class="button" href="/api/auth/github">Sign in with GitHub</a>', guest)
+        self.assertEqual(page.source.count('href="/api/auth/github"'), 1)
+        self.assertNotIn("Request beta access", page.source.split('<div id="account-user"', 1)[1])
+        markdown = (OUT / "account.md").read_text()
+        self.assertIn("Spool Cloud is a paid private beta. Public signup is closed.", markdown)
+        self.assertIn("[Request beta access](https://spoolsf.com/contact?topic=spool-cloud)", markdown)
+
+    def test_pages_that_need_a_script_say_so_without_one(self):
+        for address in ("/account", "/account/device", "/cloud/device"):
+            said = re.findall("<noscript>(.*?)</noscript>", PAGES[address].source)
+            self.assertEqual(said, ["<p>This page needs JavaScript. Turn it on, then load this page again.</p>"], address)
+
+    def test_connect_says_that_it_is_not_open_yet(self):
+        page = PAGES["/connect"]
+        text = page.source.split("<article>", 1)[1].split("</article>", 1)[0]
+        self.assertIn("You cannot connect anything here yet.", text)
+        self.assertIn('<a href="/account">', text)
+        self.assertIn("/connect.md): not open yet", (OUT / "llms.txt").read_text())
+
     def test_home_links_to_pairing_for_a_running_factory(self):
         self.assertIn('<a href="/docs/phone">Pair your phone</a>', HOME.source)
         self.assertIn("Its host must stay online and reachable.", HOME.source)
@@ -312,10 +336,17 @@ class Site(unittest.TestCase):
         rows = ElementTree.parse(OUT / "sitemap.xml").getroot()
         self.assertEqual(sum(row[0].text == OURS + address for row in rows), 1)
 
+    def test_the_scripts_table_previews_the_working_copy(self):
+        guide = PAGES["/docs/scripts"].source.replace("<wbr>", "")
+        table, text = guide.split('id="projects-and-computers"')[1].split("</table>", 1)
+        (workspace,) = re.findall(r"<code>(spool queue add [^<]+ --workspace [^<]+)</code>", table)
+        examples = re.sub(r"</?span>", "", text)
+        self.assertIn(f"<pre><code>{workspace}\n", examples)
+
     def test_every_page_says_what_it_is(self):
         # A page of `docs` is here as soon as the index lists it, and `tests/docs.py` asks for that.
         listed = set(re.findall(r"\]\(([\w-]+)\.md", (ROOT / "docs/README.md").read_text()))
-        self.assertEqual(LISTED.keys(), {"/", "/agents", "/changelog", "/docs", "/numbers", "/contact", "/pricing", "/account", "/account/device", "/cloud/device", "/connect", "/resources", *(f"/docs/{name}" for name in listed)})
+        self.assertEqual(LISTED.keys(), {"/", "/agents", "/changelog", "/docs", "/numbers", "/contact", "/pricing", "/account", "/account/device", "/cloud/device", "/connect", *(f"/docs/{name}" for name in listed)})
         for words in ("title", "about"):
             found = {}
             for address, page in LISTED.items():
@@ -496,6 +527,24 @@ class Site(unittest.TestCase):
         self.assertNotIn("Open Anyway", text)
         self.assertIn("macOS asks once", text)
 
+    def test_manual_linux_archive_selects_the_unpacked_cli_for_a_second_check(self):
+        page = PAGES["/docs/releases"]
+        unpack = 'gzip -dk -- "$file" && file=${file%.gz}'
+        blocks = re.findall(r'<div class="copy"><pre><code>(.*?)</code>', page.source, re.S)
+        self.assertIn(unpack, [html.unescape(re.sub(r"</?span>", "", block)) for block in blocks])
+        before, _, after = "".join(page.text).partition(unpack)
+        self.assertIn('gh attestation verify "$file"', before)
+        self.assertIn("gh attestation verify", after.partition("chmod +x")[0])
+
+        with tempfile.TemporaryDirectory(prefix="manual download ") as room:
+            archive = Path(room) / "spool-v1.2.3-x86_64-unknown-linux-gnu.gz"
+            archive.write_bytes(gzip.compress(b"standalone command line"))
+            result = subprocess.run(["sh", "-c", unpack + ' && printf "%s" "$file"'], cwd=room,
+                                    env=ENV | {"file": str(archive)}, capture_output=True, text=True, check=True)
+            self.assertEqual(Path(result.stdout), archive.with_suffix(""))
+            self.assertEqual(Path(result.stdout).read_bytes(), b"standalone command line")
+            self.assertTrue(archive.exists())
+
     def test_windows_downloads_lead_to_the_release_and_its_checks(self):
         panel = HOME.source.split('<div data-system="Windows">')[1].split("</div>")[0]
         guide = "".join(PAGES["/docs/releases"].text)
@@ -525,6 +574,26 @@ class Site(unittest.TestCase):
             self.assertIn(apps["aarch64-apple-darwin"]["url"], text)
             self.assertEqual([words in text for words in ("Unzip it", "drag Spool")], [ending == ".app.zip", ending == ".dmg"])
             self.assertIn(f'<p class="small">{first}', text)
+
+    def test_the_app_says_what_it_needs_where_it_is_offered(self):
+        mac = json.loads((ROOT / "desktop/src-tauri/tauri.conf.json").read_text())["bundle"]["macOS"]["minimumSystemVersion"]
+        # The oldest of each Linux that gets the app in the run of the install line.
+        oldest = {}
+        for system, (_, image, app) in newcomer.SYSTEMS.items():
+            if image and app:
+                name, version = system.split(" on ")[0].split()
+                oldest[name] = min(int(version.split(".")[0]), oldest.get(name, (99,))[0]), version
+        ubuntu, debian = oldest["Ubuntu"][1], oldest["Debian"][1]
+        linux = f"Ubuntu {ubuntu}, Debian {debian} or newer"
+        text = " ".join(HOME.source.split())
+        # The page is short on room, so it says "or newer" with a plus.
+        for system, words in (("Mac", f"Needs macOS {mac}+."), ("Linux", f"Ubuntu {ubuntu}+, Debian {debian}+.")):
+            self.assertIn(words, re.search(f'<div data-system="{system}">(.*?)</div>', text)[1])
+        readme = " ".join((ROOT / "README.md").read_text().split()).partition("## Install")[2]
+        self.assertIn(f"needs macOS {mac} or newer on a Mac, and {linux} on Linux.", readme)
+        guide = " ".join("".join(PAGES["/docs/releases"].text).split())
+        self.assertIn(f"needs macOS {mac}.", guide)
+        self.assertIn(linux.replace(" or newer", " and newer"), guide)
 
     def test_only_a_computer_that_runs_the_app_is_offered_it(self):
         code = re.search(r"^function system.*?^}$", (SITE / "site.js").read_text(), re.S | re.M)[0]
@@ -810,6 +879,42 @@ class Site(unittest.TestCase):
         thread = {a["data-mark"]: a.get("data-thread") for _, a in HOME.tags if "data-mark" in a}
         self.assertEqual(thread["claude"], thread["claude-code"], "Claude is orange, as an agent and as a model")
 
+    def test_readme_tour_selects_motion_and_screen_size_before_the_theme_fallback(self):
+        source = (REPO / "README.md").read_text()
+        markdown = (OUT / "index.md").read_text()
+        pictures = re.findall(r"<picture>(.*?)</picture>", source, re.S)
+        dark = "(prefers-color-scheme: dark)"
+        self.assertEqual(source.partition("\n# ")[0].count("<picture>"), 2)
+        self.assertTrue(source.startswith("<picture>"))
+        logo, story = pictures[:2]
+        lockup = "https://raw.githubusercontent.com/ashlrai/spool/main/brand/spool-lockup"
+        self.assertIn(f'<source media="{dark}" srcset="{lockup}-dark.svg">', logo)
+        self.assertIn(f'<img src="{lockup}.svg" width="260"', logo)
+        self.assertIn(f"]({lockup}.svg)", markdown)
+
+        def check(picture, media, preferred, fallback):
+            # A browser takes the first matching source, even if a later one fits better.
+            self.assertEqual(re.findall(r'<source media="([^"]+)" srcset="([^"]+)"', picture), [
+                (f"{media} and {dark}", preferred.format("-dark")),
+                (media, preferred.format("")),
+                (dark, fallback.format("-dark")),
+            ])
+            default = fallback.format("")
+            self.assertIn(f'<img src="{default}"', picture)
+            self.assertIn(f"]({OURS}/{default.removeprefix('site/')})", markdown)
+
+        check(story, "(prefers-reduced-motion: reduce)",
+              "docs/images/story-still{}.svg", "docs/images/story{}.svg")
+        self.assertNotIn("readme-app-loop", source)
+        for view in ("live", "changes"):
+            stem = f"site/images/workshop/{view}"
+            picture, = [part for part in pictures if f'src="{stem}.webp"' in part]
+            # At 768px, GitHub's sidebar leaves just 406px for the README.
+            check(picture, "(max-width: 1024px)", stem + "-narrow{}.webp", stem + "{}.webp")
+            for theme in ("", "-dark"):
+                self.assertIn(f'srcset="{stem}-narrow{theme}.webp" width="420"', picture)
+            self.assertIn(f'<img src="{stem}.webp" width="860"', picture)
+
     def test_readme_product_pictures_are_small_in_both_themes(self):
         source = (REPO / "README.md").read_text()
         markdown = (OUT / "index.md").read_text()
@@ -908,16 +1013,15 @@ class Site(unittest.TestCase):
         coding = [row | {"name": labels.get(row["id"], row["name"])} for row in programs.values()]
         examples = json.loads((REPO / "site/workspace-examples.json").read_text())
         workbenches = read("workbenches")
-        cloud = {"name": "Spool Cloud", "mark": "spool", "how": "Sign in with GitHub to use a hosted Spool factory.",
+        cloud = {"name": "Spool Cloud", "mark": "spool", "how": "Sign in with GitHub if invited.",
                  "page": "docs/hosted.md#spool-cloud"}
         wanted = [coding, alone, workbenches + examples, others["models"], others["chat"], [cloud] + others["places"], others["requests"]]
         collections = page.partition('<div class="works">')[2].partition('<p class="yours">')[0]
         parts = re.findall(r'<div><h3>([^<]+)</h3><p>(.*?)</p></div><ul[^>]*>(.*?)</ul>', collections)
         self.assertEqual([title for title, _, _ in parts], [
             "Coding agents", "Persistent agents", "Apps for many agents", "Models", "Chat", "Where it runs", "Work requests"])
-        beta_link = ' <a href="/account">Sign in</a>.'
-        self.assertTrue(parts[5][1].endswith(beta_link))
-        self.assertIn("Spool Cloud is available with GitHub sign-in.", parts[5][1])
+        beta_link = ' <a href="/account">Sign in</a> with GitHub if invited.'
+        self.assertEqual(parts[5][1], "Spool Cloud is a paid private beta. Public signup is closed." + beta_link)
         self.assertNotIn("Related guides", collections)
         self.assertNotIn("More agent tools", collections)
         # Independent read of the contribution column, not the runner's tried flag.
@@ -938,8 +1042,6 @@ class Site(unittest.TestCase):
                     return ("Contribution recorded" if row["name"] in recorded else "Contribution not yet recorded") + ". "
                 if group == 2:
                     return ("Recognized workspace" if row["name"] in {one["name"] for one in workbenches} else "Independent tool") + ". "
-                if group == 5 and row["name"] == cloud["name"]:
-                    return "Sign in. "
                 return ""
             def guide(row):
                 path, _, part = row["href"].partition("#")
@@ -1092,6 +1194,16 @@ class Site(unittest.TestCase):
                 self.assertIn(demo, (OUT / "agents.md").read_text())
             with self.subTest(install=install, guide="llms.txt"):
                 self.assertIn(f"   {install}\n   {path}\n   spool up spool-demo\n", first_step)
+
+    def test_homepage_copies_the_offline_demo_for_the_selected_system(self):
+        panel = HOME.source.partition('id="get"')[2].partition("</section>")[0]
+        blocks = re.findall(r'<div class="copy" data-system="([^"]+)"><pre><code>(.*?)</code>', panel, re.S)
+        for systems, (install, path, *_) in (("Mac Linux", newcomer.UNIX), ("Windows", newcomer.WINDOWS)):
+            with self.subTest(systems=systems):
+                self.assertEqual([html.unescape(text) for name, text in blocks if name == systems],
+                                 [f"{install}\n{path}\nspool up spool-demo"])
+        for words in ("Try offline", "Git", "Python 3.9", "PowerShell", "SPOOL_INSTALL_DIR"):
+            self.assertIn(words, panel)
 
     def test_public_install_instructions_use_the_canonical_address(self):
         # Published install commands must match the canonical address the newcomer tests exercise.

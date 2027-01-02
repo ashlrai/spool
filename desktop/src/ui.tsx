@@ -16,6 +16,8 @@ export const placeIcons:Record<Place,LucideIcon>={home:House,live:Activity,work:
 const mac=()=>navigator.platform.includes('Mac')
 /** Whether the key for commands is held. In a text on a Mac, Control moves the cursor and deletes. */
 export const commanded=(e:{metaKey:boolean;ctrlKey:boolean})=>mac()?e.metaKey&&!e.ctrlKey:e.ctrlKey||e.metaKey
+/** The Enter that sends. A Mac tells of the one that takes a word in Japanese, Chinese or Korean only after that word is done, with the code 229. */
+export const sends=(e:{key:string;shiftKey:boolean;keyCode:number;nativeEvent:{isComposing:boolean}})=>e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing&&e.keyCode!==229
 export const shortcut=(key:string)=>(mac()?'Meta+':'Control+')+key
 export function IconButton({text,keys,icon:Icon,run,active=false,busy=false,disabled=false}:{text:string;keys?:string;icon:LucideIcon;run:()=>void;active?:boolean;busy?:boolean;disabled?:boolean}){
   return <button type="button" className={'iconButton'+(active?' active':'')} aria-label={text} title={text} aria-keyshortcuts={keys&&shortcut(keys)} onClick={run} disabled={disabled||busy}>
@@ -126,7 +128,8 @@ export function ModelLine({id,work}:{id:string;work?:Work}){
 }
 /** The thread around a mark is as long as what is left. Without a number there are only the stitches. */
 export function RingThread({left,second,showSecond=second!=null}:{left?:number|null;second?:number|null;showSecond?:boolean}){
-  return <svg className="ringThread" viewBox="0 0 36 36" aria-hidden="true">{(!showSecond?[{r:16,left}]:[{r:17,left},{r:14,left:second}]).map(({r,left})=><g key={r}><circle className={left==null?'unread':''} cx="18" cy="18" r={r}/>
+  // Leave one unit outside the paint. Two concentric limits share the usual four-unit stroke.
+  return <svg className="ringThread" viewBox="-1 -1 38 38" aria-hidden="true">{(!showSecond?[{r:16,left}]:[{r:17,left},{r:14,left:second}]).map(({r,left})=><g key={r} strokeWidth={showSecond?2:undefined}><circle className={left==null?'unread':''} cx="18" cy="18" r={r}/>
     {!!left&&<circle className="left" cx="18" cy="18" r={r} pathLength="100" strokeDasharray={left+' 100'}/>}</g>)}</svg>
 }
 /** What a job is called. Those of a series differ in how they end, so a long name gives way before that. */

@@ -918,6 +918,50 @@ fn without_a_list_of_checks_each_job_has_to_pass_its_own() {
 }
 
 #[test]
+fn a_job_that_takes_a_file_away_lands_without_it() {
+    let p = Project::new();
+    let edits = [
+        ("docs/names.py", "MEAN", "AVERAGE"),
+        ("docs/notes.txt", "Sums.", "Sums, without names."),
+    ];
+    let claim = "import os; assert not os.path.exists('docs/names.py')";
+    p.job("gone", "app", &edits, claim);
+    p.job(
+        "other",
+        "app",
+        &edits[..1],
+        "assert 'AVERAGE' in open('docs/names.py').read()",
+    );
+    let reply = p.0.root().join("gone.reply");
+    let mut answer: Value = serde_json::from_slice(&fs::read(&reply).unwrap()).unwrap();
+    answer["edits"]["docs/names.py"] = Value::Null;
+    fs::write(&reply, answer.to_string()).unwrap();
+    p.0.json(&["work"]);
+    p.0.status("gone", "verified", 1);
+    let told = p.0.json(&["patch", "gone", "--json"]);
+    assert_eq!(told["edits"], answer["edits"]);
+
+    let plan =
+        |args: &[&str]| p.land(&[&["gone", "--plan"], args].concat())["base_check"][0].take();
+    assert_eq!(plan(&[]), json!({"id":"gone","status":"matches_base"}));
+    let done = p.land(&["gone", "other"]);
+    assert_eq!(p.on("spool/ready"), ["gone"], "{done}");
+    let conflict = json!([{"id":"other","files":["docs/names.py"],"with":"gone"}]);
+    assert_eq!(done["left_out_by_conflict"], conflict, "{done}");
+    let files = p.git(&["ls-tree", "-r", "--name-only", "spool/ready", "docs"]);
+    assert_eq!(files, "docs/notes.txt");
+    let onto = plan(&["--onto", "spool/ready"]);
+    assert_eq!(onto, json!({"id":"gone","status":"already_present"}));
+
+    // It was sent back, and its next version leaves the file alone.
+    answer["edits"] = json!({"docs/notes.txt":"Sums and names.\n"});
+    fs::write(&reply, answer.to_string()).unwrap();
+    p.0.invoke(&["revise", "gone", "--id", "stays", "Keep the names."], 0);
+    p.0.json(&["work"]);
+    p.0.status("stays", "failed", 1);
+}
+
+#[test]
 fn two_jobs_that_add_lines_at_the_same_place_both_land() {
     for listed in [true, false] {
         let p = Project::new();
@@ -1242,6 +1286,58 @@ fn a_plan_names_the_jobs_that_change_the_same_files_and_changes_nothing() {
     assert_eq!(plan["alone"], json!(["names"]));
     assert_eq!(p.git(&["branch"]), "* main");
     assert!(!p.0.root().join(".spool/land").exists());
+}
+
+/// Git passes over each name that it does not find, and says nothing.
+#[test]
+fn a_patch_for_a_folder_of_a_larger_project_applies_in_that_project() {
+    let p = Project::new();
+    let edit = ("notes.txt", "Sums.\n", "Totals.\n");
+    let claim = "assert open('notes.txt').read() == 'Totals.\\n'";
+    p.job("notes", "app/docs", &[edit], claim);
+    p.0.json(&["work"]);
+    let patch = p.0.root().join("patch");
+    fs::write(&patch, p.0.invoke(&["patch", "notes"], 0)).unwrap();
+    for folder in [".", "docs"] {
+        p.git(&["-C", folder, "apply", patch.to_str().unwrap()]);
+        assert_eq!(p.git(&["diff", "--name-only"]), "docs/notes.txt");
+        p.git(&["checkout", "-q", "."]);
+    }
+}
+
+#[test]
+fn a_project_that_git_shows_nothing_of_is_told_why() {
+    let p = Project::new();
+    let top = [("sums.py", "max(rows)", "max(rows, default=None)")];
+    let claim = "from sums import top; assert top([]) is None";
+    p.job("top", "app", &top, claim);
+    p.0.json(&["work"]);
+    fs::remove_dir_all(p.0.root().join("app/.git")).unwrap();
+    p.git(&["init", "-q"]);
+    let said = p.land_from("app", &["top"], 2);
+    assert!(said.contains("commit your project first"), "{said}");
+    p.commit("Start");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Git's own tests say with this that a folder belongs to somebody else.
+        let bin = p.0.root().join("bin");
+        fs::create_dir(&bin).unwrap();
+        let other = "GIT_TEST_ASSUME_DIFFERENT_OWNER=1 PATH=${PATH#*:} exec git";
+        fs::write(bin.join("git"), format!("#!/bin/sh\n{other} \"$@\"\n")).unwrap();
+        fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let out =
+            p.0.command(&["land", "top"])
+                .env("PATH", path)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains("detected dubious ownership"), "{said}");
+        assert!(said.contains("--add safe.directory"), "{said}");
+    }
 }
 
 #[test]
@@ -2996,9 +3092,12 @@ fn a_worker_whose_calls_only_break_off_rests_until_one_probe_succeeds() {
     q.json(&["work"]);
     q.status("next", "blocked", 0);
     q.status("either", "verified", 1);
-    let why = q.json(&["status", "next"])["why"].to_string();
+    let next = q.json(&["status", "next"]);
+    let why = next["why"].to_string();
     let told = why.contains("b rests until") && why.contains("its last 3 calls broke off");
     assert!(told, "{why}");
+    assert_eq!(next["reason"], "waiting_for_capacity", "{next}");
+    assert!(why.contains("starts over"), "{why}");
     assert!(!q.root().join("b.probed").exists());
     let calls = q.calls();
     let expire = || {
@@ -3253,6 +3352,47 @@ fn a_shift_puts_down_what_another_one_began_with_other_options() {
         json!(["queue", "work", "--live", "--allow", "credit,subscription"]),
         "{entry:#}"
     );
+}
+
+#[test]
+fn a_job_whose_project_has_another_name_now_says_what_to_do() {
+    let q = Queue::new();
+    q.define("moved", &["a"]);
+    let folder = q.root().join("moved");
+    fs::create_dir(folder.join("tools")).unwrap();
+    fs::write(folder.join("tools/check.py"), "").unwrap();
+    let file = folder.join("m.json");
+    let mut mission: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    mission["verify_files"] = json!(["tools/check.py"]);
+    fs::write(&file, mission.to_string()).unwrap();
+    let added = q.json(&["add", "moved/m.json", "--id", "moved"]);
+    // The command is for the pool that was named.
+    let next = "`spool --pool fleet.json queue work --all-in --live` starts a shift.";
+    assert_eq!(added["summary"], format!("moved is in the queue. {next}"));
+
+    let other = q.root().join("other");
+    fs::rename(&folder, &other).unwrap();
+    q.json(&["work"]);
+    q.status("moved", "held", 0);
+    let why = q.json(&["status", "moved"])["why"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        why.starts_with("The folder of a file that its check reads is not there."),
+        "{why}"
+    );
+    let out = q.command(&["describe", "moved"]).output().unwrap();
+    let said = String::from_utf8(out.stderr).unwrap();
+    let gone = "/moved is not there. If it has another name now";
+    assert!(
+        said.contains(gone) && said.contains("cancel this job and add it again"),
+        "{said}"
+    );
+    fs::rename(&other, &folder).unwrap();
+    q.json(&["retry", "moved"]);
+    q.json(&["work"]);
+    q.status("moved", "verified", 1);
 }
 
 #[test]
@@ -4165,6 +4305,9 @@ if (root / "hold").exists():
         pass
 text = (root / "text").read_text() if (root / "text").exists() else "ok\n"
 edits = {} if (root / "idle").exists() else {name: text for name in req["writable"]}
+if (root / "gone").exists():
+    edits |= dict.fromkeys((root / "gone").read_text().split())
+    edits = {name: text for name, text in edits.items() if name in req["writable"]}
 if (root / "only").exists():
     edits = {name: text for name, text in edits.items() if name == (root / "only").read_text()}
 print(json.dumps(dict(brief="done", edits=edits)))
@@ -4256,6 +4399,8 @@ fn an_oversized_job_splits_and_keeps_the_original_checks() {
     );
     let patch = q.invoke(&["patch", "wide"], 0);
     assert!(patch.contains("ok"), "{patch}");
+    // The last job asked nobody, so an agent of the parts is its writer.
+    assert_eq!(q.json(&["status", "wide"])["writer"], "a");
     assert_eq!(
         q.json(&["status", "wide"])["parts"],
         json!({"wide-join":{"status":"already_passing","units":0},
@@ -4278,6 +4423,8 @@ fn an_oversized_job_splits_and_keeps_the_original_checks() {
     let one = json!({"verified":1});
     let status = factory(&q, &["status"])["queue"].take();
     assert_eq!((&status["counts"], &status["all_counts"]), (&one, &one));
+    // A list of all jobs has the smaller ones too.
+    assert_eq!(status["pieces"], 3);
     assert_eq!(q.json(&["status"])["counts"], one);
     assert_eq!(q.json(&["status", "--all"])["counts"], one);
     let runs = factory(&q, &["activity", "--all"])["runs"].take();
@@ -4322,6 +4469,10 @@ fn an_already_blocked_oversized_job_splits_once_across_restarts() {
     first.wait().unwrap();
     let ids = job_ids(&q);
     assert!(ids.iter().any(|id| id == "held-s1"), "{ids:?}");
+    // The app tells by this last line that nobody has to split it, see desktop/src/model.ts.
+    let why = q.json(&["status", "held"])["why"].take();
+    let told = "\nSplit into 2 smaller jobs with the same checks.";
+    assert!(why.as_str().unwrap().ends_with(told), "{why}");
     assert_eq!(
         ids.iter().filter(|id| id.starts_with("held-s")).count(),
         2,
@@ -4383,6 +4534,30 @@ fn shift_ends(q: &Queue) {
         }
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn a_smaller_job_can_take_a_file_of_the_whole_away() {
+    let q = oversized_queue(393_216);
+    fs::write(q.root().join("gone"), "a").unwrap();
+    let check = "from pathlib import Path; \
+                 raise SystemExit(Path('a').exists() or Path('b').read_text()!='ok\\n')";
+    add_checked_job(&q, "wide", [220_000, 220_000], check);
+    shift_ends(&q);
+    q.status("wide", "verified", 2);
+    let last = q.json(&["describe", "wide-join"]);
+    assert_eq!(last["files"], json!(["b"]));
+    let told = q.json(&["patch", "wide", "--json"]);
+    assert_eq!(told["edits"], json!({"a":null,"b":"ok\n"}));
+
+    // Nothing is left that the last one could work on.
+    fs::write(q.root().join("gone"), "a b").unwrap();
+    let check = "from pathlib import Path; raise SystemExit(Path('a').exists())";
+    add_checked_job(&q, "none", [220_000, 220_000], check);
+    shift_ends(&q);
+    q.status("none", "failed", 2);
+    let why = &q.json(&["status", "none"])["why"];
+    assert_eq!(why, "the smaller jobs deleted all of its files");
 }
 
 #[test]
@@ -4586,7 +4761,7 @@ fn a_job_whose_budget_does_not_pay_for_smaller_ones_is_not_split() {
     assert_eq!(whole["status"], "blocked", "{whole}");
     let why = whole["why"].as_str().unwrap();
     assert!(
-        why.contains("budget of 1 does not pay for 2 smaller jobs"),
+        why.ends_with("\nIts budget of 1 does not pay for 2 smaller jobs."),
         "{why}"
     );
     assert_eq!(q.calls(), "");
@@ -4594,7 +4769,7 @@ fn a_job_whose_budget_does_not_pay_for_smaller_ones_is_not_split() {
 
 #[test]
 fn a_split_job_that_is_tried_again_is_not_done_twice() {
-    for cancelled in [false, true] {
+    for before in ["nothing", "retry", "cancel"] {
         let q = oversized_queue(393_216);
         let group = |limit: u64, room: u64| {
             q.edit_pool(|pool| {
@@ -4607,8 +4782,14 @@ fn a_split_job_that_is_tried_again_is_not_done_twice() {
         add_split_job(&q, "wide", 220_000, 220_000);
         shift_ends(&q);
         q.status("wide-s1", "verified", 1);
-        if cancelled {
-            q.json(&["cancel", "wide"]);
+        match before {
+            "cancel" => drop(q.json(&["cancel", "wide"])),
+            // Too early, because its account has no room yet.
+            "retry" => {
+                q.json(&["retry", "wide"]);
+                shift_ends(&q);
+            }
+            _ => {}
         }
         // Now there is room for all of it at once, too.
         group(20, 900_000);

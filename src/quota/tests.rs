@@ -140,6 +140,40 @@ fn rolling_releases_per_second_and_survives_restart() -> Result<()> {
     Ok(())
 }
 
+/// Nobody can tell whether the clock is wrong now or was wrong before.
+#[test]
+fn a_limit_opens_again_with_its_next_period_after_a_clock_that_was_far_ahead() -> Result<()> {
+    const DAY: u64 = 86_400;
+    let monthly = json!({"kind":"monthly","limit":5});
+    let periodic = json!({"kind":"periodic","limit":5,"seconds":30 * DAY,"anchor":0});
+    let rolling = json!({"kind":"rolling","limit":5,"seconds":5 * 3600});
+    for window in [monthly, periodic, rolling] {
+        let p = pool(window.clone());
+        let left = |u: &Usage, at| u.remaining(&p, "cap", at).unwrap();
+        let (now, later) = (1000 * DAY + 10, 2000 * DAY + 10);
+        let mut u = Usage::default();
+        u.charge(&p, "a", later)?;
+        // What was used in this period before that is not known.
+        assert_eq!(left(&u, now), 0, "{window}");
+        assert!(u.charge(&p, "b", now).is_err(), "{window}");
+        u.by_clock(now);
+        let mut u: Usage = serde_json::from_slice(&serde_json::to_vec(&u)?)?;
+        let row = &u.report(&p, now + 60)["cap"];
+        assert_eq!(row["error"], Value::Null, "{window}");
+        assert!(row["reset_at"].as_u64().unwrap() <= now + 31 * DAY, "{row}");
+        assert_eq!(left(&u, now + 40 * DAY), 5, "{window}");
+        u.charge(&p, "b", now + 40 * DAY)?;
+        assert_eq!(left(&u, now + 40 * DAY), 4, "{window}");
+        // It was right then and is wrong now, and somebody puts it right.
+        assert_eq!(left(&u, later + 1), 3, "{window}");
+        u.charge(&p, "a", later + 1)?;
+        assert_eq!(left(&u, later + 2), 1, "{window}");
+        assert_eq!(left(&u, later + 40 * DAY), 5, "{window}");
+        assert!(!serde_json::to_string(&u)?.contains("ahead"));
+    }
+    Ok(())
+}
+
 #[test]
 fn observations_never_refund_a_reservation_or_revive_an_expired_period() -> Result<()> {
     let mut p = pool(json!({"kind":"observed","limit":11,"max_age_seconds":30}));
@@ -177,6 +211,91 @@ fn observations_never_refund_a_reservation_or_revive_an_expired_period() -> Resu
     );
     assert!(u.charge(&p, "b", 201).is_err());
     assert!(u.observe(&p, "cap", 10000, 300, 201, 201).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_limit_the_plan_does_not_have_is_no_end_to_spend_by() -> Result<()> {
+    let mut p = pool(json!({"kind":"observed","limit":11,"max_age_seconds":300}));
+    p.groups.get_mut("cpu").unwrap().billing = "subscription".into();
+    p.windows.insert(
+        "week".into(),
+        Window::Observed {
+            limit: 11,
+            max_age_seconds: 300,
+            estimate: false,
+        },
+    );
+    p.groups
+        .get_mut("cpu")
+        .unwrap()
+        .windows
+        .extend(["week".into()]);
+    let mut u = Usage::default();
+    u.apply_absent(&p, "cap", 100, 100);
+    u.observe(&p, "week", 10_000, 100 + 3 * 86_400, 100, 100)?;
+    assert_eq!(u.left_and_end(&p, "cap", 100), (11, None));
+    assert_eq!(u.left_and_end(&p, "week", 100).1, Some(100 + 3 * 86_400));
+    Ok(())
+}
+
+#[test]
+fn a_hosted_subscription_still_confirms_a_moved_reset() -> Result<()> {
+    let window = json!({"kind":"observed","limit":10,"max_age_seconds":500});
+    let mut p = pool(window);
+    p.groups.get_mut("cpu").unwrap().billing = "subscription".into();
+    for worker in p.resources.values_mut() {
+        worker.probe = true;
+        worker.target = Some(serde_json::from_value(json!({
+            "kind":"hosted_session","provider":"claude"
+        }))?);
+    }
+    p.validate()?;
+    let mut u = Usage::default();
+    u.observe(&p, "cap", 0, 1000, 900, 900)?;
+    u.observe(&p, "cap", 10_000, 19_000, 950, 950)?;
+    assert_eq!(u.report(&p, 950)["cap"]["remaining"], 0);
+    assert_eq!(u.report(&p, 950)["cap"]["doubt"], true);
+    u.observe(&p, "cap", 10_000, 19_000, 980, 980)?;
+    assert_eq!(u.report(&p, 980)["cap"]["remaining"], 10);
+    Ok(())
+}
+
+#[test]
+fn a_local_credit_beside_a_cloud_session_still_holds_a_moved_reset() -> Result<()> {
+    let window = json!({"kind":"observed","limit":10,"max_age_seconds":500});
+    let mut p = pool(window);
+    p.groups.get_mut("cpu").unwrap().billing = "subscription".into();
+    p.groups.insert(
+        "cloud".into(),
+        serde_json::from_value(json!({
+            "slots":1,"billing":"credit","limit":20,"windows":["cap"]
+        }))?,
+    );
+    p.resources.insert(
+        "desk".into(),
+        serde_json::from_value(json!({
+            "group":"cloud","units":1,"command":["true"],"context_bytes":1
+        }))?,
+    );
+    p.resources.insert(
+        "cloud".into(),
+        serde_json::from_value(json!({
+            "group":"cloud","units":1,"command":["true"],"context_bytes":1,"probe":true,
+            "target":{"kind":"hosted_session","provider":"devin"}
+        }))?,
+    );
+    p.validate()?;
+    let mut u = Usage::default();
+    u.observe(&p, "cap", 0, 1000, 900, 900)?;
+    let moved = u.observe(&p, "cap", 10_000, 19_000, 950, 950);
+    assert!(
+        moved
+            .as_ref()
+            .is_err_and(|error| error.to_string().contains("conflicting reset")),
+        "{moved:?}"
+    );
+    assert_eq!(u.report(&p, 950)["cap"]["remaining"], 0);
     Ok(())
 }
 
@@ -559,6 +678,35 @@ fn many_charges_cannot_pass_a_shared_limit() -> Result<()> {
 }
 
 /// A page can take half a minute to read, and the limit starts over meanwhile.
+#[test]
+fn a_cloud_session_on_the_same_week_does_not_hold_an_early_reset() -> Result<()> {
+    let window = json!({"kind":"observed","limit":10,"max_age_seconds":500});
+    let mut p = pool(window);
+    p.groups.get_mut("cpu").unwrap().billing = "subscription".into();
+    p.groups.insert(
+        "cloud".into(),
+        serde_json::from_value(json!({
+            "slots":1,"billing":"credit","limit":20,"windows":["cap"]
+        }))?,
+    );
+    p.resources.insert(
+        "cloud".into(),
+        serde_json::from_value(json!({
+            "group":"cloud","units":1,"command":["true"],"context_bytes":1,"probe":true,
+            "target":{"kind":"hosted_session","provider":"devin"}
+        }))?,
+    );
+    p.validate()?;
+    let mut u = Usage::default();
+    u.observe(&p, "cap", 0, 1000, 900, 900)?;
+    u.observe(&p, "cap", 10_000, 19_000, 950, 950)?;
+    assert_eq!(u.report(&p, 950)["cap"]["remaining"], 0);
+    assert_eq!(u.report(&p, 950)["cap"]["doubt"], true);
+    u.observe(&p, "cap", 10_000, 19_000, 980, 980)?;
+    assert_eq!(u.report(&p, 980)["cap"]["remaining"], 10);
+    Ok(())
+}
+
 #[test]
 fn a_reading_that_was_on_its_way_at_the_reset_starts_the_next_period() -> Result<()> {
     let window = json!({"kind":"observed","limit":10,"max_age_seconds":500});

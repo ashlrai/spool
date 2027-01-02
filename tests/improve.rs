@@ -1,7 +1,7 @@
 //! A project that improves itself asks for changes to its areas: an idea of its own or of a person,
 //! what broke, several at once. The other tests of it are in `improve_land.rs`, `improve_issues.rs`,
-//! `improve_repairs.rs`, `improve_ship.rs` and `improve_pulls.rs`. In one file they took longer than
-//! a check may take, and one computer had to run them all.
+//! `improve_repairs.rs`, `improve_ship.rs`, `improve_red.rs` and `improve_pulls.rs`. In one file
+//! they took longer than a check may take, and one computer had to run them all.
 #![allow(dead_code, unused_imports)]
 
 #[cfg(unix)]
@@ -406,6 +406,128 @@ fn less_code_lands_without_a_new_test_and_its_lines_are_counted() {
     assert!(judged["goal"].as_str().unwrap().contains("not just denser"));
 }
 
+/// In Rust most tests stand in the source itself.
+#[cfg(unix)]
+#[test]
+fn a_source_that_holds_its_own_tests_is_an_area_by_itself() {
+    let source = |body: &str, more: &str| {
+        format!(
+            "pub fn mean(a: &[i32]) -> i32 {{\n{body}}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn two() {{\n        assert_eq!(mean(&[1, 3]), 2);\n    }}\n{more}}}\n"
+        )
+    };
+    let old = "    let mut total = 0;\n    for row in a {\n        total += row;\n    }\n    total / a.len() as i32\n";
+    let guard = format!("    if a.is_empty() {{\n        return 0;\n    }}\n{old}");
+    let none = "\n    #[test]\n    fn none() {\n        assert_eq!(mean(&[]), 0);\n    }\n";
+    let first = source(old, "");
+    let f = Factory::new();
+    fs::write(f.root().join("app/mean.rs"), &first).unwrap();
+    f.commit("In Rust");
+    let build = "rustc --edition 2021 --test mean.rs -o program && ./program -q";
+    f.program(
+        json!({"attempts":1,"judge":"after","areas":[{"id":"mean","files":["mean.rs"],
+        "tests":["mean.rs"],"test":["sh","-c",build]}]}),
+    );
+    let answers = |text: &str| {
+        let answer = json!({"brief":"Give zero for no rows.","edits":{"mean.rs":text}});
+        fs::write(f.root().join("change"), answer.to_string()).unwrap();
+    };
+    // Its new test has to fail without the change, as anywhere else.
+    answers(&source(&guard, ""));
+    let done = f.round();
+    assert_eq!(
+        (&done["landed"], &done["recent"][0]["state"]),
+        (&json!(0), &json!("nothing")),
+        "{done:#}"
+    );
+    answers(&source(&guard, none));
+    let done = f.round();
+    assert_eq!(done["landed"], 1, "{done:#}");
+    let landed = f.git(&["show", "spool/improve:mean.rs"]);
+    assert_eq!(landed, source(&guard, none).trim());
+    let asked = f.asked(false).remove(0);
+    assert_eq!(asked["writable"], json!(["mean.rs"]));
+    let goal = asked["goal"].as_str().unwrap();
+    assert!(goal.contains("Add a test in mean.rs"), "{goal}");
+
+    // Less code is its to write, but the tests in there stay.
+    let progress = f.root().join(".spool/improve/main/progress.json");
+    let sum = "    a.iter().sum::<i32>() / a.len() as i32\n";
+    let short = guard.replace(old, sum);
+    for (text, landed) in [(source(&short, ""), 1), (source(&short, none), 2)] {
+        edit(&progress, |all| all["areas"]["mean"]["next"] = json!(6));
+        answers(&text);
+        let done = f.round();
+        assert_eq!(done["recent"][0]["angle"], "simplify");
+        assert_eq!(done["landed"], landed, "{done:#}");
+    }
+    let asked = f.asked(false).pop().unwrap();
+    let goal = asked["goal"].as_str().unwrap();
+    assert!(
+        goal.contains("Leave the tests in mean.rs as they are"),
+        "{goal}"
+    );
+}
+
+/// Sources with a test of their own name need no word in the program.
+#[test]
+fn a_loop_finds_its_areas_and_takes_new_ones_as_the_project_grows() {
+    let f = Factory::new();
+    let app = f.root().join("app");
+    let write = |name: &str| {
+        let test = format!(
+            "import unittest, {name}\nclass T(unittest.TestCase):\n    def test(self):\n        self.assertEqual({name}.one, 1)\n"
+        );
+        fs::write(app.join(format!("{name}.py")), "one = 1\n").unwrap();
+        fs::write(app.join(format!("test_{name}.py")), test).unwrap();
+    };
+    write("rows");
+    write("more");
+    fs::write(app.join("alone.py"), "one = 1\n").unwrap();
+    let checks = json!({"version":1,"groups":[
+        {"id":"units","run":[PYTHON,"-B","-m","unittest"],"needs":["*.py"]}]});
+    fs::write(app.join("checks.json"), checks.to_string()).unwrap();
+    f.commit("More parts");
+    let parts = || -> Vec<String> {
+        let plan = f.json(&["improve", "run", "improve.json", "--plan"]);
+        let next = plan["next"].as_array().unwrap().iter();
+        let mut next: Vec<_> = next
+            .map(|n| n["area"].as_str().unwrap().to_owned())
+            .collect();
+        next.sort();
+        next
+    };
+    let listed = json!([{"id":"rows","files":["code_.py"],"tests":["check.py"],"test":[PYTHON,"-B","check.py"]},
+        {"id":"own","files":["more.py"],"tests":["test_more.py"],"test":[PYTHON,"-B","test_more.py"]}]);
+    f.program(json!({"areas":listed,"at_once":8}));
+    assert_eq!(parts(), ["own", "rows"]);
+    // The listed ones keep their names and their files.
+    f.program(json!({"areas":listed,"at_once":8,"find_areas":true}));
+    assert_eq!(parts(), ["own", "rows", "rows-2"]);
+
+    let none = json!({"version":1,"repo":"app","budget":90,"at_once":8,"timeout_ms":30000});
+    fs::write(f.root().join("improve.json"), none.to_string()).unwrap();
+    let out = f.run(&["improve", "run", "improve.json", "--plan"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("1–256 areas"));
+    let mut all = none;
+    all["find_areas"] = json!(true);
+    fs::write(f.root().join("improve.json"), all.to_string()).unwrap();
+    assert_eq!(parts(), ["more", "rows"]);
+    f.pass();
+    let idea = |area: &str| f.run(&["improve", "idea", area, "Say two in place of one."]);
+    assert!(!idea("late").status.success());
+    write("late");
+    f.commit("One more part");
+    f.pass();
+    assert!(idea("late").status.success());
+    let waits = f.pass();
+    let late = waits["open"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["area"] == "late");
+    assert!(late, "{waits:#}");
+}
+
 #[test]
 fn a_change_that_only_looks_simpler_is_not_even_judged() {
     for code in [
@@ -439,6 +561,61 @@ fn nobody_is_asked_while_the_project_fails_its_own_checks() {
         "{err}"
     );
     assert!(!f.root().join(".spool/queue/jobs").exists());
+}
+
+#[test]
+fn a_change_that_took_several_smaller_jobs_lands_like_any_other() {
+    let f = Factory::new();
+    // Each file fits into one call, and both together do not.
+    let long = |text: &str| format!("{text}#{}\n", "x".repeat(40_000));
+    let (code, test) = (long(CODE), long(TEST));
+    fs::write(f.root().join("app/code_.py"), &code).unwrap();
+    fs::write(f.root().join("app/check.py"), &test).unwrap();
+    f.commit("Longer");
+    f.program(json!({"judge":"after"}));
+    let edits = json!({"code_.py":long(FIXED),"check.py":format!("{test}assert mean([]) == 0\n")});
+    let answer = json!({"brief":"Return zero for an empty list.","edits":edits});
+    fs::write(f.root().join("change"), answer.to_string()).unwrap();
+    let done = f.round();
+    assert_eq!(done["landed"], 1, "{done:#}");
+    assert_eq!(f.asked(false).len(), 2);
+    let said = f.git(&["log", "-1", "--format=%B", "spool/improve"]);
+    assert!(said.contains("Return zero for an empty list"), "{said}");
+    assert!(
+        said.contains("Written-By: ann") || said.contains("Written-By: bob"),
+        "{said}"
+    );
+}
+
+#[test]
+fn the_tests_of_a_job_get_the_variables_that_the_checks_name() {
+    let f = Factory::new();
+    // Go needs such a variable to find what it has built. The terminal has both of these.
+    let needs =
+        "test -z \"$XDG_CONFIG_HOME\" && test -n \"$XDG_CACHE_HOME\" || { echo no cache; exit 1; }";
+    let line = format!("{needs}; {PYTHON} -B check.py");
+    f.program(
+        json!({"areas":[{"id":"mean","files":["code_.py"],"tests":["check.py"],
+        "test":["sh","-c",line]}]}),
+    );
+    let out = f.run(&["improve", "run", "improve.json"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.contains("area mean waits") && said.contains("no cache"),
+        "{said}"
+    );
+    assert!(f.asked(false).is_empty());
+
+    let mut plan: Value = serde_json::from_str(CHECKS).unwrap();
+    plan["groups"][0]["env"] = json!(["XDG_CACHE_HOME"]);
+    // A change of the sum is not what this one reads.
+    let other = json!({"id":"words","run":["true"],"needs":["*.md"],"env":["XDG_CONFIG_HOME"]});
+    plan["groups"].as_array_mut().unwrap().push(other);
+    fs::write(f.root().join("app/checks.json"), plan.to_string()).unwrap();
+    fs::write(f.root().join("app/notes.md"), "Sums.\n").unwrap();
+    f.commit("Name the cache");
+    let done = f.round();
+    assert_eq!(done["landed"], 1, "{done:#}");
 }
 
 #[test]
@@ -1112,6 +1289,22 @@ fn an_agent_that_changes_nothing_is_no_failure() {
 }
 
 #[test]
+fn whoever_looks_last_and_changes_nothing_has_the_last_word() {
+    let f = Factory::new();
+    f.program(json!({"attempts":2}));
+    f.fails("Nothing here helps.");
+    // The second try finds that the first one had nothing to repair.
+    let nothing = json!({"brief": NOTHING, "edits": {}});
+    fs::write(f.root().join("then"), nothing.to_string()).unwrap();
+    f.turns(1);
+    assert!(!f.root().join("then").exists());
+    let told = f.pass();
+    let first = told["recent"].as_array().unwrap().last().unwrap();
+    assert_eq!(first["why"], "Its agent changed nothing.", "{told}");
+    assert_eq!(first["said"], NOTHING, "{told}");
+}
+
+#[test]
 fn what_broke_the_tests_of_a_part_becomes_its_next_job() {
     let f = Factory::new();
     // They pass, so somebody is asked about something else.
@@ -1235,6 +1428,72 @@ fn the_repair_of_what_broke_waits_for_no_other_job_in_its_part() {
     f.commit("Return two");
     assert_eq!(open(&f), 2);
     assert_eq!(open(&f), 2);
+}
+
+#[test]
+fn a_running_loop_sees_what_is_committed_meanwhile() {
+    let f = four_parts("");
+    edit(&f.root().join("improve.json"), |p| p["at_once"] = json!(1));
+    f.fails("Nothing here helps.");
+    f.turns(4);
+    let app = f.root().join("app");
+    let breaks = |part: &str| {
+        let text = "def value():\n    return 2\n";
+        fs::write(app.join(format!("{part}.py")), text).unwrap();
+        f.commit("Return two");
+    };
+    let has = |commit: &str| {
+        let args = ["merge-base", "--is-ancestor", commit, "spool/improve"];
+        let mut git = Command::new("git");
+        git.current_dir(&app).args(args).status().unwrap().success()
+    };
+    let soon = |what: &dyn Fn() -> bool| {
+        let end = Instant::now() + Duration::from_secs(40);
+        while !what() && Instant::now() < end {
+            sleep(Duration::from_millis(100));
+        }
+        assert!(what());
+    };
+
+    let log = f.root().join("log");
+    let run = "improve run improve.json --for-seconds 90 --interval-seconds 1";
+    let mut running = f.spool(&run.split(' ').collect::<Vec<_>>());
+    running.stdout(Stdio::null());
+    running.stderr(fs::File::create(&log).unwrap());
+    let mut running = running.spawn().unwrap();
+    let open = || f.json(&["improve", "status", "--all"])["open"].clone();
+    // The one place there is has an agent that takes long.
+    soon(&|| open()[0]["area"] == "a");
+
+    // Somebody tries something on another branch. That is not for the loop.
+    f.git(&["checkout", "-qb", "aside"]);
+    breaks("c");
+    sleep(Duration::from_secs(3));
+    f.git(&["checkout", "-q", "main"]);
+
+    // A commit that fails the checks of the project is left alone, and said once.
+    let whole = fs::read(app.join("whole.py")).unwrap();
+    fs::write(app.join("whole.py"), "raise SystemExit(1)\n").unwrap();
+    f.commit("Broken");
+    let said = || fs::read_to_string(&log).unwrap();
+    soon(&|| said().contains("goes on without the last commit"));
+    assert!(!has("main"));
+    sleep(Duration::from_secs(3));
+    assert_eq!(said().matches("goes on without the last commit").count(), 1);
+
+    fs::write(app.join("whole.py"), whole).unwrap();
+    breaks("b");
+    soon(&|| open().as_array().unwrap().len() == 2);
+    running.kill().unwrap();
+    running.wait().unwrap();
+    let parts = open()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|job| job["area"].clone())
+        .collect();
+    assert_eq!(Value::Array(parts), json!(["a", "b"]));
+    assert!(has("main") && !has("aside"));
 }
 
 /// The part that each open job is for.
@@ -1393,6 +1652,30 @@ fn nobody_repairs_what_nobody_broke() {
 }
 
 #[test]
+fn tests_that_took_too_long_before_they_failed_are_repaired_too() {
+    let f = Factory::new();
+    f.fails("Nothing here helps.");
+    f.turns(1);
+    let was = f.asked(false).len();
+    let limit = |ms: u64| {
+        edit(&f.root().join("improve.json"), |p| {
+            p["timeout_ms"] = json!(ms)
+        })
+    };
+    limit(1000);
+    let code = f.root().join("app/code_.py");
+    fs::write(&code, format!("import time\ntime.sleep(9)\n{CODE}")).unwrap();
+    f.commit("Wait before the first sum");
+    assert_eq!(f.pass()["open"], json!([]));
+    limit(30_000);
+    f.breaks();
+    f.mends();
+    let done = f.round();
+    assert_eq!(done["recent"][0]["state"], "landed", "{done}");
+    assert_eq!(f.asked(false).len(), was + 1);
+}
+
+#[test]
 fn a_loop_of_an_older_spool_repairs_the_first_break_too() {
     let f = Factory::new();
     f.fails("Nothing here helps.");
@@ -1441,6 +1724,49 @@ fn a_part_that_stays_broken_after_one_try_waits_for_a_person() {
     // The change before that, and the repair that did not help.
     let told = f.json(&["improve", "status", "--all"]);
     assert_eq!(told["nothing"], 2, "{told}");
+}
+
+#[test]
+fn a_change_that_is_not_in_a_new_clone_of_the_project_stops_no_loop() {
+    let f = Factory::new();
+    f.lands_first();
+    f.turns(1);
+    let done = f.pass();
+    assert_eq!(
+        (&done["landed"], &done["unread"]["changes"]),
+        (&json!(1), &json!(1)),
+        "{done}"
+    );
+    // The change was only on the branch of the loop here.
+    let (app, new) = (f.root().join("app"), f.root().join("new"));
+    let to = new.to_str().unwrap();
+    f.git(&["clone", "-q", "--no-local", "--single-branch", ".", to]);
+    fs::rename(&app, f.root().join("old")).unwrap();
+    fs::rename(&new, &app).unwrap();
+    let done = f.pass();
+    assert_eq!(done["unread"]["changes"], 0, "{done}");
+    assert_eq!(done["unread"]["given_up"], 1, "{done}");
+    let row = &done["recent"][0];
+    assert_eq!(
+        row["why"], "Its commit is not in this copy of the project.",
+        "{done}"
+    );
+    f.turns(1);
+    assert_eq!(f.pass()["landed"], 2);
+}
+
+#[test]
+fn an_older_backup_beside_newer_jobs_stops_no_loop() {
+    let f = Factory::new();
+    f.turns(1);
+    let progress = f.root().join(".spool/improve/main/progress.json");
+    let before = fs::read(&progress).unwrap();
+    f.fails("Nothing here helps.");
+    f.turns(3);
+    let asked = f.asked(false).len();
+    fs::write(&progress, before).unwrap();
+    f.turns(3);
+    assert!(f.asked(false).len() > asked);
 }
 
 #[test]
@@ -2249,13 +2575,14 @@ fn without_a_change_only_its_own_tests_are_built_and_run() {
     let new = |word: &str| format!("{OLD}#[test]\nfn new() {{ {word} }}\n");
     for (code, test, text, said, built) in [
         // The rest of the project has nothing to say about the new test. Only that one has to
-        // fail twice. The tests as they were run once more with all others.
+        // pass with the change when it is asked for by its name, and then to fail twice without
+        // it. The tests as they were run once more with all others.
         (
             "sum mean",
             "tests/one.rs",
             new("mean"),
             "proven",
-            vec![alone, alone, whole],
+            vec![alone, alone, alone, whole],
         ),
         // A test inside the crate is in none of the named test programs.
         (
@@ -2263,7 +2590,7 @@ fn without_a_change_only_its_own_tests_are_built_and_run() {
             "src/inner.rs",
             new("mean"),
             "proven",
-            vec![&within, &within],
+            vec![&within, &within, &within],
         ),
         // It passes without the change, and so does everything else.
         (
@@ -2271,7 +2598,7 @@ fn without_a_change_only_its_own_tests_are_built_and_run() {
             "tests/one.rs",
             new("sum"),
             "test-proves-nothing",
-            vec![alone, whole],
+            vec![alone, alone, whole],
         ),
         // It passes, but an older test that uses a changed helper does not.
         (
@@ -2279,7 +2606,7 @@ fn without_a_change_only_its_own_tests_are_built_and_run() {
             "tests/one.rs",
             new("sum").replace("helper() { sum", "helper() { mean"),
             "proven",
-            vec![alone, whole, whole, whole],
+            vec![alone, alone, whole, whole, whole],
         ),
         (
             "sum more",

@@ -3,6 +3,7 @@ import { textSizes, type TextSize, type Theme } from './layout'
 import { dispatch } from './dispatch'
 import { arrived, chosenIn, forget, stood, useLasting } from './lasting'
 import { useRenewal } from './Renewal'
+import { useComputers } from './useReport'
 import { chooser, closed, follow } from './changed'
 import type { Access, Asked, Barred, Carried, Catalog, Control, Draft, Factory, FactoryRow, History, LeadFocus, Maintenance, Opened, Operation, Outside, ReportedCloud, Page, Setup, Sheet, Snapshot, Turn, Workspace, Yes } from './types'
 import { leaderRouting, learnNames, ownName, workerName } from './model'
@@ -43,10 +44,10 @@ function takeLast():Last|null{
 function keepLast(session:Workspace,snapshot:Snapshot){
   // Of what is over only what a list shows, so that ten thousand jobs have room. Without the counts all is asked for again.
   const jobs=snapshot.queue.jobs.map(j=>{
-    const {id,status,writer,units,notes,reason,updated_at,submitted_ns,pool_sha256}=j
-    return closed.includes(status)?{id,status,writer,units,notes,reason,updated_at,submitted_ns,pool_sha256}:j
+    const {id,status,writer,units,notes,reason,updated_at,submitted_ns,pool_sha256,piece}=j
+    return closed.includes(status)?{id,status,writer,units,notes,reason,updated_at,submitted_ns,pool_sha256,piece}:j
   })
-  try{localStorage.setItem(lastKey,JSON.stringify({of:import.meta.url,session,snapshot:{...snapshot,queue:{...snapshot.queue,all_counts:{},jobs}}}))}catch{/* Too much, or no room. The next start waits for the engine. */}
+  try{localStorage.setItem(lastKey,JSON.stringify({of:import.meta.url,session,snapshot:{...snapshot,queue:{...snapshot.queue,all_counts:{},pieces:0,jobs}}}))}catch{/* Too much, or no room. The next start waits for the engine. */}
 }
 /** The order of leaders that this person chose for a factory. */
 function routeOf(of:Workspace):string[]|null{
@@ -89,6 +90,7 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
   const [barred,setBarred]=useState<{of:Barred;again:Operation}|null>(null)
   const [catalog,setCatalog]=useState<Catalog|null>(null)
   const [snapshot,setSnapshot]=useState(last?.snapshot??null)
+  const computers=useComputers(session,snapshot)
   // Cached Home is a display convenience, not a fresh account selection for local notes.
   const [confirmedToken,setConfirmedToken]=useState('')
   const [readBinding,setReadBinding]=useState<{token:string;pool:string}|null>(null)
@@ -502,7 +504,7 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
   }
   const reportedFactsBound=!!token&&confirmedToken===token&&readBinding!==null&&readBinding.token===token&&readBinding.pool===snapshot?.pool_sha256
   return {outside,cloudReports,lookOutside,carried,carry,session,loading,barred:barred?.of,forgetBarred:()=>setBarred(null),catalog,snapshot,history,page,panel,setPanel,theme,setTheme,textSize,setTextSize,notice,error,readError,readSlow,reportedFactsBound,now,
-    sheet,open,close,refreshing,working,pendingOp,leaders,
+    ...computers,sheet,open,close,refreshing,working,pendingOp,leaders,
     /** Only its own factory shows it, also after the pool file of that one changed. */
     pending:pending?.file===session?.file?pending:null,sending,query,setQuery,results,navigate,
     /** When the last live check began. */

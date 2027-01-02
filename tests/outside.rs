@@ -43,7 +43,8 @@ print((root / f"{name}.{action}").read_text())
 /// in `said`. It merges for real. With `lost` an issue is opened and nobody
 /// hears of it, with `rule` nothing may be merged, and with `shut` the issues
 /// are closed before that shows in the list. With `queue` it holds there what it
-/// shall merge, until a test does it.
+/// shall merge, until a test does it. With `down` it opens no issue, and `beside`
+/// has what another factory opens just before or after the next one.
 const GH: &str = r#"#!/usr/bin/env python3
 import json, re, subprocess, sys
 from pathlib import Path
@@ -67,12 +68,17 @@ with (root / "calls").open("a") as log:
     print(json.dumps(argv), file=log)
 issues, pulls = load("issues", []), load("pulls", {})
 if what == "issue" and verb == "create":
+    if (root / "down").exists():
+        sys.exit(1)
+    beside = load("beside", {})
+    save("beside", {})
+    issues.extend(beside.get("before", []))
     label, number = dict(name=after("--label")), 41 + len(issues) + len(load("closed", []))
     issues.append(dict(number=number, title=after("--title"), bodyText=sys.stdin.read(), lastEditedAt=None,
                        authorAssociation="OWNER", author=dict(login="keeper"), labels=dict(nodes=[label]),
                        comments=dict(nodes=[]), timelineItems=dict(nodes=[
                            dict(createdAt="2026-01-01T12:00:00Z", label=label, actor=dict(login="keeper"))])))
-    save("issues", issues)
+    save("issues", issues + beside.get("after", []))
     if (root / "lost").exists():
         sys.exit(1)
     print(f"https://github.com/acme/app/issues/{number}")
@@ -92,10 +98,14 @@ elif what == "api" and "/check-runs" in verb:
     # In `there` is what fails on each commit of the branch it goes to.
     if load("silent", False):
         sys.exit("GitHub gives no answer")
-    failed = load("there", {}).get(verb.split("/commits/")[1].split("/")[0], [])
+    commit = verb.split("/commits/")[1].split("/")[0]
+    failed = load("there", {}).get(commit, [])
     whole = "details_url" in argv[-1]
-    rows = [(name, "failure") for name in failed] or [("Linux", "success")] * whole
+    runs = [(name, None) for name in load("runs", {}).get(commit, [])] * whole
+    rows = [(name, "failure") for name in failed] + runs or [("Linux", "success")] * whole
     print("\n".join(json.dumps(dict(name=name, conclusion=end)) if whole else name for name, end in rows))
+elif what == "api" and "/commits/" in verb and "/status" in verb:
+    print("")
 elif what == "api" and verb.startswith("repos/"):
     print(json.dumps([["1", "completed"]]))
 elif what == "api" and any("isInMergeQueue" in a for a in argv):
@@ -433,7 +443,7 @@ fn a_job_for_others_says_all_it_takes_and_the_loop_leaves_its_files_alone() {
         "Comment `Taking this.`",
         "Branch from `main`. If you cannot comment, push that branch first",
         "If nothing here needs a change, make none. Say so in a comment, and close this issue if you can",
-        "\nJob: improve-main-mean-1\n",
+        "\nJob: improve-main-mean-1 ",
     ] {
         assert!(text.contains(part), "{part} is missing in {text}");
     }
@@ -446,6 +456,152 @@ fn a_job_for_others_says_all_it_takes_and_the_loop_leaves_its_files_alone() {
     assert_eq!(f.read("issues").as_array().unwrap().len(), 1);
     assert_eq!(done["open"].as_array().unwrap().len(), 1);
     assert_eq!(f.status(41), "Open for others.");
+}
+
+/// What a factory on another computer opens for the first part of the same project.
+fn of_another_factory() -> Value {
+    let f = Outside::new(json!({}));
+    f.pass();
+    f.read("issues")
+}
+
+#[test]
+fn what_another_factory_offers_is_not_offered_again() {
+    let theirs = of_another_factory();
+    // GitHub can give the text with the marks of a list and without them.
+    let mut plain = theirs.clone();
+    let text = plain[0]["bodyText"].as_str().unwrap();
+    let text = text.replace("- `", "").replace(['`', '*'], "");
+    plain[0]["bodyText"] = json!(text);
+    for theirs in [theirs, plain] {
+        let f = three(json!({"offer":2,"budget":4}));
+        f.write("issues", &theirs);
+        for _ in 0..3 {
+            f.pass();
+            f.later(61);
+        }
+        let issues = f.read("issues");
+        let titles = issues.as_array().unwrap().iter();
+        let titles: Vec<_> = titles
+            .map(|i| i["title"].as_str().unwrap().split(':').next().unwrap())
+            .collect();
+        assert_eq!(titles, ["mean", "low", "top"]);
+        // Its name can be the same there. It is theirs all the same, and so is its session.
+        let own = f.read(".spool/improve/main/progress.json");
+        let own = own["tracker"]["offers"]["jobs"].as_object().unwrap();
+        assert_eq!(own.keys().collect::<Vec<_>>(), ["42", "43"]);
+        let started = f.started();
+        assert_eq!(started.len(), 1);
+        assert!(started[0]["task"].as_str().unwrap().contains("issue #42"));
+    }
+}
+
+#[test]
+fn of_two_jobs_that_two_factories_open_at_once_the_second_one_steps_back() {
+    let theirs = of_another_factory();
+    for (when, own, theirs_is) in [("before", 42, 41), ("after", 41, 42)] {
+        let f = Outside::new(json!({"cloud":["sky"]}));
+        fs::write(f.root().join("sky.start"), STARTED).unwrap();
+        f.write("sky.look", &json!({"version":1,"state":"working"}));
+        let mut theirs = theirs.clone();
+        theirs[0]["number"] = json!(theirs_is);
+        f.write("beside", &json!({when:theirs}));
+        f.pass();
+        f.pass();
+        let second = when == "before";
+        assert_eq!(f.started().len(), usize::from(!second), "{when}");
+        let why = "#41 is about the same files, and it was there first.";
+        let closed = json!([{"number":own,"reason":"not planned","comment":why}]);
+        let closed = if second { closed } else { json!([]) };
+        assert_eq!(f.read("closed"), closed, "{when}");
+    }
+}
+
+#[test]
+fn a_job_that_could_not_be_opened_is_not_taken_for_one_of_another_factory() {
+    let f = Outside::new(json!({}));
+    f.write("down", &json!(true));
+    f.pass();
+    assert_eq!(f.read("issues"), json!([]));
+    fs::remove_file(f.root().join("down")).unwrap();
+    // The other one has counted as far.
+    f.write("issues", &of_another_factory());
+    f.later(120);
+    f.pass();
+    let own = f.read(".spool/improve/main/progress.json");
+    let own = own["tracker"]["offers"]["jobs"].as_object().unwrap();
+    assert_eq!(own.keys().collect::<Vec<_>>(), ["42"]);
+    f.pass();
+    assert_eq!(f.read("closed")[0]["number"], 42);
+}
+
+#[test]
+fn the_loop_leaves_alone_what_somebody_does_for_another_factory() {
+    let f = Outside::new(json!({"offer":0,"areas":[
+        area("mean", "code_.py", "check.py"), area("top", "top.py", "check_top.py")]}));
+    f.write("issues", &of_another_factory());
+    f.take();
+    let open = || {
+        let done = f.pass();
+        let open = done["open"].as_array().unwrap().iter();
+        open.map(|c| c["area"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    open();
+    assert_eq!(open(), ["top"]);
+    // A person wants it now.
+    f.json(&["improve", "idea", "mean", "Say what an empty list gives."]);
+    assert_eq!(open(), ["top", "mean"]);
+}
+
+/// Everybody can read the issue.
+#[test]
+fn a_job_for_others_names_the_program_of_its_test_without_its_place() {
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("client/venv/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let found = Command::new("sh")
+        .args(["-c", "command -v python3"])
+        .output();
+    let found = String::from_utf8(found.unwrap().stdout).unwrap();
+    std::os::unix::fs::symlink(found.trim(), bin.join("python3")).unwrap();
+    let mut mean = area("mean", "code_.py", "check.py");
+    mean["test"][0] = json!(bin.join("python3"));
+    let f = Outside::new(json!({"areas":[mean, area("top", "top.py", "check_top.py")]}));
+    f.pass();
+    let issues = f.read("issues");
+    let text = issues[0]["bodyText"].as_str().unwrap();
+    assert!(text.contains("```sh\npython3 -B check.py\n```"), "{text}");
+    assert!(!text.contains("client"), "{text}");
+
+    let mut wrapped = area("mean", "code_.py", "check.py");
+    wrapped["test"] = json!([
+        "sh",
+        "-c",
+        format!("{} -B check.py", bin.join("python3").display())
+    ]);
+    let f = Outside::new(json!({"areas":[wrapped, area("top", "top.py", "check_top.py")]}));
+    f.pass();
+    let issues = f.read("issues");
+    let text = issues[0]["bodyText"].as_str().unwrap();
+    assert!(
+        text.contains("```sh\nsh -c 'python3 -B check.py'\n```"),
+        "{text}"
+    );
+    assert!(!text.contains("client"), "{text}");
+
+    let spaced = home.path().join("Jane Doe/venv/bin");
+    fs::create_dir_all(&spaced).unwrap();
+    std::os::unix::fs::symlink(found.trim(), spaced.join("python3")).unwrap();
+    let mut named = area("mean", "code_.py", "check.py");
+    named["test"][0] = json!(spaced.join("python3"));
+    let f = Outside::new(json!({"areas":[named, area("top", "top.py", "check_top.py")]}));
+    f.pass();
+    let issues = f.read("issues");
+    let text = issues[0]["bodyText"].as_str().unwrap();
+    assert!(text.contains("```sh\npython3 -B check.py\n```"), "{text}");
+    assert!(!text.contains("Jane"), "{text}");
+    assert!(!text.contains("Doe"), "{text}");
 }
 
 #[test]
@@ -903,6 +1059,139 @@ fn what_one_merge_closes_is_not_merged_for_a_second_time() {
     );
 }
 
+/// Three jobs for others, each about a file of its own.
+fn three_jobs() -> Outside {
+    let f = three(json!({"cloud":[],"offer":3,"backlog":1}));
+    for _ in 0..3 {
+        f.pass();
+    }
+    let issues = f.read("issues");
+    let numbers = issues.as_array().unwrap().iter();
+    let numbers: Vec<_> = numbers.map(|i| i["number"].as_u64()).collect();
+    assert_eq!(numbers, [Some(41), Some(42), Some(43)], "{issues}");
+    f
+}
+
+/// What the answer to each of them changes, and which of them it is.
+fn answer(f: &Outside, number: u64, more: &str) {
+    let job = number - 9;
+    let title = &f.read("issues")[usize::try_from(job - 41).unwrap()]["title"];
+    let title = title.as_str().unwrap().to_owned();
+    let closes = json!({"closingIssuesReferences":[
+        {"number":job,"url":format!("https://github.com/acme/app/issues/{job}")}]});
+    f.hand_in(number, closes, |project| {
+        match title.split_once(':').unwrap().0 {
+            "mean" => {
+                good(project);
+                let test = fs::read_to_string(project.join("check.py")).unwrap();
+                fs::write(project.join("check.py"), test + more).unwrap();
+            }
+            name => {
+                let least = if name == "low" { "min" } else { "max" };
+                let code = format!("def {name}(rows):\n    return {least}(rows, default=0)\n");
+                fs::write(project.join(format!("{name}.py")), code).unwrap();
+                let was = fs::read_to_string(project.join(format!("check_{name}.py"))).unwrap();
+                let test = format!("{was}assert {name}([]) == 0\n{more}");
+                fs::write(project.join(format!("check_{name}.py")), test).unwrap();
+            }
+        }
+    });
+}
+
+#[test]
+fn several_answers_are_tried_at_once_and_land_in_one_look() {
+    let f = three_jobs();
+    for number in 50..53 {
+        answer(&f, number, "");
+    }
+    f.pass();
+    assert_eq!([50, 51, 52].map(|n| f.state(n)), ["OPEN"; 3]);
+    f.pass();
+    assert_eq!([50, 51, 52].map(|n| f.state(n)), ["MERGED"; 3]);
+    let all = f.git(
+        "hub.git",
+        &["grep", "-h", "-c", "== 0", "main", "--", "check*.py"],
+    );
+    assert_eq!(all.lines().count(), 3, "{all}");
+}
+
+/// Each of them is good by itself. Whoever tries them only like that lands both.
+#[test]
+fn of_two_answers_that_do_not_work_together_only_the_first_lands() {
+    let f = three_jobs();
+    let other = |n: u64| {
+        let title = f.read("issues")[usize::try_from(n).unwrap()]["title"].clone();
+        let title = title.as_str().unwrap().to_owned();
+        title.split_once(':').unwrap().0.to_owned()
+    };
+    answer(&f, 50, "");
+    // The second one counts on what the first one repairs.
+    let name = other(0);
+    let file = if name == "mean" { "code_" } else { &name };
+    let counts = format!(
+        "from {file} import {name}\ntry:\n    {name}([])\nexcept (ValueError, ZeroDivisionError):\n    pass\nelse:\n    raise AssertionError\n"
+    );
+    answer(&f, 51, &counts);
+    fs::write(f.root().join("rule"), "").unwrap();
+    for _ in 0..3 {
+        f.pass();
+    }
+    fs::remove_file(f.root().join("rule")).unwrap();
+    for _ in 0..3 {
+        f.pass();
+    }
+    assert_eq!([50, 51].map(|n| f.state(n)), ["MERGED", "OPEN"]);
+    assert_eq!(f.said(51).len(), 1, "{:?}", f.said(51));
+}
+
+#[test]
+fn an_answer_that_was_tried_together_with_a_bad_one_is_tried_again_without_it() {
+    let f = three_jobs();
+    answer(&f, 50, "raise AssertionError\n");
+    answer(&f, 51, "");
+    f.pass();
+    f.pass();
+    assert_eq!([50, 51].map(|n| f.state(n)), ["OPEN"; 2]);
+    f.pass();
+    assert_eq!([50, 51].map(|n| f.state(n)), ["OPEN", "MERGED"]);
+}
+
+#[test]
+fn a_merge_queue_gets_several_answers_in_one_look() {
+    let f = three_jobs();
+    f.write("queue", &json!([]));
+    for number in 50..53 {
+        answer(&f, number, "");
+    }
+    f.pass();
+    f.pass();
+    assert_eq!(f.read("queue"), json!([50, 51, 52]));
+    f.later(60);
+    f.pass();
+    assert_eq!(f.called("pr", "merge"), 3, "each goes there once");
+}
+
+/// A computer that restarts loses the trials that ran, and what was tried together with them.
+#[test]
+fn trials_that_were_cut_off_are_made_again() {
+    let f = three_jobs();
+    for number in 50..52 {
+        answer(&f, number, "");
+    }
+    f.pass();
+    let file = ".spool/improve/main/progress.json";
+    let mut all = f.read(file);
+    let cut = &mut all["tracker"]["offers"]["jobs"]["41"]["pulls"]["50"]["proof"];
+    assert!(cut.is_object(), "{cut}");
+    *cut = Value::Null;
+    f.write(file, &all);
+    // The second one passed beside the first, and nobody knows any more how that did.
+    f.pass();
+    assert_eq!([50, 51].map(|n| f.state(n)), ["OPEN"; 2]);
+    f.pass();
+    assert_eq!([50, 51].map(|n| f.state(n)), ["MERGED"; 2]);
+}
+
 #[test]
 fn what_one_request_in_the_merge_queue_closes_is_not_merged_for_a_second_time() {
     let f = two_ready_in_one_look();
@@ -1101,6 +1390,40 @@ fn nobody_is_told_whose_a_failed_check_is_while_github_does_not_say_it() {
 }
 
 #[test]
+fn nobody_is_told_whose_a_failed_check_is_while_main_still_runs_it() {
+    let f = Outside::new(json!({}));
+    f.pass();
+    f.write("ci", &json!([{"name":"Docs","conclusion":"FAILURE"}]));
+    let main = f.git("hub.git", &["rev-parse", "main"]);
+    f.write("runs", &json!({main.clone():["Docs"]}));
+    f.hand_in(50, json!({}), good);
+    f.pass();
+    assert!(f.said(50).is_empty(), "{:?}", f.said(50));
+    assert!(
+        f.status(41).contains("still runs on `main`"),
+        "{}",
+        f.status(41)
+    );
+    // That lasted, so its author heard of it. Then the answer comes.
+    f.later(3100);
+    f.pass();
+    assert!(
+        f.said(50)[0].contains("still runs on `main`"),
+        "{:?}",
+        f.said(50)
+    );
+    f.write("runs", &json!({}));
+    f.write("there", &json!({main:["Docs"]}));
+    for _ in 0..2 {
+        f.later(1200);
+        f.pass();
+    }
+    let said = f.said(50);
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[1].contains("That is not up to you."), "{said:?}");
+}
+
+#[test]
 fn only_plain_files_of_the_job_go_in() {
     let f = Outside::new(json!({}));
     f.pass();
@@ -1134,6 +1457,40 @@ fn only_plain_files_of_the_job_go_in() {
     f.pass();
     let said = f.said(53).remove(0);
     assert!(said.contains("It conflicts with `main`."), "{said}");
+}
+
+#[test]
+fn what_a_session_left_unfinished_keeps_its_job_for_a_day_and_not_a_week() {
+    let own = "claude/spool-41";
+    // Whose request it is, whether it lacks something, and how many hours it keeps the job.
+    for (branch, lacks, hours) in [(own, true, 24), ("answer", true, 168), (own, false, 168)] {
+        let f = Outside::new(json!({"cloud":["sky"]}));
+        fs::write(f.root().join("sky.start"), STARTED).unwrap();
+        f.write("sky.look", &json!({"version":1,"state":"ended"}));
+        f.pass();
+        f.write("rule", &json!(true));
+        f.hand_in(50, json!({"headRefName":branch}), |project| {
+            good(project);
+            if lacks {
+                fs::write(project.join("whole.py"), "import code_\n").unwrap();
+            }
+        });
+        f.later(400);
+        for _ in 0..2 {
+            f.pass();
+            f.later(400);
+        }
+        assert_ne!(f.away()["status"], "running", "{branch}: {}", f.away());
+        f.later((hours - 1) * 3600);
+        f.pass();
+        assert_eq!(f.read("closed"), json!([]), "{branch} {lacks}");
+        f.later(3600);
+        let done = f.pass();
+        let why = "A session worked on it, and nothing of that was merged.";
+        assert_eq!(f.read("closed")[0]["comment"], why, "{branch} {lacks}");
+        // The loop has these files again.
+        assert_eq!(done["open"][0]["area"], "mean", "{branch} {lacks}");
+    }
 }
 
 #[test]
@@ -1463,6 +1820,44 @@ fn a_session_shows_beside_the_agents_here_and_gets_the_credit() {
     assert_eq!(run["marks"][0]["kind"], "passed");
     f.later(2 * DAY);
     assert_eq!(shown(), (Value::Null, Value::Null));
+}
+
+#[test]
+fn a_session_gets_the_credit_under_another_branch_name_too() {
+    let more = |branch: &str, fork: bool| json!({"headRefName":branch,"author":{"login":"keeper"},"isCrossRepository":fork});
+    let f = Outside::new(json!({"cloud":["sky"]}));
+    fs::write(f.root().join("sky.start"), STARTED).unwrap();
+    // Its maker does not say what it opened.
+    f.write("sky.look", &json!({"version":1,"state":"unknown"}));
+    f.pass();
+    f.later(1200);
+    // Another agent of the same account, and a copy of the project.
+    let mut others = vec![more("codex/fix-mean", false), more("claude/fix-mean", true)];
+    others.push(more("fix-mean", false));
+    for (number, other) in (60..).zip(others) {
+        f.hand_in(number, other, good);
+        f.pass();
+        assert_eq!(f.row(41)["by"], "@keeper Spool", "{number}");
+        let mut pulls = f.read("pulls");
+        pulls[number.to_string()]["state"] = json!("CLOSED");
+        f.write("pulls", &pulls);
+    }
+    f.hand_in(50, more("claude/fix-mean-1-x9f2", false), good);
+    f.pass();
+    assert_eq!(f.row(41)["by"], "sky");
+    // A second one is not its own while the first is open.
+    f.hand_in(51, more("claude/fix-mean-2", false), good);
+    f.pass();
+    let done = f.pass();
+    assert_eq!(done["landings"][0]["by"], "sky");
+    let own = f.read(".spool/improve/main/progress.json");
+    let own = &own["tracker"]["offers"]["jobs"]["41"]["pulls"]["51"];
+    assert_eq!(own["by"], "@keeper Spool");
+    let job = f.away();
+    assert_eq!(
+        (&job["status"], &job["away"]["status"]),
+        (&json!("verified"), &json!("#50 was merged for it."))
+    );
 }
 
 #[test]

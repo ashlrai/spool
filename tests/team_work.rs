@@ -10,7 +10,7 @@ use std::{
     path::PathBuf,
     process::{Child, Command, Output, Stdio},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const ADAPTER: &str = r#"
@@ -1200,6 +1200,50 @@ fn a_request_sent_before_the_clock_moved_back_can_still_be_acknowledged() {
 }
 
 #[test]
+fn messages_are_read_in_the_order_in_which_they_were_written() {
+    let f = Fixture::new();
+    f.init();
+    let ids = |status: &Value| -> Vec<String> {
+        let rows = status["messages"].as_array().unwrap().iter();
+        rows.map(|m| m["id"].as_str().unwrap().into()).collect()
+    };
+    let write = |id: &str| {
+        let args = ["send", "--from", "operator", "--to", "a", "--id", id];
+        let child = f.child(&args, Some(json!({"text":id})));
+        Fixture::result(child.wait_with_output().unwrap(), true);
+    };
+    // Within one second, and then the clock went back an hour. One is older than all events.
+    ["z-not-yet", "m-green", "a-go"]
+        .iter()
+        .for_each(|id| write(id));
+    let path = f.state();
+    let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let at = saved["messages"]["a-go"]["at"].as_u64().unwrap();
+    let messages = saved["messages"].as_object_mut().unwrap();
+    for m in messages.values_mut() {
+        m["at"] = json!(at + 3600);
+    }
+    let mut old = messages["a-go"].clone();
+    old["at"] = json!(at - 60);
+    messages.insert("n-old".into(), old);
+    fs::write(&path, saved.to_string()).unwrap();
+    write("b-later");
+    let written = ["n-old", "z-not-yet", "m-green", "a-go", "b-later"];
+    assert_eq!(ids(&f.ok(&["inbox", "--agent", "a"])), written);
+    let mut newest = ids(&f.ok(&["status"]));
+    newest.reverse();
+    assert_eq!(newest, written);
+    let report = f.ok(&[
+        "work", "--agent", "a", "--live", "--jobs", "1", "--limit", "2",
+    ]);
+    let rows = report["results"].as_array().unwrap().iter();
+    let asked: Vec<_> = rows
+        .map(|row| row["message_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(asked, written[..2], "{report}");
+}
+
+#[test]
 fn a_message_sent_before_the_clock_moved_back_can_still_be_answered() {
     let f = Fixture::new();
     f.init();
@@ -1804,8 +1848,15 @@ fn done_messages_make_room_and_what_is_still_needed_stays() {
     let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     state["messages"]["asked"]["at"] = json!(1);
     state["messages"]["asked"]["acknowledged_at"] = json!(1);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = now.unwrap().as_secs();
     for n in 0..2045 {
-        let day = if n < 2000 { 1 } else { u64::MAX / 2 };
+        let day = match n {
+            // The clock was ahead at that moment, so nobody knows when it was.
+            0 => now + 30 * 86_400,
+            1..2000 => 1,
+            _ => now,
+        };
         state["messages"][format!("fill{n:04}")] = json!({"from":"operator","to":"b","at":1,
             "acknowledged_at":day,"reply_to":null,"text":"PRIVATE_REQUEST_fill"});
     }

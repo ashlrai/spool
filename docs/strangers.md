@@ -70,7 +70,8 @@ A change lands only if all of this is true, in this order:
 Then it comes into your project as one commit, with a text by Spool. Whoever adds something
 meanwhile, or changes the text or the branch, starts over. If your project has a merge queue or
 does not allow squash merges, GitHub keeps each commit as it is. Then only a request with one
-commit lands by itself, so allow squash merges if you can.
+commit lands by itself, so allow squash merges if you can. The agents read what that commit
+says, and one with a line that only Spool writes, such as `Spool-Job:`, waits for you.
 
 ## What waits for you
 
@@ -97,8 +98,10 @@ nothing for sending one, and you do for reading it.
   files, and Spool only compares.
 - **Its checks run on GitHub,** which gives a run from a fork no key. Do not use
   `pull_request_target` in your workflows, because such a run gets them.
-- **Turn on a rule for your main branch** that asks for your checks. Then GitHub refuses, too,
-  what Spool should not have merged.
+- **Turn on a rule for your main branch** that asks for your checks, and one for each other
+  branch that you release from that asks for a review. Then GitHub refuses, too, what Spool
+  should not have merged. If something landed in another branch all the same, your inbox says
+  so at once.
 - **Wait before a release.** Spool's own [releases](releases.md#publish-what-is-on-main) wait
   until a change from outside has been on `main` for six hours, and name it.
 

@@ -4,8 +4,9 @@ use super::*;
 use crate::{
     engine::called,
     pace::{self, Limit},
+    store::Staging,
 };
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ptr, slice};
 
 const LOOKAHEAD: usize = 8;
 const MAX_PEERS: usize = 64;
@@ -87,6 +88,7 @@ fn candidates<'a>(
     pool: &'a Pool,
     permissions: &Permissions,
     ledger: &Ledger,
+    open: &BTreeSet<*const Action>,
 ) -> Option<Vec<&'a Action>> {
     let peer = &task.entry;
     if peer.binding.is_some()
@@ -96,7 +98,27 @@ fn candidates<'a>(
     {
         return None;
     }
-    task.candidates(pool, permissions).ok()
+    let mut all = task.candidates(pool, permissions).ok()?;
+    all.retain(|action| open.contains(&ptr::from_ref(*action)));
+    Some(all)
+}
+
+/// What the ledger lets begin now. One that is off or rests is no way out for a later job,
+/// so nobody may count on it.
+fn open(pool: &Pool, ledger: &Ledger, at: u64) -> BTreeSet<*const Action> {
+    let others = ledger.occupancy(true);
+    let begins = |action: &&Action| {
+        let mut staged = Staging::default();
+        let mut stage = |keys| staged.stage(ledger, pool, keys, at, &others);
+        stage(&action.readers)
+            .and_then(|()| stage(slice::from_ref(&action.writer)))
+            .is_ok()
+    };
+    pool.actions
+        .values()
+        .filter(begins)
+        .map(ptr::from_ref)
+        .collect()
 }
 
 fn head_options<'a>(
@@ -176,11 +198,13 @@ impl Lookahead<'_> {
         if heads.len() < 2 {
             return Ok(());
         }
+        let open = open(pool, ledger, at);
         let can_start = |actions: &[&Action]| {
             actions.iter().any(|a| {
                 let costs = pace::costs(pool, ledger, at, a);
                 let keys = || a.readers.iter().chain([&a.writer]);
                 !costs.iter().any(|(_, left, cost)| left < cost)
+                    && keys().all(|id| !ledger.off.contains(id))
                     && (!engine.permissions.live
                         || keys().all(|id| choice.observations.contains_key(id)))
                     && health::require(&choice.observations, engine.permissions, keys()).is_ok()
@@ -196,10 +220,9 @@ impl Lookahead<'_> {
                     return None;
                 }
                 let task = Task::load(queue, peer.clone());
-                let actions = task
-                    .as_ref()
-                    .ok()
-                    .and_then(|task| candidates(queue, task, pool, engine.permissions, ledger));
+                let actions = task.as_ref().ok().and_then(|task| {
+                    candidates(queue, task, pool, engine.permissions, ledger, &open)
+                });
                 // A damaged job is held at its turn. An intact, already started
                 // job still prevents a later peer from covering a deadline.
                 let skip = match &actions {
@@ -231,6 +254,7 @@ impl Lookahead<'_> {
                             .iter()
                             .map(|cost| &cost.0)
                             .eq(selected_costs.iter().map(|cost| &cost.0))
+                        && !ledger.off.contains(&a.writer)
                         && health::require(
                             &choice.observations,
                             engine.permissions,

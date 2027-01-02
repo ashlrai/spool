@@ -84,6 +84,8 @@ struct Current {
     before: Vec<String>,
     /// The disk had no room for what `record` says of it.
     unwritten: bool,
+    /// The engine could not read its file, see `hold`.
+    held: bool,
     draft: Option<Draft>,
     checked_case: Option<Value>,
 }
@@ -123,6 +125,7 @@ pub struct Bridge {
     pub worker: Mutex<()>,
     leader: Mutex<()>,
     refresh: Mutex<()>,
+    team_wait: Mutex<()>,
     browser_reader: Mutex<()>,
     usage_access: Mutex<()>,
     maintenance: Mutex<()>,
@@ -195,12 +198,14 @@ impl Bridge {
                 pool: None,
                 before: vec![],
                 unwritten: false,
+                held: false,
                 draft: None,
                 checked_case: None,
             }),
             worker: Mutex::new(()),
             leader: Mutex::new(()),
             refresh: Mutex::new(()),
+            team_wait: Mutex::new(()),
             browser_reader: Mutex::new(()),
             usage_access: Mutex::new(()),
             maintenance: Mutex::new(()),
@@ -274,6 +279,7 @@ impl Bridge {
         if said {
             written?;
         }
+        state.held = false;
         state.draft = None;
         state.checked_case = None;
         let before = state.pool.replace(ws.clone());
@@ -542,6 +548,8 @@ impl Bridge {
             // Polling a cached snapshot never launches a worker. Keep it
             // available while a native folder choice is open.
             Request::Snapshot { refresh: false, .. }
+            // A local event wait must not hold up a factory or access change.
+            | Request::TeamWait { .. }
             | Request::Catalog {}
             | Request::Demo { .. }
             | Request::CheckCase {}
@@ -771,6 +779,32 @@ impl Bridge {
             Request::Team {} => {
                 ws.trusted()?;
                 call(&["team", "status"])
+            }
+            Request::TeamWait { pool_sha256, after } => {
+                ws.trusted()?;
+                ensure!(digest(&pool_sha256), "Invalid team pool");
+                let _reading = self
+                    .team_wait
+                    .try_lock()
+                    .map_err(|_| anyhow::anyhow!("Already waiting for team activity"))?;
+                let page = call(&[
+                    "bus",
+                    "--expect-pool",
+                    &pool_sha256,
+                    "events",
+                    "--after",
+                    &after.to_string(),
+                    "--limit",
+                    "1",
+                    "--wait",
+                    "30",
+                ])?;
+                // A wake carries no event data. Read the current mailbox separately
+                // through the ordinary trusted request, even after a cursor gap.
+                self.workspace(token)?.trusted()?;
+                ensure!(page["pool_sha256"] == pool_sha256, CHANGED);
+                let head = page["head"].as_u64().context("Missing event cursor")?;
+                Ok(json!(head))
             }
             Request::AddClient {
                 pool_sha256,
@@ -1711,14 +1745,24 @@ impl Bridge {
             Request::Improve {} => call(&["improve", "status", "--all"]),
             Request::ImproveIdea { area, text } => {
                 ws.trusted()?;
-                let area = identifier(&area)?;
                 ensure!(
                     (4..=2000).contains(&text.trim().chars().count()),
                     "Describe the idea in 4 to 2000 characters"
                 );
                 // The text is one argument. "--" keeps a leading dash from
                 // looking like a flag.
-                let said = call(&["improve", "idea", "--", area, text.trim()])?;
+                let mut idea = vec!["improve", "idea", "--"];
+                if area.is_empty() {
+                    // An agent finds it. A single word would be taken for its name.
+                    ensure!(
+                        text.split_whitespace().count() > 1,
+                        "Describe the idea in more than one word"
+                    );
+                } else {
+                    idea.push(identifier(&area)?);
+                }
+                idea.push(text.trim());
+                let said = call(&idea)?;
                 let mut report = call(&["improve", "status", "--all"])?;
                 report["noted"] = said["noted"].clone();
                 Ok(report)
@@ -1726,6 +1770,51 @@ impl Bridge {
             Request::ImproveHold { paused } => {
                 ws.trusted()?;
                 call(&["improve", if paused { "pause" } else { "continue" }])?;
+                call(&["improve", "status", "--all"])
+            }
+            Request::ImproveDraft { aim } => {
+                ws.trusted()?;
+                ensure!(aim.len() <= 4096, "Say what matters in fewer words");
+                let Some(project) = dialog::folder("Choose the project to improve") else {
+                    return Ok(Value::Null);
+                };
+                // A leading dash in it would look like a flag.
+                let aim = format!("--aim={}", aim.trim());
+                let said = call(&["improve", "draft", path_str(&project)?, &aim])?;
+                let mut report = call(&["improve", "status", "--all"])?;
+                report["drafted"] = said;
+                Ok(report)
+            }
+            Request::ImproveStart { seconds, keep } => {
+                ws.trusted()?;
+                ensure!(keep || (1..=86_400).contains(&seconds), "Invalid duration");
+                let folder = ws.file.parent().context("Missing pool folder")?;
+                let program = folder.join("improve.json");
+                let seconds = seconds.to_string();
+                let allowed = self.access(&ws.file);
+                let improve = ["improve", "run", path_str(&program)?];
+                let mut work = queue_work_args(None, &seconds, path_str(&allowed)?);
+                ws.flags(&mut work);
+                // This app can end before they do.
+                let start = |args: &[&str], timed: &[&str]| -> Result<()> {
+                    let args = match keep {
+                        true => [&["service", "start"], args].concat(),
+                        false => [args, timed].concat(),
+                    };
+                    let said = call(&args)?;
+                    let error = said["error"].as_str();
+                    ensure!(
+                        error.is_none(),
+                        "It could not start: {}",
+                        error.unwrap_or_default()
+                    );
+                    Ok(())
+                };
+                start(&improve, &["--for-seconds", &seconds, "--background"])?;
+                let queue = call(&["queue", "status"])?;
+                if queue["consumer_active"] != true {
+                    start(&work, &["--background"])?;
+                }
                 call(&["improve", "status", "--all"])
             }
             _ => bail!("Unknown operation"),

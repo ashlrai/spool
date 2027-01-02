@@ -118,7 +118,7 @@ class ScriptTests(unittest.TestCase):
         (self.tools / name).write_text(f"#!/bin/sh\n{says}\n")
         (self.tools / name).chmod(0o755)
 
-    def install(self, part=1.0, path="", app=None, stderr=subprocess.PIPE, tools=""):
+    def install(self, part=1.0, path="", app=None, stderr=subprocess.PIPE, tools="", cwd=None):
         script = (SITE / ("install.ps1" if WINDOWS else "install.sh")).read_text(encoding="utf-8")
         script = script[:int(len(script) * part)].replace("=/Applications", "=" + shlex.quote(str(self.everyone)))
         env = dict(os.environ, HOME=str(self.root), SPOOL_RELEASES=self.url, SPOOL_INSTALL_DIR=str(self.to),
@@ -130,7 +130,7 @@ class ScriptTests(unittest.TestCase):
             argv = ["powershell", "-NoProfile", "-Command", f"Get-Content -Raw '{self.root / 'script'}' | iex"]
             return subprocess.run(argv, env=env, capture_output=True, text=True, timeout=120, check=False)
         argv = ["sh", "-s", "--", app] if app else ["sh"]
-        return subprocess.run(argv, input=script, env=env, stdout=subprocess.PIPE, stderr=stderr, text=True,
+        return subprocess.run(argv, input=script, env=env, cwd=cwd, stdout=subprocess.PIPE, stderr=stderr, text=True,
                               timeout=60, check=False)
 
     def installed(self, tag, target=HERE):
@@ -214,6 +214,33 @@ class ScriptTests(unittest.TestCase):
             done = self.install(path=str(Path(sys.executable).parent))
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertIn("spool up spool-demo", done.stdout)
+
+    @unittest.skipIf(WINDOWS, "uses the Unix installer")
+    def test_a_second_demo_leaves_the_first_alone(self):
+        self.release("v9.8.7", b'#!/bin/sh\nif [ "$1" = up ]; then mkdir "$2"; else echo "spool 9.8.7"; fi\n')
+        work = self.root / "work here"
+        work.mkdir()
+
+        def demo(expected):
+            done = self.install(cwd=work)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            offer = re.search(r"\bspool up (spool-demo(?:-[0-9]+)?)$", done.stdout, re.M)
+            self.assertIsNotNone(offer, done.stdout)
+            self.assertEqual(offer[1], expected)
+            self.assertFalse((work / expected).exists())
+            subprocess.run([self.program, "up", offer[1]], cwd=work, check=True)
+            self.assertTrue((work / expected).is_dir())
+
+        demo("spool-demo")
+        saved = work / "spool-demo" / "result"
+        saved.write_text("keep")
+        demo("spool-demo-2")
+        (work / "spool-demo-3").write_text("file")
+        (work / "spool-demo-4").symlink_to("missing")
+        demo("spool-demo-5")
+        self.assertEqual(saved.read_text(), "keep")
+        self.assertEqual((work / "spool-demo-3").read_text(), "file")
+        self.assertTrue((work / "spool-demo-4").is_symlink())
 
     @unittest.skipIf(WINDOWS, "uses a Unix shell stub")
     def test_older_python_leaves_the_standalone_cli_and_explains_the_demo_requirement(self):

@@ -70,7 +70,9 @@ export function handler(options = {}) {
         if (account && planId) {
           const { userId, row } = account
           await ctx.store.saveEntitlement({
-            user_id: userId, plan: planId, status: 'active', at,
+            // A purchase says less than its subscription, such as how many seats it has, and is told a moment
+            // later. Its checkout is older than both, so with that time it never outdates the subscription.
+            user_id: userId, plan: planId, status: 'active', at: Number.isInteger(object.created) ? object.created : at,
             interval: intervalOf(object, row?.interval),
             until_at: untilOf(object, row?.until_at),
             seats: row?.seats,

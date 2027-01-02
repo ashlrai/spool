@@ -69,6 +69,10 @@ command prints that fix:
 The workers here are small Python scripts, so this says nothing about how good a
 model is.
 
+With a copy of the Spool source, you can also
+[try an offline repair that takes two attempts](../examples/cycle-repair/README.md)
+and see how a failed check guides the second edit.
+
 ## 3. Connect your agents
 
 See who is signed in. `signed_out` means: sign in with that tool's own command.
@@ -113,6 +117,32 @@ and its work records. If you move its folder, run `spool pool --moved` in it
 afterwards, because until then no agent can start. Did you begin with one account? In the
 factory, `spool pool --connect codex --track codex` adds the next one.
 [Accounts and models](providers.md) has every other choice.
+
+### Optional permissions on a Mac
+
+You can do the offline demo and use the command-line coding agents without
+turning on these optional permissions. Choose only those for a feature you use.
+Check the app that actually runs that feature: permission for Terminal does
+not prove that the Spool desktop app has it, or the other way round.
+
+- **Read teammate replies in Messages:** if you enable reply reading and macOS
+  blocks it, see [Read what it answers](persistent-agents.md#read-what-it-answers).
+  Full Disk Access lets an app access private files outside Messages as well.
+  You can leave it off and choose **GitHub is enough** in Spool's inbox instead.
+- **Read usage pages in Chrome:** in **Resources → Usage**, check permissions
+  before enabling the Chrome reader. Accessibility allows control of your Mac;
+  Automation lets an app control other apps, including Chrome. These are for
+  the selected Chrome reader, not a requirement for every model or usage source.
+  See [the Chrome reader](browser.md#on-a-mac-without-an-extension).
+- **Update the desktop app:** if macOS blocks an app replacement and asks for
+  App Management, that permission allows an app to update or delete other apps.
+  It is not needed to run your coding jobs. You can decline and use the
+  [manual update instructions](releases.md#keep-spool-up-to-date) instead.
+
+Review or remove the permissions yourself in **System Settings → Privacy &
+Security** ([Apple's guide](https://support.apple.com/guide/mac-help/mchl211c911f/mac)).
+After a change, check again from the app that needs the feature. A sign-in or
+a working coding agent does not establish these permissions.
 
 ## 4. Take a project
 
@@ -162,22 +192,13 @@ Say what to improve, in `spool-home`. A budget of 4 pays for one change.
 
 ```sh
 cd ../spool-home
-cat > improve.json <<'JSON'
-{
-  "version": 1,
-  "repo": "../my-project",
-  "aim": "Small, exact sums.",
-  "areas": [
-    {"id": "mean", "files": ["mean.py"], "tests": ["test_mean.py"],
-     "test": ["python3", "-m", "unittest", "test_mean"]}
-  ],
-  "budget": 4
-}
-JSON
+spool improve draft ../my-project --aim "Small, exact sums." --budget 4
 spool improve run improve.json --plan
 ```
 
-The plan shows the first request and starts nothing. Each worker has its own
+The first command writes `improve.json`. Each source with a test of the same name becomes an
+area that agents may change, here `mean.py` with `test_mean.py`. The plan shows the first
+request and starts nothing. Each worker has its own
 `context_bytes` limit on the complete [serialized request](protocol.md#write-a-worker),
 including the goal, files and feedback. If every considered route rejects the
 request for size, the queue reports the required bytes and largest rejected limit.

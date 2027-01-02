@@ -53,6 +53,18 @@ test('the pricing page lists every plan id from site/pricing.json', () => {
     }
     assert.match(readFileSync(join(out, 'index.html'), 'utf8'), /id="get"/)
     assert.match(readFileSync(join(out, 'contact.html'), 'utf8'), /id="enterprise-form"/)
+    const agentPage = readFileSync(join(out, 'agents.html'), 'utf8')
+    const agentText = readFileSync(join(out, 'agents.md'), 'utf8')
+    const setupText = readFileSync(join(out, 'llms.txt'), 'utf8')
+    const betaAccess = 'https://spoolsf.com' + inquiry
+    for (const guide of [agentPage, agentText, setupText]) {
+      assert.match(guide, /Spool Cloud is a paid private beta\./)
+      assert.match(guide, /Public signup is closed\./)
+      assert.ok(guide.includes(betaAccess))
+    }
+    assert.ok(agentPage.includes(`<a href="${betaAccess}">Request beta access</a>`))
+    assert.match(agentText, /needs a hosted service that anyone can sign up for today/)
+    assert.match(setupText, /The local setup\s+below does not activate a hosted factory\./)
     assert.doesNotMatch(main, /<form|<script|\/api\/|checkout/i)
     assert.ok(page.includes('rel="canonical" href="https://spoolsf.com/pricing"'))
     // The build publishes site/pricing.md below its directory link. Refresh it with
@@ -86,7 +98,7 @@ test('the comparison follows the catalog, including the minimum Team bill and sh
     .replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
   assert.match(comparison('Pay as you go'), /Metered.*\$0 base \+ usage.*\$0\.014 per compute minute/)
   assert.match(comparison('Pro'), /\$31 a month.*\$310 a year/)
-  assert.match(comparison('Team'), /\$41 a seat a month.*\$410 a seat a year.*3 seats.*\$123 a month/)
+  assert.match(comparison('Team'), /\$41 a seat a month.*\$410 a seat a year.*3 seats.*\$123 a month or \$1230 a year/)
   assert.match(comparison('Team'), /per seat.*475 agent runs.*21 linked repos for the team/)
   assert.ok(visible.includes('<th scope="row">Compute minute</th><td>$0.014</td><td>$0.011</td>'))
   assert.doesNotMatch(visible, /STRIPE_PRICE/)
@@ -96,7 +108,7 @@ test('a plan with seats says what counts for each of them and with how many it b
   const shown = markdown(config).split('\n## ')
   const team = config.plans.find(plan => plan.id === 'team')
   const about = shown.find(part => part.startsWith(team.name + '\n'))
-  assert.ok(about.includes(`It begins with ${team.min_seats} seats, so with $${team.min_seats * team.monthly_usd} a month.`), about)
+  assert.ok(about.includes(`It begins with ${team.min_seats} seats, so with $${team.min_seats * team.monthly_usd} a month or $${team.min_seats * team.annual_usd} a year.`), about)
   assert.ok(about.includes(`Included each month for each seat: ${team.included.hosted_factory_hours} hosted factory hours, ${team.included.agent_runs} agent runs, ${team.included.compute_minutes} compute minutes.`), about)
   // What a contract sets is not the same as nothing.
   const enterprise = shown.find(part => part.startsWith('Enterprise\n'))

@@ -2,18 +2,20 @@
 //! contacts nobody.
 use super::*;
 use crate::{
-    access,
-    contribute::{receive, waiting},
+    access, agents,
+    contribute::{receive, turned_away, waiting},
     engine,
     fleet::LOCAL,
-    hands, holdings, kit, lead, offers, queue, rehearsal,
+    hands, holdings, kit, lead, offers,
+    queue::{self, after},
+    rehearsal,
     report::countdown,
     requests, service,
     show::usd,
     sign_ins,
     store::Ledger,
     team, teammates, topology,
-    trace::long,
+    trace::{long, many},
     upkeep,
 };
 use std::{cell::OnceCell, collections::BTreeMap, time::UNIX_EPOCH};
@@ -21,6 +23,19 @@ use std::{cell::OnceCell, collections::BTreeMap, time::UNIX_EPOCH};
 /// Whether Spool itself reads Claude's usage page here. Elsewhere Chrome's extension does.
 pub(super) fn has_page(pool: &Pool) -> bool {
     cfg!(target_os = "macos") && offers::tracks_duet(pool)
+}
+
+/// Why none of the agents may do a job.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Bar<'a> {
+    /// No agent of this pool can.
+    Nobody,
+    /// Somebody can, once the agents start again.
+    Start,
+    /// Those who can are switched off.
+    Off(Vec<&'a str>),
+    /// Those who can are paid for each call, as far as Spool knows. No start allows that by itself.
+    Costs(Vec<&'a str>),
 }
 
 struct See<'a> {
@@ -64,6 +79,7 @@ pub(super) fn all(pool: &Pool, state: &Path, book: &Book, data: &Value) -> Vec<E
         See::computers,
         See::sign_ins,
         See::outgrown_tools,
+        See::strays,
         See::credits,
         See::page,
         See::endings,
@@ -82,6 +98,22 @@ pub(super) fn all(pool: &Pool, state: &Path, book: &Book, data: &Value) -> Vec<E
 }
 
 const DAY: u64 = 24 * HOUR;
+
+/// One teammate does not bury what all others ask. Its next one follows once these are answered.
+fn oldest(entries: impl Iterator<Item = Entry>) -> Vec<Entry> {
+    let mut rows = BTreeMap::<_, Vec<_>>::new();
+    for entry in entries {
+        let mine = rows.entry((entry.from.clone(), entry.kind));
+        mine.or_default().push(entry);
+    }
+    for mine in rows.values_mut().filter(|mine| mine.len() > MAX_OPEN) {
+        let more = mine.len() - MAX_OPEN;
+        mine.truncate(MAX_OPEN);
+        let last = &mut mine[MAX_OPEN - 1].why;
+        write!(last, " More from it that wait after this one: {more}.").expect("a string");
+    }
+    rows.into_values().flatten().collect()
+}
 /// What the agent hears that starts over on work that failed.
 const AGAIN: &str =
     "Nobody could finish this so far. Find out why first, and then take another way.";
@@ -109,6 +141,17 @@ fn on(host: &str) -> String {
         LOCAL => "this computer".into(),
         host => host.into(),
     }
+}
+
+/// That this one may work although it can cost money. Nobody says that from a phone.
+fn may_cost(agent: &agents::Agent) -> Answer {
+    let run = ["pool", "--connect", &agent.id, "--may-cost-money"];
+    let label = format!("Let {} work", agent.name);
+    let answer = Answer {
+        id: agent.id.clone(),
+        ..Answer::new("", &label, &run)
+    };
+    answer.here()
 }
 
 /// A person signs in in a terminal, which Spool opens where it can. A second account of a tool
@@ -168,7 +211,9 @@ impl<'a> See<'a> {
     fn stuck(&self) -> &[(&'a Value, Mission)] {
         self.stuck.get_or_init(|| {
             let waits = |row: &&&Value| {
-                !self.old(row) && matches!(said(row, "status"), "blocked" | "paused")
+                !self.old(row)
+                    && matches!(said(row, "status"), "blocked" | "paused")
+                    && !after::explains(said(row, "reason"))
             };
             let load = |row: &&'a Value| Some((*row, self.mission(said(row, "id"))?));
             self.jobs.iter().filter(waits).filter_map(load).collect()
@@ -242,17 +287,42 @@ impl<'a> See<'a> {
                 ("failed" | "verified", _) if whole.is_some() => continue,
                 // Its plan stands still for it, and says so.
                 ("failed", _) if self.stopped(row) => continue,
-                ("failed", _) => {
-                    let text = self.again(row, "");
-                    let again = Answer {
-                        run: text.run.clone(),
-                        says: Some(AGAIN.into()),
-                        ..Answer::new("again", "", &[])
-                    };
-                    let look = Answer::open("", "job", &["trace", &run]);
+                ("blocked", after::CLASH) => {
+                    let look = Answer::open("", "job", &["queue", "status", id]);
                     Entry {
-                        text: Some(text),
-                        ..entry(FAILED, vec![again, Answer::go(""), look])
+                        case: "plan.clash",
+                        ask: format!("Look at why {} cannot begin.", words::work(id)),
+                        why: format!("{} No agent works on it before.", said(row, "why")),
+                        ..entry("plan", vec![look, cancel])
+                    }
+                }
+                ("failed", _) => {
+                    let (text, answers) = self.another(row);
+                    let text = Some(text);
+                    match self.behind(id) {
+                        0 => Entry {
+                            text,
+                            ..entry(FAILED, answers)
+                        },
+                        // Failed jobs can be let go one by one, but not one that others need.
+                        waiting => {
+                            let wait = if waiting == 1 { "waits" } else { "wait" };
+                            let jobs = crate::trace::many(waiting as u64, "job");
+                            Entry {
+                                case: "plan.behind",
+                                ask: format!(
+                                    "No agent could finish {}, and others need it. Try again?",
+                                    words::work(id)
+                                ),
+                                waiting,
+                                text,
+                                why: format!(
+                                    "Every try failed its check or used up its budget. {jobs} \
+                                     {wait} behind it and cannot begin before it has passed."
+                                ),
+                                ..entry("plan", answers)
+                            }
+                        }
                     }
                 }
                 ("verified", _) => Entry {
@@ -269,6 +339,20 @@ impl<'a> See<'a> {
             });
         }
         out
+    }
+
+    /// How many jobs wait for this one, also behind others that do.
+    fn behind(&self, id: &'a str) -> usize {
+        let (mut all, mut next) = (BTreeSet::new(), vec![id]);
+        while let Some(id) = next.pop() {
+            for row in &self.jobs {
+                let mut ahead = row["after"].as_array().into_iter().flatten();
+                if ahead.any(|job| job == id) && all.insert(said(row, "id")) {
+                    next.push(said(row, "id"));
+                }
+            }
+        }
+        all.len()
     }
 
     /// Whether a plan waits for this job, which failed.
@@ -297,14 +381,7 @@ impl<'a> See<'a> {
                     if said(row, "status") != "failed" || self.over(row) {
                         continue;
                     }
-                    let text = self.again(row, "");
-                    let again = Answer {
-                        run: text.run.clone(),
-                        says: Some(AGAIN.into()),
-                        ..Answer::new("again", "", &[])
-                    };
-                    let run = format!("q-{job}");
-                    let see = Answer::open("", "job", &["trace", &run]);
+                    let (text, answers) = self.another(row);
                     let ask = format!("A step of the plan {id} failed. Try it again?");
                     let why = format!(
                         "{passed} of its {} checks pass. Nothing that comes after {job} begins \
@@ -315,7 +392,7 @@ impl<'a> See<'a> {
                         job: Some(job.into()),
                         since: row["updated_at"].as_u64(),
                         text: Some(text),
-                        ..entry("plan", job, &ask, &why, vec![again, Answer::go(""), see])
+                        ..entry("plan", job, &ask, &why, answers)
                     });
                 }
                 "invalid" if plan["changed"].is_array() => {
@@ -375,6 +452,19 @@ impl<'a> See<'a> {
             || row["updated_at"].as_u64().unwrap_or(0) + WEEK < self.at
             || self.asks(id)
             || self.jobs.iter().any(later)
+    }
+
+    /// What to do about one that failed, and the words for another try.
+    fn another(&self, row: &Value) -> (Field, Vec<Answer>) {
+        let text = self.again(row, "");
+        let again = Answer {
+            run: text.run.clone(),
+            says: Some(AGAIN.into()),
+            ..Answer::new("again", "", &[])
+        };
+        let run = format!("q-{}", said(row, "id"));
+        let look = Answer::open("", "job", &["trace", &run]);
+        (text, vec![again, Answer::go(""), look])
     }
 
     /// Words that make a new job of one that ended.
@@ -540,13 +630,28 @@ impl<'a> See<'a> {
                 "" => format!("It is {} and has the label that you chose.", draft.place),
                 by => format!("{by} asked for it in {}.", draft.place),
             };
-            if title != whole {
-                write!(why, " All of it: “{}”", excerpt(&whole, 1000)).expect("a string");
+            let linked = draft.link.starts_with("https://");
+            // A yes is for all of the words, so whatever is not shown here is named.
+            let rest = match (linked, draft.more > 0) {
+                (true, _) => "Read all of it there first.",
+                (false, true) => "Read the request for the rest.",
+                (false, false) => "The job has the rest.",
+            };
+            let shown = excerpt(&whole, 1000);
+            if shown != whole {
+                let words = many(whole.split(' ').count() as u64, "word");
+                write!(why, " The beginning of {words}: “{shown}” {rest}").expect("a string");
+            } else if title != whole {
+                write!(why, " All of it: “{whole}”").expect("a string");
+            }
+            if draft.more > 0 {
+                let words = many(draft.more as u64, "word");
+                write!(why, " It also has {words} of text. {rest}").expect("a string");
             }
             let mission = draft.mission.to_str()?;
             let add = ["queue", "add", mission, "--id", &draft.id];
             let mut answers = vec![Answer::new("yes", "", &add), Answer::go("")];
-            if draft.link.starts_with("https://") {
+            if linked {
                 answers.push(Answer::open("", &draft.link, &[]));
             }
             Some(Entry {
@@ -649,17 +754,29 @@ impl<'a> See<'a> {
     }
 
     /// Jobs that nobody may take as things are, by those who could if they were on.
-    fn barred(&self) -> BTreeMap<Option<Vec<&str>>, Vec<&'a Value>> {
+    fn barred(&self) -> BTreeMap<Bar<'a>, Vec<&'a Value>> {
         let mut out = BTreeMap::<_, Vec<_>>::new();
         let off = |id: &&str| self.data["workers"][*id]["off"] == true;
+        let costs = |id: &&str| {
+            let group = &self.pool.resources[*id].group;
+            self.pool.groups[group].billing == "api"
+        };
         for (row, mission) in self.stuck() {
             if row["reason"] == "no_agent_allowed" {
                 let able = self.pool.resources.iter();
                 let able = able.filter(|(id, r)| !r.disabled && mission.permits(id, r));
                 let able: Vec<_> = able.map(|(id, _)| id.as_str()).collect();
-                let some = !able.is_empty();
-                let ids = some.then(|| able.into_iter().filter(off).collect());
-                out.entry(ids).or_default().push(*row);
+                let ids: Vec<_> = able.iter().copied().filter(off).collect();
+                let bar = if able.is_empty() {
+                    Bar::Nobody
+                } else if !ids.is_empty() {
+                    Bar::Off(ids)
+                } else if able.iter().all(costs) {
+                    Bar::Costs(able)
+                } else {
+                    Bar::Start
+                };
+                out.entry(bar).or_default().push(*row);
             }
         }
         out
@@ -685,7 +802,7 @@ impl<'a> See<'a> {
             !self.old(row)
                 && match said(row, "status") {
                     "queued" | "interrupted" => true,
-                    "blocked" => reason != "no_agent_allowed",
+                    "blocked" => reason != "no_agent_allowed" && !after::explains(reason),
                     "paused" => reason != "requires_original_mode",
                     // These go on by themselves, but only while a shift runs.
                     "held" => reason == "lost_calls",
@@ -698,7 +815,7 @@ impl<'a> See<'a> {
         let barred = if working {
             None
         } else {
-            self.barred().remove(&Some(vec![]))
+            self.barred().remove(&Bar::Start)
         };
         let added: Vec<_> = added.chain(barred.into_iter().flatten()).collect();
         let plans = q["ready_plans"].as_u64().unwrap_or(0) as usize;
@@ -787,6 +904,25 @@ impl<'a> See<'a> {
                     format!(
                         "It failed, and Spool keeps trying.{BROKE}{}",
                         show::plain(&why)
+                    ),
+                )
+            });
+        }
+        for (name, lost, again) in service::blind(self.state, self.pool) {
+            let what = if name == "queue" { "the queue" } else { &name };
+            out.push(Entry {
+                waiting,
+                answers: vec![
+                    Answer::open("See what runs", "queue", &["service", "status"]),
+                    Answer::go("Not now"),
+                ],
+                ..Entry::new(
+                    "blind",
+                    &format!("{name}-{}", lost.join("-")),
+                    format!("Tell {what} where {} is now.", lost.join(" and ")),
+                    format!(
+                        "It looks where your terminal looked when you began it. This terminal \
+                         finds that in another folder. To let it look there too, type: {again}"
                     ),
                 )
             });
@@ -1110,6 +1246,29 @@ impl<'a> See<'a> {
         places.into_iter().filter_map(entry).collect()
     }
 
+    /// A choice for an account or a worker that has another name now. It was made to keep
+    /// something from Spool, so whoever made it has to hear that it does so no longer.
+    fn strays(&self) -> Vec<Entry> {
+        let ledger = Ledger::load(self.state).unwrap_or_default();
+        let entry = |strays: String| Entry {
+            answers: vec![
+                Answer::open("Choose again", "factory", &["pool"]),
+                Answer::go("That is fine"),
+            ],
+            ..Entry::new(
+                "strays",
+                &crate::spec::digest(strays.as_bytes())[..12],
+                "What you chose counts for nobody now.",
+                format!(
+                    "You chose this for names that are no longer in the pool: {strays}. \
+                     Choose it again for the names they have now."
+                ),
+            )
+        };
+        let strays = ledger.strays(self.pool, self.at);
+        strays.into_iter().map(entry).collect()
+    }
+
     /// A monthly credit that is over asks for the next one, once a day.
     fn credits(&self) -> Vec<Entry> {
         let ledger = Ledger::load(self.state).unwrap_or_default();
@@ -1136,7 +1295,7 @@ impl<'a> See<'a> {
                 ],
                 ..Entry::new(
                     "credit",
-                    &format!("{id}-{}", self.at / (24 * HOUR)),
+                    &format!("{id}-{}", crate::leftover::wall(self.at) / (24 * HOUR)),
                     format!("Is {} there again?", holdings::called(self.pool, id)),
                     "The last one is over, so its agents rest. The billing page says it.",
                 )
@@ -1325,8 +1484,8 @@ impl<'a> See<'a> {
     /// One entry for all jobs that the same would help.
     fn agents(&self) -> Vec<Entry> {
         let mut out = vec![];
-        for (ids, mut rows) in self.barred() {
-            let Some(ids) = ids else {
+        for (bar, mut rows) in self.barred() {
+            if bar == Bar::Nobody {
                 out.extend(rows.into_iter().map(|row| Entry {
                     job: Some(said(row, "id").into()),
                     waiting: 1,
@@ -1338,32 +1497,51 @@ impl<'a> See<'a> {
                     ..Entry::new("nobody", said(row, "id"), "", "")
                 }));
                 continue;
-            };
-            if ids.is_empty() && !self.working() {
+            }
+            if bar == Bar::Start && !self.working() {
                 continue;
             }
             rows.sort_by_key(|row| row["submitted_ns"].as_u64());
             // Not now means these jobs, and not the next ones.
+            let ids = match &bar {
+                Bar::Off(ids) | Bar::Costs(ids) => &ids[..],
+                _ => &[],
+            };
             let key = digest(format!("{ids:?}{}", said(rows[0], "id")).as_bytes());
             let turn_on = |id: &&str| Answer {
                 id: (*id).into(),
                 ..Answer::new("", &format!("Turn on {id}"), &["pool", "--on", id])
             };
             let run = ["queue", "work", "--all-in", "--live"];
-            let (kind, ask, why, mut answers) = if ids.is_empty() {
-                (
-                    "allow",
-                    "Allow an agent for what waits?",
-                    "Those who could do it were not allowed when the agents started.",
-                    vec![Answer::open("Choose who may work", "work", &run)],
-                )
-            } else {
-                (
+            let choose = |run: &[&str]| Answer::open("Choose who may work", "work", run);
+            let (kind, ask, why, mut answers) = match bar {
+                Bar::Off(_) => (
                     "off",
                     "Turn an agent on again?",
                     "Those who could do what waits are off.",
                     ids.iter().map(turn_on).collect(),
-                )
+                ),
+                Bar::Costs(_) => {
+                    // Nobody sees who pays for these, and a person can say that they may.
+                    let own = ids.iter().filter_map(|id| agents::get(id));
+                    let own = own.filter(|agent| agent.kind.is_some());
+                    let mut answers: Vec<_> = own.map(may_cost).collect();
+                    let run = ["queue", "work", "--all-in", "--allow", "api", "--live"];
+                    answers.push(choose(&run));
+                    (
+                        "allow",
+                        "Let an agent work that can cost money?",
+                        "Nobody else may do what waits. These are paid for each call, or Spool \
+                         cannot see who pays, so they only work if you say so.",
+                        answers,
+                    )
+                }
+                _ => (
+                    "allow",
+                    "Allow an agent for what waits?",
+                    "Those who could do it were not allowed when the agents started.",
+                    vec![choose(&run)],
+                ),
             };
             answers.push(Answer::go("Not now"));
             out.push(Entry {
@@ -1383,7 +1561,7 @@ impl<'a> See<'a> {
         let mail = team::mail(self.pool, self.state).unwrap_or_default();
         let rows = |key: &str| mail[key].as_array().into_iter().flatten();
         let message = |row| self.message(row);
-        let mut out: Vec<_> = rows("messages").filter_map(message).collect();
+        let mut out = oldest(rows("messages").filter_map(message));
         for row in rows("proposals") {
             let id = said(row, "id");
             let run = ["team", "proposal", "review", "--id", id];
@@ -1423,7 +1601,7 @@ impl<'a> See<'a> {
         let (id, from, text) = (said(row, "id"), said(row, "from"), said(row, "text"));
         let found = Question::find(from, text);
         // What answers the operator is only told, unless it asks for more.
-        if row["at"].as_u64()? + WEEK < self.at || row["reply"] == true && found.is_none() {
+        if row["reply"] == true && found.is_none() {
             return None;
         }
         let key = &digest(id.as_bytes())[..12];
@@ -1459,9 +1637,113 @@ impl<'a> See<'a> {
         })
     }
 
+    /// Sessions on a maker's own computers that wait for a person.
+    fn sessions(&self, row: &Value) -> impl Iterator<Item = Entry> {
+        let all = row["sessions"].as_array().into_iter().flatten();
+        all.map(|session| {
+            let (issue, worker) = (&session["issue"], said(session, "worker"));
+            let (loop_id, number) = (said(row, "id"), issue.to_string());
+            let mut answers = vec![Answer::go("")];
+            if said(session, "need") != "answer" {
+                let over = ["improve", "ended", &number, "--id", loop_id];
+                answers.insert(0, Answer::new("ended", "", &over));
+            }
+            if let Some(url) = session["url"]
+                .as_str()
+                .filter(|url| url.starts_with("https://"))
+            {
+                let run = ["improve", "status", "--id", loop_id];
+                answers.insert(0, Answer::open("", url, &run));
+            }
+            let (what, ask, why) = match said(session, "need") {
+                "answer" => (
+                    "session",
+                    format!("Answer the cloud session for issue {issue}."),
+                    format!(
+                        "{worker} asked you something there. Spool ends it six hours after it \
+                         began, and then what it has not handed in is lost."
+                    ),
+                ),
+                "unneeded" => (
+                    "session.stop",
+                    format!("Stop the cloud session for issue {issue}."),
+                    format!(
+                        "Nobody needs its work any more, and Spool cannot stop {worker}. While it \
+                         runs it uses your plan and keeps a place."
+                    ),
+                ),
+                _ => (
+                    "session.stop",
+                    format!("Stop the cloud session for issue {issue}."),
+                    format!("Spool told {worker} to stop, and nobody said that it did."),
+                ),
+            };
+            Entry {
+                case: what,
+                since: session["at"].as_u64(),
+                due: session["until"].as_u64().filter(|_| what == "session"),
+                answers,
+                ..Entry::new(
+                    "session",
+                    &format!("{loop_id}-{issue}-{}", said(session, "need")),
+                    ask,
+                    why,
+                )
+            }
+        })
+    }
+
+    /// Ideas of the person that no agent can begin with, or not with all of it.
+    fn ideas(&self, row: &Value) -> impl Iterator<Item = Entry> {
+        // More than a few names are a list that nobody reads on a phone.
+        const FEW: usize = 6;
+        let name = said(row, "id");
+        let areas = row["areas"].as_array().filter(|all| all.len() <= FEW);
+        let areas: Vec<_> = areas
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let all = row["ideas"].as_array().into_iter().flatten();
+        all.filter(|idea| idea["asks"] == true).map(move |idea| {
+            let (of, text, why) = (said(idea, "of"), said(idea, "text"), said(idea, "status"));
+            let run = ["improve", "idea", "--id", name, "--of", of];
+            let lost = idea["split"] != true;
+            let mut answers: Vec<_> = match lost {
+                true => areas
+                    .iter()
+                    .map(|area| Answer::new(area, area, &[&run[..], &[area]].concat()))
+                    .collect(),
+                false => vec![Answer::open(
+                    "",
+                    "improve",
+                    &["improve", "status", "--id", name],
+                )],
+            };
+            answers.push(Answer::new("drop", "", &[&run[..], &["--drop"]].concat()));
+            let ask = match lost {
+                true => format!("Where does your idea belong? “{text}”"),
+                false => format!("Not all of your idea could be done. “{text}”"),
+            };
+            Entry {
+                case: if lost { "idea" } else { "idea.part" },
+                since: idea["at"].as_u64(),
+                answers,
+                text: lost.then(|| Field {
+                    label: "",
+                    then: "",
+                    run: words(&run),
+                }),
+                ..Entry::new("idea", &format!("{name}-{of}"), ask, why)
+            }
+        })
+    }
+
     fn deliveries(&self) -> Vec<Entry> {
         let mut out = vec![];
         for row in &self.loops {
+            out.extend(self.ideas(row));
+            out.extend(self.sessions(row));
             let (name, d) = (said(row, "id"), &row["delivery"]);
             let run = ["improve", "status", "--id", name];
             let look = |label| vec![Answer::open(label, "improve", &run), Answer::go("Leave it")];
@@ -1592,7 +1874,9 @@ impl<'a> See<'a> {
                 let checks = checks.or_else(|| listed(&d["red"]["ids"], ", "));
                 let checks = checks.unwrap_or_else(|| "A check".into());
                 let mut why = format!(
-                    "{checks} failed on GitHub. The loop {name} merges nothing before that is repaired."
+                    "Last recorded GitHub failures on this request: {checks}. \
+                     This does not establish the current state of its target branch. \
+                     The loop {name} merges nothing before that is repaired."
                 );
                 if let Some(ids) = listed(&row["repeats"], ",") {
                     write!(why, " Repeat it here with `spool check --only {ids}`.")
@@ -1609,7 +1893,7 @@ impl<'a> See<'a> {
                     ..Entry::new(
                         "red",
                         &format!("{name}-{since}"),
-                        format!("Look at why {request} fails."),
+                        format!("Review the recorded failure on {request}."),
                         why,
                     )
                 });
@@ -1753,18 +2037,27 @@ impl<'a> See<'a> {
     fn strangers(&self) -> Vec<Entry> {
         let asks = receive::asking(self.state);
         let entry = |row: &Value| {
-            let (repo, head) = (said(row, "repo"), said(row, "head"));
-            let key = digest(format!("{repo}#{}@{head}", row["number"]).as_bytes());
+            let (repo, head, title) = (said(row, "repo"), said(row, "head"), said(row, "title"));
+            // Where it landed is news, also to somebody who answered before.
+            let (case, more, ask) = if row["stage"] == "astray" {
+                let ask = format!("Take back “{title}”, a change from outside.");
+                ("stranger.astray", " astray", ask)
+            } else {
+                let ask = format!("Look at “{title}”, a change from outside.");
+                ("stranger", "", ask)
+            };
+            let key = digest(format!("{repo}#{}@{head}{more}", row["number"]).as_bytes());
             let url = Some(said(row, "url")).filter(|url| url.starts_with("https://"))?;
             let run = ["receive", repo, "--list"];
             Some(Entry {
+                case,
                 since: row["at"].as_u64(),
                 from: Some(said(row, "by").into()).filter(|by: &String| !by.is_empty()),
                 answers: vec![Answer::open("Open it", url, &run), Answer::go("Leave it")],
                 ..Entry::new(
                     "stranger",
                     &key[..12],
-                    format!("Look at “{}”, a change from outside.", said(row, "title")),
+                    ask,
                     said(row, "why").replace('\n', " "),
                 )
             })
@@ -1795,7 +2088,31 @@ impl<'a> See<'a> {
                 )
             })
         };
-        waiting(self.state).iter().filter_map(entry).collect()
+        let away = |row: &Value| {
+            let (repo, url) = (said(row, "repo"), said(row, "url"));
+            let key = digest(format!("{repo} {url} {}", row["at"]).as_bytes());
+            Entry {
+                case: "maintainer.no",
+                since: row["at"].as_u64(),
+                answers: vec![
+                    Answer::new("on", "Go on there", &["contribute", repo, "--go-on"]),
+                    Answer::new("leave", "Leave it alone", &["contribute", repo, "--leave"]),
+                ],
+                ..Entry::new(
+                    "maintainer",
+                    &key[..12],
+                    format!("Say whether {repo} still gets changes from you."),
+                    format!("{} See {url}.", said(row, "why")),
+                )
+            }
+        };
+        let turned = turned_away(self.state);
+        let turned = turned.iter().map(away);
+        waiting(self.state)
+            .iter()
+            .filter_map(entry)
+            .chain(turned)
+            .collect()
     }
 
     fn software(&self) -> Vec<Entry> {

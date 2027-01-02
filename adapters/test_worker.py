@@ -48,7 +48,8 @@ QUOTA_RECEIPT = b'{"version":1,"status":"quota_paused"}'
 EDIT_RECEIPT = b'{"version":1,"status":"edit_rejected"}'
 PROPOSAL_RECEIPT = b'{"version":1,"status":"proposal_rejected"}'
 # Execute the actual worker entry point with both transports replaced. Assert
-# that an error response was neither read nor retried, even on process exit.
+# that an error response was not retried, even on process exit, and read only where it
+# can say why.
 FAKE_HTTP = """
 import json, os, runpy, sys
 from unittest.mock import patch
@@ -65,17 +66,18 @@ with patch("http.client.HTTPSConnection") as remote, patch("http.client.HTTPConn
     try:
         runpy.run_path(sys.argv[0], run_name="__main__")
     finally:
-        assert remote.call_count + local.call_count == 1
+        # Ollama is first asked what it has in memory.
+        asked = 2 if sys.argv[1] == "ollama" else 1
+        assert remote.call_count + local.call_count == asked
         if sys.argv[1] == "litellm":
             assert local.call_args.args == ("127.0.0.1", 4000)
-        conn.request.assert_called_once()
+        assert conn.request.call_count == asked
         if "--replace" in sys.argv:
             body = json.loads(conn.request.call_args.args[2])
             prompt = body.get("system") or body["messages"][0]["content"]
             assert '"replacements":' in prompt and '"edits":' not in prompt
-        conn.getresponse.assert_called_once()
-        conn.close.assert_called_once()
-        if status != 200 and (status, sys.argv[1]) != (400, "anthropic"):
+        assert conn.getresponse.call_count == conn.close.call_count == asked
+        if status not in (200, 400, 413) and asked == 1:
             response.read.assert_not_called()
 """
 FAKE_CLI = """
@@ -327,6 +329,20 @@ class AdapterTests(unittest.TestCase):
                 self.expect_ok(
                     self.invoke(name, "--allow-remote", "--model", "test", "--replace", *more)
                 )
+
+    @unittest.skipIf(worker.WINDOWS, "fake CLIs are scripts")
+    def test_an_agent_hears_of_the_proxy_and_the_certificates_of_this_computer(self):
+        network = {"HTTPS_PROXY": "http://proxy.example:3128", "no_proxy": "localhost", "NODE_EXTRA_CA_CERTS": "/etc/company.pem"}
+        self.env.update(network, HTTP_PROXY="http://proxy.example:3128", SSL_CERT_FILE="")
+        for name in ("codex", "claude"):
+            with self.subTest(name):
+                self.fake_cli(name, """
+import json, os, pathlib
+seen = {name: value for name, value in os.environ.items() if "PROXY" in name.upper() or "CERT" in name}
+pathlib.Path(os.environ["HOME"], "network").write_text(json.dumps(seen))
+""" + FAKE_CLI)
+                self.expect_ok(self.invoke(name, "--allow-remote", "--model", "test"))
+                self.assertEqual(json.loads((self.home / "network").read_text()), network)
 
     @unittest.skipIf(worker.WINDOWS, "fake CLIs are scripts")
     def test_a_second_account_in_a_folder_that_the_pool_names_is_used(self):
@@ -1254,12 +1270,34 @@ sys.exit({code})
         for text in (f"{block}\n{block}", f"{block}\n{crlf}", f"```json\n{whole}"):
             self.expect_no_proposal(self.invoke_claude_stream(claude_completed(text), code=0))
 
-    def test_a_tool_that_says_in_its_own_error_that_its_plan_is_used_up_is_heard(self):
-        def ends(name, *events):
-            lines = "\n".join(map(json.dumps, events))
-            self.fake_cli(name, f"import sys\nif sys.argv[1:] != ['models']: print({lines!r}); sys.exit(1)")
-            return self.invoke(name, "--allow-remote")
+    def ends(self, name, *events):
+        """Its tool prints these events and fails."""
+        lines = "\n".join(map(json.dumps, events))
+        self.fake_cli(name, f"import sys\nif sys.argv[1:] != ['models']: print({lines!r}); sys.exit(1)")
+        return self.invoke(name, "--allow-remote")
 
+    def test_a_codex_that_nobody_is_signed_in_to_or_without_its_model_says_so(self):
+        began = [dict(type="thread.started"), dict(type="turn.started")]
+        refresh = "Your access token could not be refreshed"
+        # As Codex 0.180 prints them.
+        for stage, said in (
+            ("signed_out", refresh + " because your refresh token was revoked. Please log out and sign in again."),
+            ("signed_out", refresh + " because you have since logged out or signed in to another account. Please sign in again."),
+            ("signed_out", refresh + ". Please log out and sign in again."),
+            ("signed_out", "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: PRIVATE_URL"),
+            ("no_model", json.dumps(dict(detail="The 'gpt-7' model is not supported when using Codex with a ChatGPT account."))),
+            ("no_model", "The model `gpt-7` does not exist or you do not have access to it."),
+            ("no_model", "The requested model 'gpt-7' does not exist."),
+        ):
+            with self.subTest(said=said):
+                self.expect_stopped(self.ends("codex", *began, dict(type="error", message=said), dict(type="turn.failed", error=dict(message=said))), stage)
+            # A model can write the same.
+            spoken = dict(type="item.completed", item=dict(type="agent_message", text=said))
+            with self.subTest(spoken=said):
+                self.expect_stopped(self.ends("codex", *began, spoken, dict(type="turn.failed", error=dict(message="PRIVATE " + said))), "terminal")
+
+    def test_a_tool_that_says_in_its_own_error_that_its_plan_is_used_up_is_heard(self):
+        ends = self.ends
         began, full = dict(type="thread.started"), "You've hit your usage limit. Upgrade to get more, or try again at "
         later = time.localtime(time.time() + 3 * 86400)
         day = {1: "st", 2: "nd", 3: "rd", 21: "st", 22: "nd", 23: "rd", 31: "st"}.get(later.tm_mday, "th")
@@ -1289,6 +1327,7 @@ sys.exit({code})
             ("glm", [dict(assistant, error="oauth_org_not_allowed")], "signed_out"),
             ("claude", [dict(assistant, error="authentication_failed"), said], "terminal"),
             ("claude", [dict(assistant, error="server_error")], "terminal"),
+            ("claude", [dict(assistant, error="model_not_found")], "no_model"),
         ):
             with self.subTest(events=events):
                 self.expect_stopped(self.invoke_claude_stream([init, *events, gone], provider=provider), stage)
@@ -1300,10 +1339,17 @@ sys.exit({code})
         for at, own in ((end, b',"resets_at":%d,"of":"model"}' % end), (None, b',"of":"model"}')):
             call = self.invoke_claude_stream([init, until(at, "seven_day_opus"), assistant, result])
             self.expect_end(call, 75, QUOTA_RECEIPT[:-1] + own)
+        # It can try an older model first. That one had not begun either.
+        for trigger, expect in (("model_not_found", self.expect_pause), ("last_resort", self.expect_pause),
+                                ("PRIVATE", lambda call: self.expect_stopped(call, "terminal"))):
+            other = dict(type="system", subtype="model_fallback", trigger=trigger, original_model="new", fallback_model="old")
+            with self.subTest(trigger=trigger):
+                expect(self.invoke_claude_stream([init, other, limit, assistant, result]))
         # Work on a whole project ends the same way, without the strict reading above.
         for error, ended in (
             ("rate_limit", lambda call: self.expect_pause(call, end)),
             ("authentication_failed", lambda call: self.expect_stopped(call, "signed_out")),
+            ("model_not_found", lambda call: self.expect_stopped(call, "no_model")),
             ("overloaded", lambda call: self.expect_stopped(call, "transport")),
         ):
             lines = "\n".join(map(json.dumps, [init, until(end), dict(assistant, error=error), result]))
@@ -1470,11 +1516,16 @@ sys.exit({code})
         self.expect_failure(result)
         self.assertIn(b"deadline", result.stderr)
 
-    def serve(self, payload, status=200):
+    def serve(self, payload, status=200, held=None):
+        """Without `held`, a question about what is in memory counts as a request too."""
         requests = []
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
+                if self.path == "/api/ps" and held is not None:
+                    self.send_response(200)
+                    self.end_headers()
+                    return self.wfile.write(json.dumps({"models": held}).encode())
                 self.respond(None)
 
             def do_POST(self):
@@ -1636,6 +1687,19 @@ for event in {events!r}:
             shutil.rmtree(place)
 
     @unittest.skipIf(worker.WINDOWS, "fake CLIs are scripts")
+    def test_codex_has_no_subagents_and_an_old_one_works_all_the_same(self):
+        self.fake_cli("codex", FAKE_CLI + "assert 'agents.enabled=false' in sys.argv and 'multi_agent_v2' in sys.argv\n")
+        self.expect_ok(self.invoke("codex", "--allow-remote"))
+        # One before 0.145 takes that for the name of an agent, and ends before it asks a model.
+        self.fake_cli("codex", "import sys\nif 'agents.enabled=false' in sys.argv: sys.exit('Error loading config.toml')\n" + FAKE_CLI)
+        self.expect_ok(self.invoke("codex", "--allow-remote"))
+        # One that ends for another reason gets no second try, because that could start subagents.
+        runs = self.home / "runs"
+        self.fake_cli("codex", f"import sys\nwith open({str(runs)!r}, 'a') as out: out.write('run')\n"
+                      "if 'agents.enabled=false' in sys.argv: sys.exit('error: no answer from the server')\n" + FAKE_CLI)
+        self.assertNotEqual(self.invoke("codex", "--allow-remote").returncode, 0)
+        self.assertEqual(runs.read_text(), "run")
+
     def test_codex_stops_name_the_fixed_stream_or_terminal_stage(self):
         def stream(*events, code=0):
             raw = "".join((event if isinstance(event, str) else json.dumps(event)) + "\n"
@@ -2004,7 +2068,7 @@ print("You are not authenticated.")
             ("local", "/v1/chat/completions", CHAT),
             ("ollama", "/api/chat", ollama),
         ]:
-            port, requests = self.serve(payload)
+            port, requests = self.serve(payload, held=[])
             self.expect_ok(self.invoke(name, "--model", "fixture", "--port", port), tokens=11)
             ((actual, headers, body),) = requests
             self.assertEqual(actual, path)
@@ -2126,7 +2190,7 @@ ThreadingHTTPServer((host, int(port)), Handler).serve_forever()
             self.assertNotIn(b"TMPDIR=", Path(f"/proc/{keeper}/environ").read_bytes())
 
     def test_ollama_that_somebody_else_started_is_used_and_never_ended(self):
-        port, requests = self.serve({"done": True, "message": {"content": json.dumps(ANSWER)}})
+        port, requests = self.serve({"done": True, "message": {"content": json.dumps(ANSWER)}}, held=[])
         _, args = self.models()
         args = [port if word == args[2] else word for word in args]
         self.expect_ok(self.invoke(*args, "m:7b"))
@@ -2196,7 +2260,7 @@ ThreadingHTTPServer((host, int(port)), Handler).serve_forever()
             ("reader", ["--response-schema", "--replace"], reader, reader),
         ):
             with self.subTest(role=role, flags=flags):
-                port, requests = self.serve(dict(done=True, message=dict(content=json.dumps(proposal))))
+                port, requests = self.serve(dict(done=True, message=dict(content=json.dumps(proposal))), held=[])
                 request = dict(REQUEST, role=role, files=files, writable=writable)
                 result = self.invoke(
                     "ollama", "--model", "fixture", "--port", port, "--max-tokens", "123",
@@ -2252,7 +2316,7 @@ ThreadingHTTPServer((host, int(port)), Handler).serve_forever()
             (True, json.dumps(dict(brief="ignored", edits={"guide": "forbidden"}))),
         ):
             with self.subTest(done=done, content=content):
-                port, requests = self.serve(dict(done=done, message=dict(content=content)))
+                port, requests = self.serve(dict(done=done, message=dict(content=content)), held=[])
                 result = self.invoke(
                     "ollama", "--model", "fixture", "--port", port, "--response-schema",
                     request=dict(REQUEST, files={**REQUEST["files"], "guide": "read-only"}),
@@ -2290,9 +2354,20 @@ ThreadingHTTPServer((host, int(port)), Handler).serve_forever()
         told = dict(version=1, stage="retry", hints=[], previous_diff="-old\n+bad\n", message="It was unchanged.")
         shown = json.loads(worker.task_text(dict(REQUEST, feedback=json.dumps(told))))["feedback"]
         self.assertEqual((shown["rejected_diff"], shown["message"]), ("-old\n+bad\n", "It was unchanged."))
+        # What failed before that, in each of its forms, and what the files were like at first.
+        earlier = [{"x.py": None}, "-old\n+worse\n", {"earlier_failed_files": ["x.py"]}]
+        long = dict(version=1, stage="retry", hints=[], previous_edits_omitted=["x.py"], earlier_edits=earlier,
+                    hints_for_original_files=["Handle zero."])
+        for role in ("reader", "writer"):
+            shown = json.loads(worker.task_text(dict(REQUEST, role=role, feedback=json.dumps(long))))["feedback"]
+            self.assertEqual(shown.pop("verifier_hints_for_original_files"), ["Handle zero."])
+            edits = dict(rejected_files=["x.py"], earlier_rejected_edits=earlier) if role == "writer" else {}
+            self.assertEqual(shown, dict(stage="retry", verifier_hints=[], **edits))
         for bad in (
             dict(previous_edits={"other": "bad"}), dict(previous_diff=["bad"]),
-            dict(message=1), dict(proposal_rejections=["valid", 1]),
+            dict(message=1), dict(proposal_rejections=["valid", 1]), dict(previous_edits_omitted="x.py"),
+            dict(earlier_edits={"x.py": "bad"}), dict(earlier_edits=[{"other": "bad"}]), dict(earlier_edits=[1]),
+            dict(earlier_edits=[{"earlier_failed_files": ["x.py", 1]}]), dict(hints_for_original_files=[1]),
         ):
             with self.assertRaises(worker.Refusal):
                 worker.task_text(dict(REQUEST, feedback=json.dumps(dict(feedback, **bad))))
@@ -2452,7 +2527,7 @@ ThreadingHTTPServer((host, int(port)), Handler).serve_forever()
         self.expect_end(self.invoke_mock_http("anthropic", 400, low), 75, QUOTA_RECEIPT)
         for text in ("PRIVATE", self.LIMITED["error"]["message"].replace("2030-01-01", "2030-13-41")):
             self.expect_failure(self.invoke_mock_http("anthropic", 400, dict(error=dict(message=text))))
-        # Nobody else says it, and their answer is not even read.
+        # Nobody else says it.
         self.expect_failure(self.invoke_mock_http("openai", 400, self.LIMITED))
 
     @unittest.skipIf(worker.WINDOWS, "fake CLIs are scripts")
@@ -2555,6 +2630,68 @@ sys.exit(int((home / "code").read_text()))
             self.expect_failure(self.invoke_mock_http("openai", status, body, "--replace"))
         self.expect_pause(self.invoke_mock_http("openai", 429, response, "--replace"))
 
+    def test_a_request_that_the_model_cannot_hold_is_no_broken_call(self):
+        full = PROPOSAL_RECEIPT[:-1] + b',"stage":"context"}'
+        for provider, status, body in (
+            # llama-server, vLLM, LM Studio, Ollama, OpenAI and Anthropic.
+            ("local", 400, dict(error=dict(code=400, type="exceed_context_size_error", message="the request exceeds the "
+                                           "available context size (4096 tokens), try increasing it"))),
+            ("local", 400, dict(object="error", message="This model's maximum context length is 4096 tokens.")),
+            ("local", 400, dict(error="Trying to keep the first 9000 tokens when context the overflows. However, the "
+                                      "model is loaded with context length of only 4096 tokens")),
+            ("ollama", 400, dict(error="prompt too long; exceeded max context length by 12 tokens")),
+            ("openai", 400, dict(error=dict(message="This model's maximum context length is 128000 tokens."))),
+            ("anthropic", 400, dict(error=dict(message="prompt is too long: 208310 tokens > 200000 maximum"))),
+            ("local", 413, "PRIVATE"),
+        ):
+            with self.subTest(provider, body=body):
+                self.expect_end(self.invoke_mock_http(provider, status, body), 66, full)
+        # Another no can have a reason that passes, and a request that it repeats is no reason.
+        for body in ({}, [], dict(error="PRIVATE"), dict(error=dict(message="invalid field: " + "x" * 500 + " context size"))):
+            self.expect_stopped(self.invoke_mock_http("local", 400, body), "transport")
+
+    def test_ollama_hears_how_much_a_request_needs(self):
+        def asked(size, held, *more, model="fixture", tokens="4096", letter="x"):
+            port, requests = self.serve(dict(done=True, message=dict(content=json.dumps(ANSWER))), held=held)
+            request = dict(REQUEST, files={**REQUEST["files"], "notes": letter * size})
+            args = ("--model", model, "--port", port, "--max-tokens", tokens, *more)
+            done = self.invoke("ollama", *args, request=request)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            ((_, _, body),) = requests
+            self.assertEqual((body["truncate"], body["shift"]), (False, False))
+            return body["options"]["num_ctx"]
+
+        def holds(length, name="fixture:latest"):
+            return [dict(name=name, model=name, context_length=length)]
+
+        self.assertEqual(asked(0, []), 8192)
+        self.assertEqual(asked(30_000, []), 16384)
+        self.assertEqual(asked(0, [], tokens="9000"), 16384)
+        # Many models count each digit.
+        self.assertEqual(asked(30_000, [], letter="7"), 40960)
+        # What the server that Spool starts has anyway.
+        self.assertEqual(asked(0, [], "--models", str(self.home / "models")), 65536)
+        # What is in memory with more stays there. With less, or as another model, it is no help.
+        self.assertEqual(asked(0, holds(40_000)), 40_000)
+        self.assertEqual(asked(0, holds(40_000, "team/fixture:8b"), model="team/fixture:8b"), 40_000)
+        self.assertEqual(asked(30_000, holds(4096)), 16384)
+        self.assertEqual(asked(0, holds(40_000, "fixture:8b")), 8192)
+        for odd in ([{}], [7], holds("many")):
+            self.assertEqual(asked(0, odd), 8192)
+
+    def test_what_a_model_thought_first_is_no_part_of_its_answer(self):
+        said = json.dumps(ANSWER)
+        about = json.dumps(dict(ANSWER, edits={"x.py": "a = '</think>'\n"}))
+        for text, answer in (
+            ("<think>\nIs {this} it?\n</think>\n\n" + said, said),
+            # As templates do that write the first mark themselves.
+            ("It is {this}.</think>" + said, said),
+            ("<think></think>\n```json\n" + said + "\n```", said),
+            (about, about), ("```json\n" + about + "\n```", about),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(json.loads(worker.bare(text)), json.loads(answer))
+
     def test_provider_429_pauses_once_without_output_leaks(self):
         for name in ("anthropic", "openai", "xai", "meta", "openrouter"):
             with self.subTest(provider=name):
@@ -2564,9 +2701,10 @@ sys.exit(int((home / "code").read_text()))
                 self.assertTrue(31 <= json.loads(ended.stdout)["resets_at"] - before <= 36, ended.stdout)
                 self.expect_pause(self.invoke_mock_http(name, 429, {}, **{"retry-after": "PRIVATE"}))
                 self.expect_stopped(self.invoke_mock_http(name, 401, {"error": "PRIVATE_STDERR"}), "signed_out")
+                self.expect_stopped(self.invoke_mock_http(name, 404, {"error": "PRIVATE_STDERR"}), "no_model")
         # Even an authenticated loopback proxy cannot attest to an upstream status.
         for name in ("local", "litellm"):
-            for status in (401, 429):
+            for status in (401, 404, 429):
                 self.expect_stopped(self.invoke_mock_http(name, status, {}), "transport")
 
     def test_other_responses_cannot_authorize_a_quota_pause(self):
@@ -2755,6 +2893,17 @@ sys.exit(int((home / "code").read_text()))
         ):
             with self.subTest(provider, body=body):
                 self.expect_end(self.invoke_mock_http(provider, 200, body), 66, receipt)
+        # Long before its own limit, so the context that it shares with the request is full.
+        full = PROPOSAL_RECEIPT[:-1] + b',"stage":"context"}'
+        for provider, body in (
+            ("local", dict(chat("length"), usage=dict(total_tokens=2048, completion_tokens=130))),
+            ("ollama", dict(done=True, done_reason="length", eval_count=130, message=dict(content="{"))),
+            ("anthropic", dict(stop_reason="model_context_window_exceeded", content=[])),
+        ):
+            with self.subTest(provider, body=body):
+                self.expect_end(self.invoke_mock_http(provider, 200, body), 66, full)
+        whole = dict(chat("length"), usage=dict(total_tokens=6000, completion_tokens=4096))
+        self.expect_end(self.invoke_mock_http("local", 200, whole), 66, cut)
         # Nobody knows how these ended, or whether the count of a gateway is right.
         for provider, body in (
             ("openai", dict(choices=[dict(finish_reason="stop")])),

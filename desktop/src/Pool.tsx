@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, ChevronUp, Ellipsis, type LucideIcon } from 'lucide-react'
-import { creditDollars, creditOf, share, windowContext, observedForecast, forecastPace, uncertainForecast, arranged, drawn, gist, glance, helpFor, lacks, mateAllowance, mateActive, mateWork, modelHere, modelsOf, reading, appearanceResting, roughly, said, spoken, tightest, mood, type LocalModel } from './accounts'
+import { creditDollars, creditOf, share, windowContext, observedForecast, forecastPace, uncertainForecast, arranged, drawn, gist, glance, helpFor, lacks, mateAllowance, multiplePlans, mateActive, mateWork, modelHere, modelsOf, reading, appearanceResting, roughly, said, spoken, tightest, mood, type LocalModel } from './accounts'
 import { Brand } from './brands'
+import { shareNow, value as computeValue } from './Compute'
 import { PoolSettings, useSort } from './Customize'
 import type { LayoutState } from './layout'
-import { count, duration, formatNum, jobName, jobsOf, readingValid, staleQueue, workerName, workerState, workName, workOf } from './model'
+import { count, duration, elapsed, formatNum, jobName, jobsOf, readingValid, staleQueue, workerName, workerState, workName, workOf } from './model'
 import { hostIn, hostName, loginOf } from './names'
 import { outsideOf } from './Outside'
 import { useReportedFacts } from './ReportedFacts'
@@ -17,6 +18,7 @@ import type { Account, Limit, Snapshot } from './types'
 import { RingThread } from './ui'
 import type { App } from './useSpool'
 import './pool.css'
+import './poolReadings.css'
 
 /** An old headline flag is not proof that this window's forecast is confident. */
 function forecastWords(s:Snapshot,l:Limit,now:number):string|undefined{
@@ -72,7 +74,7 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
   // How many rows are not wholly in sight. The line that says so takes room itself, and goes where they would fit without it.
   const count=()=>{
     const el=list.current!,box=el.getBoundingClientRect(),line=root.current!.querySelector('.poolMore')?.clientHeight??0
-    const rows=el.scrollHeight>el.clientHeight+line?[...el.querySelectorAll('.account')].map(e=>e.getBoundingClientRect()):[]
+    const rows=el.scrollHeight>el.clientHeight+line?[...el.querySelectorAll('.account,.poolComputers dt')].map(e=>e.getBoundingClientRect()):[]
     const [below,above]=[rows.filter(r=>r.bottom>box.bottom+2).length,rows.filter(r=>r.top<box.top-2).length]
     setMore(was=>was.below===below&&was.above===above?was:{below,above})
   }
@@ -84,7 +86,7 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
     // Folded, the pager can give the last row enough room without the list growing.
     if(mini)watch.observe(root.current!)
     return()=>watch.disconnect()
-  },[rowIds,mini,shut,full,!accounts])
+  },[rowIds,mini,shut,full,!accounts,app.computers])
   // An older engine has no list.
   if(!accounts)return null
   const numbers=(rows:Account[])=>rows.map(tightest).filter(l=>l?.percent_left!=null)
@@ -106,7 +108,7 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
   return <section className={'pool'+(shut?' shut':'')} aria-label="Resource pool" ref={root}>
     <header className="poolHead">{shut?
       <h2><button className="poolFact" aria-label={'Open the resource pool'+(fact?'. '+fact.a.name+', '+fact.says:'')} title="Open the resource pool" onClick={()=>resize({shut:false})}>
-        {fact&&<Brand id={fact.a.mark??'local'} size={16}/>}<b>{fact?short(fact.a):'Resource pool'}</b>{fact&&<span className={fact.warn?'warn':undefined}>{fact.says}</span>}<ChevronsUpDown size={14}/></button></h2>:<>
+        {fact&&<AccountMark a={fact.a}/>}<b>{fact?short(fact.a):'Resource pool'}</b>{fact&&<span className={fact.warn?'warn':undefined}>{fact.says}</span>}<ChevronsUpDown size={14}/></button></h2>:<>
       {!mini&&<h2>Resource pool</h2>}
       {!mini&&!full&&step('Show every limit',{full:true},ChevronsUpDown)}
       {!mini&&step(full?'One line for each account':'Close the resource pool',full?{full:false}:{shut:true},ChevronsDownUp)}
@@ -123,10 +125,45 @@ export function Pool({app,state}:{app:App;state:LayoutState}){
           <Row app={app} a={a} mini={mini} full={full} used={pool.used} quiet={open||drag!==null} stop={a.id===stop} onStop={()=>setAt(a.id)}/></div>)}
       </section>})}
       {!listed.length&&!mini&&<p>{ids.length?'All accounts are hidden.':<>No account is connected yet. <button className="link" onClick={()=>app.navigate('integrations')}>Connect one</button></>}</p>}
+      {!mini&&<PoolComputers app={app}/>}
     </div>}
-    {/* The arrow keys reach every row, so this is for a pointer. */}
+    {/* Account arrows and the Compute link take the keyboard there. */}
     {!shut&&more.below+more.above>0&&<button className="poolMore" tabIndex={-1} onClick={()=>list.current!.scrollBy(0,(more.below?1:-1)*list.current!.clientHeight)}>
       {more.below?<ChevronDown size={14}/>:<ChevronUp size={14}/>}{mini?more.below||more.above:more.below?more.below+' more below':more.above+' more above'}</button>}
+  </section>
+}
+
+/** Use the bundled blossom on blue only for the API account, never for a ChatGPT plan or model. */
+function AccountMark({a,size=16}:{a:Account;size?:number}){
+  const mark=<Brand id={a.mark??'local'} size={size}/>
+  return a.mark==='openai'&&['Organization','API credit','API key'].includes(a.kind)?<span className="apiMark">{mark}</span>:mark
+}
+
+function PoolComputers({app}:{app:App}){
+  const report=app.computers,now=Math.floor(Date.now()/1000)
+  if(report===null)return <p>Computer readings unavailable. <button className="link" onClick={()=>app.navigate('compute')}>Open Compute</button></p>
+  const hosts=Object.entries(report?.machines??{}).sort(([a],[b])=>a==='local'?-1:b==='local'?1:a.localeCompare(b))
+  if(!report||!hosts.length)return null
+  return <section className="poolComputers" aria-label="Computer readings">
+    <button className="link" aria-label="Open Compute" onClick={()=>app.navigate('compute')}>Compute</button>
+    <span title="CPU threads">CPU</span><span title="CPU busy">Busy</span><span title="Installed RAM">RAM</span>
+    {hosts.map(([id,m],i)=>{
+      // Show only simple aliases. Addresses and connection strings stay out of the rail.
+      const name=id==='local'?'Here':/^[a-z][a-z0-9_-]*$/i.test(id)?id:'Remote '+(i+1)
+      const s=m.sample,status=app.readError?'Read failed':m.scan_failed?'Check failed':!s?'Not read':
+        s.observed_at>now||report.as_of>now?'Clock ahead':null
+      const age=s&&s.observed_at<=now?'Read '+elapsed(s.observed_at,now).toLowerCase():undefined
+      const busy=computeValue(s,'cpu'),ram=bytes(s?.ram_total_bytes)
+      return <dl key={id}><dt title={age}>{name}</dt>
+        {status||!s?<dd className="unreadComputer">{status}</dd>:<>
+          <dd title="CPU threads">{s.cpu_threads??'—'}</dd>
+          {/* No page reads the computers all the time. How busy one is changes by then, and what is built in does not. */}
+          {shareNow(m,report.as_of,now,false)?<><dd title={s.cpu_busy_bps==null?'CPU busy unknown':'CPU busy'}>{busy}</dd>
+            <dd title={'Installed RAM, '+(s.ram_available_bytes==null?'available memory unknown':bytes(s.ram_available_bytes)+' available')}>{ram}</dd></>:<>
+            <dd title="Age of the last reading">{roughly(now-s.observed_at)+' ago'}</dd><dd title="Installed RAM">{ram}</dd></>}
+        </>}
+      </dl>
+    })}
   </section>
 }
 
@@ -146,7 +183,7 @@ function Row({app,a,mini,full,used,quiet,stop,onStop}:{app:App;a:ReturnType<type
   const open=()=>help?help[2](app,a.source):talks(a)?app.requireTrust()&&app.open({type:'talk',id:a.id}):mate?.url?app.copy(mate.url):/^(Organization|API credit)$/.test(a.kind)&&creditOf(a)?app.requireTrust()&&app.open({type:'credit',account:a.source}):a.limits.length?app.navigate('usage'):a.workers.length===1?app.open({type:'agent',id:a.workers[0]}):app.navigate('agents')
   return <button className={'account'+(appearanceResting(a,now)?' resting':'')+(lines.length||sign?' full':threads.length?'':' plain')+(context&&!mini?' part':'')+(mate?' mate '+mate.state:allowance?' mate':'')} data-thread={a.mark??''} data-account={a.id} aria-label={spoken(a,now,used,allowance)+(models.length?', uses '+models.map(m=>m.words).join(' and '):'')+(part?', '+part:'')+(own?'. '+own.words+(own.agents?', '+count(own.agents,'agent'):''):'')+(messagesBlocked(a)?'. '+messagesBlockedWords:'')+(help?'. '+help[1]:talks(a)?'. Open the talk with it':mate?.url?'. Copy the link to that':'')}
     aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" tabIndex={stop?0:-1} onClick={open} {...on} onFocus={onStop}>
-    {mini?<Ring a={a}/>:<>{messagesBlocked(a)?<span className="messagesCheckMark"><Brand id={a.mark??'local'} size={16}/><em aria-hidden="true">!</em></span>:<Brand id={a.mark??'local'} size={16}/>}<b className={known?undefined:'wide'}>{here?.name??short(a)}</b>
+    {mini?<Ring a={a}/>:<>{messagesBlocked(a)?<span className="messagesCheckMark"><AccountMark a={a}/><em aria-hidden="true">!</em></span>:<AccountMark a={a}/>}<b className={known?undefined:'wide'}>{here?.name??short(a)}</b>
       {lines.length&&!mate?(wait||out<Infinity)&&<em className={wait?'help':'warn'}>{wait?.[0]??'out in '+roughly(out-now)}</em>:<>
         {known&&<small className={wait?'help':undefined}>{known}</small>}
         {word||here&&!number?<em className={wait?'help':undefined}>{word||here!.word}</em>:<><span className={'share'+(l?.runs_out_at?' warn':'')} aria-hidden={number==='∞'||undefined}>{number}</span>{!mate&&!allowance&&<time>{time}</time>}</>}</>}
@@ -171,7 +208,7 @@ function Strand({l}:{l:Limit}){
 function Ring({a}:{a:Account}){
   const [l,second]=drawn(a)
   return <span className={'ring '+(l?.state??'')}>{l&&<RingThread left={l.percent_left} second={second?.percent_left}/>}
-    <Brand id={a.mark??'local'} size={16}/>{(a.state==='signed_out'||a.teammate?.state==='waits'||messagesBlocked(a))&&<em aria-hidden="true">!</em>}</span>
+    <AccountMark a={a}/>{(a.state==='signed_out'||a.teammate?.state==='waits'||messagesBlocked(a))&&<em aria-hidden="true">!</em>}</span>
 }
 
 /** "Friday 6:00 PM", or "at 6:00 PM" where that is today. */
@@ -192,6 +229,16 @@ function Signs({a,now}:{a:Account;now:number}){
     {open.length>0&&<ul>{open.slice(0,4).map(o=><li key={o.url}><b>#{o.number}</b> {o.title}</li>)}{open.length>4&&<li>and {open.length-4} more</li>}</ul>}</>
 }
 
+/** A recorded expectation at the UTC boundary adds nothing to today's balance. */
+function expectedCredit(l:Limit,now:number){
+  const {next_at:at,next_dollars:amount}=l
+  if(l.state!=='current'||!l.monthly||!at||at!==l.ends_at||at<=now||!Number.isSafeInteger(at))return
+  if(amount==null||amount<.01||!Number.isFinite(amount))return
+  const day=new Date(at*1000)
+  if(!Number.isFinite(day.getTime()))return
+  return 'A separate $'+formatNum(amount)+' credit is expected on '+day.toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric',timeZone:'UTC'})+' (UTC). '
+}
+
 /** What a local model takes, beside the number that stands with its name. */
 const takes=({disk,memory}:Pick<LocalModel,'disk'|'memory'>)=>[memory!=null?bytes(memory)+' of memory while it runs.':disk!=null&&'How much memory it takes is not known.',
   disk==null&&'What it takes on the disk'+(memory==null?' and in memory':'')+' is not known. A shift looks for that.'].filter(Boolean).join(' ')
@@ -209,11 +256,11 @@ export function AccountTip({s,a,now,used,queueCurrent,outside,facts=[]}:{s:Snaps
     const state=workerState(s,id,s.workers[id]).toLowerCase()
     idle.set(state,[...idle.get(state)??[],workerName(id)])
   }
-  const others=s.accounts?.filter(o=>o.uses===a.id)??[],allowance=mateAllowance(a,s.accounts,used,now),models=modelsOf(s,a)
+  const separate=multiplePlans(a,s.accounts),others=separate?[]:s.accounts?.filter(o=>o.uses===a.id)??[],allowance=mateAllowance(a,s.accounts,used,now),models=modelsOf(s,a)
   // Where nobody saw any of them yet, that is said once.
   const sized=models.some(m=>m.disk!=null||m.memory!=null)
   return <div className="accountTip" data-thread={a.mark??''}>
-    <header><Brand id={a.mark??'local'} size={20}/><span><b>{a.name}</b>
+    <header><AccountMark a={a} size={20}/><span><b>{a.name}</b>
       <small>{a.kind}{a.maker&&a.maker!==a.name&&' from '+a.maker}{a.tool&&a.tool!==a.name&&', through '+a.tool}</small></span></header>
     {a.state==='signed_out'&&<p className="warn">It needs a sign-in.{login&&' Run '+login+' on '+hostIn(hostName(first.peer))+'.'}</p>}
     {a.paused_until&&<p className="warn">A call was refused. Spool uses it again {clock(a.paused_until,now)}, in {duration(a.paused_until-now)}.</p>}
@@ -238,6 +285,7 @@ export function AccountTip({s,a,now,used,queueCurrent,outside,facts=[]}:{s:Snaps
           {end&&(l.state==='blocked'?'Opens again ':l.resets_at?over?'Reset ':'Resets ':over?'Ended ':'Ends ')+clock(end,now)+(over?'. ':', in '+duration(end-now)+'. ')}
           {l.state==='started_over'&&'Current limit unknown. '}
           {l.dollars!=null&&(!duet||validDollar)&&'It was $'+formatNum(l.dollars)+' at first. '}
+          {(a.kind==='Organization'||a.kind==='API credit')&&expectedCredit(l,now)}
           {duet&&!validDollar&&'Dollar amount unconfirmed. '}
           {duet&&validDollar&&l.state==='used_up'&&creditDollars(l,used)+(l.percent_left!=null?' ('+share({...l,dollars:undefined,dollars_left:undefined},used)+')':'')+(used?' used. ':' left. ')}
           {context&&<span className={context.blocked?'warn':undefined}>{context.detail} </span>}
@@ -255,6 +303,7 @@ export function AccountTip({s,a,now,used,queueCurrent,outside,facts=[]}:{s:Snaps
       {others.map(o=><li key={o.id}><b>{o.name}</b> draws from it too</li>)}</ul>}
     {allowance&&<p>{allowance.says.replace(/^./,c=>c.toUpperCase())}.</p>}
     {/* What its models take stands above, so only the time is left to say. */}
-    {[a.note,a.cost?.jobs&&(models.length?'A job keeps it busy for about '+duration(a.cost.seconds_per_job??0)+', from '+count(a.cost.jobs,'job')+'.':a.cost.says),a.about].map(text=>text&&<p key={text}>{tidy(text)}</p>)}
+    {separate&&<p>Separate subscription accounts. These readings do not establish a persistent agent's account.</p>}
+    {[a.note,a.cost?.jobs&&(models.length?'A job keeps it busy for about '+duration(a.cost.seconds_per_job??0)+', from '+count(a.cost.jobs,'job')+'.':a.cost.says),separate?null:a.about].map(text=>text&&<p key={text}>{tidy(text)}</p>)}
   </div>
 }

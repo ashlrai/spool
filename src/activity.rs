@@ -151,6 +151,7 @@ fn why(kind: &str, detail: &Value) -> Option<String> {
     let words = match (detail["stage"].as_str(), kind) {
         (None, _) => detail["why"].as_str()?,
         (Some("dropped"), _) => "its job was cancelled",
+        (Some("not_started"), _) => detail["why"].as_str()?,
         // Its agent may still work.
         (Some("deadline"), "unknown") => "it did not answer in time",
         (Some("transport"), "unknown") => "the connection to it broke",
@@ -159,6 +160,7 @@ fn why(kind: &str, detail: &Value) -> Option<String> {
         (Some("silent"), _) => "it showed no step",
         (Some("setup"), _) => "its setup command failed",
         (Some("signed_out"), _) => "nobody is signed in to it",
+        (Some("no_model"), _) => "its maker does not offer this model to your account",
         (Some("no_answer"), _) => "its model gave no answer",
         (Some("transport"), _) => "it stopped before it was done",
         (Some(_), _) => "its answer broke off or contradicts itself",
@@ -465,8 +467,8 @@ fn scan_records<T: Send>(
 }
 
 /// Each try of the agents who wrote in one run, the first one first, and whether its check
-/// passed. Nobody knows that where a call brought no change to check, or where the check still
-/// `runs` or `broke`.
+/// passed. Nobody knows that where the agent `asked` something, or where the check still `runs`,
+/// `broke` or was `cut` off, as when the shift ends while it runs.
 pub(crate) fn tries(dir: &Path) -> Vec<Value> {
     let read = |dir: &Path, record: Record, live: bool| tries_of(&record, dir, live);
     let (rows, ..) = scan_dirs(&[dir.to_owned()], 0, 1, read);
@@ -485,12 +487,20 @@ fn tries_of(record: &Record, dir: &Path, live: bool) -> Vec<Value> {
             |mark: &&Mark| mark.step == call.step && ["passed", "failed"].contains(&mark.kind);
         let checked = marks.iter().rfind(checked).filter(|_| last);
         let broke = |e: &Value| e["event"] == "check_broke" && e["detail"]["step"] == call.step;
-        let check = if !last || checked.is_some() {
+        let ends = |e: &&Value| {
+            e["detail"]["worker"] == call.worker && e["event"].as_str().and_then(outcome).is_some()
+        };
+        let end = record.events.iter().skip(call.event).find(ends);
+        let check = if end.is_some_and(|end| end["event"] == "asked") {
+            Some("asked")
+        } else if !last || checked.is_some() {
             None
         } else if record.events.iter().any(broke) {
             Some("broke")
+        } else if live && record.status == "running" {
+            Some("runs")
         } else {
-            (live && record.status == "running").then_some("runs")
+            Some("cut")
         };
         json!({"worker":call.worker, "at":call.end.unwrap_or(call.start), "outcome":call.outcome,
             "passed":checked.map(|mark| mark.kind == "passed"), "check":check, "why":call.why})
@@ -702,6 +712,8 @@ mod tests {
             ("quota_paused", json!({}), 0),
             ("dispatch_declined", json!({}), 0),
             ("worker_stopped", json!({"stage":"signed_out"}), 0),
+            ("worker_stopped", json!({"stage":"not_started"}), 0),
+            ("worker_stopped", json!({"stage":"no_model"}), 0),
             ("worker_stopped", json!({"stage":"silent"}), 1),
             ("reply", json!({"tokens":7}), 1),
         ] {
@@ -732,12 +744,16 @@ mod tests {
             let rows = rows.map(|row| (row["passed"].clone(), row["check"].clone()));
             rows.collect::<Vec<_>>()
         };
-        let none = (Value::Null, Value::Null);
+        let asked = (Value::Null, json!("asked"));
         assert_eq!(
             tries(vec![], true),
-            [none.clone(), (Value::Null, json!("runs"))]
+            [asked.clone(), (Value::Null, json!("runs"))]
         );
-        assert_eq!(tries(vec![], false), [none.clone(), none.clone()]);
+        // The shift ended while it ran. The agent did hand in a change.
+        assert_eq!(
+            tries(vec![], false),
+            [asked.clone(), (Value::Null, json!("cut"))]
+        );
         let broke = json!({"event":"check_broke","at":22,"detail":{"step":1,"why":"no room"}});
         assert_eq!(
             tries(vec![broke.clone()], false)[1],
@@ -750,7 +766,7 @@ mod tests {
         assert_eq!(
             tries(more, true),
             [
-                none,
+                asked,
                 (json!(false), Value::Null),
                 (Value::Null, json!("runs"))
             ]
@@ -981,11 +997,17 @@ mod tests {
             assert_eq!(told(&events), (Some(20), Some(words.into())));
         }
         for (stage, words) in [
+            ("not_started", "could not start command x"),
             ("signed_out", "nobody is signed in to it"),
+            (
+                "no_model",
+                "its maker does not offer this model to your account",
+            ),
             ("no_answer", "its model gave no answer"),
             ("silent", "it showed no step"),
         ] {
-            let detail = json!({"step":1,"worker":"a","elapsed_ms":9500,"stage":stage});
+            let detail = json!({"step":1,"worker":"a","elapsed_ms":9500,"stage":stage,
+                "why":"could not start command x"});
             events[1] = json!({"event":"worker_stopped","at":20,"detail":detail});
             assert_eq!(told(&events), (Some(20), Some(words.into())));
         }

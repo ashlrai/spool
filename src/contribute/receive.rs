@@ -63,7 +63,7 @@ pub struct Options {
     #[arg(value_name = "PROJECT", value_parser = super::repository)]
     repo: String,
     /// Look again each minute for so long. `spool service start receive` keeps it going.
-    #[arg(long, default_value_t = 0, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(0..=604800))]
+    #[arg(long, default_value_t = 0, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(0..=31_536_000))]
     for_seconds: u64,
     /// Show what is known and contact nobody.
     #[arg(long, conflicts_with = "for_seconds")]
@@ -82,7 +82,8 @@ struct Sent {
     head: String,
     /// When this began: the commit came, a person was asked, or it landed.
     at: u64,
-    /// `waits` for its checks or for readers, `asks` a person, `lands`, `landed` or `closed`.
+    /// `waits` for its checks or for readers, `asks` a person, `lands`, `landed`, `closed`,
+    /// or `astray` if it landed in another branch than the one it was read for.
     stage: String,
     why: Vec<String>,
     /// Who said what: a maker, and a sentence.
@@ -349,7 +350,7 @@ impl<'a> Desk<'a> {
         let gone = |(key, sent): &(&String, &Sent)| {
             key.starts_with(&mine)
                 && !open.contains(*key)
-                && !matches!(&*sent.stage, "landed" | "closed")
+                && !matches!(&*sent.stage, "landed" | "closed" | "astray")
         };
         for key in book
             .iter()
@@ -601,6 +602,12 @@ impl<'a> Desk<'a> {
                 issue.number
             );
         }
+        for text in self.texts(&asked, sent)? {
+            told += &format!(
+                "\nIts commit says, and that stays with it:\n\n{}\n",
+                seen(&text)
+            );
+        }
         // The project went on meanwhile, something else of this person landed, or it says
         // something else of itself.
         let read = spec::digest(format!("{}\0{earlier}\0{told}", sent.diff).as_bytes());
@@ -637,6 +644,10 @@ impl<'a> Desk<'a> {
             "Its checks passed, and agents of two makers say that it belongs in the project."
                 .into(),
         ];
+        // If GitHub does not answer now, the next round asks.
+        if let Ok(Some(branch)) = self.landed_in(&number) {
+            self.astray(sent, &branch);
+        }
         Ok(())
     }
 
@@ -689,6 +700,16 @@ impl<'a> Desk<'a> {
         Ok(asked)
     }
 
+    /// What its commits say, where the project keeps that.
+    fn texts(&self, asked: &Now, sent: &Sent) -> Result<Vec<String>> {
+        if asked.way == Way::Own {
+            return Ok(vec![]);
+        }
+        let own = format!("refs/spool/main..{}", sent.head);
+        let texts = self.text(&["log", "-z", "--format=%B", &own])?;
+        Ok(texts.split_terminator('\0').map(String::from).collect())
+    }
+
     /// Reasons in what comes into the project beside the lines that it changes.
     fn comes_along(&self, asked: &Now, sent: &Sent) -> Result<Vec<String>> {
         let mut why = vec![];
@@ -715,9 +736,25 @@ impl<'a> Desk<'a> {
         }
         let mut words = vec![asked.title.clone()];
         if asked.way != Way::Own {
-            let own = format!("refs/spool/main..{}", sent.head);
-            let texts = self.text(&["log", "-z", "--format=%B", &own])?;
-            let texts: Vec<_> = texts.split_terminator('\0').map(String::from).collect();
+            let texts: Vec<_> = self
+                .texts(asked, sent)?
+                .iter()
+                .map(|text| seen(text))
+                .collect();
+            if let Some(said) = texts.iter().find_map(|text| rule::orders(text)) {
+                why.push(format!(
+                    "Its commit speaks to the agents that read it (\"{said}\")."
+                ));
+            }
+            if let Some(key) = texts.iter().find_map(|text| rule::ours(text)) {
+                why.push(format!(
+                    "Its commit has a line that only Spool writes, {}.",
+                    code(&key)
+                ));
+            }
+            if texts.iter().any(|text| text.chars().count() > TOLD) {
+                why.push(format!("Its commit says more than {TOLD} letters."));
+            }
             if asked.way != Way::One && texts.len() != 1 {
                 why.push(format!(
                     "It has {} commits, and this project keeps each of them. Only what they come to was read.",
@@ -1034,7 +1071,7 @@ impl<'a> Desk<'a> {
             self.keep(book, sent)?;
             let reply = ask(self.pool, self.state, id, u64::MAX, &request)?;
             let said = reply.and_then(|reply| {
-                improve::verdict(reply.edits.get(VERDICT)?.as_bytes(), &sent.diff)
+                improve::verdict(reply.edits.get(VERDICT)?.as_ref()?.as_bytes(), &sent.diff)
             });
             match said {
                 Some(said) if said.verdict == "land" => {
@@ -1078,20 +1115,51 @@ impl<'a> Desk<'a> {
         Ok(true)
     }
 
-    /// It is no longer open.
-    fn over(&self, sent: &mut Sent, book: &Book) -> Result<()> {
-        let number = sent.number.to_string();
+    /// The branch that it landed in, if it did.
+    fn landed_in(&self, number: &str) -> Result<Option<String>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Said {
+            state: String,
+            base_ref_name: String,
+        }
+        let fields = "state,baseRefName";
         let args = [
             "pr",
             "view",
-            &number,
+            number,
             "--repo",
             self.gh.repo,
             "--json",
-            "state",
+            fields,
         ];
-        let there: Value = self.gh.json(&args, "GitHub did not answer")?;
-        let landed = there["state"] == "MERGED";
+        let said: Said = self.gh.json(&args, "GitHub did not answer")?;
+        Ok((said.state == "MERGED").then_some(said.base_ref_name))
+    }
+
+    /// At a merge GitHub keeps to the commit that it is given, and it knows no word for the
+    /// branch. So one that Spool let in can land where nobody read it for. Then a person
+    /// hears of it, and the next one of its author waits for a person too.
+    fn astray(&self, sent: &mut Sent, branch: &str) -> bool {
+        let astray = branch != self.main;
+        if astray {
+            (sent.stage, sent.at, sent.refused) = ("astray".into(), now(), true);
+            sent.why = vec![format!(
+                "It landed in {} and not in {}, because somebody changed its branch while it was merged. The button Revert on its page takes it back.",
+                code(branch),
+                code(&self.main)
+            )];
+        }
+        astray
+    }
+
+    /// It is no longer open.
+    fn over(&self, sent: &mut Sent, book: &Book) -> Result<()> {
+        let branch = self.landed_in(&sent.number.to_string())?;
+        if sent.given && self.astray(sent, branch.as_deref().unwrap_or(&self.main)) {
+            return Ok(());
+        }
+        let landed = branch.is_some();
         let first = !book
             .values()
             .any(|b| b.repo == sent.repo && b.by == sent.by && b.stage == "landed");
@@ -1104,7 +1172,7 @@ impl<'a> Desk<'a> {
         {
             let mut text = format!(
                 "It landed: {}. You are the {} person whose change is in this project. Thank you!",
-                sent.title,
+                code(&sent.title),
                 nth(place)
             );
             if self.gh.repo.eq_ignore_ascii_case(SPOOL) {
@@ -1202,7 +1270,7 @@ fn row(sent: &Sent) -> Value {
 pub(crate) fn asking(state: &Path) -> Vec<Value> {
     let book = load(state).unwrap_or_default();
     book.values()
-        .filter(|sent| sent.stage == "asks")
+        .filter(|sent| matches!(&*sent.stage, "asks" | "astray"))
         .map(row)
         .collect()
 }

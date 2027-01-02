@@ -1,5 +1,5 @@
 import { fail, json, origin, readJson, sha256 } from '../../lib/cloud.mjs'
-import { currentSession, pricingOf, readEntitlement, requireCsrf, subscribed } from '../../lib/account.mjs'
+import { currentSession, mayBuy, pricingOf, readEntitlement, requireCsrf, subscribed } from '../../lib/account.mjs'
 import { guard, runtime } from '../../lib/runtime.mjs'
 import { stripeForm } from '../../lib/stripe.mjs'
 
@@ -32,6 +32,7 @@ export function handler(options = {}) {
     if (!current) return fail('Sign in required', 401)
     const csrf = requireCsrf(request, current.session, body.value)
     if (csrf) return csrf
+    if (!mayBuy(current.user, ctx.env)) return fail('checkout_closed', 403)
     const requestId = body.value.client_request_id
     if (requestId !== undefined && (typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(requestId))) {
       return fail('Invalid request', 400)

@@ -46,12 +46,9 @@
 
   <main id="content">
     <div class="story" id="story">
-      <div class="track" aria-hidden="true"><div class="stage"><canvas></canvas></div></div>
-
       <section class="step">
         <h1>Every tool in&nbsp;one&nbsp;loop</h1>
-        <!-- On a phone each part has its picture here, finished. The script draws over it and lets it live. -->
-        <div class="hole" aria-hidden="true"><svg><symbol id="loop" viewBox="-102.5 -54 205 108"><path class="behind" d="M-47-39A39 39 0 0 1-14.6-21.8L14.6 21.8A39 39 0 0 0 47 39"/><path class="gap" d="M14.6-21.8L-14.6 21.8"/><path class="front" d="M47 39A39 39 0 1 0 14.6-21.8L-14.6 21.8A39 39 0 1 1-47-39"/><path class="on" d="M-47-39A39 39 0 0 1-14.6-21.8L14.6 21.8A39 39 0 1 0 14.6-21.8L-14.6 21.8A39 39 0 1 1-47-39"/></symbol><use href="#loop"/></svg></div>
+        <div class="hole" aria-hidden="true"><svg><symbol id="loop" viewBox="-102.5 -54 205 108"><path class="behind" d="M-47-39A39 39 0 0 1-14.6-21.8L14.6 21.8A39 39 0 0 0 47 39"/><path class="gap" d="M14.6-21.8L-14.6 21.8"/><path class="front" d="M47 39A39 39 0 1 0 14.6-21.8L-14.6 21.8A39 39 0 1 1-47-39"/><path class="on" d="M-47-39A39 39 0 0 1-14.6-21.8L14.6 21.8A39 39 0 1 0 14.6-21.8L-14.6 21.8A39 39 0 1 1-47-39"/></symbol><use href="#loop"/></svg><noscript><picture><source srcset="/images/loop-dark.webp" media="(prefers-color-scheme: dark)"><img src="/images/loop.webp" alt=""></picture></noscript></div>
         <p class="lede">One software factory for your agents, models and computers. Spool assigns work, verifies changes and surfaces decisions that need you.</p>
         <p class="actions"><a class="button" id="download" href="#get">Get the app</a> <a class="quiet" href="#send">Or send your agent</a></p>
         <p class="star-callout"><a class="star-cta" href="https://github.com/ashlrai/spool" aria-describedby="star-date"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="m12 2 3.1 6.3 7 .9-5 4.9 1.2 7-6.3-3.3-6.3 3.3 1.2-7-5-4.9 7-.9Z"/></svg><span>Star on GitHub</span>{{star total}}</a><small id="star-date">{{star date}}</small></p>
@@ -59,102 +56,9 @@
         <p class="small proven">{{proven}}</p>
       </section>
 
-      <section class="pool">
-        <div class="beside">
-          <h2>Every plan in one pool</h2>
-          <p class="lede">Spool can use what’s left before a plan resets. When it runs out, another plan or a local model can take over. <a href="/docs/all-in#who-gets-the-next-job">Who gets the next job</a></p>
-        </div>
-        <figure class="drawn spools">
-          {{factory sidebar}}
-          <div role="region" aria-label="Plan allowances" tabindex="0">
-            <picture><source srcset="/docs/images/spools-dark.svg" media="(prefers-color-scheme: dark)"><img src="/docs/images/spools.svg" alt="Plan and credit allowances in Spool’s factory on December 23, 2026, with reset times and whether each will last." width="1070" height="465" loading="lazy"></picture>
-          </div>
-          <figcaption>Scroll sideways to see all plans.</figcaption>
-        </figure>
-        <div class="beside">
-          <h2>A good model for each job</h2>
-          <p class="lede">With learning on, Spool uses results from similar jobs to choose an agent, model and effort level. <a href="/docs/queue#learn-from-results">How it learns</a></p>
-        </div>
-        <figure class="drawn fleet-capture">
-          <input type="checkbox" id="enlarge-fleet" aria-controls="fleet-map"><label for="enlarge-fleet">Zoom map</label>
-          <picture tabindex="0" id="fleet-map" role="region" aria-label="Fleet map">
-            <source srcset="/images/workshop/fleet@2x-dark.webp" media="(min-resolution: 1.5dppx) and (prefers-color-scheme: dark)">
-            <source srcset="/images/workshop/fleet-dark.webp" media="(prefers-color-scheme: dark)">
-            <source srcset="/images/workshop/fleet@2x.webp" media="(min-resolution: 1.5dppx)">
-            <img src="/images/workshop/fleet.webp" alt="Spool routes work through three computers, a Claude hosted session target and a Devin VM target. Separate cards show local reports from Dot, Duet and Instinct." width="1156" height="839" loading="lazy" decoding="async">
-          </picture>
-          <figcaption>Example factory. Threads connect computers and cloud targets to tools and models.<span> Scroll sideways to follow a route.</span></figcaption>
-        </figure>
-      </section>
+      <div class="track" aria-hidden="true"><div class="stage"><canvas></canvas></div></div>
 
-      <section class="change" id="change">
-        <div class="beside">
-          <h2><span>{{night verified}}</span> verified changes overnight</h2>
-          <p class="lede">From 7 PM on December 22 to 7 AM on December 23, 2026 (EST), {{night landed}} changes reached Spool’s main branch.</p>
-          <figure>
-            <img src="/images/overnight.svg" alt="Verified changes by hour from 7 PM EST, {{night hours}}. With Spool’s marker, {{night marked hours}}." width="720" height="304" loading="lazy">
-            <figcaption>Each dot is a verified commit. The {{night marked}} in white carry <a href="/docs/numbers#the-other-numbers">Spool’s job marker</a>.</figcaption>
-          </figure>
-          <details>
-            <summary>How we counted</summary>
-            <p>Each change is a non-merge commit. The verified ones came through 300 pull requests whose <a href="{{night receipt}}/verified.tsv?plain=1#L49-L349">checks passed before merge</a>. The other 72 commits lack that record.</p>
-            <p>The <a href="{{night receipt}}/numbers.json#L353-L430">hourly counts</a> use Git landing times. Several commits can share a <code>Spool-Job</code> marker. Of the verified commits, 71 name no known agent. <a href="/numbers">See the project totals</a>.</p>
-          </details>
-        </div>
-        <div class="phone">
-          <h2>Check in from your&nbsp;phone</h2>
-          <p>See who’s working and how much of each plan is left. Answer questions in <a href="/docs/inbox">one inbox</a>. <a href="/docs/phone">Pair your phone</a> over a private network. Its host must stay online and reachable.</p>
-          <figure class="phone-preview">
-            <div class="phone-stage">
-              <div class="phone-device" data-preview="{{phone preview}}" data-style="{{phone style}}">
-                <div class="phone-glass">
-                  <div class="phone-screen">
-                    <picture>
-                      <source srcset="/images/phone-dark.webp" media="(prefers-color-scheme: dark)">
-                      <img src="/images/phone.webp" alt="Home: six agents from four tools are working. One item is waiting in the example inbox." width="780" height="1688" loading="lazy" decoding="async">
-                    </picture>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <figcaption aria-live="polite">Read-only example factory.</figcaption>
-          </figure>
-        </div>
-        <ol class="turns" aria-label="Five changes that landed that night, Eastern Standard Time">
-          <li>
-            <img src="/marks/claude-code.svg" alt="" width="64" height="64" loading="lazy">
-            <h3>Restart after a crash</h3>
-            <p>Reuse the run ID even if Spool crashed before saving the plan.</p>
-            <small><time datetime="2026-12-22T19:00:06-05:00">7:00 PM</time> <a href="https://github.com/ashlrai/spool/commit/26dfc387e45aff0fe9457542c9389b6f44d23509">Claude Code’s change</a></small>
-          </li>
-          <li>
-            <img src="/marks/antigravity.svg" alt="" width="64" height="64" loading="lazy">
-            <h3>Notice a lost connection</h3>
-            <p>If a computer goes offline, SSH closes after about a minute of silence.</p>
-            <small><time datetime="2026-12-22T22:25:16-05:00">10:25 PM</time> <a href="https://github.com/ashlrai/spool/commit/fb0372dbbb2fa581f8be646f5bdbf14e58d0e927">Antigravity’s change</a></small>
-          </li>
-          <li>
-            <img src="/marks/cursor.svg" alt="" width="64" height="64" loading="lazy">
-            <h3>Update between jobs</h3>
-            <p>Spool lets jobs finish, updates its tools and restarts the queue.</p>
-            <small><time datetime="2026-12-23T01:08:33-05:00">1:08 AM</time> <a href="https://github.com/ashlrai/spool/commit/5583703ba5ff9dfd83c4c419a7ffc00465a682b2">Cursor’s change</a></small>
-          </li>
-          <li>
-            <img src="/marks/grok.svg" alt="" width="64" height="64" loading="lazy">
-            <h3>Share the processor</h3>
-            <p>With enough memory, a single-core check can leave other cores free.</p>
-            <small><time datetime="2026-12-23T05:24:54-05:00">5:24 AM</time> <a href="https://github.com/ashlrai/spool/commit/6ed92d6a21a819cef6d54944e0d56533e52d29c0">Grok Build’s change</a></small>
-          </li>
-          <li>
-            <img src="/marks/devin.svg" alt="" width="64" height="64" loading="lazy">
-            <h3>Check who’s ready</h3>
-            <p>After repeated failures, Spool tests the agent before sending more work.</p>
-            <small><time datetime="2026-12-23T06:15:59-05:00">6:15 AM</time> <a href="https://github.com/ashlrai/spool/commit/58cf9f32779ec5d95bc8bb57b63a554802fcafed">Devin’s change</a></small>
-          </li>
-        </ol>
-      </section>
-
-      <div class="words">
+      <div class="words pin">
       <section class="step">
         <div class="hole map" aria-hidden="true"><picture><source srcset="/images/map-dark.webp" media="(prefers-color-scheme: dark)"><img src="/images/map.webp" alt="" loading="lazy"></picture></div>
         <h2>Room for all of them</h2>
@@ -245,7 +149,9 @@
           </div>
         </details>
       </section>
+      </div>
 
+      <div class="words">
       <section class="step">
         <div class="hole night" aria-hidden="true"><picture><source srcset="/images/night-dark.webp" media="(prefers-color-scheme: dark)"><img src="/images/night.webp" alt="" loading="lazy"></picture></div>
         <h2>A good night’s work</h2>
@@ -312,6 +218,101 @@
       </div>
     </div>
 
+    <section class="pool">
+      <div class="beside">
+        <h2>Every plan in one pool</h2>
+        <p class="lede">Spool can use what’s left before a plan resets. When it runs out, another plan or a local model can take over. <a href="/docs/all-in#who-gets-the-next-job">Who gets the next job</a></p>
+      </div>
+      <figure class="drawn spools">
+        {{factory sidebar}}
+        <div role="region" aria-label="Plan allowances" tabindex="0">
+          <picture><source srcset="/docs/images/spools-dark.svg" media="(prefers-color-scheme: dark)"><img src="/docs/images/spools.svg" alt="Plan and credit allowances in Spool’s factory on December 23, 2026, with reset times and whether each will last." width="1070" height="465" loading="lazy"></picture>
+        </div>
+        <figcaption>Scroll sideways to see all plans.</figcaption>
+      </figure>
+      <div class="beside">
+        <h2>A good model for each job</h2>
+        <p class="lede">With learning on, Spool uses results from similar jobs to choose an agent, model and effort level. <a href="/docs/queue#learn-from-results">How it learns</a></p>
+      </div>
+      <figure class="drawn fleet-capture">
+        <input type="checkbox" id="enlarge-fleet" aria-controls="fleet-map"><label for="enlarge-fleet">Zoom map</label>
+        <picture tabindex="0" id="fleet-map" role="region" aria-label="Fleet map">
+          <source srcset="/images/workshop/fleet@2x-dark.webp" media="(min-resolution: 1.5dppx) and (prefers-color-scheme: dark)">
+          <source srcset="/images/workshop/fleet-dark.webp" media="(prefers-color-scheme: dark)">
+          <source srcset="/images/workshop/fleet@2x.webp" media="(min-resolution: 1.5dppx)">
+          <img src="/images/workshop/fleet.webp" alt="Spool routes work through three computers, a Claude hosted session target and a Devin VM target. Separate cards show local reports from Dot, Duet and Instinct." width="1156" height="839" loading="lazy" decoding="async">
+        </picture>
+        <figcaption>Example factory. Threads connect computers and cloud targets to tools and models.<span> Scroll sideways to follow a route.</span></figcaption>
+      </figure>
+    </section>
+
+    <section class="change" id="change">
+      <div class="beside">
+        <h2><span>{{night verified}}</span> verified changes overnight</h2>
+        <p class="lede">7 PM on December 22 to 7 AM on December 23, 2026 (EST): {{night landed}} changes reached main.</p>
+        <figure>
+          <img src="/images/overnight.svg" alt="7 PM EST, hourly verified commits: {{night hours}}; marked: {{night marked hours}}; checked PRs: {{night pr hours}}." width="720" height="665" loading="lazy">
+          <figcaption>Dots: commits. Bars: {{night prs}} checked PRs. {{night marked}} white dots: <a href="/docs/numbers#the-other-numbers">Spool’s job marker</a>.</figcaption>
+        </figure>
+        <details>
+          <summary>How we counted</summary>
+          <p><a href="{{night receipt}}/verified.tsv?plain=1#L49-L348">{{night prs}} pull requests</a> passed checks before merge. Their non-merge commits count as verified. 72 commits lack that record.</p>
+          <p><a href="{{night receipt}}/numbers.json#L353-L430">Hours</a> use Git landing times. Of the verified commits, 71 name no known agent. A <code>Spool-Job</code> may mark many commits. <a href="/numbers">See the project totals</a>.</p>
+        </details>
+      </div>
+      <div class="phone">
+        <h2>Check in from your&nbsp;phone</h2>
+        <p>See who’s working and how much of each plan is left. Answer questions in <a href="/docs/inbox">one inbox</a>. <a href="/docs/phone">Pair your phone</a> over a private network. Its host must stay online and reachable.</p>
+        <figure class="phone-preview">
+          <div class="phone-stage">
+            <div class="phone-device" data-preview="{{phone preview}}" data-style="{{phone style}}">
+              <div class="phone-glass">
+                <div class="phone-screen">
+                  <picture>
+                    <source srcset="/images/phone-dark.webp" media="(prefers-color-scheme: dark)">
+                    <img src="/images/phone.webp" alt="Home: six agents from four tools are working. One item is waiting in the example inbox." width="780" height="1688" loading="lazy" decoding="async">
+                  </picture>
+                </div>
+              </div>
+            </div>
+          </div>
+          <figcaption aria-live="polite">Read-only example factory.</figcaption>
+        </figure>
+      </div>
+      <ol class="turns" aria-label="Five changes that landed that night, Eastern Standard Time">
+        <li>
+          <img src="/marks/claude-code.svg" alt="" width="64" height="64" loading="lazy">
+          <h3>Restart after a crash</h3>
+          <p>Reuse the run ID even if Spool crashed before saving the plan.</p>
+          <small><time datetime="2026-12-22T19:00:06-05:00">7:00 PM</time> <a href="https://github.com/ashlrai/spool/commit/26dfc387e45aff0fe9457542c9389b6f44d23509">Claude Code’s change</a></small>
+        </li>
+        <li>
+          <img src="/marks/antigravity.svg" alt="" width="64" height="64" loading="lazy">
+          <h3>Notice a lost connection</h3>
+          <p>If a computer goes offline, SSH closes after about a minute of silence.</p>
+          <small><time datetime="2026-12-22T22:25:16-05:00">10:25 PM</time> <a href="https://github.com/ashlrai/spool/commit/fb0372dbbb2fa581f8be646f5bdbf14e58d0e927">Antigravity’s change</a></small>
+        </li>
+        <li>
+          <img src="/marks/cursor.svg" alt="" width="64" height="64" loading="lazy">
+          <h3>Update between jobs</h3>
+          <p>Spool lets jobs finish, updates its tools and restarts the queue.</p>
+          <small><time datetime="2026-12-23T01:08:33-05:00">1:08 AM</time> <a href="https://github.com/ashlrai/spool/commit/5583703ba5ff9dfd83c4c419a7ffc00465a682b2">Cursor’s change</a></small>
+        </li>
+        <li>
+          <img src="/marks/grok.svg" alt="" width="64" height="64" loading="lazy">
+          <h3>Share the processor</h3>
+          <p>With enough memory, a single-core check can leave other cores free.</p>
+          <small><time datetime="2026-12-23T05:24:54-05:00">5:24 AM</time> <a href="https://github.com/ashlrai/spool/commit/6ed92d6a21a819cef6d54944e0d56533e52d29c0">Grok Build’s change</a></small>
+        </li>
+        <li>
+          <img src="/marks/devin.svg" alt="" width="64" height="64" loading="lazy">
+          <h3>Check who’s ready</h3>
+          <p>After repeated failures, Spool tests the agent before sending more work.</p>
+          <small><time datetime="2026-12-23T06:15:59-05:00">6:15 AM</time> <a href="https://github.com/ashlrai/spool/commit/58cf9f32779ec5d95bc8bb57b63a554802fcafed">Devin’s change</a></small>
+        </li>
+      </ol>
+    </section>
+
     <section class="app" id="app">
       <div class="beside">
         <h2>Look in whenever you like</h2>
@@ -351,7 +352,7 @@
       <div class="ways">
         <div class="installer">
           <h3>Download the desktop app</h3>
-          <p class="small">Choose your system and processor. Both files stay available.</p>
+          <p class="small">Choose <b>Try offline</b> in <a href="/docs/releases#open-the-app-for-the-first-time">the app</a>. No account needed.</p>
           <!-- The script chooses the visitor's own system and processor. -->
           <fieldset class="systems">
             <legend>Your computer</legend>
@@ -361,7 +362,7 @@
           </fieldset>
           <div data-system="Mac">
             <p class="files"><a class="button" href="{{aarch64-apple-darwin}}" data-chip="arm"><b>Download for macOS</b> <span>Apple silicon</span></a> <a href="{{x86_64-apple-darwin}}" data-chip="x86"><b>Download for macOS</b> <span>Intel chips</span></a></p>
-            <p class="small">{{macos first}}</p>
+            <p class="small">{{macos first}} Needs macOS 12.3+.</p>
           </div>
           <div data-system="Windows">
             <p class="files"><a class="button" href="{{x86_64-pc-windows-msvc}}" data-chip="x86"><b>Download for Windows</b> <span>Intel and AMD</span></a> <a href="{{aarch64-pc-windows-msvc}}" data-chip="arm"><b>Download for Windows</b> <span>Arm</span></a></p>
@@ -369,18 +370,22 @@
           </div>
           <div data-system="Linux">
             <p class="files"><a class="button" href="{{x86_64-unknown-linux-gnu}}" data-chip="x86"><b>Download for Linux</b> <span>.deb for Intel and AMD</span></a> <a href="{{aarch64-unknown-linux-gnu}}" data-chip="arm"><b>Download for Linux</b> <span>.deb for Arm</span></a></p>
-            <p class="small">For Debian and Ubuntu. Open the file with your package installer, or <a href="/docs/releases#open-the-app-for-the-first-time">install it with apt</a>.</p>
+            <p class="small">Ubuntu 22.04+, Debian 12+. <a href="/docs/releases#open-the-app-for-the-first-time">How to install</a>.</p>
           </div>
-          <p class="small"><a href="/changelog">Version {{version}}</a>, {{day}}, {{sizes}}. Every file has a <a href="/docs/releases#check-a-download-before-you-run-it">checksum and a record of how it was built</a>.</p>
+          <p class="small"><a href="/changelog">Version {{version}}</a>, {{day}}, {{sizes}}. <a href="/docs/releases#check-a-download-before-you-run-it">Checksums and build records</a>.</p>
         </div>
         <div>
           <h3 id="send">Or let your agent set it up</h3>
-          <p>Spend less time answering agents. Spool puts decisions in <a href="/docs/inbox">one inbox</a>. Send this to your agent and review its account requests.</p>
+          <p>Send this to your agent and review its account requests. <a href="/docs/inbox">How the inbox works</a>.</p>
           <div class="copy" data-send><pre><code>Set up Spool for this project. Follow https://spoolsf.com/llms.txt</code></pre></div>
-          <h3>Or use a terminal</h3>
-          <p>Install the CLI or <a href="/docs/releases">the app</a>. Then try <code>spool up spool-demo</code> without an account.</p>
-          <div class="copy" data-system="Mac Linux"><pre><code>curl -fsSL https://spoolsf.com/install.sh | sh</code></pre></div>
-          <div class="copy" data-system="Windows"><pre><code>irm https://spoolsf.com/install.ps1 | iex</code></pre></div>
+          <h3>Or install from a terminal</h3>
+          <p>The demo needs Git and Python 3.9 or newer. Use PowerShell on Windows. If you set <code>SPOOL_INSTALL_DIR</code>, use that folder in the PATH line.</p>
+          <div class="copy" data-system="Mac Linux"><pre><code>curl -fsSL https://spoolsf.com/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+spool up spool-demo</code></pre></div>
+          <div class="copy" data-system="Windows"><pre><code>irm https://spoolsf.com/install.ps1 | iex
+$env:Path = "$env:LOCALAPPDATA\Programs\Spool;$env:Path"
+spool up spool-demo</code></pre></div>
         </div>
       </div>
     </section>

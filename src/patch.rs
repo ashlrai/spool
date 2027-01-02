@@ -1,8 +1,8 @@
 //! Export a verified result for review. All Git operations use disposable files.
 use crate::{
-    spec::{MAX, Map, Mission, digest, hash, materialize, read, source_path},
+    spec::{MAX, Map, Mission, digest, hash, materialize, read, source_path, with_edits},
     store::{Record, holds, past_run, share, tree_hash},
-    transport::{Output, invoke_git},
+    transport::{Output, invoke_git, project_git},
 };
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -36,7 +36,7 @@ pub(crate) fn room(files: &Map<String>) -> bool {
 
 /// Round-trip a change on private copies, including a sequence of verified
 /// changes to the same source set. Never let map keys escape those copies.
-/// A later snapshot may add a file. It may not drop one, leave the folder, or
+/// A later snapshot may add a file or lack one. It may not leave the folder, or
 /// grow past the same 2 MiB that a mission may hold.
 pub(crate) fn diff(before: &Map<String>, after: &Map<String>) -> Result<Vec<u8>> {
     diff_for(before, after, false)
@@ -58,10 +58,7 @@ pub(crate) fn readable(before: &Map<String>, after: &Map<String>) -> Result<Stri
 pub(crate) fn diff_for(before: &Map<String>, after: &Map<String>, sha256: bool) -> Result<Vec<u8>> {
     ensure!(before != after, "no change to export");
     ensure!(
-        before
-            .keys()
-            .all(|name| after.contains_key(name) && source_path(name))
-            && after.keys().all(|name| source_path(name)),
+        before.keys().chain(after.keys()).all(|n| source_path(n)),
         "expected a single set of relative source paths"
     );
     ensure!(room(before) && room(after), "patch exceeds 2 MiB");
@@ -199,8 +196,21 @@ pub(crate) fn changed_lines(state: &Path, mission_path: &Path, id: &str) -> Resu
     Ok(lines.context("no changed lines")?.1.into())
 }
 
-pub fn emit(state: &Path, mission_path: &Path, id: &str) -> Result<()> {
-    print(with_verified(state, mission_path, id, diff)?)
+/// `root` is the folder that the mission is about. Where that lies in a larger repository, the
+/// names begin at the top of it. Git passes over all others without a word.
+pub fn emit(state: &Path, mission_path: &Path, id: &str, root: &Path) -> Result<()> {
+    let above = project_git(root, &["rev-parse", "--show-prefix"], &[], None);
+    let above = above.ok().filter(|out| out.success);
+    let above = above.map(|out| String::from_utf8(out.stdout)).transpose()?;
+    let above = above.unwrap_or_default();
+    let above = above.trim_end_matches('\n');
+    let named = |files: &Map<String>| -> Map<String> {
+        let named = |(name, text): (&String, &String)| (format!("{above}{name}"), text.clone());
+        files.iter().map(named).collect()
+    };
+    print(with_verified(state, mission_path, id, |before, after| {
+        diff(&named(before), &named(after))
+    })?)
 }
 
 /// A person reads it in a terminal. Git reads it from a pipe.
@@ -288,8 +298,7 @@ fn candidate(rec: &Record, mission: &Mission, before: &Map<String>) -> Result<Ma
         edits.keys().all(|p| mission.writable.contains(p)),
         "out-of-scope writer reply"
     );
-    let mut after = before.clone();
-    after.extend(edits.clone());
+    let after = with_edits(before, edits);
     ensure!(
         after != *before && hash(&after)? == expected,
         "writer output changed"
@@ -405,7 +414,11 @@ mod tests {
         assert!(!patch.contains("intermediate"));
         assert!(diff(&before, &before).is_err());
         after.remove("lib/b");
-        assert!(diff(&before, &after).is_err());
+        let patch = String::from_utf8(diff(&before, &after)?)?;
+        let gone = "deleted file mode 100644\n";
+        assert!(patch.contains(gone) && patch.contains("\n-pending\n"));
+        // Git needs the folder of the later files also if none is left.
+        assert!(String::from_utf8(diff(&before, &Map::new())?)?.contains(gone));
         Ok(())
     }
 

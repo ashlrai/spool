@@ -56,6 +56,8 @@ async function workspace(page:Page,mode:'off'|'private'|'team'='team',worker?:{b
   const batch:{respond?:(op:Extract<Operation,{op:'teamWork'}>)=>unknown}={}
   const read={body:'Private draft',hash,sha256:'1'.repeat(64)}
   const network:{data?:BusReport}={}
+  type Wait={request:Extract<Operation,{op:'teamWait'}>;wake:(head:number)=>void;fail:()=>void}
+  const watch={reads:0,waits:[] as Wait[]}
   page.on('pageerror',e=>errors.push(e.message))
   await page.exposeFunction('copyFixture',(value:string)=>copies.push(value))
   await page.exposeFunction('teamFixture',(frame:{token:string;request:Operation})=>{
@@ -69,7 +71,10 @@ async function workspace(page:Page,mode:'off'|'private'|'team'='team',worker?:{b
     if(r.op==='trace')return []
     if(r.op==='snapshot'){sender.snapshots++;return snapshot}
     if(r.op==='compute')return {version:1,as_of:now,pool_sha256:hash,machines:{}}
-    if(r.op==='team')return report
+    if(r.op==='team'){watch.reads++;return report}
+    if(r.op==='teamWait')return new Promise<number>((wake,reject)=>{
+      watch.waits.push({request:r,wake,fail:()=>reject(Error('Cursor outside retention'))})
+    })
     if(r.op==='bus'&&network.data)return network.data
     calls.push(r)
     switch(r.op){
@@ -140,7 +145,7 @@ async function workspace(page:Page,mode:'off'|'private'|'team'='team',worker?:{b
   expect(calls).toEqual([])
   const button=(name:string)=>team.getByRole('button',{name,exact:true})
   const dialog=team.getByRole('dialog')
-  return {team,button,dialog,report,calls,errors,read,copies,sender,batch,snapshot,network}
+  return {team,button,dialog,report,calls,errors,read,copies,sender,batch,snapshot,network,watch}
 }
 
 test('initialize local-only, bind sharing to a current revision, and check a local roster explicitly',async({page})=>{
@@ -288,6 +293,98 @@ test('the picker warns about a disabled spending mode while keeping local mail a
   await expect(dialog).toContainText('This worker needs all-in access.')
   await dialog.getByLabel('Message text').fill('Review this locally.')
   await expect(dialog.getByRole('button',{name:/Send locally/})).toBeEnabled()
+  expect(calls).toEqual([])
+  expect(errors).toEqual([])
+})
+
+test('the local mailbox preserves event order and the exact parent when clocks go back',async({page})=>{
+  await page.setViewportSize({width:585,height:700})
+  const {team,report,button,calls,errors}=await workspace(page)
+  const at=report.messages[0].at
+  report.messages=[
+    {id:'late',from:'devin',to:'operator',reply_to:'first',at:at-3600},
+    {id:'second',from:'operator',to:'devin',at},
+    {id:'first',from:'operator',to:'devin',at},
+  ]
+  report.revision++
+  await button('Refresh team metadata').click()
+  await button('Local mailbox 3').click()
+  const rows=team.getByRole('button',{name:/^Read message /})
+  await expect(rows).toHaveText([/late, reply to first/,/second/,/first/])
+  await team.getByLabel('Local mailbox filter').selectOption('inbox')
+  await expect(rows).toHaveText([/late, reply to first/])
+  await expect(rows).not.toContainText('second')
+  await expect.poll(()=>page.locator('main').evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThanOrEqual(1)
+  expect(calls).toEqual([])
+  expect(errors).toEqual([])
+})
+
+test('Spool can restart while this page waits for news',async({page})=>{
+  const {report,button,calls,watch}=await workspace(page)
+  report.bus_head=41
+  await button('Refresh team metadata').click()
+  await expect.poll(()=>watch.waits.length).toBe(1)
+  const ready={answer:'',on:false,version:'0.1.0',latest:'0.2.0',notes:[],ready:'0.2.0',works:false,asks:false,agreed:false,failed:null,registered:true,computers:[]}
+  await page.evaluate(detail=>{dispatchEvent(new CustomEvent('spool-update',{detail}))},ready)
+  await page.getByRole('button',{name:'Restart now'}).click()
+  await expect.poll(()=>calls.filter(c=>c.op==='restart').length).toBe(1)
+})
+
+test('the local mailbox wakes on a durable change and recovers a gap without reading or replaying mail',async({page})=>{
+  await page.clock.install()
+  const {team,report,button,calls,errors,watch}=await workspace(page)
+  const wait=async(n:number,after:number)=>{
+    await expect.poll(()=>watch.waits.length,{timeout:5000}).toBe(n)
+    const row=watch.waits[n-1]
+    expect(row.request).toEqual({op:'teamWait',poolSha256:report.pool_sha256,after})
+    return row
+  }
+  await button('Local mailbox 2').click()
+  await button('Show only these').click()
+  report.bus_head=41
+  await button('Refresh team metadata').click()
+  const old=await wait(1,41)
+  // A manual refresh overtakes the wait. Neither a second wait nor a stale read.
+  report.bus_head=45
+  report.revision++
+  await button('Refresh team metadata').click()
+  await expect(button('Refresh team metadata')).toBeEnabled()
+  await page.clock.fastForward(750)
+  expect(watch.waits).toHaveLength(1)
+  const before=watch.reads
+  old.wake(43)
+  const next=await wait(2,45)
+  expect(watch.reads).toBe(before)
+  const rows=team.getByRole('button',{name:/^Read message /})
+  const at=report.messages[0].at
+  report.messages.unshift({id:'late',from:'devin',to:'operator',reply_to:'first',at:at-3600},
+    {id:'second',from:'operator',to:'devin',at},{id:'first',from:'operator',to:'devin',at})
+  report.revision+=3
+  report.bus_head=48
+  next.wake(48)
+  await expect(rows).toHaveText([/late, reply to first/,/incoming/])
+  const replay=await wait(3,48)
+  replay.wake(48)
+  const gap=await wait(4,48)
+  expect(watch.reads).toBe(before+1)
+  report.revision+=5000
+  report.bus_head=5048
+  report.messages[0].acknowledged_at=at
+  gap.fail()
+  await expect(rows.first()).toContainText('Acknowledged')
+  const retry=await wait(5,5048)
+  expect(watch.reads).toBe(before+2)
+  await expect(rows).toHaveCount(2)
+  // A second failure without progress leaves the ordinary fallback in charge.
+  retry.fail()
+  await page.clock.fastForward(1000)
+  expect(watch.reads).toBe(before+2)
+  report.share_all=false
+  report.revision++
+  await page.clock.fastForward(10000)
+  await expect(button('New message')).toBeDisabled()
+  await page.clock.fastForward(500)
+  expect(watch.waits).toHaveLength(5)
   expect(calls).toEqual([])
   expect(errors).toEqual([])
 })

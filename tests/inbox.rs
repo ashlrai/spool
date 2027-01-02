@@ -489,6 +489,39 @@ fn the_same_question_can_get_another_answer_when_it_is_asked_again() {
 }
 
 #[test]
+fn the_same_answer_reaches_an_agent_that_asks_again() {
+    let f = Factory::new(&["a"]);
+    f.add("name", json!({"budget":6}));
+    let ask = json!({"brief":QUESTION,"edits":{}});
+    f.says(&[ask.clone(), ask.clone(), ask.clone(), ask]);
+    f.work();
+    f.answer(&f.entry("question"), "1");
+    f.work();
+    let again = f.entry("question");
+    f.answer(&again, "1");
+    f.answer(&again, "1");
+    assert_eq!(heard(&f, "name"), ["quiet", "quiet"]);
+    f.work();
+    let note = |duplicate: bool| {
+        let sent = f.say(&["queue", "note", "name"], "Yes, do it.");
+        assert_eq!(sent["duplicate"], duplicate, "{sent}");
+    };
+    note(false);
+    note(true);
+    f.work();
+    note(false);
+    note(true);
+    f.work();
+    assert_eq!(f.job("name")["status"], "verified");
+    let calls = f.calls();
+    let goal = calls[4]["goal"].as_str().unwrap();
+    assert_eq!(goal.matches("The operator answers: quiet").count(), 2);
+    assert_eq!(goal.matches("Yes, do it.").count(), 2, "{goal}");
+    // Nobody waits for it now, so it is the same one.
+    note(true);
+}
+
+#[test]
 fn undo_asks_again_also_after_the_job_has_ended() {
     let f = Factory::new(&["a"]);
     f.add("name", json!({}));
@@ -731,7 +764,7 @@ fn what_most_jobs_wait_for_comes_first_and_an_answer_lets_them_go_on() {
     let only = f.refused(&["inbox", "answer", allow["id"].as_str().unwrap(), "1"]);
     assert_eq!(
         only,
-        "only you can do this, with `spool queue work --all-in --live`"
+        "only you can do this, with `spool queue work --all-in --allow api --live`"
     );
 
     let off = f.entry("off");
@@ -743,13 +776,73 @@ fn what_most_jobs_wait_for_comes_first_and_an_answer_lets_them_go_on() {
             .all(|id| f.job(id)["status"] == "verified")
     });
     drop(shift);
-    // Nobody works any more, so it is one question for all that is left.
+    // Nobody works any more. A usual start helps one of those that are left.
     f.answer(&f.entry("question"), "quiet");
     let start = f.entry("start");
-    assert_eq!(start["waiting"], 2);
-    assert_eq!(f.kinds(), ["start"]);
+    assert_eq!(start["waiting"], 1);
     f.answer(&start, "go");
+    assert_eq!(f.kinds(), ["allow"]);
+    f.answer(&f.entry("allow"), "go");
     assert_eq!(f.kinds(), [""; 0]);
+}
+
+/// Nobody sees who pays for an agent of its own settings. A start with --all-in leaves it out.
+#[test]
+fn an_agent_that_may_cost_money_is_not_offered_the_same_start_for_ever() {
+    // These stand-ins have no check of their own, so a start with --live would not ask them.
+    let f = Factory::new(&["paid", "a"]);
+    f.change("pool.json", |pool| {
+        for part in ["groups", "resources", "actions"] {
+            pool[part]["crush"] = pool[part]["paid"].clone();
+        }
+        pool["resources"]["crush"]["group"] = json!("crush");
+        pool["actions"]["crush"]["writer"] = json!("crush");
+    });
+    f.add("one", json!({"allow_resources":["crush"]}));
+    f.add("two", json!({"allow_resources":["paid"]}));
+    f.json(&["queue", "work", "--all-in"]);
+    assert_eq!(f.job("one")["reason"], "no_agent_allowed");
+
+    let all = f.inbox();
+    let kinds: Vec<_> = all.iter().map(|e| (&e["kind"], &e["waiting"])).collect();
+    assert_eq!(kinds, [(&json!("allow"), &json!(1)); 2]);
+    let of = |label: &str| all.iter().find(|e| labels(e)[0] == label).unwrap();
+    let start = of("Choose who may work");
+    assert_eq!(labels(start), ["Choose who may work", "Not now"]);
+    let crush = of("Let Crush work");
+    assert_eq!(
+        labels(crush),
+        ["Let Crush work", "Choose who may work", "Not now"]
+    );
+    for entry in [start, crush] {
+        let ask = &entry["ask"];
+        assert_eq!(ask, "Let an agent work that can cost money?");
+    }
+
+    f.answer(crush, "1");
+    assert_eq!(
+        f.read("pool.json")["groups"]["crush"]["billing"],
+        "subscription"
+    );
+    // Now the usual start helps.
+    let start = f.entry("start");
+    assert_eq!(start["waiting"], 1);
+    f.json(&["queue", "work", "--all-in"]);
+    assert_eq!(f.job("one")["status"], "verified", "{}", f.job("one"));
+    assert_eq!(f.job("two")["status"], "blocked");
+    f.json(&["queue", "work", "--all-in", "--allow", "api"]);
+    assert_eq!(f.job("two")["status"], "verified");
+
+    // While the agents work, they hear of it too.
+    f.change("pool.json", |pool| {
+        pool["groups"]["crush"]["billing"] = json!("api")
+    });
+    f.add("three", json!({"allow_resources":["crush"]}));
+    let shift = f.shift();
+    f.until("the question", || f.kinds() == ["allow"]);
+    f.answer(&f.entry("allow"), "crush");
+    f.until("work of crush", || f.job("three")["status"] == "verified");
+    drop(shift);
 }
 
 #[test]
@@ -1782,6 +1875,61 @@ fn a_teammate_asks_by_a_message_and_gets_the_answer_as_one() {
 }
 
 #[test]
+fn what_a_teammate_wrote_waits_until_it_is_answered() {
+    let f = Factory::new(&["a"]);
+    team(&f);
+    for (id, text) in [("ask", QUESTION), ("note", "The nightly build fails.")] {
+        let to = ["--from", "builder", "--to", "operator", "--id", id];
+        f.say(&[&["team", "send"][..], &to].concat(), text);
+    }
+    let pool = f.json(&["team", "status"])["pool_sha256"].take();
+    let path = format!(".spool/team/{}/state.json", pool.as_str().unwrap());
+    let mut state = f.read(&path);
+    for m in state["messages"].as_object_mut().unwrap().values_mut() {
+        m["at"] = json!(now() - 30 * 86_400);
+    }
+    f.write(&path, &state);
+    assert_eq!(f.waiting(), ["message", "question"]);
+    f.answer(&f.entry("question"), "quiet");
+    f.answer(&f.entry("message"), "done");
+    assert_eq!(f.waiting(), [""; 0]);
+}
+
+#[test]
+fn one_teammate_cannot_bury_what_all_others_ask() {
+    let f = Factory::new(&["a"]);
+    team(&f);
+    let send = |from, id: &str, text: &str| {
+        let to = ["--from", from, "--to", "operator", "--id", id];
+        f.say(&[&["team", "send"][..], &to].concat(), text);
+    };
+    for n in 1..=5 {
+        let text = format!("Ask the operator: Which way? {n}");
+        send("builder", &format!("ask-{}", 9 - n), &text);
+    }
+    send("builder", "note", "I moved the tests.");
+    send("room", "ask", "Ask the operator: Which room?");
+    let asked = || {
+        let of = |row: &Value| {
+            let why = row["why"].as_str().unwrap();
+            let more = why.split_once("after this one: ").map_or("", |(_, n)| n);
+            format!("{}{more}", row["ask"].as_str().unwrap())
+        };
+        let mut rows: Vec<_> = f.inbox().iter().map(of).collect();
+        rows.sort();
+        rows
+    };
+    let others = ["I moved the tests.", "Which room?"];
+    let first = ["Which way? 1", "Which way? 2", "Which way? 32."];
+    assert_eq!(asked(), [&others[..], &first].concat());
+    let entries = f.inbox();
+    let one = entries.iter().find(|row| row["ask"] == "Which way? 1");
+    f.answer(one.unwrap(), "yourself");
+    let next = ["Which way? 2", "Which way? 3", "Which way? 41."];
+    assert_eq!(asked(), [&others[..], &next].concat());
+}
+
+#[test]
 fn what_leaves_this_computer_or_comes_from_outside_is_read_first() {
     let f = Factory::new(&["a"]);
     team(&f);
@@ -1957,7 +2105,18 @@ fn the_inbox_says_when_a_pull_request_of_the_loop_fails_for_half_an_hour() {
     assert_eq!(first.len(), 1, "{first:?}");
     let text = format!("{} {}", first[0]["ask"], first[0]["why"]);
     // It is the request of the loop that fails, and `main` may be fine.
-    assert!(text.contains("pull request 12"), "{text}");
+    assert_eq!(
+        first[0]["ask"],
+        "Review the recorded failure on pull request 12."
+    );
+    assert!(
+        text.contains("Last recorded GitHub failures on this request"),
+        "{text}"
+    );
+    assert!(
+        text.contains("does not establish the current state of its target branch"),
+        "{text}"
+    );
     assert!(text.contains("Linux 1"), "{text}");
     assert!(
         !text.contains("is red") && !text.contains("been red"),

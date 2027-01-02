@@ -117,6 +117,48 @@ impl Change {
     }
 }
 
+/// Give up what still waits for a judge or a repair and is not in this copy of the project, such
+/// as after it was cloned anew before anything went out. One that GitHub merged can still come as
+/// long as nobody has `fetched` from there.
+pub fn missing(tree: &Tree, log: &mut [Change], fetched: bool) -> Result<()> {
+    let waits: Vec<_> = (0..log.len())
+        .filter(|&at| log[at].unread() || faulty(log, &log[at]))
+        .filter(|&at| fetched || log[at].pull.is_none())
+        .collect();
+    let commits: Vec<_> = waits
+        .iter()
+        .filter_map(|&at| log[at].commit.clone())
+        .collect();
+    if commits.is_empty() {
+        return Ok(());
+    }
+    let asked = commits.join("\n") + "\n";
+    let said = tree.git(&["cat-file", "--batch-check"], asked.as_bytes())?;
+    ensure!(
+        said.success,
+        "Git could not look for the changes that landed"
+    );
+    let said = String::from_utf8(said.stdout)?;
+    let gone: BTreeSet<_> = said
+        .lines()
+        .filter_map(|line| line.strip_suffix(" missing"))
+        .collect();
+    let mut lost = 0;
+    for at in waits {
+        if log[at].commit.as_deref().is_some_and(|c| gone.contains(c)) {
+            log[at].why = Some(ELSEWHERE.into());
+            lost += 1;
+        }
+    }
+    if lost > 0 {
+        eprintln!(
+            "not in this copy of the project, so neither judged nor repaired any more: {} that landed here",
+            crate::trace::many(lost, "change")
+        );
+    }
+    Ok(())
+}
+
 /// Whether a change has landed that repairs this one or takes it back. A repair that was
 /// taken back itself left the fault where it was.
 pub fn repaired(log: &[Change], change: &Change) -> bool {
@@ -190,7 +232,9 @@ pub fn ask(p: &mut Round) -> Result<bool> {
         let log = &p.progress.log;
         let out = pile.iter().any(|index| log[*index].judge.is_some());
         let first = pile.iter().map(|index| log[*index].at).min();
-        let due = idle || pile.len() >= MANY || first.is_some_and(|at| now() >= at + WAIT);
+        let due = idle
+            || pile.len() >= MANY
+            || first.is_some_and(|at| crate::store::went_by(at, WAIT, now()));
         // GitHub is asked only when somebody could begin.
         if out || !due || !p.affords(0) || p.awake(&judges).is_empty() {
             continue;
@@ -385,7 +429,10 @@ fn asked(p: &Round, change: &Change) -> Result<Option<String>> {
 pub fn takes_back(p: &Round, change: &Change) -> String {
     let of = |job: &String| {
         let first = p.progress.log.iter().find(|c| c.job == *job)?;
-        let (title, why) = wrote(&p.tree, first.commit.as_ref()?)?;
+        let body = p
+            .tree
+            .text(&["log", "-1", "--format=%B", first.commit.as_ref()?]);
+        let (title, why) = wrote(&body.ok()?)?;
         Some(format!(
             "\n- {job}: {} because {}",
             json!(title),
@@ -577,7 +624,7 @@ fn home(p: &Round, change: &Change) -> Option<String> {
     let names: Vec<_> = names.split('\0').filter(there).collect();
     let has = |area: &super::Area, name: &&str| area.files.iter().any(|file| file == name);
     let all = |area: &&super::Area| {
-        let own = |name| has(area, name) || area.tests.iter().any(|test| test == name);
+        let own = |name: &&str| area.own().any(|own| own == name);
         !names.is_empty() && names.iter().all(own)
     };
     let old = p.program.area(&change.area);
@@ -593,7 +640,9 @@ pub fn recent(tree: &Tree, files: &[String]) -> String {
         .iter()
         .map(|file| blamed(tree, file, &["HEAD"], "", DAYS));
     let seen: BTreeSet<_> = lines.flat_map(BTreeMap::into_values).collect();
-    let seen: Vec<_> = seen.iter().filter_map(|(c, _)| wrote(tree, c)).collect();
+    let bodies = bodies(tree, seen.iter().map(|(commit, _)| &**commit));
+    let seen = seen.iter().filter_map(|(commit, _)| bodies.get(commit));
+    let seen: Vec<_> = seen.filter_map(|body| wrote(body)).collect();
     if seen.is_empty() {
         return String::new();
     }
@@ -676,6 +725,8 @@ fn removed_from(
         for (index, line) in old.lines().enumerate() {
             match left.get_mut(line).filter(|count| **count > 0) {
                 Some(count) => *count -= 1,
+                // Which of many brackets is gone says nothing about whose line it was.
+                None if !line.contains(char::is_alphanumeric) => {}
                 None => gone.push(index),
             }
         }
@@ -700,19 +751,22 @@ fn removed_from(
 /// repairs.
 fn undone(tree: &Tree, removed: &[(String, u64)], repairs: Option<&str>) -> Option<String> {
     let recent = removed.iter().filter(|(_, at)| fresh(*at));
-    let others =
-        recent.filter(|(commit, _)| repairs.is_none() || job(tree, commit).as_deref() != repairs);
-    others
-        .filter_map(|(commit, _)| Some(wrote(tree, commit)?.0))
-        .next()
+    let recent = recent.map(|(commit, _)| &**commit);
+    let bodies = bodies(tree, recent.clone());
+    recent
+        .filter_map(|commit| bodies.get(commit))
+        .filter(|body| repairs.is_none() || job(body) != repairs)
+        .find_map(|body| Some(wrote(body)?.0))
 }
 
 /// Jobs of the loop whose lines this change removes, if they landed this week.
 pub fn undone_jobs(tree: &Tree, removed: &[(String, u64)]) -> Vec<String> {
-    let mut jobs = Vec::new();
-    for job in removed.iter().filter_map(|(commit, _)| job(tree, commit)) {
-        if !jobs.contains(&job) {
-            jobs.push(job);
+    let bodies = bodies(tree, removed.iter().map(|(commit, _)| &**commit));
+    let mut jobs: Vec<String> = Vec::new();
+    for (commit, _) in removed {
+        let job = bodies.get(commit).and_then(|body| job(body));
+        if let Some(job) = job.filter(|job| !jobs.iter().any(|one| one == job)) {
+            jobs.push(job.to_owned());
         }
     }
     jobs
@@ -737,15 +791,36 @@ fn undone_by(tree: &Tree, commit: &str) -> Vec<String> {
     )
 }
 
-/// The loop job that wrote this commit, if it is one.
-fn job(tree: &Tree, commit: &str) -> Option<String> {
-    let body = tree.text(&["log", "-1", "--format=%B", commit]).ok()?;
-    let job = body
-        .lines()
-        .rev()
-        .find_map(|line| line.strip_prefix("Spool-Job: "))?;
-    let job = job.trim();
-    (!job.is_empty()).then(|| job.to_owned())
+/// What each of these commits says. Git takes longer to start than to answer, so it is asked for
+/// many at once. One that does not exist is left out.
+fn bodies<'a>(tree: &Tree, commits: impl Iterator<Item = &'a str>) -> BTreeMap<String, String> {
+    let form = "--format=%H%n%B";
+    let args = [
+        "log",
+        "--no-walk=unsorted",
+        "--ignore-missing",
+        "--stdin",
+        "-z",
+        form,
+    ];
+    let commits = Vec::from_iter(commits);
+    let mut bodies = BTreeMap::new();
+    for some in commits.chunks(128) {
+        let Ok(out) = tree.git(&args, some.join("\n").as_bytes()) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&out.stdout);
+        let each = text.split('\0').filter_map(|one| one.split_once('\n'));
+        bodies.extend(each.map(|(commit, body)| (commit.to_owned(), body.trim().to_owned())));
+    }
+    bodies
+}
+
+/// The loop job that wrote a commit with these words, if it is one.
+fn job(body: &str) -> Option<&str> {
+    let mut lines = body.lines().rev();
+    let job = lines.find_map(|line| line.strip_prefix("Spool-Job: "))?;
+    Some(job.trim()).filter(|job| !job.is_empty())
 }
 
 /// The lines of the file that were written in the last `days`, each by its number from zero,
@@ -800,9 +875,8 @@ fn header(line: &str) -> Option<(&str, std::ops::Range<usize>)> {
     hex.then_some((sha, first..first.checked_add(many)?))
 }
 
-/// Title and reason of a loop job, if this commit is one.
-fn wrote(tree: &Tree, commit: &str) -> Option<(String, String)> {
-    let body = tree.text(&["log", "-1", "--format=%B", commit]).ok()?;
+/// Title and reason of a loop job, if a commit with these words is one.
+fn wrote(body: &str) -> Option<(String, String)> {
     let said = body.split("\n\nSpool-Job: ").next()?;
     if said.len() == body.len() {
         return None;

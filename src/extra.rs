@@ -3,7 +3,7 @@
 //! four in the last hour when there may be no time to wait for calls to finish.
 use crate::{
     spec::{Map, Pool},
-    store::{Ledger, change, now},
+    store::{Ledger, change, now, went_by},
 };
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -32,9 +32,19 @@ pub struct Extra {
     enough: bool,
 }
 
+/// A session on a maker's computers keeps the places its pool names.
+fn hosted(pool: &Pool, group: &str) -> bool {
+    pool.resources
+        .values()
+        .any(|worker| worker.group == group && crate::hosted::is(worker))
+}
+
 /// How many calls this account may have at once.
 pub(crate) fn places(ledger: &Ledger, pool: &Pool, group: &str, at: u64) -> u32 {
     let slots = pool.groups[group].slots;
+    if hosted(pool, group) {
+        return slots;
+    }
     let extra = ledger.extra.get(group).filter(|extra| extra.until > at);
     extra.map_or(slots, |extra| {
         let all = i64::from(slots).saturating_add(extra.places);
@@ -58,11 +68,18 @@ fn plan(
     at: u64,
 ) -> Map<Extra> {
     let mut next = all.clone();
-    let quiet = |extra: &Extra| extra.refused_at.is_some_and(|then| at < then + HOUR);
+    let quiet = |extra: &Extra| {
+        let then = extra.refused_at;
+        then.is_some_and(|then| !went_by(then, HOUR, at))
+    };
     for (id, &(needs, ends_at)) in needed {
         // A key costs only what it is used for, and a computer has more tomorrow.
         let paid = |billing: &str| !matches!(billing, "api" | "local");
-        let Some(group) = pool.groups.get(id).filter(|g| paid(&g.billing)) else {
+        let Some(group) = pool
+            .groups
+            .get(id)
+            .filter(|g| paid(&g.billing) && !hosted(pool, id))
+        else {
             continue;
         };
         let slots = i64::from(group.slots);
@@ -96,7 +113,7 @@ fn plan(
             extra.until = ends_at.min(at + HOUR);
         }
     }
-    next.retain(|_, extra| extra.until > at || quiet(extra));
+    next.retain(|id, extra| !hosted(pool, id) && (extra.until > at || quiet(extra)));
     next
 }
 
@@ -126,9 +143,9 @@ pub(crate) fn worked(ledger: &mut Ledger, pool: &Pool, group: &str, at: u64) {
     if let Some(extra) = ledger.extra.get_mut(group)
         && full
         && !extra.enough
-        && at >= extra.grown_at + HOUR / 4
+        && went_by(extra.grown_at, HOUR / 4, at)
         && extra.until > at
-        && extra.refused_at.is_none_or(|then| at >= then + HOUR)
+        && extra.refused_at.is_none_or(|then| went_by(then, HOUR, at))
     {
         extra.places += 1;
         extra.grown_at = at;
@@ -192,6 +209,20 @@ mod tests {
         .unwrap()
     }
 
+    fn with_cloud(slots: u32) -> Pool {
+        let mut pool = pool(slots);
+        let mut cloud = pool.groups["plan"].clone();
+        cloud.slots = 1;
+        pool.groups.insert("cloud".into(), cloud);
+        let worker = serde_json::from_value(json!({
+            "group":"cloud","units":1,"context_bytes":8192,"command":["true"],
+            "target":{"kind":"hosted_session","provider":"claude"}
+        }))
+        .unwrap();
+        pool.resources.insert("cloud".into(), worker);
+        pool
+    }
+
     fn busy(ledger: &mut Ledger, calls: usize) {
         ledger.pending.clear();
         for n in 0..calls {
@@ -206,6 +237,25 @@ mod tests {
         ["plan", "key", "own"]
             .map(|id| (id.to_owned(), (calls, end)))
             .into()
+    }
+
+    #[test]
+    fn a_cloud_session_keeps_the_one_place_its_pool_allows() {
+        let (pool, at) = (with_cloud(2), 1_000_000);
+        let end = at + 24 * HOUR;
+        let mut needed = needs(9.0, end);
+        needed.insert("cloud".into(), (9.0, end));
+        let extra = plan(&Map::new(), &pool, &needed, at);
+        let ledger = Ledger {
+            extra,
+            ..Ledger::default()
+        };
+        assert_eq!(places(&ledger, &pool, "plan", at), 3);
+        assert_eq!(
+            places(&ledger, &pool, "cloud", at),
+            1,
+            "nobody allowed a second cloud session"
+        );
     }
 
     #[test]

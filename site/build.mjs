@@ -108,7 +108,7 @@ const list = parse(read('docs/README.md')).find(block => block.type === 'table')
   pages: links.filter(node => node.type === 'link').map(node => ({ file: `docs/${node.to}`, name: plain(node.children) })),
 }))
 const pages = new Map([
-  ['README.md', '/'], ['site/agents.md', '/agents'], ['site/contact.md', '/contact'], ['site/pricing.md', '/pricing'], ['site/account.md', '/account'], ['site/account-device.md', '/account/device'], ['site/cloud-device.md', '/cloud/device'], ['site/connect.md', '/connect'], ['site/resources.md', '/resources'], [NUMBERS, '/numbers'], [CHANGELOG, '/changelog'], ['docs', '/docs'], ['docs/README.md', '/docs'],
+  ['README.md', '/'], ['site/agents.md', '/agents'], ['site/contact.md', '/contact'], ['site/pricing.md', '/pricing'], ['site/account.md', '/account'], ['site/account-device.md', '/account/device'], ['site/cloud-device.md', '/cloud/device'], ['site/connect.md', '/connect'], [NUMBERS, '/numbers'], [CHANGELOG, '/changelog'], ['docs', '/docs'], ['docs/README.md', '/docs'],
   ...list.flatMap(({ pages }) => pages.map(({ file }) => [file, `/${file.slice(0, -3)}`])),
 ])
 
@@ -223,7 +223,7 @@ const stars = starSnapshot(numbers)
 const facts = {
   ...files,
   'night landed': night.landed, 'night verified': night.verified, 'night receipt': night.receipt,
-  'night hours': night.hours, 'night marked': night.marked, 'night marked hours': night.markedHours,
+  'night hours': night.hours, 'night prs': night.prs, 'night pr hours': night.prHours, 'night marked': night.marked, 'night marked hours': night.markedHours,
   version: release.version,
   day: long(release.date),
   sizes: `${Math.min(...sizes)} to ${Math.max(...sizes)} MB`,
@@ -286,8 +286,8 @@ const works = [
       ...examples.map(row => ({ ...row, status: 'Independent tool' }))], 'workspaces'],
   ['Models', 'DeepSeek, Qwen, Mistral, Gemma and NVIDIA Nemotron are examples of models served by local Ollama, not separately tested in Spool.', others.models],
   ['Chat', 'Check usage or pause work. You choose whether it can start jobs or ask the leader.', others.chat, 'chat'],
-  ['Where it runs', 'Spool Cloud is available with GitHub sign-in.',
-    [{ name: 'Spool Cloud', mark: 'spool', status: 'Sign in', how: 'Sign in with GitHub to use a hosted Spool factory.', page: 'docs/hosted.md#spool-cloud' }, ...others.places], 'hosts'],
+  ['Where it runs', 'Spool Cloud is a paid private beta. Public signup is closed.',
+    [{ name: 'Spool Cloud', mark: 'spool', how: 'Sign in with GitHub if invited.', page: 'docs/hosted.md#spool-cloud' }, ...others.places], 'hosts'],
   ['Work requests', 'Choose which requests become jobs.', others.requests, 'requests'],
 ]
 // The app says which marks have one color. Those turn white in the dark.
@@ -320,7 +320,7 @@ for (const [name, about, rows, kind] of works) {
   const persistent = name === 'Persistent agents'
   const list = kind ? ` class="compact ${kind}" aria-label="${name}"` : ''
   const links = rows.map(row => worksRow(row, persistent ? 'persistent' : kind)).join('')
-  const contact = kind === 'hosts' ? ' <a href="/account">Sign in</a>.' : ''
+  const contact = kind === 'hosts' ? ' <a href="/account">Sign in</a> with GitHub if invited.' : ''
   sections.push(`<section><div><h3>${name}</h3><p>${persistent ? persistentHome : about}${contact}</p></div><ul${list}>${links}</ul></section>`)
 }
 facts['works with'] = sections.join('\n      ')
@@ -450,15 +450,9 @@ ${contactForm}<script type="module" src="${named('contact.js')}"></script>
 })
 page('site/connect.md', '/connect', {
   title: 'Connect a computer or a plan - Spool', words: 'Connect a computer or a plan',
-  about: 'Add a computer, a local model or a subscription. The token is never shown again.',
+  about: 'Connecting a computer, a local model or a subscription to Spool Cloud is not open yet.',
   nodes: crumbs(['Spool', '/'], ['Connect a computer or a plan', '/connect']),
   main: paper('site/connect.md', toHtml('site/connect.md')),
-})
-page('site/resources.md', '/resources', {
-  title: 'Connected computers and plans - Spool', words: 'Connected computers and plans',
-  about: 'See whether each connected computer or plan answered, what is left, and which job it holds.',
-  nodes: crumbs(['Spool', '/'], ['Connected computers and plans', '/resources']),
-  main: paper('site/resources.md', toHtml('site/resources.md')),
 })
 
 const texts = new Map(['site/agents.md', ...list.flatMap(({ pages }) => pages.map(({ file }) => file))].map(file => [file, toHtml(file)]))
@@ -526,7 +520,7 @@ write('llms-full.txt', full)
 write('llms.txt', fill(read('site/llms.txt'), {
   size: `${Math.round(Buffer.byteLength(full) / 1000)} KB`,
   'works with': works.map(([name, about, rows]) => `### ${name}\n\n${about}\n\n${rows.map(({ name, how, status, page }) => `- ${name}: ${status ? status + '. ' : ''}${how} [Guide](${away(page, '')})`).join('\n')}`).join('\n\n'),
-  pages: [...list.flatMap(({ pages }) => pages.map(({ file, name }) => `- [${name}](${away(file, '')}): ${texts.get(file).about}`)), `- [Spool Cloud pricing](${SITE}/pricing.md): plans, included usage, and that bring-your-own compute is not billed.`, `- [Account](${SITE}/account.md): sign in with GitHub for Spool Cloud.`, `- [Allow the command line](${SITE}/account/device.md): approve a command-line sign-in.`, `- [Allow this computer](${SITE}/cloud/device.md): approve a Spool Cloud command-line sign-in.`, `- [Contact the Spool team](${SITE}/contact.md): implementation, deployment, licensing and enterprise support.`, `- [Connect a computer or a plan](${SITE}/connect.md): add a computer, a local model or a subscription.`, `- [Connected computers and plans](${SITE}/resources.md): remaining usage and the job each resource holds.`].join('\n'),
+  pages: [...list.flatMap(({ pages }) => pages.map(({ file, name }) => `- [${name}](${away(file, '')}): ${texts.get(file).about}`)), `- [Spool Cloud pricing](${SITE}/pricing.md): plans, included usage, and that bring-your-own compute is not billed.`, `- [Account](${SITE}/account.md): sign in with GitHub for Spool Cloud.`, `- [Allow the command line](${SITE}/account/device.md): approve a command-line sign-in.`, `- [Allow this computer](${SITE}/cloud/device.md): approve a Spool Cloud command-line sign-in.`, `- [Contact the Spool team](${SITE}/contact.md): implementation, deployment, licensing and enterprise support.`, `- [Connect a computer or a plan](${SITE}/connect.md): not open yet. Your account shows what is linked.`].join('\n'),
 }))
 write('404.md', `# There is no page at this address\n\nEvery page of Spool: ${SITE}/llms.txt\nThe documentation: ${SITE}/docs.md\n`)
 const skill = read(SKILL)

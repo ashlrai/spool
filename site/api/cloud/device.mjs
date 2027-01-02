@@ -1,7 +1,7 @@
 /** How the command line signs in: it gets a code, a person says yes to it on the web, and then it gets its token. */
 import {randomBytes} from 'node:crypto'
 import {currentSession} from '../../lib/account.mjs'
-import {clientIp, hmac, originOk, sha256} from '../../lib/cloud.mjs'
+import {clientIp, codeHash, hmac, originOk, sha256} from '../../lib/cloud.mjs'
 import {cloudStore} from './state.mjs'
 
 export function json(body, status = 200) {
@@ -70,9 +70,12 @@ async function tooOften(store, what, who, most) {
 async function start(request, store) {
   if (await tooOften(store, 'device', clientIp(request), 20)) return json({error: 'slow_down'}, 429)
   const device_code = randomBytes(16).toString('hex')
-  const user_code = randomBytes(4).toString('hex')
+  // Both sign-ins of this site keep their codes in one table, this one in small letters and the
+  // other in capitals. One with digits alone would count on the page of the other, too.
+  let user_code
+  do user_code = randomBytes(4).toString('hex'); while (/^\d+$/.test(user_code))
   await store.createDevice({
-    device_hash: sha256(device_code), user_code, status: 'pending',
+    device_hash: codeHash('cloud', device_code), user_code, status: 'pending',
     expires_at: Math.floor(Date.now() / 1000) + 600,
   })
   return json({device_code, user_code, verification_uri: 'https://spoolsf.com/cloud/device', interval: 5})
@@ -94,7 +97,7 @@ async function confirm(request, store) {
 async function token(request, store) {
   if (await tooOften(store, 'token', clientIp(request), 120)) return json({error: 'slow_down'}, 429)
   const {device_code} = await bodyOf(request)
-  const login = typeof device_code === 'string' ? await store.deviceByHash(sha256(device_code), Date.now()) : null
+  const login = typeof device_code === 'string' ? await store.deviceByHash(codeHash('cloud', device_code), Date.now()) : null
   if (login?.status === 'pending') return json({error: 'authorization_pending'}, 400)
   // An answer can get lost, so for a minute more the code gets the same token again. That is one sign-in.
   const taken = login && (await store.consumeDevice(login.device_hash) ?? await store.deviceByHash(login.device_hash, Date.now()))

@@ -70,7 +70,7 @@ One job, with everything needed to do it and to judge it:
 | `family` | A name for this kind of job. Spool learns per family who is good at it |
 | `root` | Where the files are, from the mission file. `run` and `plan` refuse one with `..`, because a mission that comes with somebody else's project could lead out of it that way. An absolute path works |
 | `files` | What the agent gets: up to 512 text files of 2 MiB together, also after the change. No links, no `.git`. They have to exist, so make an empty one for a new file |
-| `writable` | Which of them it may change |
+| `writable` | Which of them it may change or delete |
 | `verify` | The command that decides. It runs in a fresh copy of the files and can start those that are programs. 0 is a pass, 1 a wrong answer, anything else an error that [stops the job](queue.md#when-a-job-does-not-get-done) |
 | `verify_files` | Absolute paths of other files the check reads. If one changes, the job stops |
 | `timeout_ms` | The most one agent call or one check may take, up to an hour. Ten minutes without it. A bundled worker stops its agent a little earlier, to say how it went |
@@ -86,7 +86,8 @@ The check has to fail before anyone starts. If it already passes, the job ends a
 
 A check is a program with your rights. It gets `PATH`, a temp folder and fresh files
 it must not change, no other variables, and no sandbox unless
-[your pool names one](sandbox.md).
+[your pool names one](sandbox.md). In [a loop of improvements](improve.md#checks) the tests
+also get what the project's `checks.json` names.
 
 ## The pool
 
@@ -115,7 +116,8 @@ Who can do the work, and whose account pays. `spool init`
   `"shared": true` marks an account whose [maker keeps what it
   gets](providers.md#an-account-that-shares-its-traffic).
 - A **resource** is one worker. It gets `PATH`, [a temp folder of its
-  own](storage.md#what-no-longer-piles-up) and the variables that `env` lists by name. All
+  own](storage.md#what-no-longer-piles-up), [the way to the
+  internet](providers.md#behind-a-web-proxy) and the variables that `env` lists by name. All
   others are withheld. `host` runs it on [another computer](three-macs.md). `apps`
   lists the [Mac apps](hands.md) it may use.
   `disabled` switches it off. `spool pool --off WORKER` only gives it no new jobs,
@@ -188,7 +190,8 @@ It prints one reply and exits with 0:
 {"brief": "Use multiplication.", "edits": {"double.py": "def double(x): return x * 2\n"}}
 ```
 
-A writer returns whole files. A reader returns a brief and `"edits": {}`. Spool
+A writer returns whole files, and `null` for one that should go. A reader returns a
+brief and `"edits": {}`. Spool
 cuts a brief at 4,096 bytes and refuses fields it does not know. `tokens` is
 optional. The request has to fit in the worker's `context_bytes`, and both sides
 in 2 MiB. After `timeout_ms` Spool ends the worker. Stop before that, end your agent
@@ -228,10 +231,12 @@ had used anything takes nothing of the `budget` of its job.
 
 - `stage` is optional and tells people where it got stuck: `deadline`, `setup`,
   `transport`, `session`, `usage`, `reply_size`, `signed_out`, when somebody has to sign in
-  again or change the key, or `no_answer`, when a model ended its turn without a word, or
-  without a look at the project that it was to work on. With 66 it says why there is no
-  proposal: `reply_size`, when the answer was cut off at the limit of its length, or
-  `refused`, when the model did not want to answer. The next attempt is told so.
+  again or change the key, `no_model`, when the provider does not offer the model to this
+  account, or `no_answer`, when a model ended its turn without a word, or without a look at
+  the project that it was to work on. With 66 it says why there is no proposal:
+  `reply_size`, when the answer was cut off at the limit of its length, `context`, when the
+  request and the answer did not fit into the context of the model, or `refused`, when the
+  model did not want to answer. The next attempt is told so.
 - With 75, `resets_at` may say in Unix seconds when the limit starts over. The account then
   rests until that moment, and without it for five minutes. With `"of":"model"` only the model
   of this worker has reached a limit. Then only this worker rests.
@@ -240,6 +245,8 @@ had used anything takes nothing of the `budget` of its job.
   is `paused` with the reason `signed_out` until somebody has signed in. Spool tries the worker
   again after a minute. If it still says so, [your inbox](inbox.md) asks you to sign in, and
   from then on Spool tries it once an hour.
+- With 68 and `no_model` nobody worked on the job either, so that call takes nothing of the
+  `budget`. Name another model in the command of the worker.
 - Any other end counts like 68, and a reply that cannot be used, such as one without
   edits, like 66. `why` in the trace names the exit code or what was wrong.
 - A worker that starts its agent on another computer has to say 70 whenever it cannot
@@ -335,7 +342,8 @@ worker that does not know them has to refuse.
 ### Say whether it is ready
 
 With `"probe": true` in the pool, `--live` runs the same command with `--probe` at
-the end and an empty input. It has five seconds and must start no work. A worker
+the end and an empty input. It has five seconds, or 15 on another computer, and must start no
+work. A worker
 without it gets nothing to do under `--live`. If a worker on another computer says nothing
 at all, a shift gives out the next jobs without waiting for it, and asks it again beside the
 work every 30 seconds.
@@ -388,7 +396,7 @@ Adding the same job again answers `"duplicate": true` and does nothing. A differ
 job under the same ID is refused.
 
 `spool queue patch ID --json` gives the new text of each changed file instead of a
-diff. Treat it as untrusted input.
+diff, and `null` for one that is gone. Treat it as untrusted input.
 
 ## Compare ways of working
 
@@ -400,8 +408,8 @@ jobs under `test`:
 spool experiment experiment.json --out trial-2 --incumbent trial/active.json
 ```
 
-The new choice wins only if it solves more, or as much for fewer units, and loses
-nothing that was solved before. The result for `--policy` is `active.json` in
+For each family, the new choice wins only if it solves more, or as much for fewer units,
+and loses nothing that was solved before. The result for `--policy` is `active.json` in
 the new folder. `spool cycle` runs several such rounds and then uses the winner on real
 work. Both spend units on every action, and neither takes `--all-in`. Use jobs that
 nobody has seen, and keep variants of one job on the same side.

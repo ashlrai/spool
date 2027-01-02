@@ -18,11 +18,13 @@ type Worker={id:string;landed:number;closed:number}
 type Delivery={stage?:string;commit?:string;number?:number;url?:string;why?:string;merged?:number;then?:string;due?:string[];released?:string;waits?:string[];last?:{titles:string[];at:number;released?:boolean}}
 type Issues={why?:string|null;open:Issue[]}
 type ContextBlock={job:string;area:string;why:string;guidance:string;observed_at:number}
+type Program={repo:string;aim:string;areas:number;find_areas:boolean;budget:number;why?:string|null}
+type Drafted={status:string;note?:string;left_out:{why:string;files:string[]}[]}
 type Loop=Report&{
-  as_of:number;paused:boolean;running:boolean;waiting:number;noted?:string;branch?:string|null
+  as_of:number;paused:boolean;running:boolean;waiting:number;noted?:string|null;branch?:string|null
   landed:number;refused:number;nothing:number;broke:number;overtaken:number;taken_back?:number;granted_units:number;lines:number
   unread?:{changes:number};faults?:{found:number;repaired:number;open:number}
-  open:Change[];landings:Change[];refusals:Change[];workers:Worker[];areas:Area[];delivery:Delivery;issues?:Issues|null;trouble?:string|null;blocked_context?:ContextBlock[]|null
+  open:Change[];landings:Change[];refusals:Change[];workers:Worker[];areas:Area[];delivery:Delivery;issues?:Issues|null;ideas?:{of:string;text:string;status:string}[];trouble?:string|null;program?:Program|null;drafted?:Drafted|null;blocked_context?:ContextBlock[]|null
   dependency_repairs?:{now?:string;since?:number;waiting?:number}
 }
 
@@ -35,6 +37,8 @@ const RUN='spool improve run improve.json --for-seconds 21600'
 const GUIDE='https://github.com/ashlrai/spool/blob/main/docs/improve.md'
 
 function areaOk(value:string,known:string[]){
+  // An agent finds the area of an idea without one.
+  if(!value)return true
   if(known.length)return known.includes(value)
   return value.length>0&&value.length<=32&&!value.startsWith('-')&&/^[\w-]+$/.test(value)
 }
@@ -129,12 +133,37 @@ function Holds({row,link,app}:{row:Loop;link:ReactNode;app:App}){
     {repairs&&<p className="hint">Dependency repairs are being tested: {repairs}, for {duration(app.now-since)}. Everything else in the loop waits until they are done.</p>}
     {untried>0&&<p className="hint">{untried===1?'1 dependency repair has':formatNum(untried)+' dependency repairs have'} not been tested yet, because the last pass had no time for more. They come first now.</p>}
     {row.paused&&row.running&&<p className="hint">Work already out still finishes, and what was accepted still lands. Nothing new is asked for until you continue.</p>}
-    {!row.running&&<p className="hint">{row.waiting>0&&(row.waiting===1?'1 idea waits. ':row.waiting+' ideas wait. ')}The loop is not running, so nothing moves on. {row.paused?'Continue first, then run':'Run'} this beside improve.json: <code>{RUN}</code> <button type="button" className="link" onClick={()=>void app.copy(RUN)}>Copy</button></p>}
+    {!row.running&&<p className="hint">{row.waiting>0&&(row.waiting===1?'1 idea waits. ':row.waiting+' ideas wait. ')}The loop is not running, so nothing moves on. {row.program?row.paused&&'Continue first, then start it.':<>{row.paused?'Continue first, then run':'Run'} this beside improve.json: <code>{RUN}</code> <button type="button" className="link" onClick={()=>void app.copy(RUN)}>Copy</button></>}</p>}
     {red>0&&<p className="hint warn"><strong>The tests of {count(red,'area')} fail without a change.</strong> Until they pass, no agent is asked for anything there, and an idea waits too.</p>}
     {row.running&&!row.open.length&&!row.paused&&row.areas.length>0&&row.areas.every(area=>area.resting)&&(able.length
       ?<p className="hint">Every {able.length<row.areas.length&&'other '}area rests, because no question found anything new. An area wakes up when its files change or you send an idea.</p>
       :!red&&<p className="hint warn">Every area waits for a file that the project does not have.</p>)}
   </div>
+}
+
+/** Choose a project, and then start. Nothing runs and nothing is spent before the second step. */
+function Begin({row,app,acting,mutate}:{row:Loop;app:App;acting:boolean;mutate:(op:Operation,done:(row:Loop)=>void)=>Promise<void>}){
+  const [aim,setAim]=useDraft(app.session?.file,'improve.aim')
+  const [time,setTime]=useState('28800')
+  const [drafted,setDrafted]=useState<Drafted|null>() // The next look at the record no longer says it.
+  const {program}=row, untested=drafted?.left_out.flatMap(item=>item.files).length??0
+  if(!program)return <form className="imForm" aria-label="Choose a project" onSubmit={event=>{event.preventDefault();void mutate({op:'improveDraft',aim:aim.trim()},row=>setDrafted(row.drafted))}}>
+    <label className="imField"><span>What matters in the project, in your words</span>
+      <textarea value={aim} maxLength={2000} onChange={event=>setAim(()=>event.target.value)}/></label>
+    <div><button className="btn primary" disabled={acting}>Choose a project</button></div>
+    {drafted?.note&&<p className="caption warnText" role="status">{drafted.note}</p>}
+  </form>
+  const left=Math.max(0,program.budget-row.granted_units), name=program.repo.split(/[\\/]/).filter(Boolean).pop()
+  return <form className="imForm" aria-label="Start improving" onSubmit={event=>{event.preventDefault();void mutate({op:'improveStart',seconds:time==='keep'?0:Number(time),keep:time==='keep'},()=>setDrafted(null))}}>
+    <p className="caption">Agents may change {program.find_areas?'every part with a test of its own':count(program.areas,'part')} of <b title={program.repo}>{name}</b>, as improve.json says, and spend {count(left,'more call')}. What passes waits on a branch of its own.
+      {untested>0&&' '+count(untested,'file')+' stayed out, most of them because they have no test of their own.'}</p>
+    {program.why?<p className="caption warnText">It cannot start yet: {program.why}</p>:<>
+      <label className="imField"><span>How long</span><select value={time} onChange={event=>setTime(event.target.value)}>
+        <option value={3600}>For 1 hour</option><option value={14400}>For 4 hours</option><option value={28800}>For 8 hours</option>
+        <option value={86400}>For 24 hours</option><option value="keep">Until I stop it</option></select></label>
+      {!left&&<p className="caption warnText">Its budget is used up. Raise budget in improve.json to go on.</p>}
+      <div><button className="btn primary" disabled={acting||row.paused||!left}>Start improving</button></div></>}
+  </form>
 }
 
 function Rates({label,says,rows,workers=false}:{label:string;says:string;rows:(Worker&{missing?:string|null;failing?:string|null})[];workers?:boolean}){
@@ -208,7 +237,8 @@ export function Improve({app}:{app:App}){
   async function mutate(op:Operation,done?:(row:Loop)=>void){
     setActing(true);setFormError('')
     try{
-      const row=await app.call<Loop>(op)
+      const row=await app.call<Loop|null>(op)
+      if(!row)return // Nobody chose a project.
       if(row.pool_sha256!==hash)throw Error('Factory changed. Reopen its pool before continuing.')
       setFresh(row);done?.(row)
     }catch(err){setFormError(err instanceof Error?err.message:String(err))}
@@ -217,12 +247,12 @@ export function Improve({app}:{app:App}){
   if(!trusted)return <div className="view improve"><h1>Improve</h1>
     <NeedAccess app={app}>Review this factory before sending it an idea or pausing the loop.</NeedAccess></div>
   const ids=shown?.areas.map(item=>item.id)??[]
-  const chosen=ids.length?ids.includes(area)?area:ids[0]:area
+  const chosen=!ids.length||ids.includes(area)?area:''
   const ready=!!shown&&areaOk(chosen,ids)&&[...text.trim()].length>3
   function send(event:FormEvent){
     event.preventDefault()
     if(!ready||acting)return
-    void mutate({op:'improveIdea',area:chosen,text:text.trim()},row=>{setText(now=>now===text?'':now);if(row.noted)setNote('It goes first for '+row.noted+'.')})
+    void mutate({op:'improveIdea',area:chosen,text:text.trim()},row=>{setText(now=>now===text?'':now);setNote(row.noted?'It goes first for '+row.noted+'.':'An agent finds first where it belongs.')})
   }
   const url=shown?.delivery.url, link=url&&<Phrase app={app} text={'['+(shown.delivery.number?'pull request '+shown.delivery.number:url)+']('+url+')'}/>
   const going=!!shown&&started(shown), [today,lead,says]=shown?lately(shown,app.now):[0,'',''], bars=shown&&own(shown).length?barsOf(own(shown)):[]
@@ -233,10 +263,12 @@ export function Improve({app}:{app:App}){
       <button type="button" className="btn" aria-pressed={shown.paused} disabled={acting} onClick={()=>void mutate({op:'improveHold',paused:!shown.paused})}>{shown.paused?'Continue':'Pause'}</button></div>}
     {report.error&&<div className="errorBox" role="alert">{report.error} Run spool improve status. If the record is damaged, move .spool/improve aside and start again.</div>}
     {formError&&<div className="errorBox" role="alert">{formError}</div>}
-    {!shown?!report.error&&<Spin text="Reading the improvement record."/>:!going?<Empty title="Nothing improves this project yet"
-      body="Describe what to improve in improve.json beside the pool, name the checks of the project in checks.json, and use workers on two accounts. Then run spool improve run improve.json.">
-      <button className="btn" onClick={()=>app.copy(GUIDE)}><Copy size={16}/>Copy link to an example</button></Empty>:<>
+    {!shown?!report.error&&<Spin text="Reading the improvement record."/>:!going?<><Empty title={shown.program?'Ready to begin':'Nothing improves this project yet'}
+      body={shown.program?'Nothing has started yet, and nothing was spent.':'Choose a project with tests. Spool writes down which parts of it agents may change, and starts nothing yet.'}>
+      <button className="btn" onClick={()=>app.copy(GUIDE)}><Copy size={16}/>Copy link to an example</button></Empty>
+      <Begin row={shown} app={app} acting={acting} mutate={mutate}/></>:<>
       <Holds row={shown} link={link} app={app}/>
+      {!shown.running&&shown.program&&<Begin row={shown} app={app} acting={acting} mutate={mutate}/>}
       <Flow row={shown} today={today}/>
       <Sessions app={app}/>
       <Delivery delivery={shown.delivery} link={link} now={app.now}/>
@@ -245,6 +277,11 @@ export function Improve({app}:{app:App}){
         <p className="caption">{ends(shown)}{shown.lines!==0&&' What landed '+(shown.lines>0?'added ':'removed ')+count(Math.abs(shown.lines),'line')+' of code.'}</p>
         {bars.length>1&&<Bars name="Landed changes over time" bars={bars}/>}</section>}
       {shown.refusals.length>0&&<Changes label="Refused" says="The reason goes into the next request, so that the same idea does not come back." rows={shown.refusals} now={app.now} work={work} refused/>}
+      {!!shown.ideas?.length&&<section aria-label="Ideas"><div className="sectionHead"><h2>Ideas</h2><span className="secondary">{shown.ideas.length}</span></div>
+        <ul className="imList imIssues">{shown.ideas.map(idea=><li key={idea.of}><details>
+          <summary><ChevronRight size={16}/><b title={idea.text}>{idea.text}</b><span title={idea.status}>{idea.status}</span></summary>
+          <p>{idea.text}</p><p>{idea.status}</p>
+        </details></li>)}</ul></section>}
       {shown.issues&&<section aria-label="Issues"><div className="sectionHead"><h2>Issues</h2><span className="secondary">{shown.issues.open.length}</span></div>
         {shown.issues.why&&<p className="caption warnText">{shown.issues.why}</p>}
         {shown.issues.open.length>0&&<ul className="imList imIssues">{shown.issues.open.map(item=><li key={item.id}><details>
@@ -257,10 +294,10 @@ export function Improve({app}:{app:App}){
     </>}
     {shown&&<form className="imForm" onSubmit={send}>
       <div className="sectionHead"><h2>Your idea</h2></div>
-      <p className="caption">It goes first, ahead of the loop's own questions about that area.{!shown.running&&' Until the loop runs, it waits here.'}</p>
+      <p className="caption">It goes first, ahead of the loop's own questions. An agent can find the area, also if it needs several.{!shown.running&&' Until the loop runs, it waits here.'}</p>
       <label className="imField"><span>Area</span>
-        {ids.length?<select value={chosen} onChange={event=>setArea(event.target.value)}>{ids.map(id=><option key={id}>{id}</option>)}</select>
-          :<input value={area} maxLength={32} autoCapitalize="off" autoCorrect="off" spellCheck={false} placeholder="The id of an area in improve.json" onChange={event=>setArea(event.target.value)}/>}
+        {ids.length?<select value={chosen} onChange={event=>setArea(event.target.value)}><option value="">An agent finds it</option>{ids.map(id=><option key={id}>{id}</option>)}</select>
+          :<input value={area} maxLength={32} autoCapitalize="off" autoCorrect="off" spellCheck={false} placeholder="An agent finds it, or the id of an area in improve.json" onChange={event=>setArea(event.target.value)}/>}
       </label>
       <label className="imField"><span>Idea</span>
         <textarea value={text} maxLength={2000} onChange={event=>setText(()=>event.target.value)}/>

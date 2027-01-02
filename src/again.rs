@@ -40,6 +40,8 @@ const PAUSES: [u64; 6] = [0, 1, 2, 4, 8, 10];
 /// Each restart that nobody asked for, one in a line.
 const RESTARTS: &str = "restarts.jsonl";
 const DAY: u64 = 86_400;
+/// So many seconds are no sleep and no other clock.
+const MOVED: u64 = 5;
 
 /// One restart that nobody asked for.
 #[derive(Serialize, Deserialize)]
@@ -49,12 +51,20 @@ struct Restart {
     which: String,
 }
 
-/// The note of this process.
-static OWN: OnceLock<PathBuf> = OnceLock::new();
+/// This process and its note.
+struct Own {
+    note: PathBuf,
+    /// Its time is the hours that the computer is awake, and no clock changes them.
+    began: Instant,
+    seconds: u64,
+    most: Option<u64>,
+}
+
+static OWN: OnceLock<Own> = OnceLock::new();
 /// Set once the note is the next one's.
 static LEFT: AtomicBool = AtomicBool::new(false);
 
-fn own() -> Option<&'static PathBuf> {
+fn own() -> Option<&'static Own> {
     OWN.get().filter(|_| !LEFT.load(Ordering::Acquire))
 }
 
@@ -174,15 +184,20 @@ pub(crate) fn begin(
         save(&path, &run)
     });
     if left.is_ok() {
-        let _ = OWN.set(path);
+        let _ = OWN.set(Own {
+            note: path,
+            began: Instant::now(),
+            seconds,
+            most,
+        });
     }
 }
 
 fn change(change: impl FnOnce(&mut Run)) {
-    let Some(path) = own() else { return };
-    if let Ok(mut run) = read::<Run>(path) {
+    let Some(own) = own() else { return };
+    if let Ok(mut run) = read::<Run>(&own.note) {
         change(&mut run);
-        let _ = save(path, &run);
+        let _ = save(&own.note, &run);
     }
 }
 
@@ -209,8 +224,8 @@ pub(crate) fn lets_go(goes_on: bool) {
 
 /// Another one may begin now, while this one still finishes what it does.
 pub(crate) fn leave() {
-    if let Some(path) = own() {
-        let _ = fs::remove_file(path);
+    if let Some(own) = own() {
+        let _ = fs::remove_file(&own.note);
         LEFT.store(true, Ordering::Release);
     }
 }
@@ -242,7 +257,7 @@ pub(crate) fn stopped(state: &Path, commands: Option<&[Vec<String>]>) {
 /// This process ends now, as it should or with an error.
 pub(crate) fn end<T>(result: &Result<T>) {
     match (result, own()) {
-        (Ok(_), Some(path)) => drop(fs::remove_file(path)),
+        (Ok(_), Some(own)) => drop(fs::remove_file(&own.note)),
         (Err(error), _) => change(|run| {
             (run.back, run.ended) = (0, Some(now()));
             run.error = Some(format!("{error:#}"));
@@ -253,9 +268,21 @@ pub(crate) fn end<T>(result: &Result<T>) {
 
 /// It still runs. What ended without a word did so soon after this.
 pub(crate) fn alive() {
-    let own = own().map(|own| File::options().append(true).open(own));
-    if let Some(Ok(own)) = own {
-        let _ = own.set_modified(SystemTime::now());
+    let Some(own) = own() else { return };
+    let awake = own.began.elapsed().as_secs();
+    let until = |all: u64| now() + all.saturating_sub(awake);
+    // After a sleep, or once somebody put the clock right, its time is up at another hour
+    // than the note says. One that was told to end there has none.
+    if let Ok(mut run) = read::<Run>(&own.note)
+        && run.ends > 0
+        && run.ends.abs_diff(until(own.seconds)) > MOVED
+    {
+        run.ends = until(own.seconds);
+        run.most = own.most.map(until);
+        run.began = now().saturating_sub(awake);
+        let _ = save(&own.note, &run);
+    } else if let Ok(note) = File::options().append(true).open(&own.note) {
+        let _ = note.set_modified(SystemTime::now());
     }
 }
 
@@ -276,6 +303,39 @@ impl Run {
             kept,
             ..Self::default()
         })
+    }
+
+    /// Start where the factory is now. Its folder can have another name since then, or this one is
+    /// a copy.
+    fn follow(&mut self, state: &Path) {
+        const POOL: &str = "--pool";
+        let Some(here) = state.parent() else { return };
+        // Its value is a word of its own, or stands in the same one.
+        let at = self.args.iter().position(|arg| arg.starts_with(POOL));
+        let joined = at.is_some_and(|at| self.args[at] != POOL);
+        let at = at.map(|at| if joined { at } else { at + 1 });
+        let named = at.and_then(|at| self.args.get(at));
+        let named = named.map_or("pool.json", |arg| arg.trim_start_matches("--pool="));
+        let pool = self.folder.join(named);
+        let (Some(home), Some(name)) = (pool.parent(), pool.file_name()) else {
+            return;
+        };
+        let real = |path: &Path| path.canonicalize().ok();
+        let was = real(home);
+        if was.is_some() && was == real(here) {
+            return;
+        }
+        let pool = here.join(name).to_string_lossy().into_owned();
+        if !self.folder.is_dir() || real(&self.folder) == was {
+            self.folder = here.to_owned();
+        }
+        if let Some(arg) = at.and_then(|at| self.args.get_mut(at)) {
+            *arg = if joined {
+                format!("--pool={pool}")
+            } else {
+                pool
+            };
+        }
     }
 
     /// When it ended, or the last time that it was seen, if it left no word.
@@ -383,7 +443,7 @@ fn gone(state: &Path) -> Map<Run> {
     gone.collect()
 }
 
-/// A clock that moved back leaves a try or an update pause in the future.
+/// A clock that moved back leaves times in the future.
 fn clock(state: &Path) {
     let stops = Queue::new(state).stop_generation().unwrap_or(0);
     let at = now();
@@ -405,6 +465,14 @@ fn clock(state: &Path) {
             continue;
         }
         let mut saved = false;
+        // Whatever ended had as much time left when it was seen last.
+        let moved = run.end(&path).map_or(0, |seen| seen.saturating_sub(at));
+        if moved > MOVED {
+            let back = |time: u64| time.saturating_sub(moved);
+            (run.began, run.ends) = (back(run.began), back(run.ends));
+            (run.most, run.ended) = (run.most.map(back), run.ended.map(back));
+            saved = true;
+        }
         if run.tried > at {
             run.tried = at;
             saved = true;
@@ -419,15 +487,49 @@ fn clock(state: &Path) {
     }
 }
 
+/// End once the folder of this factory has another name or is gone. What is written after that
+/// would begin a new one under the old name, and nobody would find it.
+pub(crate) fn ends_without(state: &Path) {
+    #[cfg(unix)]
+    {
+        use std::{collections::BTreeMap, os::unix::fs::MetadataExt, sync::Mutex};
+        static SEEN: Mutex<BTreeMap<PathBuf, (u64, u64)>> = Mutex::new(BTreeMap::new());
+        let known = {
+            let Ok(mut seen) = SEEN.lock() else { return };
+            match fs::metadata(state) {
+                Ok(now) => {
+                    let now = (now.dev(), now.ino());
+                    *seen.entry(state.to_owned()).or_insert(now) == now
+                }
+                // Without rights or with a disk that does not answer nobody can tell.
+                Err(error) => {
+                    error.kind() != std::io::ErrorKind::NotFound || !seen.contains_key(state)
+                }
+            }
+        };
+        if !known {
+            eprintln!(
+                "{} is gone, so this ended and its calls with it. If the folder has another name \
+                 now, start it there with spool queue again",
+                state.display()
+            );
+            crate::transport::leave();
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = state;
+}
+
 /// Every ten seconds, in a shift and in a loop.
 pub(crate) fn look(state: &Path) {
+    ends_without(state);
     alive();
     clock(state);
     for (name, run) in gone(state) {
         if !kept(state, &run) && run.next() <= now() {
             let state = state.to_owned();
             // It takes a moment, and this one has work to do.
-            thread::spawn(move || {
+            crate::transport::apart(move || {
                 keep(&state, &name);
                 again(&state, &name, run)?
                     .wait()
@@ -450,6 +552,7 @@ fn again(state: &Path, name: &str, mut run: Run) -> Result<Child> {
     if !run.program.exists() {
         run.program = crate::upkeep::lasting(crate::upkeep::program()?);
     }
+    run.follow(state);
     run.tries = run.vain() + 1;
     run.tried = now();
     let seconds = run.ends.saturating_sub(now()).max(1);

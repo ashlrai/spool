@@ -1,24 +1,47 @@
 <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ashlrai/spool/main/brand/spool-lockup-dark.svg">
-    <img src="https://raw.githubusercontent.com/ashlrai/spool/main/brand/spool-lockup.svg" width="168" alt="Spool">
+    <img src="https://raw.githubusercontent.com/ashlrai/spool/main/brand/spool-lockup.svg" width="260" alt="Spool">
 </picture>
 
-# Turn a failing test into a patch
+<picture>
+  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/images/story-still-dark.svg">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/story-still.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/story-dark.svg">
+  <img src="docs/images/story.svg" alt="Every tool in one loop. Sixty-four tools start in a tangle, line up on a map around Spool, work through a historical night and end as beads on one endless loop.">
+</picture>
 
-Spool is an open-source [queue](docs/queue.md) for Claude Code, Codex and local models.
-It picks an available agent, runs your test on a copy of the code and saves a
-Git patch for review.
+[Play the 21-second story](https://spoolsf.com/docs/images/story.svg)
+
+# Spool
+
+Spool is an open-source software factory for your coding agents. Give it a bug,
+a test and a budget. It picks a worker, checks the fix and returns a Git patch
+for review.
+
+**[Get the app](https://spoolsf.com/#get)** · [Try offline](#install) · [Docs](docs)
 
 [![GitHub stars](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.github.com%2Frepos%2Fashlrai%2Fspool&query=%24.stargazers_count&label=Spool%20stars&logo=github&color=535ed5&cacheSeconds=120)](https://github.com/ashlrai/spool)
-[![App and CLI downloads](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fashlrai%2Fspool%2Fnumbers%2Fnumbers.json&query=%24.downloads.total&label=downloads&color=535ed5&cacheSeconds=120)](https://github.com/ashlrai/spool/blob/numbers/downloads.json)
-
+[![App and CLI downloads](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fashlrai%2Fspool%2Fnumbers%2Fnumbers.json&query=%24.downloads.total&label=downloads&color=535ed5&cacheSeconds=120)](https://github.com/ashlrai/spool/blob/numbers/downloads.json)<br>
 <sub>Downloads count app and CLI file requests, including repeats.</sub>
+
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/images/workshop/fleet-dark.webp">
+  <img src="site/images/workshop/fleet.webp" width="860" alt="Spool’s sample fleet map connects computers and cloud sessions to agents and models. A dashed line marks a subscription at its limit.">
+</picture>
+</p>
+
+*Sample fleet · [Map guide](docs/map.md) · [Full size (light)](site/images/workshop/fleet@2x.webp) ·
+[Full size (dark)](site/images/workshop/fleet@2x-dark.webp)*
 
 ## Install
 
-[Get the desktop app](https://spoolsf.com/#get) and choose **Try offline**.
-Or run the same demo on macOS or Linux with Git and Python 3.9 or newer.
-No account or API key needed.
+The desktop app needs macOS 12.3 or newer on a Mac, and Ubuntu 22.04,
+Debian 12 or newer on Linux. Choose **Try offline** in it. Or run the same
+demo in a terminal with Git and Python 3.9 or newer. No account or API key
+needed.
+
+**macOS or Linux**
 
 ```sh
 curl -fsSL https://spoolsf.com/install.sh | sh
@@ -27,31 +50,7 @@ spool up spool-demo
 ```
 
 <details>
-<summary>See the one-line fix</summary>
-
-The demo uses bundled Python scripts. It tries two ways to fix three bugs,
-then uses the better one on a fourth.
-
-```diff
-Spool tried two ways to fix three small bugs.
-
-  One quick writer            fixed 1 of 3 for 3 units
-  Two readers and a writer    fixed 3 of 3 for 7 units
-
-It kept the second way and used it on a new bug. The test passed:
-
- def solve(times):
--    return min((t for t in times if t >= 0), default=0)
-+    return max((t for t in times if t >= 0), default=0)
-```
-
-If `spool-demo` already exists, keep it and run `spool up spool-demo-2`.
-[Inspect the patch](docs/start.md#2-see-it-work) or [try your first project](docs/start.md).
-
-</details>
-
-<details>
-<summary>Windows, Homebrew and other options</summary>
+<summary>Windows PowerShell, Homebrew and other options</summary>
 
 On Windows, use PowerShell with Git and Python 3.9 or newer.
 
@@ -82,27 +81,58 @@ Or give your agent this instruction.
 
 </details>
 
+<details>
+<summary>See the one-line fix</summary>
+
+The demo uses bundled Python scripts. It tries two ways to fix three bugs,
+then uses the better one on a fourth.
+
+```diff
+Spool tried two ways to fix three small bugs.
+
+  One quick writer            fixed 1 of 3 for 3 units
+  Two readers and a writer    fixed 3 of 3 for 7 units
+
+It kept the second way and used it on a new bug. The test passed:
+
+ def solve(times):
+-    return min((t for t in times if t >= 0), default=0)
++    return max((t for t in times if t >= 0), default=0)
+```
+
+If `spool-demo` already exists, keep it and run `spool up spool-demo-2`.
+[Inspect the patch](docs/start.md#2-see-it-work) or [try your first project](docs/start.md).
+
+</details>
+
 ## Connect what you have
+
+Put [your coding agents](#what-it-works-with), plans and local models in one
+[resource pool](docs/all-in.md) across your computers. Spool can use an
+allowance before it resets and keep a specialist available for the next job.
+See which machines can run each model on the [fleet map](docs/map.md).
 
 <p align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-pool-dark.webp">
-  <img src="docs/images/readme-pool.webp" width="540" alt="Spool Home groups four Codex jobs, four Claude Code jobs and ten more across four other tools. Three dashed icons show local activity reports.">
+  <source media="(max-width: 1024px) and (prefers-color-scheme: dark)" srcset="site/images/workshop/live-narrow-dark.webp" width="420">
+  <source media="(max-width: 1024px)" srcset="site/images/workshop/live-narrow.webp" width="420">
+  <source media="(prefers-color-scheme: dark)" srcset="site/images/workshop/live-dark.webp">
+  <img src="site/images/workshop/live.webp" width="860" alt="Live shows the last hour of calls in a sample project. Blue bars are running, green bars passed their checks and striped bars failed.">
 </picture>
 </p>
 
-*Desktop demo · Six tools share 18 example jobs. The rings track remaining
-allowances. Dashed marks show local reports separately. [How we captured it](https://github.com/ashlrai/spool/blob/main/docs/images/readme-capture.md).*
+*Desktop demo · Each bar in [Live](docs/live.md) is a call. Select one in the app
+to see the steps and the result. [Full timeline](site/images/workshop/live@2x.webp).*
 
-[Find your agent](#what-it-works-with) and put your plans, credits and computers
-in one [resource pool](docs/all-in.md). Before a plan resets, Spool can use the
-allowance you’d otherwise lose. When a plan runs out,
-[another agent can take over](docs/all-in.md#what-a-handoff-preserves) with
-the work so far.
+**Why this model?** With [learning enabled](docs/queue.md#learn-from-results),
+Spool compares how quickly agents pass checks on similar jobs. It can pick the
+model and effort level or keep the model you set. [Preview the choice](docs/all-in.md#who-gets-the-next-job)
+with `spool plan` and read the reason under **Why**.
 
-With [learning enabled](docs/queue.md#learn-from-results), Spool uses past
-results on similar jobs to choose an agent, model and effort level.
-[Preview the choice](docs/all-in.md#who-gets-the-next-job) before starting work.
+**What if a plan runs out?** [Another writer can take over](docs/all-in.md#what-a-handoff-preserves)
+within the same budget. Spool passes along the findings, last patch and hints
+from the failed check that fit in the next agent’s input. Sign-ins and sessions
+stay with the first writer.
 
 <details>
 <summary>Connect Claude Code, Codex and Antigravity from the terminal</summary>
@@ -120,6 +150,15 @@ Claude usage reader. The last two commands check sign-ins, allowances and reset
 times. No worker has started yet. Read [what all-in allows](docs/all-in.md#what-you-allow)
 before giving it work.
 
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-pool-dark.webp">
+  <img src="docs/images/readme-pool.webp" width="480" alt="Spool Home groups 18 sample jobs by tool. The rings show remaining allowances and three dashed marks show separate local activity reports.">
+</picture>
+<br>
+<sub>18 sample jobs across six tools · <a href="https://github.com/ashlrai/spool/blob/main/docs/images/readme-capture.md">Home capture notes</a></sub>
+</p>
+
 For a local model, start with `spool init factory --model NAME`.
 [Follow the setup guide](docs/start.md) to run your first job.
 
@@ -128,9 +167,56 @@ For a local model, start with `spool init factory --model NAME`.
 ## See what passed
 
 For a [queued repair](docs/queue.md#your-first-job), your test must fail on the
-original code and pass on the fix. Review the patch before applying it.
-The [improvement loop](docs/improve.md) can also propose a regression test and
-run the project’s checks.
+original code and pass on the fix. Inspect the patch, [ask for another pass](docs/queue.md#send-a-patch-back)
+or apply it yourself.
+
+<p align="center">
+<picture>
+  <source media="(max-width: 1024px) and (prefers-color-scheme: dark)" srcset="site/images/workshop/changes-narrow-dark.webp" width="420">
+  <source media="(max-width: 1024px)" srcset="site/images/workshop/changes-narrow.webp" width="420">
+  <source media="(prefers-color-scheme: dark)" srcset="site/images/workshop/changes-dark.webp">
+  <img src="site/images/workshop/changes.webp" width="860" alt="In the example invoice patch, the writer adds the line items first and rounds once. A regression test checks two half-cent items.">
+</picture>
+</p>
+
+*Desktop demo · Two half-cent items should total one cent. The [invoice patch](site/images/workshop/changes@2x.webp)
+adds them before rounding. The job receipt names the reported model.*
+
+The [improvement loop](docs/improve.md) can also look for bugs, propose
+regression tests and run your project’s checks.
+
+## Read the Spool graph
+
+From 7 PM on December 22 to 7 AM on December 23, 2026 (EST), **1,423 checked non-merge commits** reached main through **300 distinct checked pull requests**. The chart separates those measures by landing hour; it does not count calls or outcomes.
+
+<p align="center">
+<a href="https://spoolsf.com/#change"><img src="docs/images/overnight-throughput.svg" width="560" alt="Verified commits and checked pull requests by hour, 7 PM to 7 AM EST. Dots count commits and green bars count pull requests."></a>
+</p>
+
+*White dots carry Spool’s job marker. [Hourly counts](https://github.com/ashlrai/spool/blob/8a207767daf3aef9b9e6c990b1b7d9fe543beb8f/numbers.json#L353-L430) and [300 checked pull requests](https://github.com/ashlrai/spool/blob/8a207767daf3aef9b9e6c990b1b7d9fe543beb8f/verified.tsv?plain=1#L49-L348).*
+
+<details>
+<summary>See a detailed writer-and-reviewer trace from an earlier night</summary>
+
+On December 22, 2026, Spool recorded [35 outcomes](https://spoolsf.com/#night)
+in just over two hours. **19 changes landed.** In one case, Antigravity wrote
+[a pairing fix](https://github.com/ashlrai/spool/commit/5644ec0b5c0289833fb3ae308290e4a3799ce9c9).
+When the review stalled, Spool moved it to another Mac.
+
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/images/night-dark.webp">
+  <img src="site/images/night.webp" width="500" alt="On December 22, 2026, lines connect Antigravity, Devin and Grok as they write and review changes. Dots along the bottom mark 19 merges.">
+</picture>
+</p>
+
+*Follow the lines from writing to review to the dots that mark merges.
+Hollow bars show work that stopped or didn’t land.*
+
+</details>
+
+<details>
+<summary>How this repository counts verified changes</summary>
 
 <a href="https://spoolsf.com/numbers">
 <picture>
@@ -150,20 +236,32 @@ Two changes from those hours let Spool
 [restart a run after a crash](https://github.com/ashlrai/spool/commit/26dfc387e45aff0fe9457542c9389b6f44d23509)
 and [update tools between jobs](https://github.com/ashlrai/spool/commit/5583703ba5ff9dfd83c4c419a7ffc00465a682b2).
 
+</details>
+
 ## Check in from your phone
 
-[Pair your phone](docs/phone.md) over Tailscale to see which jobs are running,
-answer [inbox questions](docs/inbox.md) or pause work. Keep the host computer
-online and reachable. Code and patches stay on the computer.
+[Pair your phone](docs/phone.md) over Tailscale. Check when a plan resets,
+answer an [inbox question](docs/inbox.md) or pause work. Keep the host
+computer online and reachable. Code and patches stay on that computer.
 
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="site/images/phone-usage-dark.webp">
-  <img src="site/images/phone-usage.webp" width="300" alt="The phone’s Usage tab shows the remaining weekly allowance and reset time for Claude, Codex, Gemini and Devin in an example project.">
+  <img src="site/images/phone-usage.webp" width="300" alt="The phone’s Usage tab shows the weekly allowances and reset times for Claude, Codex, Gemini and Devin in a sample project.">
 </picture>
 </p>
 
-*Phone demo · Check when each plan resets. [Try the read-only preview](https://spoolsf.com/#change).*
+*Phone demo · [Explore the read-only preview](https://spoolsf.com/#change) with sample plans.*
+
+## What you control
+
+- **Code.** Changes wait as patches or on a separate branch unless you
+  [allow merging or releases](docs/improve.md#give-it-full-authority).
+- **Access.** A worker gets the files you select. With [its own tools](docs/providers.md#let-an-agent-use-its-own-tools)
+  it can read what your account can. Only run workers and checks you trust.
+  [Sandbox checks](docs/sandbox.md) and [keep keys in the vault](docs/vault.md).
+- **Cost.** Pay-per-use APIs require separate permission. [Spool estimates costs](docs/analytics.md#see-what-it-costs)
+  and cannot see your bill. Set [hard limits](docs/all-in.md#what-you-allow) with your provider.
 
 ## What it works with
 
@@ -180,10 +278,14 @@ online and reachable. Code and patches stay on the computer.
 **Project workers with a completed job here** · [Connect a project](docs/providers.md#use-any-other-agent).
 
 [<img src="site/images/tool-aider.svg" alt="Aider" title="Aider" width="48" height="48">](https://aider.chat/docs/install.html)
+[<img src="site/images/tool-crush.svg" alt="Charm Crush" title="Charm Crush" width="48" height="48">](https://github.com/charmbracelet/crush)
 [<img src="site/images/tool-continue.svg" alt="Continue" title="Continue" width="48" height="48">](https://docs.continue.dev/cli/headless-mode)
+[<img src="site/images/tool-gemini.svg" alt="Gemini CLI" title="Gemini CLI" width="48" height="48">](https://geminicli.com/docs/)
+[<img src="site/images/tool-github-copilot.svg" alt="GitHub Copilot" title="GitHub Copilot" width="48" height="48">](https://docs.github.com/en/copilot/how-tos/copilot-cli)
 [<img src="site/images/tool-goose.svg" alt="Goose" title="Goose" width="48" height="48">](https://goose-docs.ai/docs/quickstart)
 [<img src="site/images/tool-cursor.svg" alt="Grok Build ACP (Cursor)" title="Grok Build ACP (Cursor)" width="48" height="48">](docs/providers.md#grok-build)
 [<img src="site/images/tool-kilocode.svg" alt="Kilo Code" title="Kilo Code" width="48" height="48">](https://kilo.ai/docs/code-with-ai/platforms/cli)
+[<img src="site/images/tool-mistral.svg" alt="Mistral Vibe" title="Mistral Vibe" width="48" height="48">](https://docs.mistral.ai/vibe/code/overview)
 [<img src="site/images/tool-opencode.svg" alt="OpenCode" title="OpenCode" width="48" height="48">](https://opencode.ai/docs/cli)
 [<img src="site/images/tool-openhands.svg" alt="OpenHands" title="OpenHands" width="48" height="48">](https://docs.openhands.dev/openhands/usage/cli/installation)
 [<img src="site/images/tool-pi.svg" alt="Pi" title="Pi" width="48" height="48">](https://github.com/earendil-works/pi)
@@ -193,19 +295,15 @@ online and reachable. Code and patches stay on the computer.
 
 [<img src="site/images/tool-amp.svg" alt="Amp (amp-acp)" title="Amp (amp-acp)" width="48" height="48">](https://github.com/tao12345666333/amp-acp)
 [<img src="site/images/tool-auggie.svg" alt="Auggie" title="Auggie" width="48" height="48">](https://docs.augmentcode.com/cli/overview)
-[<img src="site/images/tool-crush.svg" alt="Charm Crush" title="Charm Crush" width="48" height="48">](https://github.com/charmbracelet/crush)
 [<img src="site/images/tool-cline.svg" alt="Cline" title="Cline" width="48" height="48">](https://docs.cline.bot/usage/cli-overview)
 [<img src="site/images/tool-codebuddy.svg" alt="CodeBuddy" title="CodeBuddy" width="48" height="48">](https://www.workbuddy.ai/docs/cli/acp)
 [<img src="site/images/tool-droid.svg" alt="Droid" title="Droid" width="48" height="48">](https://docs.factory.ai/cli/getting-started/quickstart)
-[<img src="site/images/tool-gemini.svg" alt="Gemini CLI" title="Gemini CLI" width="48" height="48">](https://geminicli.com/docs/)
-[<img src="site/images/tool-github-copilot.svg" alt="GitHub Copilot" title="GitHub Copilot" width="48" height="48">](https://docs.github.com/en/copilot/how-tos/copilot-cli)
 [<img src="site/images/tool-gitlab.svg" alt="GitLab Duo" title="GitLab Duo" width="48" height="48">](https://docs.gitlab.com/user/gitlab_duo_cli/)
 [<img src="site/images/tool-hermes.svg" alt="Hermes Agent" title="Hermes Agent" width="48" height="48">](https://hermes-agent.nousresearch.com/docs/)
 [<img src="site/images/tool-ibm-bob.svg" alt="IBM Bob" title="IBM Bob" width="48" height="48">](https://bob.ibm.com/docs/shell/features/acp)
 [<img src="site/images/tool-junie.svg" alt="Junie" title="Junie" width="48" height="48">](https://junie.jetbrains.com/docs/junie-cli.html)
 [<img src="site/images/tool-kimi.svg" alt="Kimi Code" title="Kimi Code" width="48" height="48">](https://moonshotai.github.io/kimi-code/)
 [<img src="site/images/tool-kiro.svg" alt="Kiro" title="Kiro" width="48" height="48">](https://kiro.dev/docs/cli)
-[<img src="site/images/tool-mistral.svg" alt="Mistral Vibe" title="Mistral Vibe" width="48" height="48">](https://docs.mistral.ai/vibe/code/overview)
 [<img src="site/images/tool-muse.svg" alt="Muse Code" title="Muse Code" width="48" height="48">](https://dev.meta.ai/docs/muse-code)
 [<img src="site/images/tool-openclaw.svg" alt="OpenClaw" title="OpenClaw" width="48" height="48">](https://docs.openclaw.ai/cli/agent)
 [<img src="site/images/tool-poolside.svg" alt="Poolside" title="Poolside" width="48" height="48">](https://github.com/poolsideai/pool)
@@ -252,16 +350,6 @@ and [Orca artwork](https://spoolsf.com/images/workspaces/NOTICE.txt) belong to t
   or vLLM, or use keys for OpenAI, Anthropic, xAI, Meta and Z.ai’s coding plan.
 - Add [other computers over SSH](docs/three-macs.md), [Mac apps](docs/hands.md)
   or [your own worker](docs/protocol.md).
-
-## What you stay in charge of
-
-- **Code.** Changes wait as patches or on a separate branch unless you
-  [allow merging or releases](docs/improve.md#give-it-full-authority).
-- **Access.** A worker gets the files you select. With [its own tools](docs/providers.md#let-an-agent-use-its-own-tools)
-  it can read what your account can. Only run workers and checks you trust.
-  [Sandbox checks](docs/sandbox.md) and [keep keys in the vault](docs/vault.md).
-- **Cost.** Pay-per-use APIs require separate permission. Spool cannot see your
-  provider’s bill. Set [hard limits](docs/all-in.md#what-you-allow) there too.
 
 ## Build it with us
 

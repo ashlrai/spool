@@ -10,7 +10,7 @@ use std::{
     path::Path,
     process::{Command, Output, Stdio},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const SPOOL: &str = env!("CARGO_BIN_EXE_spool");
@@ -200,6 +200,37 @@ fn a_shift_outlives_its_starter_and_a_killed_one_is_named_and_started_again() {
     assert!(!f.working());
     // A stop that was asked for is not a restart.
     assert_eq!(f.json(&["status"])["again"], 1);
+}
+
+#[test]
+fn a_shift_ends_with_the_folder_of_its_factory_and_goes_on_where_that_is_now() {
+    let f = Factory::new();
+    let (old, new) = (f.root().to_owned(), f.root().with_extension("new"));
+    let began = f.cli(&SHIFT);
+    assert!(began.status.success(), "{began:?}");
+    soon("the shift works", || f.working());
+    fs::rename(&old, &new).unwrap();
+    soon("the shift is gone", || f.processes("queue work").is_empty());
+    assert!(!old.exists(), "it began a new factory under the old name");
+
+    let there = |args: &[&str]| {
+        let mut spool = Command::new(SPOOL);
+        spool.arg("--pool").arg(new.join("pool.json"));
+        spool.args(args).current_dir(&new).env("HOME", &new);
+        let out = spool.output().unwrap();
+        let error = String::from_utf8_lossy(&out.stderr);
+        serde_json::from_slice::<Value>(&out.stdout).unwrap_or_else(|_| panic!("{error}"))
+    };
+    assert_eq!(there(&["queue", "again"])["started"], json!(["queue"]));
+    soon("it works there", || {
+        there(&["queue", "status"])["consumer_active"] == true
+    });
+    assert!(!old.exists());
+    there(&["queue", "stop"]);
+    soon("the shift ends", || {
+        there(&["queue", "status"])["consumer_active"] == false
+    });
+    fs::rename(&new, &old).unwrap();
 }
 
 #[test]
@@ -420,6 +451,51 @@ fn a_stopped_shift_restarts_after_the_clock_moves_back() {
     assert!(!f.working());
 }
 
+/// The hours of a shift are those that the computer is awake. The clock can say anything.
+#[test]
+fn a_shift_keeps_the_time_it_had_whatever_the_clock_did() {
+    let f = Factory::new();
+    let note = f.root().join(".spool/again/queue.json");
+    let read = || serde_json::from_slice::<Value>(&fs::read(&note).ok()?).ok();
+    let now = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    };
+    let change = |ends: u64, seen: SystemTime| {
+        let mut run = read().unwrap();
+        run["ends"] = json!(ends);
+        fs::write(&note, run.to_string()).unwrap();
+        let note = fs::File::options().append(true).open(&note).unwrap();
+        note.set_modified(seen).unwrap();
+    };
+    let left = || read().map_or(0, |run| run["ends"].as_u64().unwrap().saturating_sub(now()));
+
+    // While it works the computer sleeps past the hour in the note.
+    assert!(f.cli(&SHIFT).status.success());
+    soon("the shift works", || f.working());
+    change(now() - 60, SystemTime::now());
+    soon("the note knows what is left", || left() > 2900);
+    assert!(left() <= 3000);
+
+    // It falls, and then the clock goes back a day.
+    f.kill("queue work");
+    soon("the shift is gone", || !f.working());
+    let day = 86_400;
+    let ahead = SystemTime::now() + Duration::from_secs(day);
+    change(now() + day + 2000, ahead);
+    let mut watch = f.command(&LOOP);
+    let watch = watch.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut watch = watch.spawn().unwrap();
+    soon("it starts again", || f.working());
+    let shift = &f.processes("queue work")[0];
+    let seconds = shift.rsplit(' ').next().unwrap().parse::<u64>().unwrap();
+    assert!((1900..=2000).contains(&seconds), "{shift}");
+    assert!(f.cli(&["queue", "stop"]).status.success());
+    assert!(watch.wait().unwrap().success());
+}
+
 /// Whoever stops the queue reads that nothing starts any more. That holds for one that was
 /// about to start, too.
 #[test]
@@ -510,6 +586,12 @@ if pid == 0:
     os.execvp("sh", ["sh", "-c", '"$@" 2>&1 | cat > said', "sh"] + sys.argv[1:])
 sys.stdin.read()
 os.write(terminal, b"\x03")
+# A Mac does not let a program end while its terminal holds words that nobody read.
+try:
+    while os.read(terminal, 1024):
+        pass
+except OSError:
+    pass
 os.waitpid(pid, 0)
 "#;
     let mut terminal = Command::new("python3");

@@ -409,6 +409,7 @@ pub(crate) fn told(
     let entries = queue.active_entries().unwrap_or_default();
     let waiting = entries.iter().filter(|e| {
         matches!(e.status, Status::Queued | Status::Blocked | Status::Paused)
+            && !e.behind()
             && !ledger.pending.contains_key(&e.run)
     });
     let waiting = waiting.map(|e| {

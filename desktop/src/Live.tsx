@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { AppWindow, ArrowRight, Check, CircleSlash, Coffee, MessageSquarePlus, MessageSquareText, Pause, Radio, Unplug, X } from 'lucide-react'
-import { absolute, blockedBy, count, duration, elsewhere, failing, jobName, jobsOf, ownName, runJob, runName, running, shared, time, usd, waits, workerName, workName, workOf } from './model'
+import { absolute, blockedBy, count, duration, elsewhere, failing, jobName, jobsOf, jobTitle, ownName, runJob, runName, running, shared, staleQueue, time, usd, waits, workerName, workName, workOf } from './model'
 import { useLasting } from './lasting'
 import { Slide } from './motion'
 import type { AtWork } from './inventory'
@@ -9,8 +9,8 @@ import { openTrace, traceSays } from './Trace'
 import { AgentLabel, Empty, JobName, useWidth, WorkerLabel, WorkerMark } from './ui'
 import './live.css'
 import { outsideKey, outsideWorkLabel, outsideWorking } from './Outside'
-import { Brand } from './brands'
-import { mateWork } from './accounts'
+import { Brand, brandKey } from './brands'
+import { mateActive, mateWork } from './accounts'
 import { cloudReportLabel, reportedCloudWorking } from './reportedCloud'
 import { useSeconds, type App } from './useSpool'
 import type { Account, Activity, ActivityCall, ActivityRun, Awake, Outside, ReportedCloud, Snapshot, Work, Worker } from './types'
@@ -148,6 +148,34 @@ export function PersistentEvidence({app,mates}:{app:App;mates:Account[]}){
         {stale?' Current status not confirmed.':' Recent reported work.'}</li>
     })}</ul></section>
 }
+/** Same snapshot and order as the rows, including those behind Show all. */
+function ActivityStrip({all,local,outside,cloudReports}:{all:AtWork;local:Account[];outside:Outside[];cloudReports:ReportedCloud[]}){
+  // Leave the detail list in reach even for a large queue.
+  const limit=24,first=all.slice(0,limit),shown=new Set(first.map(({row})=>row.tool)),also:string[]=[]
+  for(let i=limit;i<all.length&&also.length<3;i++){
+    const {tool}=all[i].row
+    if(tool&&!shown.has(tool)){shown.add(tool);also.push(tool)}
+  }
+  const caption=(total:number,one:string,many?:string,more?:string[])=><figcaption>{count(total,one,many)}{total>limit&&' (first '+limit+' shown)'}
+    {!!more?.length&&'. Also '+new Intl.ListFormat('en').format(more)+'.'}</figcaption>
+  const square=(key:string,mark:string,label:string)=><span key={key} role="img" data-thread={brandKey(mark)??''} title={label} aria-label={label}><Brand id={mark} size={12}/></span>
+  const reports=[
+    ...local.map(a=>square('mate:'+a.id,a.mark??'local',a.name+', owner-local activity report (provider session unverified)')),
+    ...outside.map(a=>square('outside:'+outsideKey(a),a.mark,outsideWorkLabel(a))),
+    ...cloudReports.map(a=>square('cloud-report:'+a.id,a.mark,cloudReportLabel(a))),
+  ]
+  if(!all.length&&!reports.length)return null
+  return <div className="activityStrip" role="group" aria-label="Current activity">
+    {!!all.length&&<figure><span>{first.map(({key,row,job})=>{
+      const id=row.worker!,who=[...new Set([row.tool,row.account,workName(id,workOf(job,id))].filter(Boolean))]
+      const what=job.away?'hosted session for':doing(job.calling)
+      return square(key,row.mark,[...who,what+' '+jobTitle(runJob(job.run))].join(', '))
+    })}</span>{caption(all.length,'observed work entry','observed work entries',also)}</figure>}
+    {!!reports.length&&<figure className="unverified"><span>{reports.slice(0,limit)}</span>
+      {caption(reports.length,'unverified report')}</figure>}
+  </div>
+}
+
 /** Home shows the longest work entries first, with an inline option to show all. */
 export function WorkingNow({app,all,local=[],outside=[],cloudReports=[]}:{app:App;all:AtWork;local?:Account[];outside?:Outside[];cloudReports?:ReportedCloud[]}){
   // The jobs say who works. Only what agents do in apps needs the record, and it is dear to read.
@@ -161,6 +189,7 @@ export function WorkingNow({app,all,local=[],outside=[],cloudReports=[]}:{app:Ap
   const places=used.filter(at=>at>app.now-120).length
   return <section aria-label="Working now"><div className="sectionHead"><h2>Working now</h2>{!expanded&&all.length>FEW&&<span className="secondary">{FEW} of {all.length}</span>}<span className="push"/>
       <button ref={viewAll} className="link" aria-label="View all in Live" onClick={()=>app.navigate('live')}>View all</button></div>
+      <ActivityStrip all={all} local={local} outside={outside} cloudReports={cloudReports}/>
       <Slide as="ul" className="nowList">{open.map(({key,row,job,since})=>{const id=row.worker!,work=workOf(job,id)
         return <li key={key}><NowCall app={app} run={{run:job.run,job:job.away?null:job.id}} worker={id} work={work} hosted={!!job.away} call={job.calling} since={since} took={duration(app.now-since)}><AgentLabel id={id} work={work}/></NowCall></li>})}
         {Array.from({length:Math.max(0,places-open.length)},(_,i)=><li key={i} aria-hidden/>)}</Slide>
@@ -367,17 +396,24 @@ export function Live({app}:{app:App}){
   const calls=data?data.runs.flatMap(run=>run.calls.map(c=>kind(run,c))):[], of=(k:Kind)=>calls.filter(c=>c===k).length
   const cost=data?spent(data.runs.flatMap(run=>run.calls)):''
   // One agent can have several calls at once.
-  const working=of('working'), agents=new Set(data?.runs.flatMap(run=>run.calls.filter(c=>kind(run,c)==='working').map(c=>c.worker))).size, results=[of('passed')&&of('passed')+' passed the checks',of('failed')&&of('failed')+' failed'].filter(Boolean).join(', ')
-  const awake=app.snapshot?.queue.awake
-  const outside=outsideWorking(app.outside,app.now),cloudReports=reportedCloudWorking(app.cloudReports,app.now),reports=outside.length>0||cloudReports.length>0
+  const active=new Set(data?.runs.flatMap(run=>run.calls.filter(c=>kind(run,c)==='working').map(c=>c.worker)))
+  const working=of('working'), agents=active.size, results=[of('passed')&&of('passed')+' passed the checks',of('failed')&&of('failed')+' failed'].filter(Boolean).join(', ')
+  const s=app.snapshot,awake=s?.queue.awake,current=s&&!staleQueue(s,app.readError)?s:null
+  // A linked worker can be between calls. Don't repeat its job or call it at rest.
+  const observed=(id:string)=>!failure&&active.has(id)||!!current&&jobsOf(current,id).length>0
+  const reported=[...new Map((s?.accounts??[]).map(a=>[a.id,a])).values()].filter(a=>mateActive(a,app.now))
+  const local=reported.filter(a=>!a.workers.some(observed))
+  const outside=outsideWorking(app.outside,app.now),cloudReports=reportedCloudWorking(app.cloudReports,app.now)
+  const external=outside.length>0||cloudReports.length>0
+  const idle=external||reported.length?'No Spool calls at work':'All at rest'
   return <div className="view liveView">
     <h1>Live</h1>
     <div className="intro"><div>
-      <p className="lead" role="status">{!data?failure?'No reading yet':'Reading recent work…':working?count(agents,'agent')+' at work'+(working>agents?' on '+count(working,'call'):''):reports?'No Spool calls at work':'All at rest'}</p>
+      <p className="lead" role="status">{!data?failure?'No reading yet':'Reading recent work…':working?count(agents,'agent')+' at work'+(working>agents?' on '+count(working,'call'):''):idle}</p>
       {data&&<p>{!working&&app.snapshot?.queue.consumer_active&&'The queue is open. '}{calls.length?count(calls.length,'call')+' in '+inLast(minutes)+'.'+(results&&' '+results+'.'):'No call in '+inLast(minutes)+'.'}{cost&&' They took '+cost+'.'}</p>}</div>
       <AwakeChip awake={awake}/></div>
     {failure&&<div className="errorBox" role="alert">{failure} Spool keeps trying.{data&&' Below is the last reading.'}</div>}
-    {reports&&<section aria-label="Outside Spool activity"><div className="sectionHead"><h2>Outside Spool activity</h2></div><ActivityReports app={app} outside={outside} cloudReports={cloudReports}/></section>}
+    {(external||local.length>0)&&<section aria-label="Outside Spool activity"><div className="sectionHead"><h2>Outside Spool activity</h2></div><ActivityReports app={app} local={local} outside={outside} cloudReports={cloudReports}/></section>}
     <IdlePlaces app={app}/>
     {data&&<>
       <Hands app={app} data={data}/>
