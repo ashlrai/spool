@@ -2087,6 +2087,7 @@ fn yours(text: &str) -> String {
 
 /// The folders at the top of a computer, also of another one than this.
 const ROOTS: &[&str] = &[
+    "afs",
     "Applications",
     "Library",
     "System",
@@ -2101,11 +2102,15 @@ const ROOTS: &[&str] = &[
     "data",
     "dev",
     "etc",
+    "exports",
     "github",
     "home",
     "lib",
     "media",
     "mnt",
+    "nas",
+    "net",
+    "nfs",
     "nix",
     "opt",
     "private",
@@ -2116,12 +2121,15 @@ const ROOTS: &[&str] = &[
     "run",
     "sbin",
     "scratch",
+    "snap",
     "src",
     "srv",
     "sys",
     "tmp",
     "usr",
     "var",
+    "vol",
+    "volume",
     "work",
     "workspace",
     "workspaces",
@@ -2183,7 +2191,9 @@ fn nameless(state: &Path, job: Option<&str>, project: Option<&str>, text: &str) 
             .map(|rest| rest.split('/').next().unwrap_or_default());
         // `//nas/x` and `/c/x` are how Windows and its shells write one.
         let root = root.is_some_and(|top| {
-            top.len() < 2 && word.len() > 2 || ROOTS.contains(&top) || {
+            // Some count them, as in `/volume1` and `/data2`.
+            let kind = top.trim_end_matches(|c: char| c.is_ascii_digit());
+            top.len() < 2 && word.len() > 2 || ROOTS.contains(&kind) || {
                 !top.is_empty() && Path::new("/").join(top).exists()
             }
         });
@@ -2784,6 +2794,8 @@ mod tests {
             "/c/Users/me/app",
             "/scratch/me/app",
             "/src",
+            "/net/team/checkouts/service",
+            "/volume1/git/acme",
         ] {
             assert_eq!(shown(path), "a file", "{path}");
         }
