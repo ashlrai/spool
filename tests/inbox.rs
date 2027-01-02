@@ -413,6 +413,44 @@ fn a_question_answered_in_two_places_at_once_has_one_answer() {
 }
 
 #[test]
+fn of_two_answers_at_once_to_anything_else_the_first_one_counts_as_well() {
+    let f = Factory::new(&["a"]);
+    team(&f);
+    f.add("job", json!({}));
+    fs::write(f.root().join("says"), "broke").unwrap();
+    f.work();
+    f.became("job", "held", "execution_error");
+    let held = said(&f.entry("held"), "id").to_owned();
+    let to = ["--from", "builder", "--to", "operator", "--id", "ask"];
+    f.say(&[&["team", "send"][..], &to].concat(), QUESTION);
+    let asked = said(&f.entry("question"), "id").to_owned();
+    let teams = fs::read_dir(f.root().join(".spool/team")).unwrap();
+    let mut teams = teams.map(|dir| dir.unwrap().path().join("team.lock"));
+    let team = teams.find(|lock| lock.exists()).unwrap();
+    let queue = f.root().join(".spool/queue/edit.lock");
+    for (id, lock, ways) in [
+        (held, queue, ["retry", "cancel"]),
+        (asked, team, ["quiet", "silent"]),
+    ] {
+        // Both have read what waits before either can do anything about it.
+        let busy = fs::File::options().append(true).open(lock).unwrap();
+        busy.lock().unwrap();
+        let press = |answer| {
+            let mut press = f.command(&["inbox", "answer", &id, answer]);
+            press.stdout(Stdio::piped()).stderr(Stdio::piped());
+            press.spawn().unwrap()
+        };
+        let both = ways.map(press);
+        thread::sleep(Duration::from_secs(1));
+        drop(busy);
+        let outs = both.map(|one| one.wait_with_output().unwrap());
+        let not: Vec<_> = outs.iter().filter(|out| !out.status.success()).collect();
+        assert_eq!(not.len(), 1, "{outs:?}");
+        assert_eq!(why(not[0]), "this is settled already");
+    }
+}
+
+#[test]
 fn the_same_answer_later_is_no_error_and_another_one_is() {
     let f = Factory::new(&["a"]);
     let ask = "Which name should it get?";

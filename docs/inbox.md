@@ -57,7 +57,7 @@ for. A thing that is settled in another way goes from the list by itself.
 | A [chat app](chat.md#when-something-waits-for-you) | `inbox` says how much waits and of what kind, never what is asked |
 | A terminal | `spool inbox`, and `spool inbox answer ID` with the number of an answer, its name or your own words. If it asks for a number, write the number itself |
 
-A question has one answer. Whoever gives another one at the same moment, such as on a
+Each thing has one answer. Whoever gives another one at the same moment, such as on a
 phone, reads that it is settled already. The same button pressed twice is one answer.
 Once its job has ended, a question can have other answers. A button from before that is
 not there any more does nothing, and says so.

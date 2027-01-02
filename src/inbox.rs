@@ -714,7 +714,7 @@ impl Book {
             None if self.gone.contains_key(id) => text.is_none(),
             None => return Ok(false),
         };
-        ensure!(same, "this is settled already");
+        ensure!(same, SETTLED);
         Ok(true)
     }
 
@@ -876,6 +876,7 @@ fn counts<'a>(ask: &str, mut labels: impl Iterator<Item = &'a str>) -> bool {
     HOW.iter().any(|how| ask.contains(how)) || labels.any(|label| label.parse::<f64>().is_ok())
 }
 
+const SETTLED: &str = "this is settled already";
 /// The names of the answers can change while somebody looks at them.
 const CHANGED: &str = "this has changed since, so nothing was done. Look at it again";
 
@@ -893,6 +894,8 @@ pub(crate) fn answer(
     said: &Said,
     away: bool,
 ) -> Result<Value> {
+    // Read behind the lock, so that whoever comes second sees what became of the first answer.
+    let mut turn = Some(one_turn(state)?);
     if matches!(said, Said::Answer(name) if name.eq_ignore_ascii_case("undo")) {
         return undo((pool, state, path), ids);
     }
@@ -915,7 +918,7 @@ pub(crate) fn answer(
                 || book.runs.contains_key(*id)
                 || book.questions.contains_key(*id)
         };
-        ensure!(!away && !ids.iter().any(known), "this is settled already");
+        ensure!(!away && !ids.iter().any(known), SETTLED);
         bail!(
             "nothing waits as {}. `spool inbox` shows what does",
             ids.join(", ")
@@ -928,7 +931,7 @@ pub(crate) fn answer(
     for entry in &wanted {
         let asked = book.questions.get(&entry.id);
         let given = pick(entry, asked, said, away)
-            .and_then(|picked| give((pool, state, path), entry, picked, said, away));
+            .and_then(|picked| give((pool, state, path), entry, picked, said, away, &mut turn));
         match given {
             Ok(answer) => {
                 done.push(&entry.id);
@@ -997,6 +1000,7 @@ fn give(
     picked: Option<Answer>,
     said: &Said,
     away: bool,
+    turn: &mut Option<File>,
 ) -> Result<(String, Option<String>)> {
     let picked = picked.as_ref();
     let (Said::Answer(text) | Said::Words(text)) = said;
@@ -1020,6 +1024,12 @@ fn give(
         (None, None) => bail!("{}", entry.choices()),
     };
     let id = &entry.id;
+    let left = |entries: &[Entry]| entries.iter().any(|e| e.id == *id);
+    if turn.is_none() {
+        // The one before took long, and others had their turn.
+        *turn = Some(one_turn(state)?);
+        ensure!(left(&everything(pool, state)?.1), SETTLED);
+    }
     Book::edit(state, |book| {
         ensure!(book.doing(id).is_none(), "somebody does this already");
         if let Some(doing) = picked.and_then(|a| a.doing.clone()) {
@@ -1028,9 +1038,12 @@ fn give(
         Ok(())
     })?;
     let slow = picked.is_some_and(|a| a.doing.is_some());
+    if slow {
+        // That can take minutes. Nobody else can begin it meanwhile, and all others go on.
+        drop(turn.take());
+    }
     let back = back_of(picked, run);
     let result = act(state, path, entry, run, text).and_then(|()| {
-        let left = |entries: &[Entry]| entries.iter().any(|e| e.id == *id);
         let helped = !slow || !left(&everything(pool, state)?.1);
         ensure!(helped, "it still does not work");
         Ok(())
@@ -1115,7 +1128,7 @@ fn still(state: &Path, taken: &Taken) -> Result<()> {
             let book = Book::load(state)?;
             ensure!(
                 taken.ids.iter().any(|id| book.gone.contains_key(id)),
-                "this is settled already"
+                SETTLED
             );
         }
         Back::Pause | Back::On(_) => {}
@@ -1176,8 +1189,15 @@ pub(crate) fn says(state: &Path, id: &str, what: &str) -> Result<()> {
     })
 }
 
-/// Somebody else can answer the same question at this moment. Whoever comes second waits
-/// here, and then sees that it has an answer.
+/// Somebody else can answer the same at this moment. Whoever comes second waits here, and
+/// then sees that it is settled.
+fn one_turn(state: &Path) -> Result<File> {
+    fs::create_dir_all(state)?;
+    wait(&state.join("turns.lock"))
+}
+
+/// The same for a question, which the leader can answer too. What another answer starts can
+/// do that while the turn lasts, so this is a lock of its own.
 fn one_answer(state: &Path) -> Result<File> {
     wait(&state.join("answers.lock"))
 }
@@ -1290,10 +1310,17 @@ pub(crate) fn by_itself(pool: &Pool, state: &Path, path: &Path) -> Result<()> {
             }
             run = words(&["offers", "--refresh", "--behind"]);
         }
+        let turn = one_turn(state)?;
+        let (book, left) = everything(pool, state)?;
+        let waits = left.iter().any(|e| e.id == entry.id) && book.covers(entry);
+        if !waits || book.doing(&entry.id).is_some() {
+            continue;
+        }
         // Counted first, so what breaks off here does not go on without end.
         Book::edit(state, |book| {
             Ok(book.tries.insert(entry.id.clone(), (count + 1, now())))
         })?;
+        let _turn = answer.doing.is_none().then_some(turn);
         // What does not work comes to a person once the tries are used up.
         let _ = act(state, path, entry, &run, answer.says.as_deref());
     }
@@ -1630,7 +1657,7 @@ pub(crate) fn pass_on(state: &Path, id: &str, passed: Passed) -> Result<()> {
             .questions
             .get_mut(id)
             .with_context(|| format!("there is no question {id}"))?;
-        ensure!(question.answer.is_none(), "this is settled already");
+        ensure!(question.answer.is_none(), SETTLED);
         ensure!(
             ask != question.text,
             "a decision is in the leader's own words"
