@@ -19,7 +19,7 @@ use std::path::Path;
 /// What comes within this time is told together.
 const GATHER: u64 = 60;
 /// How long nothing follows after that.
-const PAUSE: u64 = 600;
+pub(crate) const PAUSE: u64 = 600;
 const DAY: u64 = 24 * 60;
 pub(crate) const APP: &str = "app";
 /// What somebody settles and what can then come back under its old name. A later

@@ -9,7 +9,7 @@ use super::{
 use crate::{
     inbox::{Said, tell},
     queue, spec,
-    store::{Ledger, save},
+    store::{Ledger, save, went_by},
     transport,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -1359,14 +1359,31 @@ impl Server {
     }
 }
 
+/// What a chat knows of the finished work. It changes once the word about that has arrived,
+/// so one that got lost, or an end of this server, only means that it comes later.
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub(super) struct Told {
+    verified: usize,
+    failed: usize,
+    /// A shift went on since then.
+    worked: bool,
+    /// When a word about that was sent of which nobody knows yet whether it arrived.
+    #[serde(skip)]
+    sent: u64,
+}
+const TOLD: &str = "chat/told.json";
+
+pub(super) fn told(state: &Path) -> BTreeMap<String, Told> {
+    let raw = fs::read(state.join(TOLD)).ok();
+    raw.and_then(|raw| serde_json::from_slice(&raw).ok())
+        .unwrap_or_default()
+}
+
 /// Tell linked chats when a shift ends or everything stands still. Nothing is sent
-/// about work that was already over when the server started. What waits for the
+/// about work that was already over when the chat was linked. What waits for the
 /// person is told with the phones.
 fn herald(server: &Weak<Server>) {
     let mut last: Option<bool> = None;
-    // Totals when nothing was last running, so a shift too short to be seen
-    // working is still reported.
-    let mut idle = (0, 0);
     let mut still: BTreeSet<String> = BTreeSet::new();
     let mut looked = Instant::now();
     let mut read = None;
@@ -1389,8 +1406,6 @@ fn herald(server: &Weak<Server>) {
             (last, read) = (None, None);
         } else if let Some(state) = server.queue_now(&mut read) {
             let working = state["queue"]["consumer_active"] == true;
-            let failed = count_ever(state, "held") + count_ever(state, "failed");
-            let verified = count_ever(state, "verified");
             // A long standstill is told once. An agent that rests and a crash hold up nobody.
             let long = |row: &&Value| {
                 let since = row["since"].as_u64().unwrap_or(u64::MAX);
@@ -1404,26 +1419,12 @@ fn herald(server: &Weak<Server>) {
             };
             let stills = stills(&crate::still::told(&server.state).unwrap_or_default());
             let rows: Vec<_> = stills.iter().filter(long).collect();
-            let new = rows.iter().filter(|row| !still.contains(said(row, "id")));
-            let mut news: Vec<_> = new.map(|row| said(row, "says").to_owned()).collect();
+            let new = rows
+                .iter()
+                .filter(|row| last.is_some() && !still.contains(said(row, "id")));
+            let news: Vec<_> = new.map(|row| said(row, "says").to_owned()).collect();
             still = rows.iter().map(|row| said(row, "id").to_owned()).collect();
-            if let Some(worked) = last
-                && !working
-                && (worked || verified > idle.0 || failed > idle.1)
-            {
-                let done = totals(
-                    verified.saturating_sub(idle.0),
-                    failed.saturating_sub(idle.1),
-                    waiting(state),
-                );
-                news.push(format!("Work has stopped. {done}"));
-            }
-            if last.is_some() && !news.is_empty() {
-                server.tell(&news.join("\n\n"));
-            }
-            if last.is_none() || !working {
-                idle = (verified, failed);
-            }
+            server.tell(&news, state, working);
             last = Some(working);
         }
         drop(server);
@@ -1624,9 +1625,11 @@ impl Server {
             self.keep(&numbers);
         }
         drop(numbers);
-        if what == "news" {
+        match what {
             // If that fails, it is only said twice.
-            let _ = tell::arrived(&self.state, device, true);
+            "news" => drop(tell::arrived(&self.state, device, true)),
+            "stop" => self.stopped(device, parts.filter_map(|n| n.parse().ok())),
+            _ => {}
         }
     }
 
@@ -1645,12 +1648,71 @@ impl Server {
         Some((lines.values().find(there)?.clone(), device.chat.clone()?))
     }
 
-    fn tell(&self, text: &str) {
+    /// Send this news to each chat, and what came of the work since it last heard of that.
+    fn tell(&self, news: &[String], state: &Value, working: bool) {
         let Ok(book) = load(&self.state) else { return };
-        for device in book.devices.iter().filter(|d| !d.muted) {
-            if let Some((line, chat)) = self.way_to(device) {
-                line.send(&chat, text, "");
+        let now_there = Told {
+            verified: count_ever(state, "verified"),
+            failed: count_ever(state, "held") + count_ever(state, "failed"),
+            worked: working,
+            sent: 0,
+        };
+        let mut told = self.told.lock().expect("chat told");
+        let before = told.clone();
+        told.retain(|id, _| book.devices.iter().any(|d| d.id == *id));
+        for device in book.devices.iter().filter(|d| d.chat.is_some()) {
+            let knows = told.entry(device.id.clone()).or_insert(now_there);
+            if device.muted {
+                *knows = now_there;
+                continue;
             }
+            knows.worked |= working;
+            let mut news = news.to_vec();
+            let Some((line, chat)) = self.way_to(device) else {
+                continue;
+            };
+            let mut row = json!({"chat":chat, "reply":""});
+            if !working {
+                // One that failed and was let go on can fail once more.
+                knows.verified = knows.verified.min(now_there.verified);
+                knows.failed = knows.failed.min(now_there.failed);
+                let (verified, failed) = (now_there.verified, now_there.failed);
+                let owed = knows.worked || (knows.verified, knows.failed) != (verified, failed);
+                if owed && went_by(knows.sent, tell::PAUSE, now()) {
+                    let done = totals(
+                        verified - knows.verified,
+                        failed - knows.failed,
+                        waiting(state),
+                    );
+                    news.push(format!("Work has stopped. {done}"));
+                    row["notice"] = json!(format!("stop {} {verified} {failed}", device.id));
+                    knows.sent = now();
+                }
+            }
+            if !news.is_empty() {
+                row["text"] = json!(news.join("\n\n"));
+                line.write(&row);
+            }
+        }
+        if *told != before {
+            let _ = save(&self.state.join(TOLD), &*told);
+        }
+    }
+
+    /// The word that work has stopped is there, with these numbers.
+    fn stopped(&self, device: &str, mut numbers: impl Iterator<Item = usize>) {
+        let (Some(verified), Some(failed)) = (numbers.next(), numbers.next()) else {
+            return;
+        };
+        let mut told = self.told.lock().expect("chat told");
+        if let Some(knows) = told.get_mut(device) {
+            *knows = Told {
+                verified,
+                failed,
+                worked: false,
+                sent: 0,
+            };
+            let _ = save(&self.state.join(TOLD), &*told);
         }
     }
 }

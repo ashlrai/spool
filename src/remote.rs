@@ -603,6 +603,8 @@ struct Server {
     lines: chat::Lines,
     /// What a number means in each chat, by the device.
     numbers: Mutex<chat::Numbers>,
+    /// What each chat knows of the finished work.
+    told: Mutex<BTreeMap<String, chat::Told>>,
     open: AtomicUsize,
     /// The name that a page tells this factory from another one by, which the same address
     /// can lead to later.
@@ -688,6 +690,7 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
         asking: Mutex::new(None),
         lines: Default::default(),
         numbers: Mutex::new(chat::numbers(state)),
+        told: Mutex::new(chat::told(state)),
         open: AtomicUsize::new(0),
         factory: named(state)?,
         joined: Mutex::new(None),

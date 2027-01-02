@@ -975,7 +975,7 @@ fn a_page_that_is_open_during_an_update_begins_anew() {
 
 /// It writes down which phones it was to wake, and says of all what a file says.
 const PUSH: &str = r#"
-import json, sys
+import json, sys, time
 from pathlib import Path
 asked = json.load(sys.stdin)
 root = Path(asked["folder"]).parent.parent
@@ -986,6 +986,7 @@ if asked["to"]:
 says = root / "says"
 said = says.read_text() if says.exists() else "sent"
 assert said != "nothing"
+while said == "slow" and says.exists(): time.sleep(0.02)
 print(json.dumps(dict(key="KEY", to={name: said for name in asked["to"]})))
 "#;
 
@@ -1138,6 +1139,40 @@ fn a_closed_page_hears_once_that_something_waits_and_only_after_the_person_said_
         (&json!("stops"), &json!("22:00-07:00"))
     );
     assert_eq!(set(json!({"quiet":"late"})).0, 409);
+}
+
+#[test]
+fn a_phone_hears_later_if_the_server_ended_while_it_was_woken() {
+    let mut factory = Factory::new(&[]);
+    factory.end();
+    fs::write(factory.root().join("push.py"), PUSH).unwrap();
+    factory.serve(&["--push-adapter", "push.py"]);
+    let token = factory.join();
+    let phone = factory.json(&["remote", "devices"])["devices"][0]["id"].clone();
+    let phone = phone.as_str().unwrap().to_owned();
+    let mine = json!({"endpoint":"https://web.push.apple.com/abc"});
+    assert_eq!(factory.post("/api/tell", &token, mine).0, 200);
+    let root = factory.root().to_owned();
+    let pushed = || {
+        let all = fs::read_to_string(root.join("pushed")).unwrap_or_default();
+        all.lines().count()
+    };
+    assert_eq!(pushed(), 1);
+    fs::write(root.join("says"), "slow").unwrap();
+    factory.json(&["ask", "Is the launch on Tuesday?"]);
+    later(&factory, &phone, 1);
+    factory.until("push", || pushed() == 2);
+    let mut server = factory.server.take().unwrap();
+    server.kill().unwrap();
+    server.wait().unwrap();
+    fs::remove_file(root.join("says")).unwrap();
+    factory.serve(&["--push-adapter", "push.py"]);
+    later(&factory, &phone, 1);
+    factory.until("push after the end", || pushed() == 3);
+    // Now it was heard.
+    later(&factory, &phone, 1);
+    thread::sleep(Duration::from_millis(700));
+    assert_eq!(pushed(), 3);
 }
 
 #[test]
@@ -2014,6 +2049,12 @@ impl Chat<'_> {
             })
             .collect()
     }
+    /// The same for an answer out of a list. Whoever reads that needs a second, and the
+    /// services count in seconds.
+    fn pick(&self, text: &str) -> String {
+        thread::sleep(Duration::from_millis(1100));
+        self.ask(text)
+    }
     /// Send as the owner and wait for the one reply it causes.
     fn ask(&self, text: &str) -> String {
         let before = self.replies().len();
@@ -2112,7 +2153,7 @@ fn a_word_that_never_arrived_is_said_again_and_its_numbers_do_not_count() {
     fs::remove_file(factory.root().join("away")).unwrap();
     assert_eq!((told(), chat.replies().len()), (1, first + 1));
     // Nobody can know whether it came after all, and a number would be for both of them then.
-    let said = chat.ask("1");
+    let said = chat.pick("1");
     assert!(said.contains("nothing was done"), "{said}");
     assert!(said.contains("1: You decide, all 2"), "{said}");
     let left = factory.json(&["inbox"])["entries"].take();
@@ -2409,7 +2450,7 @@ fn a_number_after_an_answer_that_got_lost_does_nothing_else() {
     factory.json(&["ask", "May I delete the old exports?", "--from", "claude"]);
     assert!(chat.ask("inbox").contains("1: You decide, all 3"));
     fs::remove_file(factory.root().join("silent")).unwrap();
-    let said = chat.ask("1");
+    let said = chat.pick("1");
     assert!(said.contains("nothing was done"), "{said}");
     assert!(said.contains("1: You decide, all 3"), "{said}");
     assert_eq!(open(), 3);
@@ -2444,7 +2485,7 @@ fn a_chat_hears_how_much_waits_but_never_what_and_a_number_answers_it() {
     };
 
     // Before anything was offered, a number is a question like any other.
-    assert!(chat.ask("1").contains("leader"));
+    assert!(chat.pick("1").contains("leader"));
     assert_eq!(chat.ask("inbox"), "Nothing needs you");
     ask("Is the launch on Monday?");
     let (to, said) = hears(1);
@@ -2457,8 +2498,8 @@ fn a_chat_hears_how_much_waits_but_never_what_and_a_number_answers_it() {
         )
     );
     assert_eq!(chat.ask("inbox"), said);
-    assert!(chat.ask("2").contains("leader"), "there is no second one");
-    assert_eq!(chat.ask("1."), "Done\n\nNothing needs you");
+    assert!(chat.pick("2").contains("leader"), "there is no second one");
+    assert_eq!(chat.pick("1."), "Done\n\nNothing needs you");
     assert_eq!(factory.json(&["inbox"])["entries"], json!([]));
 
     // In quiet hours nothing comes, and afterwards both at once.
@@ -2478,7 +2519,7 @@ fn a_chat_hears_how_much_waits_but_never_what_and_a_number_answers_it() {
     );
     assert!(said.contains("1: You decide, all 2"), "{said}");
     // Its words do the same. A muted chat gets answers only.
-    assert_eq!(chat.ask("You decide"), "Done\n\nNothing needs you");
+    assert_eq!(chat.pick("You decide"), "Done\n\nNothing needs you");
     assert!(chat.ask("mute").contains("Muted"));
     ask("Or never?");
     let before = chat.replies().len();
@@ -2494,7 +2535,7 @@ fn a_chat_hears_how_much_waits_but_never_what_and_a_number_answers_it() {
     drop(server.stdin.take());
     server.wait().unwrap();
     factory.serve(&["--chat-adapter", "chat.py"]);
-    assert_eq!(Chat(&factory).ask("1"), "Done\n\nNothing needs you");
+    assert_eq!(Chat(&factory).pick("1"), "Done\n\nNothing needs you");
     let kept = fs::read_to_string(factory.root().join(".spool/chat/numbers.json")).unwrap();
     assert!(!kept.contains("never?"), "{kept}");
 }
@@ -2539,6 +2580,8 @@ fn linked() -> Factory {
     let said = Chat(&factory).ask(added["code"].as_str().unwrap());
     assert!(said.contains("linked to"), "{said}");
     factory.end();
+    // It may have looked how the work stands, or not. Each test begins with what it finds.
+    let _ = fs::remove_file(factory.root().join(".spool/chat/told.json"));
     factory
 }
 
@@ -2647,6 +2690,53 @@ fn a_chat_hears_of_a_job_that_stopped_again_after_somebody_let_it_go_on() {
     factory.json(&["queue", "work"]);
     factory.until("news", || news().len() > before);
     assert_eq!(news()[before], "Work has stopped. 1 verified job");
+}
+
+#[test]
+fn a_chat_hears_that_work_stopped_although_the_first_word_got_lost() {
+    let mut factory = linked();
+    factory.json(&["inbox", "tell", "--quiet", "none"]);
+    factory.json(&["queue", "add", "m.json", "--id", "before"]);
+    factory.json(&["queue", "work"]);
+    factory.serve(&["--chat-adapter", "chat.py"]);
+    let root = factory.root().to_owned();
+    let told = || -> Value {
+        let raw = fs::read(root.join(".spool/chat/told.json")).unwrap_or_default();
+        let all: Value = serde_json::from_slice(&raw).unwrap_or_default();
+        let mut all = all.as_object().cloned().unwrap_or_default().into_iter();
+        all.next().map_or(Value::Null, |(_, one)| one)
+    };
+    let news = || -> Vec<String> {
+        let out = fs::read_to_string(root.join("out")).unwrap();
+        let all = out
+            .lines()
+            .map(|row| serde_json::from_str::<Value>(row).unwrap());
+        let all = all.map(|row| row["text"].as_str().unwrap().to_owned());
+        all.filter(|text| text.contains("Work has stopped"))
+            .collect()
+    };
+    // What was over when the chat was linked is none.
+    factory.until("first look", || told()["verified"] == 1);
+    assert_eq!(news(), [""; 0]);
+    // The service takes this one, and nobody hears whether it is there.
+    fs::write(root.join("silent"), "").unwrap();
+    factory.json(&["queue", "add", "m.json", "--id", "one"]);
+    factory.json(&["queue", "work"]);
+    factory.until("a word", || news().len() == 1);
+    assert_eq!(told()["verified"], 1);
+    fs::remove_file(root.join("silent")).unwrap();
+    factory.end();
+    // Another one ends while nobody serves.
+    factory.json(&["queue", "add", "m.json", "--id", "two"]);
+    factory.json(&["queue", "work"]);
+    factory.serve(&["--chat-adapter", "chat.py"]);
+    factory.until("the word again", || news().len() == 2);
+    assert_eq!(news()[1], "Work has stopped. 2 verified jobs");
+    factory.until("its arrival", || told()["verified"] == 3);
+    factory.end();
+    factory.serve(&["--chat-adapter", "chat.py"]);
+    thread::sleep(Duration::from_millis(700));
+    assert_eq!(news().len(), 2);
 }
 
 #[test]
@@ -2938,9 +3028,9 @@ fn a_linked_chat_steers_asks_and_hears_back_and_strangers_do_nothing() {
     let list = "1: Pause the queue\n2: Allow new jobs again\n\nSend a number to do that";
     assert_eq!(answer, format!("Two jobs are ready.\n\n{list}"));
     let left = "Done\n\n1: Allow new jobs again\n\nSend a number to do that";
-    assert_eq!(chat.ask("1"), left);
+    assert_eq!(chat.pick("1"), left);
     assert!(chat.ask("status").contains("is paused"));
-    assert_eq!(chat.ask("Allow new jobs again"), "Done");
+    assert_eq!(chat.pick("Allow new jobs again"), "Done");
     assert!(!chat.ask("status").contains("is paused"));
 
     // The same id must not act twice, and the engine confirms what it stored.
