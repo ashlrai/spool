@@ -15,7 +15,7 @@ from unittest.mock import patch
 import messages_bus as bus
 
 
-BIN = Path(os.getenv("SPOOL_BIN", "target/debug/spool")).absolute()
+BIN = Path(os.getenv("SPOOL_BIN", "target/debug/spool")).resolve()
 ROUTE = dict(transport="imessage", workspace="local", target="instinct")
 BODY = "PRIVATE_HANDOFF\n\t$HOME 👋 «résumé»\r\n"
 # The line ends of Windows become plain ones when a message is written.
