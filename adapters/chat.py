@@ -167,14 +167,16 @@ def pieces(text, size):
 
 
 def post_pieces(text, size, post):
-    """Post each piece. A failure carries the text that was not sent yet."""
-    rest = text.strip()
+    """Post each piece and say when the last one stood there. A failure carries the text
+    that was not sent yet."""
+    rest, at = text.strip(), None
     for part, start in piece_spans(rest, size):
         try:
-            post(part)
+            at = stood(post(part))
         except Trouble as e:
             e.rest = rest[start:]
             raise
+    return at
 
 
 def messages_or_cursor(found, cursor, moved):
@@ -183,6 +185,19 @@ def messages_or_cursor(found, cursor, moved):
     elif moved:
         return [dict(event="cursor", cursor=cursor)]
     return found
+
+
+def stood(posted):
+    """Since when a message is there, by the clock of the service. The engine compares that
+    with the time of an answer. None where a service does not say it."""
+    try:
+        if "date" in posted:
+            return int(posted["date"])
+        if "ts" in posted:
+            return int(float(posted["ts"]))
+        return ((int(posted["id"]) >> 22) + Discord.epoch) // 1000
+    except STRANGE:
+        return None
 
 
 def field(setup, key, pattern, state, clean=lambda s: s):
@@ -275,7 +290,7 @@ class Telegram:
 
     def send(self, chat, text, _reply):
         chat = self.recipient(chat)
-        post_pieces(text, 4000, lambda part: self.api(
+        return post_pieces(text, 4000, lambda part: self.api(
             "sendMessage", chat_id=chat, text=part,
             link_preview_options={"is_disabled": True}))
 
@@ -352,7 +367,7 @@ class Discord:
 
     def send(self, chat, text, _reply):
         self.check_room(chat)
-        post_pieces(text, 1900, lambda part: self.api(
+        return post_pieces(text, 1900, lambda part: self.api(
             "POST", f"/channels/{self.room}/messages",
             dict(content=part, allowed_mentions={"parse": []}, flags=4)))
 
@@ -435,10 +450,10 @@ class Slack:
             raise ValueError("bad recipient")
         def post(part):
             part = part.translate(self.escaped)
-            self.api("chat.postMessage", channel=chat, text=part, mrkdwn=False,
-                     unfurl_links=False, unfurl_media=False)
+            return self.api("chat.postMessage", channel=chat, text=part, mrkdwn=False,
+                            unfurl_links=False, unfurl_media=False)
 
-        post_pieces(text, 3500, post)
+        return post_pieces(text, 3500, post)
 
     def typing(self, _chat):
         pass
@@ -944,7 +959,7 @@ def deliver(link, row, ended):
             if row.get("typing"):
                 link.typing(row["chat"])
                 return None
-            link.send(row["chat"], text, row.get("reply") or "")
+            row["at"] = link.send(row["chat"], text, row.get("reply") or "")
             return True
         except Trouble as e:
             # Sending twice is worse than not sending, so only a service
@@ -1015,8 +1030,9 @@ def serve(setup):
             if arrived:
                 works("send")
                 if "notice" in row:
-                    # Without this the engine says it again later.
-                    say(event="arrived", notice=row["notice"])
+                    # Without this the engine says it again later. An older one knows no time.
+                    when = dict(at=row["at"]) if row["at"] and row.get("stamp") else {}
+                    say(event="arrived", notice=row["notice"], **when)
             elif arrived is False:
                 down.add("send")
 

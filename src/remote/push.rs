@@ -95,6 +95,10 @@ impl Server {
         }
         let phones = devices.into_iter().filter_map(|d| Some((d.id, d.push?)));
         let phones: BTreeMap<_, _> = phones.collect();
+        for id in phones.keys() {
+            // So that an end of this server now only means that it is said again.
+            tell::arrived(&self.state, id, false)?;
+        }
         if !phones.is_empty()
             && let Err(why) = self.wake(&phones)
         {
@@ -126,7 +130,7 @@ impl Server {
         let said: Value = transport::object(&out.stdout).context("unexpected push reply")?;
         for id in phones.keys() {
             match said["to"][id].as_str() {
-                Some("sent") => {}
+                Some("sent") => tell::arrived(&self.state, id, true)?,
                 Some("gone") => self.address(id, None)?,
                 // After a pause it is tried again.
                 _ => tell::again(&self.state, id)?,

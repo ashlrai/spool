@@ -1908,6 +1908,68 @@ fn an_agent_gets_the_same_answer_again_after_undo() {
 }
 
 #[test]
+fn an_answer_that_an_agent_has_is_settled_and_a_new_question_can_get_the_same() {
+    let asks = Asks::new();
+    let answer = |text: &str| {
+        let id = asks.entries()[0]["id"].as_str().unwrap().to_owned();
+        let out = asks.0.run(&["inbox", "answer", &id, text]);
+        (id, out)
+    };
+    asks.says("Waiting for push access.", 5 * MINUTE);
+    asks.work();
+    let before = asks.file(".spool/inbox.json");
+    let (id, out) = answer("You have it now");
+    out.unwrap();
+    // Spool was killed while Messages took it, so nobody wrote down how that went.
+    fs::write(asks.0.root().join(".spool/inbox.json"), &before).unwrap();
+    let talks = asks.file(".spool/talks.json");
+    let mut cut: Value = serde_json::from_str(&talks).unwrap();
+    assert_eq!(cut["dot"][0]["sent"].take(), true);
+    asks.put(".spool/talks.json", &cut);
+    // As long as somebody sends it, it can still be refused, and then the question stays.
+    let sends = fs::File::create(asks.0.root().join(".spool/talks.lock")).unwrap();
+    sends.lock().unwrap();
+    let tell = ["inbox", "tell", "--about", "everything"];
+    asks.0.run(&tell).unwrap();
+    assert_eq!(asks.entries().len(), 1);
+    let mut refused = cut.clone();
+    refused["dot"][0]["sent"] = json!(false);
+    asks.put(".spool/talks.json", &refused);
+    drop(sends);
+    assert_eq!(asks.entries().len(), 1);
+    asks.put(".spool/talks.json", &cut);
+    assert_eq!(asks.entries(), [Value::Null; 0]);
+    let again = |text: &str| asks.0.run(&["inbox", "answer", &id, text]);
+    again("You have it now").unwrap();
+    let why = again("Go on, it is there").unwrap_err();
+    assert!(why.contains("this is settled already"), "{why}");
+    assert_eq!(asks.sent(), 1);
+
+    // It kept nothing of that, and asks for the same again.
+    asks.says("Waiting for push access.", MINUTE);
+    asks.work();
+    let (new, out) = answer("You have it now");
+    out.unwrap();
+    assert_ne!(new, id);
+    assert_eq!((asks.sent(), asks.entries()), (2, vec![]));
+
+    // An older Spool did not write down which question it answered.
+    asks.says("Waiting for push access.", MINUTE / 2);
+    asks.work();
+    let before = asks.file(".spool/inbox.json");
+    answer("You have it now").1.unwrap();
+    fs::write(asks.0.root().join(".spool/inbox.json"), &before).unwrap();
+    let mut talks: Value = serde_json::from_str(&asks.file(".spool/talks.json")).unwrap();
+    for line in talks["dot"].as_array_mut().unwrap() {
+        line.as_object_mut().unwrap().remove("answers");
+    }
+    asks.put(".spool/talks.json", &talks);
+    assert_eq!(asks.entries().len(), 1);
+    answer("You have it now").1.unwrap();
+    assert_eq!((asks.sent(), asks.entries()), (3, vec![]));
+}
+
+#[test]
 fn a_person_writes_to_an_agent_once_and_no_agent_does() {
     let place = Place::new(
         json!({"dot":{"kind":"chatgpt-dot","project":"acme/app","messages":"+15550100000"},
@@ -2901,6 +2963,86 @@ fn a_confirmation_request_is_answered_without_waiting_for_a_person() {
     place.run(&["teammates", "--go-on"]).unwrap();
     let scripts = fs::read_to_string(place.root().join("scripts")).unwrap_or_default();
     assert!(scripts.contains("You may take the work"), "{scripts}");
+}
+
+/// An agent that Spool keeps supplied has issue 12, and asks in Messages whether it may begin.
+fn may_begin() -> Asks {
+    let mut asks = Asks::new();
+    asks.0.pool["teammates"]["dot"]["answers"] = json!(true);
+    let none = json!({"nodes":[]});
+    asks.put(
+        "ready",
+        &json!({"issues":{"nodes":[labeled(12, "Yes.")]},"refs":none}),
+    );
+    asks.put(
+        "answer",
+        &json!({"pullRequests":none,"issues":none,"b0":none}),
+    );
+    asks.0.run(&["teammates", "--go-on"]).unwrap();
+    // It was handed over an hour ago.
+    rewind(&asks.0, 3600);
+    let ask = "Please confirm that I may begin the issue";
+    messages(&asks.0, &[("+15550100000", ask, 600)]);
+    asks
+}
+
+#[test]
+fn whoever_only_wants_to_begin_gets_one_answer_and_no_leader_is_asked() {
+    let asks = may_begin();
+    asks.put("leads", &json!({"text":"Yes."}));
+    asks.0.run(&["teammates", "--refresh"]).unwrap();
+    asks.work();
+    assert_eq!(asks.file("heard"), "");
+    asks.0.run(&["teammates", "--go-on"]).unwrap();
+    asks.work();
+    let sent = asks.file("scripts");
+    assert_eq!(sent.matches("You may take the work in #12").count(), 1);
+    // The issue and the yes.
+    assert_eq!(asks.sent(), 2, "{sent}");
+    assert_eq!(asks.file("heard"), "");
+    let kinds = || {
+        let all = asks.0.run(&["inbox"]).unwrap()["entries"].take();
+        let all = all.as_array().unwrap().iter();
+        let all = all.filter(|e| e["kind"] == "mate" || e["kind"] == "question");
+        all.map(|e| e["ask"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(kinds(), [""; 0]);
+}
+
+#[test]
+fn a_yes_of_spool_that_messages_refused_goes_out_later() {
+    let asks = may_begin();
+    let yes = || {
+        let sent = asks.file("scripts");
+        sent.matches("You may take the work in #12").count()
+    };
+    let look = || asks.0.run(&["teammates", "--go-on"]).unwrap();
+    fs::write(asks.0.root().join("says"), "-1743").unwrap();
+    look();
+    fs::write(asks.0.root().join("says"), "sent").unwrap();
+    assert_eq!(yes(), 1);
+    // It says so, with the way to send it now.
+    let waiting = waits(&asks.0);
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    assert_eq!(
+        waiting[0]["ask"],
+        "Let Spool write to OpenAI Dot in Messages."
+    );
+    assert_eq!(waiting[0]["answers"][0]["label"], "Send it now");
+    // An hour later Spool tries it again by itself.
+    look();
+    assert_eq!(yes(), 1);
+    let talks = asks.file(".spool/talks.json");
+    rewind(&asks.0, 3601);
+    look();
+    look();
+    assert_eq!((yes(), waits(&asks.0)), (2, vec![]));
+    // Whoever presses the button does not wait for that.
+    fs::write(asks.0.root().join(".spool/talks.json"), talks).unwrap();
+    let id = waiting[0]["id"].as_str().unwrap();
+    asks.0.run(&["inbox", "answer", id, "resume"]).unwrap();
+    assert_eq!((yes(), waits(&asks.0)), (3, vec![]));
 }
 
 #[test]

@@ -243,10 +243,11 @@ spool team recover
 
 This puts finished answers into the inbox and finds jobs whose request does not know
 them. It asks nobody again. A request that began is never started twice by itself. If
-it paused, go on with `spool team respond --id ID --resume --live` and the same
-permissions. If it is `uncertain`, that works once [its agent has
-ended](protocol.md#settle-an-uncertain-call). If its answer failed, send it again under a new
-`--id`.
+it ended before anybody was asked, the same `spool team respond` begins it anew. If it
+paused, go on with `spool team respond --id ID --resume --live` and the same permissions.
+If it is `uncertain`, that works once [its agent has
+ended](protocol.md#settle-an-uncertain-call). If its answer failed, send it again under a
+new `--id`.
 
 ## Limits
 

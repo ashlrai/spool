@@ -64,7 +64,7 @@ The next agent on that job sees your note.
 | --- | --- |
 | `status`, `jobs`, `usage`, `news` | Who works on what, the latest jobs, what is left and what the last 24 hours [cost](analytics.md#see-what-it-costs), what is new in your [tools](news.md) |
 | `inbox` | How much [waits for you](inbox.md), and of what kind |
-| A number, such as `1` | The answer, or the step of the leader, that has this number in the last message |
+| A number, such as `1` | The answer, or the step of the leader, that had this number in the last list when you wrote it. If that is not clear, or the list is older than a day, nothing happens and you get the list again |
 | `run`, `run 4h` | Work until the queue is empty, or for some hours. Needs `--start`, and `--live --all-in` for agents on a plan |
 | `pause`, `resume`, `stop` | Start nothing new, go on, or stop after the current step |
 | `note JOB your text` | The next agent on that job reads it |
@@ -72,6 +72,8 @@ The next agent on that job sees your note.
 | `mute`, `unmute` | Get answers only, and no word when something waits for you, or get all news again |
 | `unlink`, `help` | Leave this chat, or list the commands |
 | Anything else | A question to the leader. Needs `--leader` |
+
+Write in the chat itself. Spool never sees an answer in a thread below a message.
 
 A command stands alone in the first line. "Should I cancel fix-auth?" is a question,
 and "Stop." is a command. The leader only suggests here. What it offers to do comes with

@@ -19,7 +19,7 @@ use std::path::Path;
 /// What comes within this time is told together.
 const GATHER: u64 = 60;
 /// How long nothing follows after that.
-const PAUSE: u64 = 600;
+pub(crate) const PAUSE: u64 = 600;
 const DAY: u64 = 24 * 60;
 pub(crate) const APP: &str = "app";
 /// What somebody settles and what can then come back under its old name. A later
@@ -358,14 +358,20 @@ fn called(kind: &str) -> (&'static str, &'static str) {
     }
 }
 
-fn name(id: &str) -> String {
+/// Who it is. Whoever asks says that in their own words, and those can name a file, so
+/// only one plain word gets on a locked screen.
+fn name(id: &str) -> Option<String> {
     let known = |id: &str| agents::get(id).map(|agent| agent.name.clone());
     let part = || id.split('-').find_map(known);
+    let own = || agents::ALL.iter().any(|agent| agent.name == id);
+    let plain = || id.chars().all(|c| c.is_alphanumeric() || "-_".contains(c));
     match id {
-        "leader" => "The leader".into(),
+        "leader" => Some("The leader".into()),
         // Who did not say more is that.
-        "agent" => "An agent".into(),
-        _ => known(id).or_else(part).unwrap_or_else(|| id.into()),
+        "agent" => None,
+        _ => known(id)
+            .or_else(part)
+            .or_else(|| (own() || plain()).then(|| id.into())),
     }
 }
 
@@ -394,13 +400,14 @@ fn notice(wanted: &[&Value]) -> Value {
     }
     let who = |e: &Value| {
         let who = e["from"].as_str().or(e["provider"].as_str());
-        who.map(name)
+        who.and_then(name)
     };
     let title = match wanted {
         [] => "Nothing needs you".into(),
         [one] => match who(one) {
             Some(who) if one["kind"] == QUESTION => format!("{who} asks something"),
             Some(who) => format!("{who} needs you"),
+            None if one["kind"] == QUESTION => "An agent asks something".into(),
             None => "Something needs you".into(),
         },
         all => format!("{} things need you", all.len()),
@@ -484,6 +491,27 @@ mod tests {
             (
                 vec![ask("studio-codex", 0)],
                 "Codex asks something | A question. | Do yourself",
+            ),
+            (
+                vec![ask("builder", 0)],
+                "builder asks something | A question. | Do yourself",
+            ),
+            (
+                vec![ask("OpenAI Dot", 0)],
+                "OpenAI Dot asks something | A question. | Do yourself",
+            ),
+            // What a program says of itself can name what it works on.
+            (
+                vec![ask("fix SECRET in src/vault.rs", 0)],
+                "An agent asks something | A question. | Do yourself",
+            ),
+            (
+                vec![ask("SECRET.rs", 0)],
+                "An agent asks something | A question. | Do yourself",
+            ),
+            (
+                vec![entry("request", json!("Sam SECRET"), 0, &[])],
+                "Something needs you | Something to look at. | none",
             ),
             (
                 vec![sign_in.clone()],
