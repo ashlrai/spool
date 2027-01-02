@@ -440,7 +440,9 @@ impl Place {
     /// arguments.
     fn calls(&self, part: &str) -> Vec<[String; 5]> {
         let calls = fs::read_to_string(self.tools().join("calls")).unwrap_or_default();
-        let calls = calls.lines().map(|line| {
+        // Some are still starting. The last line can be one that is not whole yet.
+        let whole = calls.rfind('\n').map_or("", |end| &calls[..end]);
+        let calls = whole.lines().map(|line| {
             let mut fields = line.split('\t').map(str::to_owned);
             [(); 5].map(|()| fields.next().unwrap())
         });
@@ -1037,6 +1039,15 @@ fn the_next_round_begins_although_an_older_shift_still_has_a_job() {
         kill(place.pid("remote"), 0),
         "the phone is served all the time"
     );
+    // The time of the older one is counted in whole seconds from its own start, so it can end
+    // after that of the round. Until it has seen its end it makes the next call itself.
+    let started = place.events("started");
+    let row = started.iter().find(|row| row["pid"] == old).unwrap();
+    let end = row["at"].as_u64().unwrap() + row["seconds"].as_u64().unwrap();
+    place.until("the end of its time", || {
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        now.unwrap().as_secs() >= end + 3
+    });
     fs::write(place.at("go-1"), "").unwrap();
     place.until("the second call", || place.at("call-2").exists());
     place.until("end of the older one, without the whole job", || {

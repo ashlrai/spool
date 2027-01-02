@@ -296,7 +296,7 @@ fn place(from: &Path, to: &Path) -> Result<()> {
 
 /// A folder once more. A link leads to the same place as before, and to the copy of what
 /// it named within the folder.
-fn copy(from: &Path, to: &Path) -> Result<()> {
+pub(crate) fn copy(from: &Path, to: &Path) -> Result<()> {
     copy_but(from, to, &|_| false)
 }
 

@@ -657,6 +657,7 @@ fn from_one_yes_to_two_pull_requests_and_no_more() {
         "operator",
         "at most 2",
         "private_worker: 1 of here, on this computer",
+        "loads the packages",
         "from a fork",
         "Nobody reads the change",
         "the tokens",
@@ -843,11 +844,14 @@ fn detected_checks_run_in_manifest_order_unless_overridden() {
         ]);
     for (project, override_check) in cases {
         let lab = Lab::new();
-        let names: Vec<_> = project.iter().map(|(name, ..)| *name).collect();
+        let names = project.iter().map(|(name, ..)| *name);
+        let names: Vec<_> = names.chain(["Cargo.lock"]).collect();
         let source = lab.dir().join("source");
         for (name, content, ..) in project {
             fs::write(source.join(name), content).unwrap();
         }
+        // Without packages there is nothing to load.
+        fs::write(source.join("Cargo.lock"), "version = 4\n").unwrap();
         git(&source, &["add", "--all"]);
         lab.rules("Run the detected check.\n");
         for (_, _, _, command) in manifests {
@@ -892,6 +896,110 @@ with (root / "detected").open("a") as log:
             assert_eq!(calls, [json!(command), json!(command)], "{names:?}");
             assert!(body(&sent[0]).contains(&format!("Checks: {label}")));
         }
+    }
+}
+
+/// A stand-in for Cargo and Go. Each loads one package, outside of the project, and no test passes
+/// without it. A test takes it away afterwards, and the next one has to get its own.
+const PACKAGES: &str = r#"#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+
+root, tool, args = Path(__file__).parent, Path(sys.argv[0]).name, sys.argv[1:]
+with (root / "detected").open("a") as log:
+    print(tool, *[arg for arg in args if "/" not in arg or arg == "./..."], file=log)
+assert "GH_TOKEN" not in os.environ and "PRIVATE_ENV" not in os.environ
+kept = Path(os.environ[{"cargo": "CARGO_HOME", "go": "GOMODCACHE"}[tool]])
+if args[0] in ("fetch", "mod"):
+    # Settings of the project can name programs, so they are not in reach.
+    assert not Path(".cargo").exists() and not Path("code").exists()
+    if tool == "cargo":
+        project = Path(args[args.index("--manifest-path") + 1]).parent
+        assert (project / "code").is_file()
+        (project / "Cargo.lock").write_text("version = 4\n")
+    else:
+        assert Path("go.mod").is_file() and os.environ["GOVCS"] == "*:off"
+    kept.mkdir(parents=True)
+    (kept / "left").write_text("1")
+else:
+    assert kept.is_relative_to(Path.cwd())
+    assert tool == "go" or Path("Cargo.lock").is_file()
+    (kept / "left").unlink()
+"#;
+
+#[test]
+fn the_packages_of_a_project_are_there_before_its_check() {
+    let lock = "version = 4\n\n[[package]]\nname = \"left\"\nversion = \"1.0.0\"\n\
+         source = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
+    let other = lock.replace(
+        "registry+https://github.com/rust-lang/crates.io-index",
+        "git+https://x",
+    );
+    let (locked, test) = (
+        "cargo fetch --manifest-path --locked",
+        "cargo test --locked",
+    );
+    for (files, runs) in [
+        (
+            &[("Cargo.toml", "[package]\n"), ("Cargo.lock", lock)][..],
+            &[locked, test, test][..],
+        ),
+        (
+            &[("Cargo.toml", "[dependencies]\nleft = \"1\"\n")],
+            &["cargo fetch --manifest-path", test, test],
+        ),
+        (
+            &[("go.mod", "module a\n\nrequire x/left v1.0.0\n")],
+            &["go mod download", "go test ./...", "go test ./..."],
+        ),
+        // Only a registry is asked. Without the package the check fails, as it did before.
+        (
+            &[("Cargo.toml", "[package]\n"), ("Cargo.lock", &other)],
+            &[test],
+        ),
+        (
+            &[(
+                "Cargo.toml",
+                "[dependencies]\nleft = { git = \"https://x\" }\n",
+            )],
+            &[test],
+        ),
+    ] {
+        let lab = Lab::new();
+        for (name, text) in files {
+            fs::write(lab.dir().join("source").join(name), text).unwrap();
+        }
+        git(&lab.dir().join("source"), &["add", "--all"]);
+        lab.rules("Run the tests.\n");
+        for tool in ["cargo", "go"] {
+            let at = lab.dir().join(tool);
+            fs::write(&at, PACKAGES).unwrap();
+            fs::set_permissions(at, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let names: Vec<_> = files.iter().map(|(name, _)| *name).collect();
+        let scenario = |issue| json!({"issues":[issue],"manifests":names});
+        let project = &["owner/project"];
+        let result = report(&lab.invoke(scenario(1), project, &["--yes"], "", false));
+        assert_eq!(lab.records("detected"), runs, "{result}");
+        let passes = runs.len() > 1;
+        assert_eq!(
+            result["opened"].as_array().unwrap().len(),
+            usize::from(passes),
+            "{result}"
+        );
+        if !passes {
+            assert_eq!(result["status"], "check_does_not_pass");
+            continue;
+        }
+        // Whoever said yes before Spool could do that has not said yes to it.
+        lab.yes(project);
+        let yes = lab.dir().join(".spool/leftovers.json");
+        let mut said: Value = serde_json::from_slice(&fs::read(&yes).unwrap()).unwrap();
+        said["check"] = json!([]);
+        fs::write(yes, said.to_string()).unwrap();
+        fs::remove_file(lab.dir().join("detected")).unwrap();
+        let round = lab.round(scenario(2));
+        assert_eq!(lab.records("detected"), runs[1..2], "{round}");
     }
 }
 
