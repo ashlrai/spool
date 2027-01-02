@@ -314,7 +314,7 @@ impl Worked {
                 let hours = hours.filter(|hour| *hour >= first);
                 let (n, all) =
                     hours.fold((0.0, 0.0), |(n, all), hour| (n + 1.0, all + works(hour)));
-                (n > 0.0).then(|| all / n)
+                (n > 0.0).then_some(all / n)
             };
             let seen = match before >= first {
                 true => Some(works(before)),
