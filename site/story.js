@@ -860,11 +860,11 @@ function revealSections() {
       }
 
       if (target === tools) {
-        for (const mark of all('li img', tools)) entering.observe(mark)
+        for (const mark of all('li img,li i', tools)) entering.observe(mark)
         continue
       }
-      target.animate([{ opacity: .5, transform: 'translateY(6px) scale(.9)' }, { opacity: 1, transform: 'none' }],
-        { id: 'tool-in', duration: 360, delay: order++ % 4 * 40, easing, fill: 'backwards' })
+      target.animate([{ opacity: .5, transform: 'translateY(10px) scale(.92)' }, { opacity: 1, transform: 'none' }],
+        { id: 'tool-in', duration: 460, delay: order++ % 6 * 55, easing, fill: 'backwards' })
     }
   })
   for (const heading of all('main h2')) if (!heading.closest('.stage-caption')) entering.observe(heading)

@@ -230,7 +230,7 @@ figcaption{margin-top:14px;color:var(--soft);font-size:16px}
 .works p{margin:0;color:var(--soft);font-size:15px}
 .works ul{position:relative;display:grid;grid-template-columns:repeat(auto-fill,minmax(164px,1fr));gap:2px 8px;align-content:start;margin:-8px 0 0 -12px;padding:0 0 44px;list-style:none}
 .works a{display:flex;align-items:center;min-height:44px;gap:12px;padding:8px 12px;border-radius:10px;color:inherit;font-size:16px;font-weight:600;text-decoration:none;white-space:nowrap;transition:background .15s}
-.works img{flex:none;width:24px;height:24px;object-fit:contain;transition:transform .25s}
+.works :is(img,i){flex:none;width:24px;height:24px;object-fit:contain;transition:transform .25s}
 .works a .work-tip{position:absolute;right:0;bottom:6px;left:12px;color:var(--soft);font-size:15px;font-weight:400;opacity:0;white-space:normal;pointer-events:none;transition:opacity .15s}
 .works a:hover,.works a:focus-visible{background:var(--wash)}
 .works p a{display:inline-flex;padding:0;font-size:inherit;text-decoration:underline;color:var(--dye);text-underline-offset:3px}
@@ -252,6 +252,7 @@ figcaption{margin-top:14px;color:var(--soft);font-size:16px}
 @media (prefers-reduced-motion: no-preference){
   .works a:hover img,.works a:focus-visible img{transform:scale(1.18)}
 }
+.works i{display:grid;place-items:center;border-radius:6px;background:var(--wash);color:var(--soft);font:600 11px system-ui}
 .yours{margin:34px var(--edge) 10px;font-size:21px;font-weight:600}
 .any > .small{margin:0 var(--edge)}
 
