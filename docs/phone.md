@@ -79,9 +79,10 @@ once (`--jobs`, as many as the pool has places) and after how many hours at the 
 new one begins (`--max-hours`, 8). A phone cannot add jobs or see code, patches, commands
 or the names of files. When you open a job, it gets the goal, your notes and who tried it, with
 what the check said each time: passed or failed.
-A question of an agent is shown in full. In it, and in what other people wrote, "a file"
-stands for each name of one. To sign in somewhere or to approve an update, somebody has to be
-at the computer.
+A question of an agent and an answer of the leader are shown in full. In them, and in what
+other people wrote, "a file" stands for each name of one. A word that ends like a file
+counts as one. A name without such an ending, such as Makefile, goes only if a job has it.
+To sign in somewhere or to approve an update, somebody has to be at the computer.
 
 In the app, all this is for the pool as you reviewed it. Once the pool changes, a phone
 can watch, write notes and pause, but starts and answers nothing until you allow the new

@@ -69,8 +69,8 @@ README uses the newest published picture. The numbers page's headline, history a
 count can update from a newer validated public receipt. Each view names its own count.
 A missing check record is not proof that a change failed.
 
-No e-mail address is in the result. Of a person it has the name of the account, as GitHub
-shows it.
+No e-mail address is in the result, also where a commit has one behind `Written-By`. Of a
+person it has the name of the account, as GitHub shows it.
 
 The agent table counts named participation in all landed non-merge changes, not just the
 verified subset. A change may name more than one agent; these counts are not a sum of
