@@ -7,6 +7,7 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::PathBuf,
     process::{Command, Output, Stdio},
+    time::{Duration, SystemTime},
 };
 
 struct Place(tempfile::TempDir);
@@ -127,8 +128,18 @@ fn a_low_limit_and_an_ignored_signal_of_whoever_starts_it_do_not_count() {
 
 #[test]
 fn a_folder_with_a_colon_in_its_name_is_one_folder() {
-    let place = Place::new("Shop:\"2026\"", "true", "");
-    let app = "Shop:\"2026\"";
+    let place = Place::new("Shop:\"2026", "true", "");
+    let app = "Shop:\"2026";
+    // Files that Git has known for long are not read again, so they have to be found in there.
+    let before = SystemTime::now() - Duration::from_secs(3600);
+    for file in ["a.txt", "checks.json"] {
+        let file = fs::File::options()
+            .append(true)
+            .open(place.path(app).join(file));
+        file.unwrap().set_modified(before).unwrap();
+    }
+    let mut git = place.command("git", app, &["update-index", "-q", "--refresh"]);
+    assert!(git.status().unwrap().success());
     let done = said(place.spool(app, &["check"]).output().unwrap());
     assert_eq!(
         (&done["status"], &done["ran"]),
