@@ -115,7 +115,11 @@ export function SpoolRack({s,now}:{s:Snapshot;now:number}){
   const sorted=[...shelves].sort(([,a],[,b])=>later(a)-later(b)||a.place-b.place)
   // The app has no name for a limit that only this pool has, and its account does.
   const named=(id:string)=>meterName(id)===id?owners.get(id)?.limits.find(l=>l.id===id)?.name:undefined
-  const called=(id:string)=>{const name=named(id);return name?owners.get(id)!.name+' '+name:meterName(id)}
+  // An unread window is outside its shelf; repeat the confirmed account's name even for built-in meters.
+  const called=(id:string)=>{
+    const account=owners.get(id),name=account?.limits.find(l=>l.id===id)?.name
+    return account&&name?name===account.name?name:account.name+' '+name:meterName(id)
+  }
   return <div className="rack">
     {shelves.size>0&&<ul className="shelves" aria-label="Allowance left by provider">{sorted.map(([key,{maker,thread,confirmed,rows}])=>{
       return <li key={key} className="shelf" data-thread={thread}>

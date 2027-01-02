@@ -229,7 +229,9 @@ pub(super) fn run(
         // handle tears down the pipe peers before scope joins blocked I/O.
         let most = match look {
             Some(Look::Memory(most)) => Some(most),
-            _ => None,
+            // An agent is none of those that have to leave something.
+            _ if end.is_some() => None,
+            _ => crate::cores::total().map(|all| all / 4 * 3),
         };
         let mut group = Group::spawn(command, most)?;
         started(group.child.id());

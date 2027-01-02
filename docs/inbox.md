@@ -85,6 +85,7 @@ other kinds they offer it below the first. In a terminal, put commas between the
 | A job that failed | Try it again, drop it, see what happened, or say what should change. With your words an agent starts again |
 | A change that you [sent back](queue.md#send-a-patch-back) | It is good, or say what should still change |
 | A call that broke off | It stopped, so give the job up. Only somebody at the computer can know that. Without an answer the job goes on once the time of the call is up |
+| A [factory that you moved](start.md#3-connect-your-agents) to another folder | Write its new place into its pool file |
 | Jobs that wait while nobody works | Start the agents, or allow new jobs again |
 | A job that was too large for every allowed route for a day, and that Spool cannot split | See how large it is, cancel it, or leave it. Split it yourself, or [give a worker more room](providers.md#give-a-worker-more-room) |
 | Jobs for agents that are off, not allowed or missing | Turn one on, choose who may work, or connect an account |
@@ -101,7 +102,7 @@ other kinds they offer it below the first. In a terminal, put commas between the
 | A full disk | See [what takes the space](storage.md) |
 | [Other apps](hands.md) that this Mac does not let agents use | Allow it in System Settings, or do without it |
 | A message or a change from a [teammate](team.md) | Answer it, or read the change |
-| A [persistent agent](persistent-agents.md#when-it-needs-you) that waits for you on GitHub, that gave no answer and lost its issue, that Messages on this Mac may not write to, or whose answers macOS keeps closed | Answer it on GitHub, give it work again, or send what did not go out |
+| A [persistent agent](persistent-agents.md#when-it-needs-you) that waits for you on GitHub, that gave no answer and lost its issue, that Spool cannot write to in Messages, in its app or on its page, or whose answers macOS keeps closed | Answer it on GitHub, give it work again, or send what did not go out |
 | A message of yours to a [channel](bus.md) | Read and send it, or do not send it |
 | The [improvement loop](improve.md) | Answer a [session in the cloud](hosted.md), or stop one that only you can stop, leave a pull request closed, repair tests that no agent could repair, look at why a release or a check fails, or at what [keeps changes waiting](improve.md#shorten-what-takes-the-longest) |
 | A [change from a stranger](strangers.md) that cannot land by itself | Open it on GitHub, or leave it |

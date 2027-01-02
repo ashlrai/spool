@@ -1,5 +1,6 @@
 import { type Page } from '@playwright/test'
 import { expect, test, visit } from './app'
+import { calm, demo } from './demo'
 import type { AccessReport } from '../src/AccessMatrix'
 import type { Operation, Setup, Snapshot, StarterProvider } from '../src/types'
 
@@ -149,6 +150,50 @@ test('a sign-in that ends within a week says when, and still counts until then',
   await expect(details).toContainText('can end at any time now')
   await expect(view).not.toContainText('Invalid Date')
   expect(errors).toEqual([])
+})
+
+test('a further account of a tool has a row and agents of its own, and never the command of the first one',async({page})=>{
+  const {report,errors,view,button,details}=await signs(page)
+  const local=report.machines.local.providers,own='Codex (codex), This computer, '
+  // Its only agent here has a settings folder of its own, so it stands for an account of its own.
+  Object.assign(local,{codex:{...local.codex,workers:[]},'codex:codex':{state:'signed_out',evidence:'status',workers:['codex']}})
+  await button('Check sign-ins').click()
+  await expect(view.getByRole('rowheader')).toHaveCount(7)
+  await button(own+'Signed out').click()
+  await expect(details).toContainText('Codex (codex) on this computer')
+  await expect(button('Sign-in steps')).toHaveCount(0)
+  await details.getByRole('button',{name:'Open Codex to sign in'}).click()
+  const dialog=page.getByRole('dialog')
+  await expect(dialog).toContainText('Codex')
+  await dialog.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  local['codex:codex'].state='signed_in'
+  await button('Check sign-ins').click()
+  await button(own+'Signed in').click()
+  await expect(button('Inspect codex on This computer')).toBeVisible()
+  await expect(details.getByRole('button',{name:/Create factory/})).toHaveCount(0)
+  await button('Codex, This computer, Signed in').click()
+  await expect(button('Inspect codex on This computer')).toHaveCount(0)
+  await button('Codex (codex), Cedar, Not used').click()
+  await expect(details).toContainText('No agent on this computer uses this account.')
+  await expect(button('Sign-in steps')).toHaveCount(0)
+  expect(errors).toEqual([])
+})
+
+test('an agent with an account of its own signs in to that one and not to the first again',async({page})=>{
+  const {snapshot}=calm,out={...snapshot.workers.codex,blocked:null,signed_out:true}
+  const entry=(id:string)=>({id,kind:'signin',ask:'Sign in to Codex on this computer.',why:'This is '+id+'.',provider:'codex',host:'local',waiting:0,
+    answers:[{id:'signin',label:'Sign in',run:['access'],away:false}]})
+  const workers={...snapshot.workers,codex:out,'codex-work':{...out,sign_in:'codex-work'}}
+  const says:Record<string,unknown>={snapshot:{...snapshot,workers,inbox:{...snapshot.inbox,entries:[entry('signin-codex-local'),entry('signin-codex-codex-work-local')]}}}
+  await demo(page,says)
+  await visit(page,'codex-work')
+  const sheet=page.getByRole('dialog')
+  await expect(sheet).toContainText('This is signin-codex-codex-work-local.')
+  await expect(sheet).not.toContainText('This is signin-codex-local.')
+  // Where Spool can open no terminal, a person types the command.
+  says.snapshot={...snapshot,workers,inbox:{...snapshot.inbox,entries:[]}}
+  await expect(sheet.locator('.hint code')).toHaveText('spool access --sign-in codex-work',{timeout:15_000})
 })
 
 test('failed, stale and ambiguous data do not qualify a route even if a cached worker says signed in',async({page})=>{
