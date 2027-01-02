@@ -88,7 +88,7 @@ plan. You write which files, checks and budget it may use, as `limits.json`. The
   {"id": "orders", "family": "code", "goal": "Use minor_units in place of cents.",
    "writable": ["orders.py"], "check": "orders", "budget": 2, "after": ["new"]},
   {"id": "old", "family": "code", "goal": "Take cents out.",
-   "writable": ["money.py"], "check": "all", "budget": 2, "after": ["stock", "orders"]}]}
+   "writable": ["money.py"], "check": "gone", "budget": 2, "after": ["stock", "orders"]}]}
 ```
 
 And the limits:
@@ -100,6 +100,7 @@ And the limits:
  "checks": {"money": ["python3", "-c", "import money; assert money.minor_units('1') == 100"],
             "stock": ["python3", "-c", "import stock; assert stock.minor_units"],
             "orders": ["python3", "-c", "import orders; assert orders.minor_units"],
+            "gone": ["python3", "-c", "import money; assert not hasattr(money, 'cents')"],
             "all": ["python3", "-m", "unittest", "test_all"]}}
 ```
 
@@ -113,8 +114,10 @@ spool queue add plan.json --limits limits.json --id big
 `inspect` says what each job waits for and what all of them may spend. It refuses a plan that
 names a file or a check that the limits do not have, spends more than they allow, or lets two jobs
 write one file without one waiting for the other. The last job puts all of it together. It waits
-for every other one, gets every file and runs your `full_check`. `add` checks the same. If one of
-the jobs cannot be added, none is, and the same command again adds only what is missing.
+for every other one, gets every file and has to pass your `full_check` beside its own check. Give it
+one that fails until it is done, as `gone` does here. A job whose checks pass before anyone began
+ends as `already_passing`, and no agent is asked. `add` checks the same. If one of the jobs cannot
+be added, none is, and the same command again adds only what is missing.
 
 The jobs are in the queue as `big-new`, `big-stock` and so on. Each starts once [those before it
 have passed](queue.md#let-a-job-wait-for-others), from your files with their changes. If one fails,

@@ -1061,6 +1061,51 @@ fn a_whole_plan_is_added_with_one_command_and_lands_with_one() {
     assert_eq!(landed["landed"].as_array().unwrap().len(), 5, "{landed}");
 }
 
+/// The full check passes as long as the old way is still there.
+#[test]
+fn the_last_job_of_a_plan_can_take_something_away() {
+    let parts = [
+        "money.txt",
+        "one",
+        "stock.txt",
+        "units",
+        "orders.txt",
+        "units",
+    ];
+    for (own, other, status) in [
+        (None, None, "already_passing"),
+        (Some("gone"), None, "verified"),
+        // Its own check alone is not enough.
+        (Some("gone"), Some("one\ncents\nminor"), "failed"),
+    ] {
+        let mut both = plan();
+        both[1]["checks"]["all"] = json!([&[PYTHON, "-c", HAS][..], &parts].concat());
+        both[1]["checks"]["gone"] = json!([PYTHON, "-c", HAS, "money.txt", "only-minor"]);
+        if let Some(own) = own {
+            both[0]["jobs"][4]["check"] = json!(own);
+        }
+        let shop = Shop::planned(&both);
+        if let Some(from) = other {
+            let other = json!({"file":"money.txt","from":from,"to":"only-minor"});
+            shop.mark("other-old", &other.to_string());
+        }
+        shop.run(&ADD);
+        let work = shop.work();
+        let row = shop.row("big-old");
+        assert_eq!(row["status"], status, "{work}");
+        let asked = shop.calls().contains(&"old".into());
+        assert_eq!(asked, own.is_some());
+        if !asked {
+            let why = "The check passed before anyone started. Write a check that fails without \
+                       the change.";
+            assert_eq!(row["why"], why);
+            let land = shop.run(&["queue", "land", "big-old", "--plan"]);
+            let left = land["left_out"].as_array().unwrap().last().unwrap();
+            assert_eq!(left["reason"], why, "{land}");
+        }
+    }
+}
+
 #[test]
 fn a_plan_that_was_added_in_part_gets_the_rest_and_nothing_twice() {
     let shop = Shop::planned(&plan());
@@ -1085,7 +1130,7 @@ fn a_plan_that_was_added_in_part_gets_the_rest_and_nothing_twice() {
 #[test]
 fn a_plan_can_use_only_what_the_limits_allow() {
     type Change = fn(&mut [Value; 2]);
-    let cases: [(&str, Change); 15] = [
+    let cases: [(&str, Change); 14] = [
         ("new reads secret.txt", |p| {
             p[0]["jobs"][0]["files"] = json!(["money.txt", "secret.txt"])
         }),
@@ -1118,9 +1163,6 @@ fn a_plan_can_use_only_what_the_limits_allow() {
         }),
         ("old does not wait for bills", |p| {
             p[0]["jobs"][4]["after"] = json!(["stock", "orders"])
-        }),
-        ("has to run your full check, all", |p| {
-            p[0]["jobs"][4]["check"] = json!("new")
         }),
         ("old does not get stock.txt", |p| {
             p[0]["jobs"][4]["files"] = json!(["money.txt", "orders.txt", "bills.txt"]);
