@@ -3175,6 +3175,41 @@ fn after_a_shift_died_in_a_call_the_next_one_waits_for_the_agent_to_end() {
     assert_eq!(q.calls(), "interrupted a\ninterrupted a\n");
 }
 
+/// An agent that hangs, and whose shift was killed. Nobody waits for it any more.
+#[cfg(unix)]
+#[test]
+fn what_goes_on_beyond_its_time_ends_before_somebody_else_begins_the_same_job() {
+    let runs = |id: &str| {
+        let state = Command::new("ps").args(["-o", "stat=", "-p", id]).output();
+        let state = String::from_utf8(state.unwrap().stdout).unwrap();
+        !state.is_empty() && !state.starts_with('Z')
+    };
+    for known in [true, false] {
+        let q = Queue::new();
+        q.add("hold", &["a"], 0);
+        q.dies("hold", &[]);
+        let steps = fs::read_dir(q.root().join(".spool/runs/q-hold/steps")).unwrap();
+        let mut steps = steps.map(|item| item.unwrap().path());
+        let note = steps.find(|path| path.extension().is_some_and(|e| e == "group"));
+        let note = note.unwrap();
+        let mark = fs::read_to_string(&note).unwrap();
+        let (id, _) = mark.split_once(' ').unwrap();
+        if !known {
+            // Without the time when it began, it could be a program of somebody else.
+            fs::write(&note, id).unwrap();
+        }
+        assert!(runs(id));
+        q.time_is_up("hold");
+        q.shift(&[], || {
+            q.until("the next call", || q.calls().lines().count() == 2);
+            assert_eq!(runs(id), !known);
+            fs::write(q.root().join("release"), "").unwrap();
+            q.wait("hold.finished");
+        });
+        q.status("hold", "verified", 2);
+    }
+}
+
 #[test]
 fn a_job_whose_shift_died_before_its_first_call_can_be_cancelled() {
     let q = Queue::new();

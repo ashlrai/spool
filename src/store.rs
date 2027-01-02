@@ -585,8 +585,8 @@ impl Reservation {
             crate::activity::alive(&dir)
         };
         let late = self.until.is_some_and(|end| end <= now());
-        if works != late {
-            return works;
+        if works && !late {
+            return true;
         }
         match own_record(&dir, run) {
             // While a computer sleeps its calls stand still, so the Spool that
@@ -605,15 +605,16 @@ impl Reservation {
             // It has joined, or nothing was sent.
             return true;
         };
+        let mut notes = workers(&rec.events[call])
+            .map(|id| crate::trace::path(dir, call, id).with_extension("group"));
+        // Nobody else ends one here that goes on, and the next one would work beside it.
+        if self.end(rec) <= now() {
+            return notes.all(|note| crate::transport::overdue(&note));
+        }
         // An agent on this computer can be looked for, unless somebody waited
         // for its answer and still could not tell how it went.
         let mut since = rec.events[call..].iter();
-        self.end(rec) <= now()
-            || since.all(|e| e["event"] != "unknown")
-                && workers(&rec.events[call]).all(|id| {
-                    let steps = crate::trace::path(dir, call, id);
-                    crate::transport::ended(&steps.with_extension("group"))
-                })
+        since.all(|e| e["event"] != "unknown") && notes.all(|note| crate::transport::ended(&note))
     }
 
     pub(crate) fn wait(&self, rec: &Record) -> String {
