@@ -2394,13 +2394,14 @@ fn without_a_change_only_its_own_tests_are_built_and_run() {
     let new = |word: &str| format!("{OLD}#[test]\nfn new() {{ {word} }}\n");
     for (code, test, text, said, built) in [
         // The rest of the project has nothing to say about the new test. Only that one has to
-        // fail twice. The tests as they were run once more with all others.
+        // pass with the change when it is asked for by its name, and then to fail twice without
+        // it. The tests as they were run once more with all others.
         (
             "sum mean",
             "tests/one.rs",
             new("mean"),
             "proven",
-            vec![alone, alone, whole],
+            vec![alone, alone, alone, whole],
         ),
         // A test inside the crate is in none of the named test programs.
         (
@@ -2408,7 +2409,7 @@ fn without_a_change_only_its_own_tests_are_built_and_run() {
             "src/inner.rs",
             new("mean"),
             "proven",
-            vec![&within, &within],
+            vec![&within, &within, &within],
         ),
         // It passes without the change, and so does everything else.
         (
@@ -2416,7 +2417,7 @@ fn without_a_change_only_its_own_tests_are_built_and_run() {
             "tests/one.rs",
             new("sum"),
             "test-proves-nothing",
-            vec![alone, whole],
+            vec![alone, alone, whole],
         ),
         // It passes, but an older test that uses a changed helper does not.
         (
@@ -2424,7 +2425,7 @@ fn without_a_change_only_its_own_tests_are_built_and_run() {
             "tests/one.rs",
             new("sum").replace("helper() { sum", "helper() { mean"),
             "proven",
-            vec![alone, whole, whole, whole],
+            vec![alone, alone, whole, whole, whole],
         ),
         (
             "sum more",
