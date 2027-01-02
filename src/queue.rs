@@ -1391,7 +1391,7 @@ impl Queue<'_> {
                 "submission changed after inspection"
             );
         }
-        after::wait_for(self, id, &submission.after, &mut snapshot)?;
+        after::wait_for(self, id, &submission.after, &mut snapshot, pool)?;
         // Only now, so that a job which is refused leaves no working copy behind.
         let workspace = if self.has_job(id)? {
             None
@@ -1557,6 +1557,7 @@ impl Queue<'_> {
         mission.root = source.into();
         let files = mission.snapshot(&base)?;
         mission.root = "source".into();
+        mission.began = after::began(self, entry, &files);
         // Older jobs did not keep it, and a worktree can be gone by now.
         let root = read(&base.join("root.json")).ok();
         let root = root.filter(|root: &PathBuf| root.is_dir());
