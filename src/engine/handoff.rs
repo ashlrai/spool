@@ -181,12 +181,20 @@ impl Engine<'_> {
         Ok(hold)
     }
 
-    /// Whether a writer could take a call if only nobody else kept it busy.
-    fn busy(&self, writer: &[String]) -> Result<bool> {
-        let mut ledger = self.books()?;
-        let full = ledger.clone().stage_at(self.pool, writer, now()).is_err();
+    /// Whether a writer has a place now, and otherwise whether it had one if only nobody else
+    /// kept it busy. Both from one look, because a place can become free between two.
+    fn place(&self, writer: &[String]) -> Result<(bool, bool)> {
+        let (mut ledger, at) = (self.books()?, now());
+        if ledger.clone().stage_at(self.pool, writer, at).is_ok() {
+            return Ok((true, false));
+        }
         ledger.pending.clear();
-        Ok(full && ledger.stage_at(self.pool, writer, now()).is_ok())
+        Ok((false, ledger.stage_at(self.pool, writer, at).is_ok()))
+    }
+
+    /// Whether only somebody else keeps a writer from taking a call.
+    fn busy(&self, writer: &[String]) -> Result<bool> {
+        Ok(self.place(writer)?.1)
     }
 
     // A standalone successor has no required reviewers. Prefer the complete
@@ -612,7 +620,11 @@ impl Engine<'_> {
             // After that the ledger says when there is a place, and no provider is asked.
             let mut first = !flexible;
             loop {
-                if std::mem::take(&mut first) || self.books()?.stage_at(pool, keys, now()).is_ok() {
+                let (free, mut busy) = match std::mem::take(&mut first) {
+                    true => (true, false),
+                    false => self.place(keys)?,
+                };
+                if free {
                     attempt.take_turn(&rec.id)?;
                     let handoff = handoff.clone();
                     let how = Dispatch::Writer {
@@ -626,10 +638,11 @@ impl Engine<'_> {
                     if let Some(reply) = replies.pop() {
                         return Ok(Some(reply));
                     }
+                    busy = self.busy(keys)?;
                 }
                 if rec.units > paid
                     || Instant::now() >= until
-                    || !self.busy(keys)?
+                    || !busy
                     || attempt.checkpoint_requested()?
                 {
                     break;

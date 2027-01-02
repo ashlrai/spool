@@ -1199,11 +1199,25 @@ fn another_try_goes_back_to_its_agent_once_that_has_a_place() {
         f.remember(&[("mine", 5, true)]);
         fs::write(f.root().join("twice"), "").unwrap();
         f.add_slow_check("one", 2);
+        // To read so much takes a while. So "one" often looks for its agent just as "two" ends,
+        // and must not take the other one because that is no longer busy.
+        let gone = (0..20_000).map(|n| (format!("gone-{n}"), json!(1)));
+        let spent: serde_json::Map<String, Value> = gone.collect();
+        let ledger = json!({"spent":spent,"pending":{}}).to_string();
+        fs::write(f.root().join(".spool/capacity.json"), ledger).unwrap();
         for hold in ["hold", "hold-wrong"] {
             fs::write(f.root().join(hold), "").unwrap();
         }
         let args = [&WORK[..], &[how]].concat();
         let mut work = f.command(&args).stdout(Stdio::null()).spawn().unwrap();
+        let checked = |id: &str| {
+            let record = f.root().join(format!(".spool/runs/q-{id}/record.json"));
+            let end = Instant::now() + Duration::from_secs(10);
+            while !fs::read_to_string(&record).is_ok_and(|text| text.contains("\"check\"")) {
+                assert!(Instant::now() < end, "{how} {}", f.calls());
+                thread::sleep(Duration::from_millis(20));
+            }
+        };
         // Its first answer takes a while, so its next one is worth waiting for that long.
         f.wait("calls");
         thread::sleep(Duration::from_secs(6));
@@ -1232,18 +1246,14 @@ fn another_try_goes_back_to_its_agent_once_that_has_a_place() {
         }
         thread::sleep(Duration::from_millis(1500));
         fs::remove_file(f.root().join("hold-wrong")).unwrap();
+        checked("one");
         thread::sleep(Duration::from_millis(500));
         assert_eq!(f.calls(), "one mine\ntwo mine\n", "{how}");
         // While it is checked, a new job may have its agent. So keep that agent
         // until the check is over.
         fs::write(f.root().join("hold-one"), "").unwrap();
         fs::remove_file(f.root().join("hold")).unwrap();
-        let record = f.root().join(".spool/runs/q-two/record.json");
-        let end = Instant::now() + Duration::from_secs(10);
-        while !fs::read_to_string(&record).is_ok_and(|text| text.contains("\"check\"")) {
-            assert!(Instant::now() < end, "{how} {}", f.calls());
-            thread::sleep(Duration::from_millis(20));
-        }
+        checked("two");
         fs::remove_file(f.root().join("hold-one")).unwrap();
         assert!(work.wait().unwrap().success());
         for id in ["one", "two", "three"] {
