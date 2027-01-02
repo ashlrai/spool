@@ -11,16 +11,38 @@ pub(in crate::queue) fn both_add(
     one: &str,
     two: &str,
 ) -> Result<Option<(String, bool)>> {
-    together(base, one, two, false)
+    together(base, one, two, |was, first, second| {
+        (was.is_empty() && go_together(first, second)).then(|| format!("{first}{second}"))
+    })
 }
 
 /// The same where one of them may also change or take away what stands there, as long as the
 /// other one only adds something above or below it.
 pub(in crate::queue) fn both_fit(base: &str, one: &str, two: &str) -> Result<Option<String>> {
-    Ok(together(base, one, two, true)?.map(|(all, _)| all))
+    let fit = |was: &str, first: &str, second: &str| match was.is_empty() {
+        true => go_together(first, second).then(|| format!("{first}{second}")),
+        false => around(was, first, second),
+    };
+    Ok(together(base, one, two, fit)?.map(|(all, _)| all))
 }
 
-fn together(base: &str, one: &str, two: &str, change: bool) -> Result<Option<(String, bool)>> {
+/// `one` once what led from `two` to `base` is taken back. What others did there stays, and so
+/// does what nobody can tell apart from that.
+pub(in crate::queue) fn back(base: &str, one: &str, two: &str) -> Result<Option<String>> {
+    let fit = |was: &str, first: &str, second: &str| {
+        Some(less(was, first, second).unwrap_or_else(|| first.into()))
+    };
+    Ok(together(base, one, two, fit)?.map(|(all, _)| all))
+}
+
+/// Both changes of one text. Where they clash, `settle` says what stands there, from what was
+/// there before and what each of them made of it.
+fn together(
+    base: &str,
+    one: &str,
+    two: &str,
+    settle: impl Fn(&str, &str, &str) -> Option<String>,
+) -> Result<Option<(String, bool)>> {
     // Each has filled a file that was empty, so each is a whole answer.
     if base.trim().is_empty() {
         return Ok(None);
@@ -48,11 +70,7 @@ fn together(base: &str, one: &str, two: &str, change: bool) -> Result<Option<(St
     for line in merged.split_inclusive('\n') {
         match (mark(line), side) {
             (Some('>'), _) => {
-                let both = match was.is_empty() {
-                    true => go_together(&first, &second).then(|| format!("{first}{second}")),
-                    false => around(&was, &first, &second).filter(|_| change),
-                };
-                let Some(both) = both else {
+                let Some(both) = settle(&was, &first, &second) else {
                     return Ok(None);
                 };
                 all.push_str(&both);
@@ -88,6 +106,66 @@ fn around(was: &str, one: &str, two: &str) -> Option<String> {
             };
             (alone && go_together(was, new)).then(|| format!("{first}{second}"))
         })
+}
+
+/// `one` with the parts of `old` where it has those of `was`. None if a part is not plain to
+/// find, or if only `old` has it, so that nothing says where it belongs.
+fn less(was: &str, one: &str, old: &str) -> Option<String> {
+    let (was, old) = (pieces(was), pieces(old));
+    let mut one: Vec<_> = pieces(one).into_iter().map(str::to_owned).collect();
+    let same = |a: &str, b: &str| a.trim() == b.trim();
+    let (mut at, mut from) = (0, 0);
+    while at < was.len() || from < old.len() {
+        // What both have next. All before that is what the change did.
+        let next = (at..was.len()).find_map(|w| {
+            let o = (from..old.len()).find(|o| same(was[w], old[*o]))?;
+            Some((w, o))
+        });
+        let (w, o) = next.unwrap_or((was.len(), old.len()));
+        let (gone, mut came) = (&was[at..w], old[from..o].concat());
+        if gone.is_empty() && !came.trim().is_empty() {
+            return None;
+        }
+        for part in gone.iter().filter(|part| !part.trim().is_empty()) {
+            let mut found = (0..one.len()).filter(|n| same(&one[*n], part));
+            let Some(n) = found.next() else {
+                continue;
+            };
+            if found.next().is_some() || old.iter().any(|stays| same(stays, part)) {
+                return None;
+            }
+            one[n] = std::mem::take(&mut came);
+        }
+        (at, from) = (w + 1, o + 1);
+    }
+    Some(one.concat())
+}
+
+/// The outermost lines of a text, each with what stands inside it and the empty lines before it.
+fn pieces(text: &str) -> Vec<&str> {
+    let deep = |line: &str| line.len() - line.trim_start().len();
+    let full = |line: &&str| !line.trim().is_empty();
+    let least = text.lines().filter(full).map(deep).min().unwrap_or(0);
+    let (mut from, mut blank, mut at, mut more) = (0, None, 0, false);
+    let mut all = vec![];
+    for line in text.split_inclusive('\n') {
+        let said = line.trim();
+        if said.is_empty() {
+            blank = blank.or(Some(at));
+        } else {
+            let start = blank.take().unwrap_or(at);
+            if deep(line) == least && !said.starts_with(CLOSES) && said != "end" {
+                if !more && start > from {
+                    all.push(&text[from..start]);
+                    from = start;
+                }
+                more = says_more(said);
+            }
+        }
+        at += line.len();
+    }
+    all.push(&text[from..]);
+    all
 }
 
 /// Whether each of two added parts stands by itself, so that one can follow the other.
@@ -153,7 +231,7 @@ impl<'a> Part<'a> {
         let outer: Vec<_> = outer.collect();
         // What only closes something or says more about the next line has no name.
         let said = |line: &&str| {
-            let more = line.starts_with("#[") || line.starts_with('@') && !line.ends_with('{');
+            let more = says_more(line);
             let mut notes = ["//", "#", "/*", "--"].iter();
             let note = least > 0 && notes.any(|sign| line.starts_with(sign));
             let end = line.starts_with(CLOSES) || *line == "end";
@@ -178,6 +256,11 @@ impl<'a> Part<'a> {
             makes: !said.is_empty() && said.iter().all(|line| made(line).is_some()),
         })
     }
+}
+
+/// Whether this line says more about the next one.
+fn says_more(line: &str) -> bool {
+    line.starts_with("#[") || line.starts_with('@') && !line.ends_with('{')
 }
 
 const CLOSES: [char; 3] = [')', ']', '}'];
@@ -248,6 +331,47 @@ fn trimmed(name: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_change_is_taken_back_between_what_others_did_there() -> Result<()> {
+        let python = |name: &str| format!("\n\ndef {name}(x):\n    return x + 1\n");
+        let rust = |name: &str| format!("\n#[test]\nfn {name}() {{\n    a();\n}}\n");
+        let list = |name: &str| format!("- Add {name}\n  and say so\n");
+        for one in [&python as &dyn Fn(&str) -> String, &rust, &list] {
+            let file = |names: &[&str]| {
+                let all: String = names.iter().map(|name| one(name)).collect();
+                format!("import sums\n{all}")
+            };
+            let was = file(&["first", "wrong", "next", "last"]);
+            // The first one was left out since, and somebody else added one.
+            let now = file(&["theirs", "wrong", "next", "last"]);
+            for (left, old) in [
+                (
+                    &["theirs", "wrong", "next"][..],
+                    &["first", "wrong", "next"][..],
+                ),
+                (&["theirs", "wrong"], &["first", "wrong"]),
+                (&["theirs"], &["first"]),
+                (&["theirs"], &[]),
+            ] {
+                assert_eq!(back(&was, &now, &file(old))?, Some(file(left)));
+            }
+        }
+        // What it changed is as before.
+        let was = "def f(x):\n    return 2\n\n\ndef g(x):\n    return 1\n";
+        let old = was.replace("return 2", "return x");
+        let others = "\n\ndef h(x):\n    return 3\n";
+        let now = was.replace("\n\n\ndef g(x):\n    return 1\n", others);
+        assert_eq!(
+            back(was, &now, &old)?,
+            Some(now.replace("return 2", "return x"))
+        );
+        // Nobody can say which of these it was, so both stay.
+        let (was, old) = ("a()\nb()\n", "a()\n");
+        let now = "c()\nb()\nd()\nb()\n";
+        assert_eq!(less(was, now, old), None);
+        Ok(())
+    }
 
     #[test]
     fn what_stands_by_itself_goes_together_and_the_rest_is_a_conflict() {
