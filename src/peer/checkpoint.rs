@@ -484,13 +484,30 @@ pub(crate) fn take(state: &Path, pool: &Path, bytes: &[u8], over: Option<u64>) -
             .map(|job| &*job.id),
         plans.filter(|id| new("registered", id)),
     )?;
+    // A run that is not here yet comes as a whole, or a cut would leave a part of it.
+    let (all, new) = (root.join("runs"), stage.path().join("runs"));
+    let is_new = |path: &&Path| {
+        path.iter()
+            .next()
+            .is_some_and(|run| !all.join(run).exists())
+    };
     for (path, text) in missing {
-        place(path, text)?;
+        match path.strip_prefix(&all).ok().filter(is_new) {
+            Some(file) => fresh(&new.join(file), text)?,
+            None => place(path, text)?,
+        }
     }
-    // Whoever reads a run locks it first, and `queue patch` does not make that file.
+    fs::create_dir_all(&all)?;
     for run in &runs {
-        store::lock_file(&root.join("runs").join(run).join("lock"))?;
+        let (dir, new) = (all.join(run), new.join(run));
+        let is_new = new.exists();
+        // Whoever reads a run locks it first, and `queue patch` does not make that file.
+        store::lock_file(&if is_new { &new } else { &dir }.join("lock"))?;
+        if is_new {
+            store::rename(&new, &dir)?;
+        }
     }
+    store::sync_directory(&all)?;
     // A plan that has not begun relies on this folder, and has nothing in it yet.
     fs::create_dir_all(dir.join("plans"))?;
     if alone {
@@ -582,7 +599,8 @@ fn read_job(root: &Path, id: &str) -> Result<(Job, Option<Run>)> {
     if let Some(id) = run_of(&files) {
         run_id(&id)?;
         let dir = root.join("runs").join(&id);
-        if exists_dir(root, &dir)? {
+        // A folder without a record is no run yet. What was cut off can leave one.
+        if inspect(root, &dir.join("record.json"))?.is_some() {
             let files = run_files(root, &dir, &mission_files(&files))?;
             run = Some(Run { id, files });
         }
@@ -753,10 +771,6 @@ fn run_files(root: &Path, dir: &Path, named: &[String]) -> Result<BTreeMap<Strin
         }
     }
     collect_named(root, dir, ("candidate", "candidate"), named, &mut files)?;
-    ensure!(
-        files.contains_key("record.json"),
-        "run is missing record.json"
-    );
     Ok(files)
 }
 

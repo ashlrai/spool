@@ -1304,6 +1304,34 @@ fn a_way_back_that_was_cut_off_goes_on_and_counts_nothing_twice() {
     assert_eq!((calls(laptop), spent(laptop)), (1, json!(2)));
 }
 
+/// As when the disk is full or the power goes in the middle of it.
+#[test]
+fn a_run_comes_as_a_whole_and_a_part_of_one_stops_nothing() {
+    let (laptop, standby) = both();
+    let (laptop, standby) = (laptop.path(), standby.path());
+    work(standby);
+    let back = export(standby);
+    // One file cannot be in another one, and that comes before the record.
+    let mut broken = back.clone();
+    let runs = broken["runs"].as_array_mut().unwrap();
+    let run = runs.iter_mut().find(|run| run["id"] == "q-next").unwrap();
+    run["files"]["candidate/a/b"] = json!("no room");
+    assert!(!restore(laptop, &broken).status.success());
+    let run = state(laptop).join("runs/q-next");
+    assert!(!run.exists());
+
+    // An older program left it like this, and then refused every checkpoint for that.
+    write(&run.join("candidate/a"), "ok\n");
+    assert_eq!(export(laptop)["runs"].as_array().unwrap().len(), 1);
+    let out = restore(laptop, &back);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    let patch = queue(laptop, &["patch", "next"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&patch.stdout).contains("+ok"));
+    assert_eq!(work(laptop)["counts"], json!({"verified":2}));
+    assert_eq!((calls(laptop), spent(laptop)), (1, json!(2)));
+}
+
 #[test]
 fn an_open_call_stays_with_whoever_has_its_job() {
     let (laptop, standby) = both();
