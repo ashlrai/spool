@@ -3663,8 +3663,9 @@ fn a_first_plan_has_one_row_for_many_packages_that_are_alike() {
         "checks.json",
         &plan.replace("\"each\": \"libs/{name}/go.mod\",", ""),
     );
-    let (ok, said) = repo.check(&["--list"]);
-    assert!(!ok, "{said}");
+    let said = repo.spool(&["--list"]).output().unwrap();
+    let said = String::from_utf8_lossy(&said.stderr).into_owned();
+    assert!(said.contains("so it needs `each`"), "{said}");
 }
 
 #[test]
