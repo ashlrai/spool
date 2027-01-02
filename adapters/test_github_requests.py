@@ -70,7 +70,7 @@ class GitHub:
     """`gh api` for one repository. As the real one, it writes where a field comes without a method."""
 
     def __init__(self, *events):
-        self.asked, self.gone, self.signed_in = [], set(), True
+        self.asked, self.gone, self.failing, self.signed_in = [], set(), {}, True
         self.answers = {f"repos/{REPO}/events?per_page=100": [listed(event) for event in events]}
         for event in events:
             comment, request = event["payload"].get("comment"), event["payload"].get("pull_request")
@@ -90,6 +90,8 @@ class GitHub:
         self.asked.append(path)
         if not self.signed_in:
             return subprocess.CompletedProcess(argv, 4, b"", b"To get started with GitHub CLI, please run:  gh auth login\n")
+        if path in self.failing:
+            return subprocess.CompletedProcess(argv, 1, b"{}", self.failing[path])
         if path in self.gone or path not in self.answers:
             return subprocess.CompletedProcess(argv, 1, b'{"message":"Not Found","status":"404"}', b"gh: Not Found (HTTP 404)\n")
         return subprocess.CompletedProcess(argv, 0, json.dumps(self.answers[path]).encode(), b"")
@@ -401,6 +403,21 @@ class GitHubRequestsTests(unittest.TestCase):
                         comment(15, "maintainer", "OWNER", "spool and this", AT.format(n=3), 13))
         github.gone = {f"repos/{REPO}/issues/comments/1100", f"repos/{REPO}/pulls/13"}
         self.assertEqual(self.ask(github, "--since", "2026-12-30")["drafts"], ["mention-15-13.json"])
+
+    def test_a_change_that_github_cannot_show_stops_nothing_and_a_limit_ends_the_look(self):
+        github = GitHub(opened(13, "teammate", AT.format(n=1), 11),
+                        comment(12, "maintainer", "OWNER", "spool look", AT.format(n=2), 12))
+        files = f"repos/{REPO}/pulls/13/files?per_page=100"
+        for why in (b"gh: API rate limit exceeded (HTTP 403)", b"gh: Too many requests (HTTP 429)",
+                    b"error connecting to api.github.com"):
+            github.failing = {files: why}
+            with self.assertRaises(SystemExit):
+                self.ask(github, "--since", "2026-12-30")
+            self.assertEqual((self.names(), (self.root / "requests.json.cursor").exists()), ([], False))
+        github.failing = {files: b"gh: Sorry, this diff is taking too long to generate. (HTTP 422)"}
+        said = self.ask(github, "--since", "2026-12-30")
+        self.assertEqual(said["drafts"], ["pull_request-13-11.json", "mention-12-12.json"])
+        self.assertIn("GitHub did not show it", self.read("from/pull_request-13-11.json")["note"])
 
     def test_no_sign_in_and_no_repository_say_so_and_keep_the_cursor(self):
         github = GitHub(comment(12, "maintainer", "OWNER", "spool look", AT.format(n=1), 11))

@@ -62,6 +62,10 @@ class Failed(Exception):
     """The run cannot go on; the message says why and what to look at."""
 
 
+class Unshown(Failed):
+    """GitHub cannot give this one answer, also not with the next look."""
+
+
 def stamp(text):
     """Seconds of an ISO-8601 time. A missing zone is read as UTC."""
     if not isinstance(text, str):
@@ -202,7 +206,10 @@ def wants(event, cfg, ask=None):
         # A repository that is a fork itself has pull requests of its own too, so its flag says nothing.
         if not same:
             return "fork", dict(kind="pull_request", number=number, by=by)
-        files = ask(f"repos/{repo}/pulls/{number}/files?per_page=100") if ask else None
+        try:
+            files = ask(f"repos/{repo}/pulls/{number}/files?per_page=100") if ask else None
+        except Unshown:
+            files = None  # One change must not keep all that comes later from being heard.
         change, note = changed(files, request.get("changed_files"))
         return "pull_request", dict(number=number, by=by, title=one_line(request.get("title")),
                                     change=change, note=note,
@@ -412,6 +419,9 @@ def gh(*argv):
         raise Failed("`gh` could not read the repository.") from None
     if done.returncode and b"(HTTP 404)" in done.stderr:
         return None
+    # It is too large, or GitHub fails at it. A limit has another number.
+    if done.returncode and re.search(rb"\(HTTP (?:406|422|5\d\d)\)", done.stderr):
+        raise Unshown("GitHub could not show a part of the repository. The next look tries it again.")
     if done.returncode:
         raise Failed("`gh` could not read the repository. See what `gh auth status` says.")
     return done.stdout
