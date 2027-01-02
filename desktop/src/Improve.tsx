@@ -19,10 +19,10 @@ type Delivery={stage?:string;commit?:string;number?:number;url?:string;why?:stri
 type Issues={why?:string|null;open:Issue[]}
 type ContextBlock={job:string;area:string;why:string;guidance:string;observed_at:number}
 type Loop=Report&{
-  as_of:number;paused:boolean;running:boolean;waiting:number;noted?:string;branch?:string|null
+  as_of:number;paused:boolean;running:boolean;waiting:number;noted?:string|null;branch?:string|null
   landed:number;refused:number;nothing:number;broke:number;overtaken:number;taken_back?:number;granted_units:number;lines:number
   unread?:{changes:number};faults?:{found:number;repaired:number;open:number}
-  open:Change[];landings:Change[];refusals:Change[];workers:Worker[];areas:Area[];delivery:Delivery;issues?:Issues|null;trouble?:string|null;blocked_context?:ContextBlock[]|null
+  open:Change[];landings:Change[];refusals:Change[];workers:Worker[];areas:Area[];delivery:Delivery;issues?:Issues|null;ideas?:{of:string;text:string;status:string}[];trouble?:string|null;blocked_context?:ContextBlock[]|null
   dependency_repairs?:{now?:string;since?:number;waiting?:number}
 }
 
@@ -35,6 +35,8 @@ const RUN='spool improve run improve.json --for-seconds 21600'
 const GUIDE='https://github.com/ashlrai/spool/blob/main/docs/improve.md'
 
 function areaOk(value:string,known:string[]){
+  // An agent finds the area of an idea without one.
+  if(!value)return true
   if(known.length)return known.includes(value)
   return value.length>0&&value.length<=32&&!value.startsWith('-')&&/^[\w-]+$/.test(value)
 }
@@ -217,12 +219,12 @@ export function Improve({app}:{app:App}){
   if(!trusted)return <div className="view improve"><h1>Improve</h1>
     <NeedAccess app={app}>Review this factory before sending it an idea or pausing the loop.</NeedAccess></div>
   const ids=shown?.areas.map(item=>item.id)??[]
-  const chosen=ids.length?ids.includes(area)?area:ids[0]:area
+  const chosen=!ids.length||ids.includes(area)?area:''
   const ready=!!shown&&areaOk(chosen,ids)&&[...text.trim()].length>3
   function send(event:FormEvent){
     event.preventDefault()
     if(!ready||acting)return
-    void mutate({op:'improveIdea',area:chosen,text:text.trim()},row=>{setText(now=>now===text?'':now);if(row.noted)setNote('It goes first for '+row.noted+'.')})
+    void mutate({op:'improveIdea',area:chosen,text:text.trim()},row=>{setText(now=>now===text?'':now);setNote(row.noted?'It goes first for '+row.noted+'.':'An agent finds first where it belongs.')})
   }
   const url=shown?.delivery.url, link=url&&<Phrase app={app} text={'['+(shown.delivery.number?'pull request '+shown.delivery.number:url)+']('+url+')'}/>
   const going=!!shown&&started(shown), [today,lead,says]=shown?lately(shown,app.now):[0,'',''], bars=shown&&own(shown).length?barsOf(own(shown)):[]
@@ -234,7 +236,7 @@ export function Improve({app}:{app:App}){
     {report.error&&<div className="errorBox" role="alert">{report.error} Run spool improve status. If the record is damaged, move .spool/improve aside and start again.</div>}
     {formError&&<div className="errorBox" role="alert">{formError}</div>}
     {!shown?!report.error&&<Spin text="Reading the improvement record."/>:!going?<Empty title="Nothing improves this project yet"
-      body="Describe what to improve in improve.json beside the pool, name the checks of the project in checks.json, and use workers on two accounts. Then run spool improve run improve.json.">
+      body="Run spool check --write in your project and commit checks.json. Then run spool improve draft with the path of the project beside the pool. It writes improve.json, which says what agents may change there. With workers on two accounts, spool improve run improve.json begins.">
       <button className="btn" onClick={()=>app.copy(GUIDE)}><Copy size={16}/>Copy link to an example</button></Empty>:<>
       <Holds row={shown} link={link} app={app}/>
       <Flow row={shown} today={today}/>
@@ -245,6 +247,11 @@ export function Improve({app}:{app:App}){
         <p className="caption">{ends(shown)}{shown.lines!==0&&' What landed '+(shown.lines>0?'added ':'removed ')+count(Math.abs(shown.lines),'line')+' of code.'}</p>
         {bars.length>1&&<Bars name="Landed changes over time" bars={bars}/>}</section>}
       {shown.refusals.length>0&&<Changes label="Refused" says="The reason goes into the next request, so that the same idea does not come back." rows={shown.refusals} now={app.now} work={work} refused/>}
+      {!!shown.ideas?.length&&<section aria-label="Ideas"><div className="sectionHead"><h2>Ideas</h2><span className="secondary">{shown.ideas.length}</span></div>
+        <ul className="imList imIssues">{shown.ideas.map(idea=><li key={idea.of}><details>
+          <summary><ChevronRight size={16}/><b title={idea.text}>{idea.text}</b><span title={idea.status}>{idea.status}</span></summary>
+          <p>{idea.text}</p><p>{idea.status}</p>
+        </details></li>)}</ul></section>}
       {shown.issues&&<section aria-label="Issues"><div className="sectionHead"><h2>Issues</h2><span className="secondary">{shown.issues.open.length}</span></div>
         {shown.issues.why&&<p className="caption warnText">{shown.issues.why}</p>}
         {shown.issues.open.length>0&&<ul className="imList imIssues">{shown.issues.open.map(item=><li key={item.id}><details>
@@ -257,10 +264,10 @@ export function Improve({app}:{app:App}){
     </>}
     {shown&&<form className="imForm" onSubmit={send}>
       <div className="sectionHead"><h2>Your idea</h2></div>
-      <p className="caption">It goes first, ahead of the loop's own questions about that area.{!shown.running&&' Until the loop runs, it waits here.'}</p>
+      <p className="caption">It goes first, ahead of the loop's own questions. An agent can find the area, also if it needs several.{!shown.running&&' Until the loop runs, it waits here.'}</p>
       <label className="imField"><span>Area</span>
-        {ids.length?<select value={chosen} onChange={event=>setArea(event.target.value)}>{ids.map(id=><option key={id}>{id}</option>)}</select>
-          :<input value={area} maxLength={32} autoCapitalize="off" autoCorrect="off" spellCheck={false} placeholder="The id of an area in improve.json" onChange={event=>setArea(event.target.value)}/>}
+        {ids.length?<select value={chosen} onChange={event=>setArea(event.target.value)}><option value="">An agent finds it</option>{ids.map(id=><option key={id}>{id}</option>)}</select>
+          :<input value={area} maxLength={32} autoCapitalize="off" autoCorrect="off" spellCheck={false} placeholder="An agent finds it, or the id of an area in improve.json" onChange={event=>setArea(event.target.value)}/>}
       </label>
       <label className="imField"><span>Idea</span>
         <textarea value={text} maxLength={2000} onChange={event=>setText(()=>event.target.value)}/>

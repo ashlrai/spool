@@ -118,9 +118,10 @@ commands get the folder in front, as a full path:
 You can also write `CODEX_HOME`, `CLAUDE_CONFIG_DIR` or `GROK_HOME` into the `env` of both and
 set it where Spool runs. Where it is not set, that worker gets no job, since the tool would
 take your first plan. Each plan has its own limits, its own models and its own sign-in.
-`spool access --sign-in codex-2` opens the sign-in of the second one. On Windows only the way
-with `env` in the pool works. If you give an account or a worker another name in the file,
-choose again how much Spool may use of it. The inbox reminds you.
+`spool access --sign-in codex-2` opens the sign-in of the second one. The name of a tool opens
+the first one of that computer, also if the worker of another account is called like it. On
+Windows only the way with `env` in the pool works. If you give an account or a worker another
+name in the file, choose again how much Spool may use of it. The inbox reminds you.
 
 Codex and Grok can also sign in from [your phone](phone.md). There **Sign in** opens no
 window. The entry shows a code from the tool and opens the page of the provider, and you enter
@@ -651,7 +652,8 @@ folder. Write `command` in place of `acp`. It gets the task on standard input, o
 of its arguments says `{prompt}`. The worker's `--model` and `--effort` go where they say
 `{model}` and `{effort}`. Without them, the argument before goes too. Spool reads the answer, the model and the tokens from the
 events of Claude Code, Codex, OpenCode, Pi and Muse Code. From any other it takes the last
-lines as its answer. A line among the events or messages that is none, such as a notice,
+lines as its answer. An agent with the protocol tells its tokens while it works or when it is
+done, as Gemini CLI and Qwen Code do. Not each of them does. A line among the events or messages that is none, such as a notice,
 changes nothing.
 
 If the trace of its first job says that it stopped before it was done, start what follows `--`

@@ -12,7 +12,7 @@ async function member(t, alternatives) {
     await store.addFactory({ user_id: 'user', factory_id })
   }
   const env = {
-    SESSION_SECRET: 'test'.repeat(8), SPOOL_TEST_STORE: 'memory', STRIPE_SECRET_KEY: 'test',
+    SESSION_SECRET: 'test'.repeat(8), SPOOL_TEST_STORE: 'memory', STRIPE_SECRET_KEY: 'test', SPOOL_CLOUD_CHECKOUT: 'open',
     STARTER_YEAR: 'price_starter_year',
   }
   const pricing = {

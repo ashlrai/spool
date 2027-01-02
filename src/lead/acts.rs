@@ -35,7 +35,7 @@ pub(super) fn looped(state: &Path) -> bool {
 const WORK: &str = " No step adds a job. When the person wants work done and nothing does it yet, say which way fits, \
      with its command. One job: spool queue add mission.json --id NAME. Steps that build on each other: \
      spool queue advance plan.json --id NAME --enqueue. A big task, such as a new feature or a rename in many files: up to 32 \
-     jobs that depend on each other and run side by side, with adapters/plan_graph.py from Spool's source, see \
+     jobs that depend on each other and run side by side, spool queue add plan.json --limits limits.json --id NAME, see \
      spool docs advance#a-big-task-as-jobs-that-depend-on-each-other.";
 
 struct Can {
@@ -82,7 +82,7 @@ const CAN: [Can; 17] = [
     Can { what: "note", of: "job", text: true, run: &["queue", "note", TO], back: None,
         does: "send text to an unfinished job, all its later calls get it", says: ["Tell TO", "Told TO"] },
     Can { what: IDEA, of: "area", text: true, run: &["improve", "idea", TO], back: None,
-        does: "put text first in line as work for this area of the improvement loop", says: ["Give TO an idea", "Gave TO an idea"] },
+        does: "put text first in line as work for this area of the improvement loop. Leave to out if you do not know the area or if it needs several, and an agent finds or splits it", says: ["Give TO an idea", "Gave TO an idea"] },
     Can { what: "refresh", of: "", text: false, run: &["status", "--refresh", "--live"], back: None,
         does: "read all limits and check all agents again", says: ["Read all limits and check all agents", "Read all limits and checked all agents"] },
     Can { what: "answer", of: "question", text: true, run: &[], back: Some("reopen"),
@@ -137,7 +137,7 @@ impl Step {
                 "{} is about nothing of its own",
                 self.what
             );
-        } else {
+        } else if !(can.what == IDEA && self.to.is_empty()) {
             identifier(&self.to)?;
             ensure!(!self.to.starts_with('-'), "this is no name");
         }
@@ -170,6 +170,8 @@ impl Step {
             return Ok((vec![], can.text.then(|| self.text.clone())));
         }
         let run = can.run.iter().map(|word| word.replace(TO, &self.to));
+        // An idea can do without the name of an area.
+        let run = run.filter(|word| !word.is_empty());
         Ok((run.collect(), can.text.then(|| self.text.clone())))
     }
 
@@ -333,9 +335,14 @@ fn mark(state: &Path, row: &mut Row, now_is: State) {
     row.at = now();
     let can = can(&row.step.what);
     let done = matches!(now_is, State::Done | State::Undone);
-    row.says = can
-        .map_or("", |can| can.says[usize::from(done)])
-        .replace(TO, &row.step.to);
+    row.says = can.map_or("", |can| can.says[usize::from(done)]).replace(
+        TO,
+        if row.step.to.is_empty() {
+            "the loop"
+        } else {
+            &row.step.to
+        },
+    );
     // What a person said yes to can be final, and then nothing offers to undo it.
     row.undo = now_is == State::Done
         && row.asks.is_none()

@@ -40,6 +40,9 @@ ANY = ("acp", "command")
 CLI = ("agy", "codex", "claude", "glm", "grok", "devin", *ANY)
 # The newest models get subagents whatever the features say. Only this setting takes them away.
 CODEX_SWITCH = "agents.enabled=false"
+# Codex before 0.145 reads it as an agent of this name, and says so before its first event. After
+# any other end a second try without the switch could start subagents.
+OLD_CODEX = re.compile(rb"agents\.enabled|Error loading config")
 CODEX_NO_SUBAGENTS = ("-c", CODEX_SWITCH, "--disable", "multi_agent", "--disable", "multi_agent_v2")
 WINDOWS = os.name == "nt"
 KEYS = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|_PASS|_PWD|_AUTH|_PAT)$", re.IGNORECASE)
@@ -343,6 +346,44 @@ def at_the_end(event):
     return list(filter(None, rows if any(rows) else [counts(event.get("usage"))]))
 
 
+def acp_usage(usage):
+    """What an agent of the protocol used. In its newer drafts the cache is a part of the input,
+    and what the model thought one of the output. Some older agents have them beside these two.
+    The total tells which."""
+    usage = {name: n for name, n in usage.items() if n is not None}
+    cache = usage.get("cachedReadTokens", 0) + usage.get("cachedWriteTokens", 0)
+    thought = usage.get("thoughtTokens", 0)
+    beside = usage.get("totalTokens", 0) - usage.get("inputTokens", 0) - usage.get("outputTokens", 0)
+    if beside > 0 and beside in (cache + thought, cache):
+        usage["inputTokens"] += cache
+    if beside > 0 and beside in (cache + thought, thought) and beside != cache:
+        usage["outputTokens"] += thought
+    return usage
+
+
+def acp_end(end, setting=None):
+    """What the answer that ends a turn says was used: a row for each model that it names. Gemini
+    CLI names its `setting` in place of the model for each request but the first."""
+    usage, quota = end.get("usage") or {}, (end.get("_meta") or {}).get("quota") or {}
+    rows = {row["model"]: counts(row["token_count"], model=row["model"]) for row in quota.get("model_usage") or ()}
+    if quota and usage.get("thoughtTokens"):  # It leaves these out of the output and of the total.
+        usage = {**usage, "outputTokens": usage["outputTokens"] + usage["thoughtTokens"]}
+        usage["totalTokens"] = usage["inputTokens"] + usage["outputTokens"]
+    # Which of them read from the cache or thought, it does not say. Most of that is of the one
+    # with the most tokens, and so no token is lost.
+    rows = {name: row for name, row in rows.items() if row}
+    main = max((name for name in rows if name != setting), key=lambda name: total([rows[name]]), default=None)
+    whole = counts(acp_usage(usage), model=main)
+    others = [row for name, row in rows.items() if name not in (main, setting)]
+    for part, kinds in ("output", ["output"]), ("input", ["input", "cached", "written"]):
+        theirs = sum(row.get(part, 0) for row in others)
+        for kind in kinds:
+            if kind in whole:
+                n = min(whole[kind], theirs)
+                whole[kind], theirs = whole[kind] - n, theirs - n
+    return list(filter(None, [whole, *others]))
+
+
 def total(rows):
     """All tokens, or None when nobody told any."""
     return sum(row.get(part, 0) for row in rows for part in ("input", "cached", "written", "output")) or None
@@ -360,7 +401,7 @@ class Steps:
         self.on = os.environ.pop("LC_SPOOL_TRACE", None) == "1"
         self.talks, self.words = os.environ.pop("LC_SPOOL_TEXT", None) == "1" and self.on, []
         self.spent, self.said, self.recount = {}, [], False
-        self.sums = None
+        self.sums = self.setting = None
         self.start, self.room = time.monotonic(), os.sep
         self.count, self.open, self.changed, self.edits, self.calls, self.model = 0, {}, [], set(), {}, None
         # The first line also says that this worker ends once nobody waits, see watch().
@@ -400,7 +441,13 @@ class Steps:
         """Keep what the agent says it used. Each of its answers counts for itself,
         until the end of the call counts all of them again. A stopped call has no end."""
         change = event.get("step_update") or event.get("params", {}).get("update") or {}
-        if event.get("type") in ("result", "turn.completed", "turn.failed") or event.get("event") == "result":
+        end, usage = event.get("result"), change.get("usage") or (change.get("_meta") or {}).get("usage")
+        if "jsonrpc" in event and isinstance(end, dict):
+            self.setting = (end.get("models") or {}).get("currentModelId") or self.setting
+            if rows := acp_end(end, self.setting):
+                self.tell(model=rows[0].get("model"))
+                self.spent, self.sums, self.recount = dict(enumerate(rows)), None, True
+        elif event.get("type") in ("result", "turn.completed", "turn.failed") or event.get("event") == "result":
             rows = at_the_end(event if "type" in event else event["result"])
             if not rows:
                 return
@@ -417,9 +464,10 @@ class Steps:
             if not message.get("stop_reason"):  # Until it is complete, these two only hold a place.
                 row = {k: v for k, v in row.items() if k not in ("output", "thinking")}
             self.record(message.get("id"), row)
-        elif change.get("usage"):
+        elif usage:
             index = change.get("step_index")
-            self.record(index if index is not None else object(), counts(change["usage"], model=change.get("model")))
+            usage = acp_usage(usage) if "jsonrpc" in event else usage
+            self.record(index if index is not None else object(), counts(usage, model=change.get("model")))
 
     def add_usage(self, row):
         sums = self.sums.setdefault((row.get("model"), row.get("fast")), {})
@@ -2215,8 +2263,8 @@ def run_cli(args, argv, prompt, cwd, env, tmp, errors=subprocess.DEVNULL):
         old = Path(key("HOME"), ".local/share/claude/versions", args.release)
         argv = [str(old), *argv[1:]] if os.access(old, os.X_OK) else argv
     # Stay in Spool's process group so the supervisor can terminate descendants.
-    with tempfile.TemporaryFile(dir=tmp) as output:
-        how = dict(stdout=output, stderr=errors, cwd=cwd, env=env)
+    with tempfile.TemporaryFile(dir=tmp) as output, tempfile.TemporaryFile(dir=tmp) as why:
+        how = dict(stdout=output, stderr=why if CODEX_SWITCH in argv else errors, cwd=cwd, env=env)
 
         def run():
             if args.project:
@@ -2227,8 +2275,9 @@ def run_cli(args, argv, prompt, cwd, env, tmp, errors=subprocess.DEVNULL):
 
         with args.steps.follow(output, cwd):
             code = run()
-            if code == 1 and CODEX_SWITCH in argv and not os.fstat(output.fileno()).st_size:
-                # Codex before 0.145 reads it as an agent of this name, and ends before its first event.
+            why.seek(0)
+            if (code == 1 and CODEX_SWITCH in argv and not os.fstat(output.fileno()).st_size
+                    and OLD_CODEX.search(why.read(LIMIT))):
                 at = argv.index(CODEX_SWITCH)
                 argv = argv[:at - 1] + argv[at + 1:]
                 code = run()
@@ -2825,11 +2874,11 @@ def acp_reply(stdin, lines, task, room, scratch, *, steps=None):
                 message = decode(line)
             if not isinstance(message, dict) or "jsonrpc" not in message:
                 continue  # A notice of the tool, or of what it runs in.
+            if steps and not steps.on:  # With a trace, follow() counts these already.
+                with suppress(Exception):
+                    steps.spend(message)
             method = message.get("method")
             if method == "session/update":
-                if steps and not steps.on:  # With a trace, follow() counts these already.
-                    with suppress(Exception):
-                        steps.spend(message)
                 update(message["params"]["update"])
             elif method == "session/request_permission":
                 send(id=message["id"], result={"outcome": permit(message["params"])})
