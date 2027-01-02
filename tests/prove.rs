@@ -515,6 +515,63 @@ fn what_looks_like_a_comment_elsewhere_is_code_in_c() {
     }
 }
 
+/// Each has a comment as that language writes it. The last one nobody knows.
+#[test]
+fn to_take_out_comments_makes_no_language_shorter() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, notes, code) in [
+        ("a.graphql", "# Why.\n", "type A { b: Int }"),
+        (
+            "a.tfvars",
+            "# Why.\n// And how.\n/* And\n when. */\n",
+            "a = 1",
+        ),
+        ("a.ini", "; Why.\n# And how.\n", "a=1"),
+        ("a.properties", "# Why.\n! And how.\n", "a=1"),
+        ("a.php", "# Why.\n// And how.\n", "$a = 1;"),
+        ("a.clj", ";; Why.\n", "(def a 1)"),
+        ("a.erl", "% Why.\n", "a() -> 1."),
+        ("a.f90", "! Why.\n", "a = 1"),
+        ("a.bat", "REM Why.\n:: And how.\n", "set a=1"),
+        ("a.ml", "(* Why\n   and how. *)\n", "let a = 1"),
+        (
+            "a.vue",
+            "<!-- Why.\n And how. -->\n/* When. */\n",
+            "<p>1</p>",
+        ),
+        ("a.rst", ".. Why it is so.\n", "A"),
+        ("a.dockerfile", "# Why.\n", "FROM a"),
+        ("a.odd", "# Why.\n; How.\n% When.\n-- Who.\n", "a = 1"),
+    ] {
+        let line = code.replace('a', "b");
+        let more = format!("{code}\n{line}\n");
+        for (was, is, result) in [
+            (format!("{notes}{code}\n"), format!("{code}\n"), false),
+            (format!("{notes}{more}"), format!("{notes}{code}\n"), true),
+        ] {
+            let _ = fs::remove_dir_all(dir.path().join("original"));
+            let _ = fs::remove_dir_all(dir.path().join("changed"));
+            put(&dir.path().join("original"), &[(name, &was)]);
+            put(&dir.path().join("changed"), &[(name, &is)]);
+            let args = ["--original", "../original", "--shorter", "--", "true"];
+            let out = prove(&dir.path().join("changed"), &args);
+            assert_eq!(out.status.success(), result, "{name}: {was}");
+        }
+    }
+    // An attribute is code.
+    put(
+        &dir.path().join("original"),
+        &[("a.php", "#[A]\n$a = 1;\n")],
+    );
+    put(&dir.path().join("changed"), &[("a.php", "$a = 1;\n")]);
+    for side in ["original", "changed"] {
+        fs::remove_file(dir.path().join(side).join("a.odd")).unwrap();
+    }
+    let args = ["--original", "../original", "--shorter", "--", "true"];
+    let said = said(&prove(&dir.path().join("changed"), &args));
+    assert_eq!(said["status"], "proven", "{said}");
+}
+
 fn spool() -> Command {
     Command::new(env!("CARGO_BIN_EXE_spool"))
 }

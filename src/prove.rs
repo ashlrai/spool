@@ -172,48 +172,95 @@ pub fn hints() -> Map<String> {
     .into()
 }
 
-/// What makes a comment in a file with this name: what begins one that ends with its line,
-/// and what begins and ends one that can go on. Most languages have those of C, where `#`,
-/// `--` and `*` begin code.
-fn marks(name: &str) -> [&'static str; 3] {
-    // No line has this.
-    const NONE: &str = "\n";
+/// What makes a comment in a file.
+struct Marks {
+    /// What begins one that ends with its line.
+    notes: &'static [&'static str],
+    /// What begins and ends one that can go on.
+    long: &'static [(&'static str, &'static str)],
+}
+
+/// What can begin a comment where Spool does not know the language.
+const DOUBT: [&str; 7] = ["#", ";", "%", "!", "--", "<!--", "(*"];
+
+/// The marks for a file with this name, and whether its language is known. If not, they are
+/// those of C, where `#`, `--` and `*` begin code.
+fn marks(name: &str) -> (Marks, bool) {
+    const C: (&str, &str) = ("/*", "*/");
+    const PAGE: (&str, &str) = ("<!--", "-->");
+    const ML: (&str, &str) = ("(*", "*)");
     let ending = Path::new(name).extension().unwrap_or_default();
-    match &*ending.to_string_lossy().to_ascii_lowercase() {
+    let (notes, long): (&[_], &[_]) = match &*ending.to_string_lossy().to_ascii_lowercase() {
         // Without an ending it is a script or a file such as `Makefile`.
-        "" | "awk" | "bash" | "bzl" | "cfg" | "cmake" | "conf" | "cr" | "ex" | "exs" | "fish"
-        | "gd" | "ini" | "jl" | "ksh" | "mk" | "nim" | "nix" | "nu" | "pl" | "pm" | "ps1"
-        | "py" | "pyi" | "r" | "rb" | "sh" | "tcl" | "tf" | "toml" | "yaml" | "yml" | "zsh" => {
-            ["#", NONE, NONE]
+        "" | "awk" | "bash" | "bzl" | "cmake" | "coffee" | "cr" | "dockerfile" | "env" | "ex"
+        | "exs" | "feature" | "fish" | "gd" | "gql" | "graphql" | "jl" | "ksh" | "mk" | "nim"
+        | "nix" | "nu" | "pl" | "pm" | "ps1" | "py" | "pyi" | "r" | "rb" | "rego" | "sh"
+        | "star" | "tcl" | "toml" | "yaml" | "yml" | "zsh" => (&["#"], &[]),
+        "hcl" | "tf" | "tfvars" => (&["#", "//"], &[C]),
+        "cfg" | "conf" | "ini" => (&["#", ";"], &[]),
+        "properties" => (&["#", "!"], &[]),
+        // `#[` begins an attribute there.
+        "php" => (&["//", "# ", "##"], &[C]),
+        "adb" | "ads" | "elm" | "hs" | "lua" | "vhd" | "vhdl" => (&["--"], &[]),
+        "sql" => (&["--"], &[C]),
+        "asm" | "clj" | "cljc" | "cljs" | "edn" | "el" | "lisp" | "rkt" | "scm" => (&[";"], &[]),
+        "erl" | "hrl" | "sty" | "tex" => (&["%"], &[]),
+        "f03" | "f08" | "f90" | "f95" => (&["!"], &[]),
+        "bat" | "cmd" => (&["::", "REM ", "Rem ", "rem ", "@REM ", "@rem "], &[]),
+        "bas" | "vb" | "vbs" => (&["'"], &[]),
+        "ml" | "mli" | "sml" => (&[], &[ML]),
+        "fs" | "fsi" | "fsx" => (&["//"], &[ML]),
+        "css" => (&[], &[C]),
+        "htm" | "html" | "md" | "svg" | "xml" => (&[], &[PAGE]),
+        "astro" | "svelte" | "vue" => (&["//"], &[PAGE, C]),
+        "rst" => (&[".. "], &[]),
+        "csv" | "json" | "txt" => (&[], &[]),
+        "c" | "cc" | "cjs" | "cpp" | "cs" | "cts" | "cu" | "cxx" | "d" | "dart" | "frag"
+        | "glsl" | "go" | "gradle" | "groovy" | "h" | "hh" | "hlsl" | "hpp" | "hxx" | "ino"
+        | "java" | "js" | "json5" | "jsonc" | "jsx" | "kt" | "kts" | "less" | "m" | "metal"
+        | "mjs" | "mm" | "mts" | "proto" | "rs" | "scala" | "scss" | "sol" | "sv" | "swift"
+        | "ts" | "tsx" | "v" | "vert" | "wgsl" | "zig" => (&["//"], &[C]),
+        _ => {
+            let (notes, long) = (&["//"], &[C]);
+            return (Marks { notes, long }, false);
         }
-        "adb" | "ads" | "elm" | "hs" | "lua" | "vhd" | "vhdl" => ["--", NONE, NONE],
-        "sql" => ["--", "/*", "*/"],
-        "css" => [NONE, "/*", "*/"],
-        "htm" | "html" | "md" | "svg" | "xml" => [NONE, "<!--", "-->"],
-        "csv" | "json" | "txt" => [NONE; 3],
-        _ => ["//", "/*", "*/"],
-    }
+    };
+    (Marks { notes, long }, true)
 }
 
 /// How much code there is, in lines and in characters. Dropping comments or
 /// squeezing lines together makes no difference to at least one of them.
 pub(crate) fn size<T: AsRef<[u8]>>(files: &BTreeMap<String, T>) -> (usize, usize) {
+    measure(files, &[])
+}
+
+/// The same without the lines that begin with one of these in a language that is not known.
+fn measure<T: AsRef<[u8]>>(files: &BTreeMap<String, T>, doubt: &[&str]) -> (usize, usize) {
     let mut size = (0, 0);
     for (name, text) in files {
-        let [note, begins, ends] = marks(name);
-        let mut within = false;
+        let (Marks { notes, long }, known) = marks(name);
+        let doubt = if known { &[] } else { doubt };
+        let mut within = None;
         for line in String::from_utf8_lossy(text.as_ref()).lines() {
             let mut line = line.trim();
             // One that begins behind code counts as code. It can stand in a text.
-            while within || line.starts_with(begins) {
-                let rest = if within { line } else { &line[begins.len()..] };
+            loop {
+                let begins = |(begins, ends): &(&str, &'static str)| {
+                    Some((line.strip_prefix(*begins)?, *ends))
+                };
+                let inside = within.map(|ends| (line, ends));
+                let Some((rest, ends)) = inside.or_else(|| long.iter().find_map(begins)) else {
+                    break;
+                };
                 let code = rest.split_once(ends).map(|(_, code)| code.trim());
-                (line, within) = (code.unwrap_or_default(), code.is_none());
-                if within {
+                within = code.is_none().then_some(ends);
+                line = code.unwrap_or_default();
+                if within.is_some() {
                     break;
                 }
             }
-            if !line.is_empty() && !line.starts_with(note) {
+            let notes = notes.iter().chain(doubt);
+            if !line.is_empty() && !notes.into_iter().any(|note| line.starts_with(note)) {
                 size.0 += 1;
                 size.1 += line.split_whitespace().map(str::len).sum::<usize>();
             }
@@ -1169,8 +1216,11 @@ fn refused(opts: &Options, here: &Path) -> Result<Option<&'static str>> {
         {
             return Ok(Some("changes-tests"));
         }
-        let (was, is) = (size(&was.files), size(&is.files));
-        return Ok((is.0 >= was.0 || is.1 >= was.1).then_some("not-shorter"));
+        let shorter = |doubt: &[&str]| {
+            let [was, is] = [&was, &is].map(|own| measure(&own.files, doubt));
+            is.0 < was.0 && is.1 < was.1
+        };
+        return Ok((!shorter(&[]) || !shorter(&DOUBT)).then_some("not-shorter"));
     }
     if opts.failing && !changed {
         // Whoever says so has seen them fail on these files, and they may never end.

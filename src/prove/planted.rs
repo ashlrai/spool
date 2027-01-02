@@ -34,15 +34,17 @@ fn told(kind: &str, name: &str, text: &str, at: usize) -> usize {
         let found = rest.get(from..).and_then(|rest| rest.find(end));
         found.map_or(rest.len(), |more| from + more + end.len())
     };
-    let [note, begins, ends] = marks(name);
+    let (marks, _) = marks(name);
     if rest.starts_with('\n') {
         return 1;
     }
-    if rest.starts_with(note) {
+    if marks.notes.iter().any(|note| rest.starts_with(note)) {
         return to(0, "\n");
     }
-    if rest.starts_with(begins) {
-        return to(begins.len(), ends);
+    for (begins, ends) in marks.long {
+        if rest.starts_with(begins) {
+            return to(begins.len(), ends);
+        }
     }
     for long in ["\"\"\"", "'''"] {
         if kind != "rs" && rest.starts_with(long) {
