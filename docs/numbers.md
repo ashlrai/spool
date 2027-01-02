@@ -136,8 +136,8 @@ days of those same installations (not bundled demos). Unknown fields, duplicate
 milestones, overlapping or immature cohorts and inconsistent counts are refused.
 Missing counts differ from measured zero; small counts are withheld. Any ratio
 is within that cohort, not against downloads, site visits or cloud billing.
-It does not authenticate consent, uniqueness or outcomes. See the
-[offline fixtures](../adapters/test_adoption_cohort.py). This is a contract for
+It does not authenticate consent, uniqueness or outcomes. Offline fixtures
+cover the contract in the adapter test suite. This is a contract for
 review, not a product telemetry feature or evidence of adoption.
 
 ## Keep the proof
