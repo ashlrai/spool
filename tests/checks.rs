@@ -2978,7 +2978,8 @@ fn a_first_plan_has_the_usual_tests_of_each_language() {
         ] {
             repo.program(name, tool);
         }
-        let (ok, said) = repo.check(&["--write"]);
+        let home = [("HOME", repo.0.path().to_str().unwrap())];
+        let (ok, said) = repo.check_with(&home, &repo.root(), &["--write"]);
         assert!(ok && said["status"] == "written", "{run}: {said}");
         let plan = fs::read(repo.root().join("checks.json")).unwrap();
         let plan: Value = serde_json::from_slice(&plan).unwrap();
