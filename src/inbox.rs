@@ -151,7 +151,7 @@ const QUOTES: [&str; 9] = [
     "maintainer",
 ];
 /// Nothing begins or lands before a person takes care of one of these.
-const STOPS: [&str; 5] = ["red", "loop", "disk", "paused", "start"];
+const STOPS: [&str; 6] = ["red", "loop", "disk", "moved", "paused", "start"];
 /// Before when the leader spoke first.
 const TURNS: &str = "spoke-";
 /// The kinds that a person can leave to Spool, and what it does then. With all-in
@@ -769,7 +769,8 @@ pub(crate) fn list(pool: &Pool, state: &Path, data: &Value) -> Value {
     let mut entries = sources::all(pool, state, &book, data);
     entries.retain(|e| !book.covers(e) && !book.gone.contains_key(&e.id));
     for entry in &mut entries {
-        if book.owns(entry.kind) {
+        // A question to the person gets there at once.
+        if book.owns(entry.kind) && book.tried(&entry.id).0 >= PAUSES.len() {
             entry.why += &tried_itself();
         }
         let doing = book.doing(&entry.id);

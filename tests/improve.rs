@@ -1483,12 +1483,19 @@ fn a_running_loop_sees_what_is_committed_meanwhile() {
     let said = || fs::read_to_string(&log).unwrap();
     soon(&|| said().contains("goes on without the last commit"));
     assert!(!has("main"));
+    let asks = || {
+        let inbox = f.json(&["inbox"])["entries"].to_string();
+        inbox.contains("Repair the last commit of your project.")
+            && inbox.contains("It fails whole.")
+    };
+    soon(&asks);
     sleep(Duration::from_secs(3));
     assert_eq!(said().matches("goes on without the last commit").count(), 1);
 
     fs::write(app.join("whole.py"), whole).unwrap();
     breaks("b");
     soon(&|| open().as_array().unwrap().len() == 2);
+    soon(&|| !asks());
     running.kill().unwrap();
     running.wait().unwrap();
     let parts = open()

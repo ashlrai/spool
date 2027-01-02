@@ -356,7 +356,8 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
                 "probe":r.probe,"context_bytes":r.input_limit(),"units":r.units,
                 "kind":kind,"provider":provider,"tool":tool,"model":model,"uses":uses,
                 "account":account(&r.group),
-                "off":ledger.off.contains(key),"signed_out":signed_out.contains(key)
+                "off":ledger.off.contains(key),"signed_out":signed_out.contains(key),
+                "sign_in":sign_ins::own(pool, key)
             }),
         );
     }

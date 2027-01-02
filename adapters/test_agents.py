@@ -222,6 +222,52 @@ class LinesTests(Desk):
                 self.assertLessEqual(len(reply["brief"].encode()), 4096)
 
 
+class OpenClawObjectTests(unittest.TestCase):
+    """Synthetic output only; no agent, fence, account or command execution."""
+
+    def setUp(self):
+        self.program = TABLE["openclaw"]["program"], *TABLE["openclaw"]["args"]
+        self.good = dict(ok=True, status="ok", final="Done.", payloads=[])
+
+    def test_unrelated_command_object_is_not_inspected(self):
+        class NotRead(io.BytesIO):
+            def read(self, *args):
+                raise AssertionError("generic output was read by OpenClaw parser")
+        for program in (("other", "agent", "exec", "--json"), ("openclaw", "{prompt}")):
+            output = NotRead(json.dumps(self.good).encode())
+            self.assertIsNone(worker.one_object(output, worker.Steps(), program=program))
+            self.assertEqual(output.tell(), 0)
+
+    def test_inspection_reads_only_one_bounded_buffer(self):
+        class Bounded(io.BytesIO):
+            def read(self, size=-1):
+                if size != worker.LIMIT + 1:
+                    raise AssertionError("unbounded object inspection")
+                return super().read(size)
+        good = Bounded(json.dumps(self.good).encode())
+        self.assertEqual(worker.one_object(good, worker.Steps(), program=self.program)[0], "Done.")
+        self.assertEqual(good.tell(), 0)
+        large = Bounded(b" " * (worker.LIMIT + 2))
+        with self.assertRaisesRegex(worker.Refusal, "CLI output too large"):
+            worker.one_object(large, worker.Steps(), program=self.program)
+        self.assertEqual(large.tell(), 0)
+
+    def test_invalid_or_failed_object_is_not_an_answer(self):
+        for raw in (b"{", b'{"ok":true,"ok":true,"final":"Done.","payloads":[]}',
+                    b'{"ok":true,"final":"Done.","payloads":[],"usage":{"input":NaN}}',
+                    b'{"ok":true,"final":"Done."}'):
+            with self.subTest(raw=raw), self.assertRaises(worker.Refusal):
+                worker.one_object(io.BytesIO(raw), worker.Steps(), program=self.program)
+        with self.assertRaises(worker.Refusal):
+            worker.one_object(io.BytesIO(json.dumps(self.good).encode()), worker.Steps(), 1, self.program)
+
+    def test_recognized_quota_error_stays_a_quota_error(self):
+        raw = json.dumps(dict(ok=False, status="error", final="", payloads=[],
+                              error=dict(message="429 Slow down."))).encode()
+        with self.assertRaises(worker.QuotaPaused):
+            worker.one_object(io.BytesIO(raw), worker.Steps(), 1, self.program)
+
+
 class OpenClawTests(Desk):
     """It prints one object when it is done, over many lines."""
 
@@ -263,11 +309,16 @@ class OpenClawTests(Desk):
                 self.assertEqual("resets_at" in said, message == slow)
                 self.assertNotIn("PRIVATE", done.stdout + done.stderr)
 
+    def test_a_run_that_failed_has_no_answer(self):
+        done = self.told(code=1)
+        self.assertEqual((done.returncode, json.loads(done.stdout)["stage"]), (68, "transport"), done.stderr)
+
     def test_an_answer_that_is_an_object_of_its_own_stays_an_answer(self):
-        said = '{\n  "final": 4\n}'
-        self.program("openclaw", f"#!PYTHON\nimport pathlib\n{FIX}\nprint({said!r})\n")
-        code, reply = self.work("", provider="command", program=("openclaw", "{prompt}"))
-        self.assertEqual((code, reply["brief"]), (0, said))
+        for said in '{\n  "final": 4\n}', '{"ok": true, "final": "Done."}', '{"ok": false, "final": "", "error": {"message": "429 Slow down."}}':
+            with self.subTest(said):
+                self.program("openclaw", f"#!PYTHON\nimport pathlib\n{FIX}\nprint({said!r})\n")
+                code, reply = self.work("", provider="command", program=("openclaw", "{prompt}"))
+                self.assertEqual((code, reply.get("brief")), (0, said))
 
 
 class MuseTests(Desk):

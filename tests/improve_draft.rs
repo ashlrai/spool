@@ -398,6 +398,23 @@ fn each_source_with_a_test_of_its_own_becomes_an_area() {
                 "rows: packages/b/rows.mjs | packages/b/test/rows.mjs | npm run test",
             ],
         ),
+        // Tests that fail already stay out.
+        (
+            &[
+                "package.json={\"scripts\":{\"test\":\"vitest run\"}}",
+                "src/mean.ts",
+                "src/mean.test.ts",
+            ],
+            "npm run test -- --exclude=src/rows.test.ts",
+            &["mean: src/mean.ts | src/mean.test.ts | \
+               npm run test -- --exclude=src/rows.test.ts src/mean.test.ts"],
+        ),
+        (
+            &["pyproject.toml", "src/mean.py", "tests/test_mean.py"],
+            "python3 -m pytest --deselect=tests/test_rows.py::test_old",
+            &["mean: src/mean.py | tests/test_mean.py | \
+               python3 -m pytest --deselect=tests/test_rows.py::test_old tests/test_mean.py"],
+        ),
         (
             &["lib/mean.rb", "test/mean_test.rb"],
             "rake test",
@@ -432,6 +449,29 @@ fn what_a_check_says_about_one_test_and_about_its_packages_goes_along() {
     assert_eq!(
         said["left_out"],
         json!([{"files":["ui/rows.ts"],"why":"No check in checks.json runs its tests"}])
+    );
+}
+
+#[test]
+fn a_check_for_each_of_many_packages_runs_just_the_tests_of_an_area() {
+    let files = [
+        "libs/core/pyproject.toml",
+        "libs/core/src/core/mean.py",
+        "libs/core/tests/test_mean.py",
+        "libs/testkit/pyproject.toml",
+        "libs/testkit/src/testkit/rows.py",
+        "libs/testkit/tests/test_rows.py",
+    ];
+    let each = json!({"each":"libs/{name}/pyproject.toml","needs":["libs/{name}/**"],
+        "run":"python3 -m pytest -c libs/{name}/pyproject.toml libs/{name}"});
+    assert_eq!(
+        Factory::with(&files, json!([each])).areas(),
+        [
+            "mean: libs/core/src/core/mean.py | libs/core/tests/test_mean.py | \
+             python3 -m pytest -c libs/core/pyproject.toml libs/core/tests/test_mean.py",
+            "rows: libs/testkit/src/testkit/rows.py | libs/testkit/tests/test_rows.py | \
+             python3 -m pytest -c libs/testkit/pyproject.toml libs/testkit/tests/test_rows.py",
+        ]
     );
 }
 
@@ -683,6 +723,30 @@ fn a_source_without_a_test_is_an_area_too_where_the_place_of_its_first_one_is_kn
                 "rows: rows/rows.go | rows/rows_test.go | go test ./rows",
             ],
         ),
+        // Without any test, the language says where the first one goes.
+        (
+            &["go.mod", "rows/rows.go=X", "rows/names.go"],
+            "go test ./...",
+            &["rows: rows/rows.go | rows/rows_test.go | go test ./rows"],
+        ),
+        (
+            &["package.json", "src/rows.mjs=X", "src/names.js"],
+            "node --test",
+            &["rows: src/rows.mjs | src/rows.test.mjs | node --test src/rows.test.mjs"],
+        ),
+        (
+            &[
+                "rows.py=X",
+                "sums/__init__.py",
+                "sums/cell.py=X",
+                "tool/run.py=X",
+            ],
+            "sh -c python3_-m_unittest_||_test_$?_-eq_5",
+            &[
+                "rows: rows.py | test_rows.py | python3 -m unittest test_rows.py",
+                "cell: sums/cell.py | sums/test_cell.py | python3 -m unittest sums/test_cell.py",
+            ],
+        ),
         // In Rust they stand in the source.
         (
             &[
@@ -715,6 +779,10 @@ fn a_source_without_a_test_is_an_area_too_where_the_place_of_its_first_one_is_kn
         let text = |name: &&str| name.replace("=X", "=ok = a < 1 or b > 2\n");
         let files: Vec<_> = files.iter().map(text).collect();
         let files: Vec<_> = files.iter().map(String::as_str).collect();
+        let check = match check.strip_prefix("sh -c ") {
+            Some(script) => json!({"shell": script.replace('_', " ")}),
+            None => json!(check),
+        };
         let f = Factory::with(&files, json!([check]));
         assert_eq!(f.areas(), *wanted, "{files:?}");
     }

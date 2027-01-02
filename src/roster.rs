@@ -10,9 +10,10 @@ fn list(of: &Value) -> impl Iterator<Item = &str> {
         .filter_map(Value::as_str)
 }
 
-/// How an account is paid.
-fn paid(billing: &str) -> &'static str {
+/// How an account is paid. With `own_bill`, only the settings of its agent know.
+fn paid(billing: &str, own_bill: bool) -> &'static str {
     match billing {
+        "subscription" | "api" if own_bill => "a plan or money, as its own settings say",
         "subscription" => "a subscription",
         "credit" => "a credit",
         "api" => "money for each call",
@@ -35,7 +36,8 @@ pub(crate) fn text(pool: &Value) -> String {
                 false if off.contains(&id.as_str()) => "off",
                 false => "on",
             };
-            let pays = paid(account["billing"].as_str().unwrap_or_default());
+            let billing = account["billing"].as_str().unwrap_or_default();
+            let pays = paid(billing, r["own_bill"] == true);
             let place = match r["cloud"] == true {
                 true => "the cloud of its maker",
                 false => r["host"].as_str().unwrap_or("this computer"),
@@ -241,10 +243,20 @@ How much Spool may use
 Default      solo
 Pool sha256  abc";
         assert_eq!(said, want);
+        // What runs as its own settings have it can be part of a plan or cost money, whatever
+        // Spool was allowed.
+        for billing in ["api", "subscription"] {
+            pool["groups"]["key"]["billing"] = json!(billing);
+            pool["resources"]["a"]["own_bill"] = json!(true);
+            let row =
+                "a      not in use  key, a plan or money, as its own settings say  this computer";
+            let said = text(&pool);
+            assert!(said.contains(row), "{said}");
+        }
         pool["resources"]["b"]["cloud"] = json!(true);
         assert!(
             text(&pool).contains(
-                "  b      off         plan, a subscription      the cloud of its maker\n"
+                "  b      off         plan, a subscription                           the cloud of its maker\n"
             )
         );
     }

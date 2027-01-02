@@ -114,7 +114,7 @@ pub(super) const WORDS: &[Words] = &[
     Words { of: "plan.files", several: "",
         ask: "", why: "",
         answers: &[
-            way("open", "", "Which steps passed, and which files changed.", ""),
+            way("open", "", "Which steps passed, and what changed.", ""),
             way("cancel", "Drop the plan", "Nobody does the rest. What passed can still land.", "You dropped the plan."),
         ],
         best: "It comes first because dropping the plan is not the only way.",
@@ -303,6 +303,12 @@ pub(super) const WORDS: &[Words] = &[
         nothing: "If you do nothing, it waits." },
 
     // Nobody works on what waits.
+    Words { of: "moved", several: "",
+        ask: "This factory was moved. Write its new place into its pool file?",
+        why: "What it starts is still looked for in its old folder, so no agent can work.",
+        answers: &[way("write", "Write it", "Nothing else in the file changes. The app asks once about the changed file.", "The pool file names the new place now.")],
+        best: "",
+        nothing: NO_AGENT },
     Words { of: "paused", several: "",
         ask: "", why: "",
         answers: &[
@@ -560,7 +566,7 @@ pub(super) const WORDS: &[Words] = &[
     Words { of: "release.rewritten", several: "",
         ask: "", why: "",
         answers: &[
-            way("anew", "Begin it anew", "Spool makes its branch from what is there now, with its own changes that are not there yet.", "Spool begins its branch anew."),
+            way("anew", "Begin it anew", "Spool makes its branch from what is there now, with its own changes that were never there.", "Spool begins its branch anew."),
             way("go", "Not now", "Nothing goes out to GitHub until then.", "You left it as it is."),
         ],
         best: "It comes first because what was taken out stays out with it.",
@@ -573,6 +579,22 @@ pub(super) const WORDS: &[Words] = &[
         ],
         best: "",
         nothing: "If you do nothing, no improvement lands." },
+    Words { of: "loop.aside", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "The commit, and each check that fails.", ""),
+            way("go", "", "The loop goes on without it until the next one.", "You left it as it is."),
+        ],
+        best: "",
+        nothing: "If you do nothing, the loop goes on without it." },
+    Words { of: "loop.part", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "What its tests said last, and what an agent tried.", ""),
+            way("go", "", "That part waits until they pass.", "You left it as it is."),
+        ],
+        best: "",
+        nothing: "If you do nothing, that part gets no more work." },
     Words { of: "red", several: "",
         ask: "", why: "",
         answers: &[
@@ -608,7 +630,7 @@ pub(super) const WORDS: &[Words] = &[
 
     Words { of: "mate.refused", several: "",
         ask: "", why: "",
-        answers: &[way("resume", "", "Do this once Messages may take it. Spool sends what waits.", "What waited went out in Messages.")],
+        answers: &[way("resume", "", "Do this once that is repaired. Spool sends what waits.", "What waited went out.")],
         best: "",
         nothing: "If you do nothing, it gets no work from Spool. All others go on." },
     Words { of: "mate.silent", several: "",

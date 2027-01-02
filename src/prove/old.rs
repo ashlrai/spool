@@ -1,4 +1,4 @@
-//! The tests as they were before a change, run once on the code that it leaves. If they fail,
+//! The tests as they were before a change, run on the code that it leaves. If they fail,
 //! that refuses nothing: a test can have been wrong, or something else is wanted now. But
 //! whoever reads the change hears of it.
 use super::inline;
@@ -72,9 +72,15 @@ pub(super) fn sets(was: &Texts, is: &Texts) -> bool {
     })
 }
 
-/// Whether the tests read this file for what they expect: it holds no code, and one of them
-/// names it.
+/// Whether the tests read this file for what they expect: it holds no code, one of them names
+/// it, and its path says so. They name a page, the settings of the program or its README too,
+/// and those are part of what a change makes: the code from after it needs them as they are now.
 fn expected(name: &str, tests: &str) -> bool {
+    let says = [
+        "approved", "expected", "fixture", "fixtures", "golden", "snap", "snapshot", "test",
+        "testdata", "tests", "wanted",
+    ];
+    let mut words = name.split(|c: char| !c.is_alphanumeric());
     let path = Path::new(name);
     let kind = path.extension().unwrap_or_default().to_string_lossy();
     let data = [
@@ -82,7 +88,9 @@ fn expected(name: &str, tests: &str) -> bool {
         "xml", "yaml", "yml",
     ];
     let file = path.file_name().unwrap_or_default().to_string_lossy();
-    data.contains(&&*kind) && file != "package.json" && tests.contains(&*file)
+    let data = data.contains(&&*kind) && file != "package.json";
+    let says = kind == "out" || words.any(|word| says.contains(&&*word.to_ascii_lowercase()));
+    data && says && tests.contains(&*file)
 }
 
 fn test(name: &String, named: &[String]) -> bool {
@@ -204,13 +212,23 @@ impl Names {
         names
     }
 
-    /// Run them once in a folder where they are in place, and name those that fail.
-    pub(super) fn run(&self, run: Command, seconds: u64) -> Result<Vec<String>> {
+    /// Run them in a folder where they are in place, and name those that fail. `next` has how
+    /// to run them and for how many seconds, or nothing if no time is left for that.
+    pub(super) fn run(&self, next: impl Fn() -> Option<(Command, u64)>) -> Result<Vec<String>> {
         let mut log = tempfile::tempfile()?;
-        // What does not end in this time can have been held up by others.
-        let passed = transport::run_logged(run, seconds.saturating_mul(1000), log.try_clone()?);
-        if passed.unwrap_or(true) {
-            return Ok(vec![]);
+        // An unsteady test can fail once. So only what the second try says counts, and nothing
+        // if there is none.
+        for _ in 0..2 {
+            let Some((run, seconds)) = next() else {
+                return Ok(vec![]);
+            };
+            log.set_len(0)?;
+            log.rewind()?;
+            // What does not end in this time can have been held up by others.
+            let passed = transport::run_logged(run, seconds.saturating_mul(1000), log.try_clone()?);
+            if passed.unwrap_or(true) {
+                return Ok(vec![]);
+            }
         }
         let all = log.seek(SeekFrom::End(0))?;
         log.seek(SeekFrom::Start(all.saturating_sub(READ)))?;

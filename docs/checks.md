@@ -21,7 +21,8 @@ these runs the tests of a Cargo project, a Go module, pytest or Python's own `un
 it adds the usual command. For Python that is pytest where its settings, a `conftest.py`,
 the requirements or a test ask for it. It does the same for CMake with CTest, Meson, Maven,
 Gradle, sbt, .NET, Swift, Elixir, PHPUnit, Pest, RSpec, Rake, Deno, Dart and Flutter where the
-file that begins such a project lies at the top. Where nothing there runs the tests of a
+file that begins such a project lies at the top. In Python and Node that command is there before
+the first test, and passes until you have one. Where nothing there runs the tests of a
 language, it looks in the folders below, such as `backend` and `frontend`. Then it tries each
 one:
 
@@ -34,6 +35,10 @@ one:
 This takes a while, once. Each check runs at least twice, the first time one after
 the other. Packages of Node are [installed once](#install-packages-once) for all of
 them. A `checks.json` that is there stays as it is.
+
+More than eight packages with the same command, and with no build of their own, get
+[one entry](#split-a-slow-check) for all of them. Eight are tried with every file, and the
+others at once with what these needed.
 
 **What it runs.** It knows tools such as `cargo test` and `ruff check`. A script or a
 target counts by its name, such as `test`, `lint` or `format:check`. Before Spool
@@ -53,8 +58,9 @@ Read the result before you commit it. What was left out may only need your help:
 | It runs in a folder of its own | Name the folder, as in `npm --prefix web test` |
 | It asks for Git | Start with `git init`, as in `["sh", "-c", "git init -q && git add -A && npm test"]` |
 | It fails here, or `npm ci` does | `end` has what it said. It gets no file that Git ignores and does not track, and only the variables that `env` names |
+| It fails here already, so the check runs the others | This is about one test, and a few that fail are no reason to have none. Repair it, then take its `--deselect`, `--skip` or `-skip` out of `run`. Spool does this for pytest, Cargo and Go |
 | It passes without opening any of the code here | It may do nothing yet, or use an installed copy |
-| It ran no test here | Write a first test. Until then it only shows that the code compiles |
+| It ran no test here yet | Write a first test, or let the [improvement loop](improve.md#start) write it. Until then it shows at most that the code compiles |
 | No check here reads its code | It names a folder. Add a command that tests what is in there |
 | Spool cannot tell that it only checks | If you can, add it yourself |
 | Only pytest finds this test | Add a command that runs it |
@@ -92,7 +98,7 @@ One check for each of four languages:
 | Field | What it says |
 | --- | --- |
 | `run` | The command. It starts at the top of the project, without a shell. |
-| `needs` | The files it can use. `*` stays inside a folder, `**` goes through folders, and a leading `!` leaves files out again. |
+| `needs` | The files it can use. `*` stays inside a folder, `**` goes through folders, and a leading `!` leaves files out again. With `each`, what has `{name}` in it is only for the check of that name. |
 | `each` | One check for every file like this one. `{name}` is the part that varies. |
 | `naming` | Of those files only the ones that name this file. With a leading `!` only the others. |
 | `fix` | How to repair what it finds. |
@@ -205,6 +211,16 @@ for by themselves, so splitting them is up to you.
     "run": ["python3", "-m", "pytest", "tests/test_{name}.py"] }
   ```
 
+- **One package at a time.** In a repository with many packages, let `each` name the file
+  that each one begins with, and `needs` its folder. What `needs` names besides, they all
+  get. A new package then has its check by itself. To leave one out, exclude its file.
+
+  ```json
+  { "id": "packages", "each": "libs/{name}/pyproject.toml",
+    "needs": ["conftest.py", "libs/{name}/**", "!libs/old/**"],
+    "run": ["python3", "-m", "pytest", "-c", "libs/{name}/pyproject.toml", "libs/{name}"] }
+  ```
+
 - **One build for all.** For tests that need a build, name it in `first` and the
   folder it fills in `keep`. A change to one test then runs that one, and a change
   to anything else in `needs` runs them all. Groups with the same `first`, `keep`
@@ -239,6 +255,7 @@ minute more than ten times its usual time is stopped. So is any after five minut
 unless `seconds` allows more. A busy computer can be the reason, so it then runs
 once more by itself, for up to ten minutes or twice as long as `seconds`. Only after
 that it counts as failed. A check that prints more than 100 MB is stopped too, and has failed.
+So is one that holds more than half of the memory when the computer has nearly none left.
 
 ## Use another computer
 

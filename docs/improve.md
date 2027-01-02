@@ -60,9 +60,16 @@ you change the command. Three things do not wait:
 - An idea of yours that names the failing test.
 
 The repair of the loop and of such an issue needs no new test, because one fails without it
-already. Whoever judges it looks for a test that says less than before. What your own idea
-asks for brings a test, like any other change. One at a time begins even when as many jobs are
-out as may be, or when another job has that part.
+already. Whoever judges it looks for a test that says less than before. If a test itself is what
+somebody broke, such a repair may put the tests of the part back exactly as they were when they
+passed. With `ship` a judge reads that before it is merged. Any other change of tests alone proves
+nothing. What your own idea asks for brings a test, like any other change. One at a time begins
+even when as many jobs are out as may be, or when another job has that part.
+
+Without `ship` the project's own checks can run the same test. If they fail on the last commit
+when the loop begins, it asks for that repair alone, and lands nothing else before it. If no such
+repair is on its way, it ends and says which check fails. Your [inbox](inbox.md) says so too, and
+it names a part whose tests are still broken after the try of an agent.
 
 With [`ship`](#give-it-full-authority), parts whose files somebody else changes on a pushed
 branch come last, until that branch is merged or had no commit for a day. Whoever lands
@@ -92,7 +99,8 @@ Each source with a test of its own name becomes an area, such as `src/mean.py` w
 its own tests. In C and C++ the header of a source goes with it, also from another folder.
 What runs just these tests comes from `checks.json`. A source without a test becomes an area
 too, and the loop writes its first tests. They go where the sources around it have theirs,
-and in Rust into the source itself. That is not so in C, or where the code has nothing that a
+and in Rust into the source itself. In a project in Go, Node or Python without any test they
+go beside the source. That is not so in C, or where the code has nothing that a
 fault could be put into. The answer names these sources. In a project with more than 256 areas, those with a
 test come first, and of them those that changed last. No agent starts, no test runs, and a
 file that is there stays as it is. Correct by hand what the names cannot say:
@@ -126,8 +134,8 @@ spool improve run improve.json --for-seconds 21600
 
 Both end after six hours. Spool can also [keep them running](queue.md#keep-it-running).
 What you commit meanwhile to the branch that was checked out when the loop began, it takes
-in by itself. If such a commit fails the project's own checks, the loop says so and goes on
-without it until the next one. With [`ship`](#give-it-full-authority), all that comes from GitHub instead.
+in by itself. If such a commit fails the project's own checks, the loop goes on without it
+until the next one, and your [inbox](inbox.md) says so. With [`ship`](#give-it-full-authority), all that comes from GitHub instead.
 
 `budget` counts units, one for each call unless the pool says more. A change sets
 aside one for each of its `attempts`, usually two, and a call that judges sets aside
@@ -502,11 +510,13 @@ on this computer is left to GitHub.
    Name a check that no change of yours can repair in `ignore`.
 
 10. What somebody takes out of `main` by force does not come back. Spool keeps where that
-   branch was. If it was rewritten, and Spool's branch still has a commit of somebody else
-   that is no longer there, nothing goes out, also no request that is open. Your
+   branch was. If it was rewritten, and Spool's branch still has a commit that is no longer
+   there, nothing goes out, also no request that is open. It does not matter whether Spool
+   or somebody else made that commit. Your
    [inbox](inbox.md) names what it is. `spool improve anew` or its button begins Spool's
-   branch anew from what is there now, with its own changes that are not there yet. What
-   it had before stays here under `refs/spool/before/`. If your own folder still has the
+   branch anew from what is there now, with its own changes that were never there. One that
+   was taken out counts as refused, so no agent is asked for it again. What
+   the branch had before stays here under `refs/spool/before/`. If your own folder still has the
    commit, bring that up to date first, because the loop begins with what is there. If you
    put the commits back instead, it goes on by itself. A squash or a rebase merge on GitHub rewrites nothing.
 
