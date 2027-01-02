@@ -326,7 +326,10 @@ pub(super) fn run(queue: &Queue, pool: &Path, options: &Options) -> Result<Value
 fn look(argv: &[String], file: &Path, over: &dyn Fn() -> bool) -> Result<Vec<(String, Value)>> {
     let mut log = tempfile::tempfile()?;
     let folder = file.parent().context("missing folder")?;
-    let command = transport::command(argv, folder, &["HOME".into()])?;
+    // What the queue and the precheck need to reach the internet, as in a terminal.
+    let ways = crate::service::settings().into_keys();
+    let env: Vec<_> = ways.chain(["HOME".into()]).collect();
+    let command = transport::command(argv, folder, &env)?;
     let fine = match transport::run_wanted(command, LONGEST_LOOK_MS, log.try_clone()?, over) {
         Err(_) if over() => true,
         ran => ran.context("Python 3.9 or later is required")?,

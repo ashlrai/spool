@@ -150,7 +150,8 @@ fn with_time(command: &[String], seconds: u64) -> Vec<String> {
     args
 }
 
-fn settings() -> Map<String> {
+/// Where settings are and how this computer reaches the internet.
+pub(crate) fn settings() -> Map<String> {
     let folders = ["XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"].map(String::from);
     let names = folders.into_iter().chain(transport::network());
     names

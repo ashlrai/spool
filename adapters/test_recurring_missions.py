@@ -390,13 +390,15 @@ class RecurringTests(unittest.TestCase):
             return real(argv, **more)
 
         path = os.pathsep.join(["relative", "", str(self.root), os.environ["PATH"]])
-        with patch.dict(os.environ, {"PATH": path, "HOME": str(self.root), "MADE_UP_KEY": "PRIVATE"}):
+        ways = {"HTTPS_PROXY": "http://proxy.invalid", "XDG_CONFIG_HOME": str(self.root / "settings")}
+        with patch.dict(os.environ, {"PATH": path, "HOME": str(self.root), "MADE_UP_KEY": "PRIVATE", **ways}):
             with patch.object(recurring_missions.subprocess, "run", run):
                 self.tick(epoch(hour=9, minute=20))
         for env in filter(None, seen):
             self.assertEqual(env["HOME"], str(self.root))
             self.assertEqual(env["PATH"].split(os.pathsep)[0], str(self.root))
             self.assertNotIn("MADE_UP_KEY", env)
+            self.assertEqual({name: env.get(name) for name in ways}, ways)
 
     def test_no_job_twice_after_a_restart(self):
         self.write_schedules()
