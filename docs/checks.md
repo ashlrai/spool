@@ -58,6 +58,7 @@ Read the result before you commit it. What was left out may only need your help:
 | It runs in a folder of its own | Name the folder, as in `npm --prefix web test` |
 | It asks for Git | Start with `git init`, as in `["sh", "-c", "git init -q && git add -A && npm test"]` |
 | It fails here, or `npm ci` does | `end` has what it said. It gets no file that Git ignores and does not track, and only the variables that `env` names |
+| It fails here already, so the check runs the others | This is about one test, and a few that fail are no reason to have none. Repair it, then take its `--deselect`, `--skip` or `-skip` out of `run`. Spool does this for pytest, Cargo and Go |
 | It passes without opening any of the code here | It may do nothing yet, or use an installed copy |
 | It ran no test here yet | Write a first test, or let the [improvement loop](improve.md#start) write it. Until then it shows at most that the code compiles |
 | No check here reads its code | It names a folder. Add a command that tests what is in there |

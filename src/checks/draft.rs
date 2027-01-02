@@ -9,6 +9,7 @@ use super::*;
 use std::time::{Duration, SystemTime};
 
 mod alike;
+mod failing;
 use alike::FEW;
 
 /// Every file but the plan itself, so that writing it makes no check run again.
@@ -106,6 +107,8 @@ const PLAIN: &str = "Only pytest finds this test";
 const UNREAD: &str = "No check here reads its code. Add a command that tests it";
 const EMPTY: &str =
     "It ran no test here yet. The improvement loop can write the first ones: spool improve draft";
+const FAILS: &str =
+    "It fails here already, so the check runs the others. Repair it and take it back in";
 const FULL: &str = "A list has room for 64 checks";
 const WIDE: &str = "It gets every file, because it fails without one that it does not open";
 const BLIND: &str = "It gets every file, because this disk does not note what is read";
@@ -1975,6 +1978,7 @@ fn try_all(
                 let said = said.map_or_else(
                     || {
                         let again = parallel && Project::try_probe(room, &mut draft, &probe, 1)?;
+                        let again = again || failing::others(project, room, &mut draft, &probe)?;
                         project.finish_probe(room, &mut draft, &probe, again)
                     },
                     Ok,
