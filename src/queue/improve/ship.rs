@@ -2065,7 +2065,7 @@ impl<'a> Hub<'a> {
             return Ok(());
         }
         let (seen, left) = self.prepare(d)?;
-        if seen.as_ref().is_some_and(|commit| !d.own(commit)) {
+        if seen.as_ref().is_some_and(|commit| !d.sent(commit)) {
             // What somebody else added to it is on our branch now, on top of all.
             d.newest = None;
         }
