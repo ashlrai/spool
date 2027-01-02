@@ -724,6 +724,11 @@ describe('site pages', { concurrency: 6 }, () => {
     assert.deepEqual(await groups.locator('image').evaluateAll(nodes => nodes.map(el => el.getAttribute('href'))),
       ['codex', 'claude', 'gemini', 'devin'].map(id => '/marks/' + id + '.svg'))
     await expect(groups.first()).toHaveCSS('animation-duration', '18s')
+    // The handset can enter view before its orbit starts. Sample the actual
+    // visible, running orbit rather than an off-screen or paused animation.
+    await loop.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}))
+    await expect(loop).toBeInViewport()
+    await expect(groups.first()).toHaveCSS('animation-play-state', 'running')
     const position = () => groups.first().evaluate(el => getComputedStyle(el).transform)
     const start = await position()
     await expect.poll(position).not.toBe(start)
