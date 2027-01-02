@@ -42,6 +42,10 @@ impl Follow {
         self.seen = new;
         let (start, head) = (Instant::now(), p.tree.head()?);
         let taken = p.tree.take(&self.seen).and_then(|_| p.sound());
+        // Its owner may never see what a loop in the background prints.
+        let failing = taken.as_ref().err().and_then(|error| error.downcast_ref());
+        p.progress.left_aside =
+            failing.map(|Unsound(failing, _)| (self.seen.clone(), failing.clone()));
         // Where the checks take long and somebody commits often, most of the time stays for
         // the work.
         self.next = Instant::now() + 10 * start.elapsed();

@@ -214,6 +214,11 @@ nobody can tell whether it began, it is not repeated, and `spool improve status`
 look. After six hours Spool waits no longer, and stops the session if its maker has a way. If you
 delete one at Devin or Grok, Spool sees that the next time it looks, and its place is free.
 
+**If its account has nothing left,** or nobody could read how much that is, or you turned the
+worker off, it starts nothing, and `spool improve status` says why in the words of `spool doctor`.
+Spool looks again after five minutes. It says nothing while all places of an account are taken. The
+loop reads a plan only when a session could begin and the last reading no longer counts.
+
 **If a maker refuses a start,** its worker starts nothing for an hour. While another session of that
 account runs, it may only have no place for one more, so Spool tries again after five minutes.
 

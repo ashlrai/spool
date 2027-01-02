@@ -87,6 +87,10 @@ pub struct Options {
     /// The tests fail before the change already, so it needs no new one.
     #[arg(long, conflicts_with = "shorter")]
     failing: bool,
+    /// The commit on which they passed last. If what broke is a test, the change may only put
+    /// the tests back as they were there.
+    #[arg(long, requires_all = ["failing", "project"], value_name = "COMMIT")]
+    passed: Option<String>,
     /// The change brings only tests, the first for this code. They have to fail for at least
     /// half of the small faults that Spool puts into the files of the folder, one at a time.
     #[arg(long, requires = "project", conflicts_with_all = ["shorter", "failing", "parallel"])]
@@ -691,7 +695,7 @@ pub(crate) type Found = std::result::Result<Vec<String>, &'static str>;
 #[derive(Default, Deserialize, Serialize)]
 pub(crate) struct Proof {
     with: Files,
-    /// Nothing, where only less code was asked for.
+    /// Nothing, where only less code was asked for, or the tests are put back.
     without: Option<Files>,
     pub(crate) command: Vec<String>,
     /// The change with the tests and their settings as they were, if it touched any.
@@ -762,6 +766,7 @@ impl Proof {
             }
         } else if !opts.shorter {
             let was = tagged("prerequisites", few(&opts.original))?;
+            let back = puts_back(opts, here);
             let mut paths: BTreeMap<_, _> = was.keys().map(|n| at(&opts.original, n)).collect();
             let mixed = tagged("setup", Folder::new())?;
             for (i, name) in opts.test_file.iter().enumerate() {
@@ -772,8 +777,11 @@ impl Proof {
                 }
                 paths.insert(name.clone(), from);
             }
-            proof.without = Some(tagged("source", source.with(&files, &paths))?);
-            proof.alone = alone(&opts.command, &was, &own, &opts.test_file);
+            // The tests from before pass without the change to the code, if that did not break.
+            if !back {
+                proof.without = Some(tagged("source", source.with(&files, &paths))?);
+                proof.alone = alone(&opts.command, &was, &own, &opts.test_file);
+            }
             let back = old::back(&was, &own, &opts.test_file);
             if !back.is_empty() {
                 let own = own.keys().filter(|name| !back.contains_key(*name));
@@ -868,7 +876,7 @@ impl Proof {
         tagged("cache", fs::write(&known, took.to_string()))?;
         let Some(without) = &self.without else {
             return match (self.planted, &cached) {
-                (false, _) => Ok(Ok(vec![])),
+                (false, _) => Ok(Ok(self.before(source, &mut kept, cached.as_ref(), took))),
                 (_, Some((_, folders))) => {
                     let mut was = &self.with;
                     self.finds(took, command, folders[0].path(), |files| {
@@ -1027,6 +1035,34 @@ pub(crate) fn parallel_requested(command: &[String]) -> bool {
     options(command).is_some_and(|options| options.parallel)
 }
 
+/// Whether the tests are again what they were when they passed last, and were not before the
+/// change. What broke was one of them then, and no run without the change can show that.
+fn puts_back(opts: &Options, here: &Path) -> bool {
+    let (Some(repo), Some(commit)) = (&opts.project, &opts.passed) else {
+        return false;
+    };
+    let read = |top: &Path, name: &String| fs::read(top.join(name)).ok();
+    let differs = |name: &String| read(here, name) != read(&opts.original, name);
+    opts.test_file.iter().any(differs) && as_on(repo, commit, &opts.test_file, |n| read(here, n))
+}
+
+/// Whether each of these files is what this commit of the project has.
+pub(crate) fn as_on(
+    repo: &Path,
+    commit: &str,
+    names: &[String],
+    now: impl Fn(&String) -> Option<Vec<u8>>,
+) -> bool {
+    // Git can give a file in a folder other line ends.
+    let plain = |text: &[u8]| String::from_utf8_lossy(text).replace("\r\n", "\n");
+    names.iter().all(|name| {
+        let there = ["show", &format!("{commit}:{name}")];
+        let there = transport::project_git(repo, &there, &[], None).ok();
+        let there = there.filter(|out| out.success);
+        there.is_some_and(|out| now(name).is_some_and(|now| plain(&now) == plain(&out.stdout)))
+    })
+}
+
 /// What refuses a change before anything runs.
 fn refused(opts: &Options, here: &Path) -> Result<Option<&'static str>> {
     let mut changed = false;
@@ -1062,7 +1098,7 @@ fn refused(opts: &Options, here: &Path) -> Result<Option<&'static str>> {
         let (was, is) = (size(&was.files), size(&is.files));
         return Ok((is.0 >= was.0 || is.1 >= was.1).then_some("not-shorter"));
     }
-    if opts.failing && !changed {
+    if opts.failing && (!changed || puts_back(opts, here)) {
         // Whoever says so has seen them fail on these files, and they may never end.
         let is = tagged("prerequisites", gather(here))?;
         let was = tagged("prerequisites", former(opts, &is))?;
@@ -1512,6 +1548,7 @@ mod tests {
             part: false,
             failing: true,
             planted: false,
+            passed: None,
             project: None,
             at: None,
             memory: None,
@@ -1553,6 +1590,7 @@ mod tests {
             part: false,
             failing: false,
             planted: false,
+            passed: None,
             project: Some(app.clone()),
             at: Some("main".into()),
             memory: Some(memory.clone()),

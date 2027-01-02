@@ -1333,6 +1333,66 @@ fn an_old_test_that_fails_once_in_a_while_is_not_named() {
 }
 
 #[test]
+fn a_test_that_is_put_back_as_it_passed_needs_no_other_proof() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let app = root.join("app");
+    fs::create_dir(&app).unwrap();
+    let commit = |text: &str| {
+        put(&app, &[("check", text), ("code", "two\n")]);
+        let git = "git init -qb main; git add -A && git -c user.name=test \
+            -c user.email=test@localhost -c commit.gpgsign=false commit -qm More && git rev-parse HEAD";
+        let out = Command::new("sh")
+            .args(["-c", git])
+            .current_dir(&app)
+            .output();
+        String::from_utf8(out.unwrap().stdout)
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
+    let (good, bad) = ("grep -q two code\n", "grep -q three code\n");
+    let (passed, at) = (commit(good), commit(bad));
+    put(&root.join("original"), &[("check", bad), ("code", "two\n")]);
+    let says = |check: &str, code: &str, passed: &[&str]| {
+        put(&root.join("changed"), &[("check", check), ("code", code)]);
+        let mut args = vec![
+            "--original",
+            "../original",
+            "--test-file",
+            "check",
+            "--failing",
+        ];
+        args.extend(["--project", "../app", "--at", &at, "--memory", "../memory"]);
+        args.extend(passed);
+        args.extend(["--", "sh", "check"]);
+        // The last run of Spool here left its own files.
+        let _ = fs::remove_dir_all(root.join("changed/cache"));
+        said(&prove(&root.join("changed"), &args))
+    };
+    let passed = ["--passed", passed.as_str()];
+    for code in ["two\n", "two\nand more\n"] {
+        assert_eq!(says(good, code, &passed)["status"], "proven", "{code}");
+    }
+    // Nothing says that it passed like this before.
+    assert_eq!(
+        says(good, "two\n", &[])["failed"],
+        json!(["nothing-to-prove"])
+    );
+    let weaker = "grep -q . code\n";
+    assert_eq!(
+        says(weaker, "two\n", &passed)["failed"],
+        json!(["nothing-to-prove"])
+    );
+    // It still has to pass.
+    assert_eq!(
+        says(good, "one\n", &passed)["failed"],
+        json!(["tests-fail"])
+    );
+    assert_eq!(says(bad, "two\n", &passed)["failed"], json!(["tests-fail"]));
+}
+
+#[test]
 fn what_tools_and_git_put_beside_the_code_makes_it_no_longer() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
