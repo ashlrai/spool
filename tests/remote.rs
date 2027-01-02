@@ -682,6 +682,29 @@ fn a_phone_sees_what_waits_and_answers_it() {
 }
 
 #[test]
+fn a_button_that_is_gone_does_nothing_from_a_phone() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    fs::write(factory.root().join("asks"), "").unwrap();
+    factory.json(&["queue", "add", "m.json", "--id", "job"]);
+    factory.json(&["queue", "work"]);
+    let state = factory.get("/api/state", &token).1;
+    let entries = state["inbox"]["entries"].as_array().unwrap();
+    let entry = entries.iter().find(|e| e["kind"] == "question").unwrap();
+    assert_eq!(entry["answers"][0]["id"], "yourself");
+    factory.stands("job", "failed");
+    for answer in ["yourself", "what is that"] {
+        let press = json!({"id":entry["id"],"answer":answer});
+        let (status, said) = factory.post("/api/inbox", &token, press);
+        assert_eq!(status, 409, "{said}");
+        let why = said["error"].as_str().unwrap();
+        assert!(why.contains("has changed since"), "{why}");
+    }
+    let jobs = factory.root().join(".spool/queue/jobs");
+    assert!(!jobs.join("job-r2").exists());
+}
+
+#[test]
 fn a_question_reaches_a_phone_without_the_names_of_files() {
     let factory = Factory::new(&[]);
     let token = factory.join();

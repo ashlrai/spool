@@ -59,6 +59,8 @@ for. A thing that is settled in another way goes from the list by itself.
 
 A question has one answer. Whoever gives another one at the same moment, such as on a
 phone, reads that it is settled already. The same button pressed twice is one answer.
+Once its job has ended, a question can have other answers. A button from before that is
+not there any more does nothing, and says so.
 
 Where an answer can be taken back, **Undo** stands beside the line that says what was
 done, and `spool inbox answer ID undo` does the same. One Undo takes back all that one

@@ -644,6 +644,42 @@ fn whoever_agrees_with_what_an_agent_did_starts_nobody() {
 }
 
 #[test]
+fn a_button_from_before_its_job_ended_is_never_the_words_of_a_person() {
+    let f = Factory::new(&["a"]);
+    for job in ["one", "two", "three"] {
+        f.add(job, json!({}));
+        f.says(&[json!({"brief":QUESTION,"edits":{"code":"fixed"}})]);
+        f.work();
+    }
+    // While its job goes on, a question has the names `choice-1`, `choice-2` and `yourself`.
+    let entry = |job: &str| {
+        let mut all = f.inbox().into_iter();
+        all.find(|e| e["job"] == job && e["kind"] == "question")
+            .unwrap()
+    };
+    let begun = |job: &str| f.root().join(".spool/queue/jobs").join(job).exists();
+    let why = f.refused(&["inbox", "answer", said(&entry("one"), "id"), "yourself"]);
+    assert!(why.contains("has changed since"), "{why}");
+    assert!(!begun("one-r2"));
+    // It said that it would take this one, so nobody starts again.
+    let told = f.answer(&entry("one"), "choice-1");
+    assert_eq!(told["says"], "You agree with what the job brought.");
+    assert!(!begun("one-r2"));
+    for (job, answer, hears) in [
+        ("two", "choice-2", "silent"),
+        ("three", "Take calm.", "Take calm."),
+    ] {
+        f.answer(&entry(job), answer);
+        let new = f.read(&format!(".spool/queue/jobs/{job}-r2/revision.json"));
+        let goal = new["text"].as_str().unwrap();
+        assert!(
+            goal.contains(&format!("The operator answers: {hears}")),
+            "{goal}"
+        );
+    }
+}
+
+#[test]
 fn no_job_waits_for_an_answer_that_it_could_not_use() {
     let f = Factory::new(&["a"]);
     f.add("name", json!({"budget":1}));

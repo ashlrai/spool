@@ -876,6 +876,9 @@ fn counts<'a>(ask: &str, mut labels: impl Iterator<Item = &'a str>) -> bool {
     HOW.iter().any(|how| ask.contains(how)) || labels.any(|label| label.parse::<f64>().is_ok())
 }
 
+/// The names of the answers can change while somebody looks at them.
+const CHANGED: &str = "this has changed since, so nothing was done. Look at it again";
+
 /// The name of an answer, or a person's own words.
 pub(crate) enum Said {
     Answer(String),
@@ -923,7 +926,10 @@ pub(crate) fn answer(
     }
     let (mut done, mut failed, mut sent) = (vec![], vec![], None);
     for entry in &wanted {
-        match give((pool, state, path), entry, said, away) {
+        let asked = book.questions.get(&entry.id);
+        let given = pick(entry, asked, said, away)
+            .and_then(|picked| give((pool, state, path), entry, picked, said, away));
+        match given {
             Ok(answer) => {
                 done.push(&entry.id);
                 sent = Some(answer);
@@ -965,18 +971,33 @@ pub(crate) fn answer(
     }
 }
 
+/// The answer that a name stands for. Those of a question are others once its job has ended,
+/// so one that is gone goes by its label. Only in a terminal can it be a person's own words.
+fn pick(
+    entry: &Entry,
+    asked: Option<&Question>,
+    said: &Said,
+    away: bool,
+) -> Result<Option<Answer>> {
+    let Said::Answer(name) = said else {
+        return Ok(None);
+    };
+    let before = asked.and_then(|q| q.means(said));
+    let same = |label: &str| entry.answers.iter().find(|a| a.label == label);
+    let found = entry.answer(name);
+    let found = found.or_else(|| same(&before.as_ref()?.0));
+    ensure!(found.is_some() || before.is_none() && !away, CHANGED);
+    Ok(found.map(|answer| if away { answer.afar() } else { answer.clone() }))
+}
+
 /// Give one entry its answer, and say which one that was and what comes of it.
 fn give(
     (pool, state, path): (&Pool, &Path, &Path),
     entry: &Entry,
+    picked: Option<Answer>,
     said: &Said,
     away: bool,
 ) -> Result<(String, Option<String>)> {
-    let picked = match said {
-        Said::Answer(name) if away => entry.answer(name).map(Answer::afar),
-        Said::Answer(name) => entry.answer(name).cloned(),
-        Said::Words(_) => None,
-    };
     let picked = picked.as_ref();
     let (Said::Answer(text) | Said::Words(text)) = said;
     let (run, text) = match (picked, &entry.text) {
