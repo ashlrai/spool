@@ -62,7 +62,7 @@ impl Others {
                 continue;
             }
             // Another factory can have a branch of that name.
-            if name == own && (d.sent(&commit.to_owned()) || !strange(tree, log, &into, commit)?) {
+            if name == own && (d.sent(commit) || !strange(tree, log, &into, commit)?) {
                 continue;
             }
             let files = match self.branches.get(commit) {
