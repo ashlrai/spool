@@ -527,6 +527,14 @@ impl Delivery {
         self.why = Some(said);
     }
 
+    /// How long a step that failed waits for its next try. GitHub is mostly back in a moment.
+    /// Where it is not, each wait is as long as the trouble so far.
+    fn pause(&self, now: u64) -> Duration {
+        let since = self.failed.as_ref().map_or(now, |(since, _)| *since);
+        let lasts = now.saturating_sub(since);
+        Duration::from_secs(lasts).clamp(LOOK, RETRY)
+    }
+
     fn exclude(&mut self, one: Out) {
         if !self.out.iter().any(|out| out.change == one.change) {
             self.out.push(one);
@@ -3174,7 +3182,7 @@ fn tried(d: &mut Delivery, watch: &mut Watch) {
         Ok(Err(error)) => {
             d.failed(&error);
             d.stuck = true;
-            watch.next = Some(Instant::now() + RETRY);
+            watch.next = Some(Instant::now() + d.pause(store::now()));
         }
         Err(_) => watch.next = Some(Instant::now() + RETRY),
     }
@@ -3502,7 +3510,7 @@ pub fn step(
             }
             Err(error) => {
                 d.failed(&error);
-                watch.next = Some(Instant::now() + RETRY);
+                watch.next = Some(Instant::now() + d.pause(store::now()));
             }
         }
     }
@@ -3641,6 +3649,30 @@ mod tests {
             ["engine/a"]
         );
         assert!(failed_across_jobs([String::new(), "no check here".into()]).is_empty());
+    }
+
+    #[test]
+    fn a_step_that_failed_is_soon_tried_again_and_later_every_five_minutes() {
+        let mut d = Delivery::default();
+        d.failed(&anyhow::anyhow!("`gh pr` failed: HTTP 502: Bad Gateway"));
+        let begin = d.failed.as_ref().unwrap().0;
+        let (mut waits, mut now) = (vec![], begin);
+        while now < begin + 1000 {
+            let wait = d.pause(now).as_secs();
+            waits.push(wait);
+            now += wait;
+        }
+        assert_eq!(waits, [20, 20, 40, 80, 160, 300, 300, 300]);
+
+        let mut d = Delivery::default();
+        d.stage = Stage::Checking;
+        let run = thread::spawn(|| bail!("the disk is full"));
+        let mut watch = Watch {
+            all: Some((d.commit.clone(), run)),
+            ..Watch::default()
+        };
+        tried(&mut d, &mut watch);
+        assert!(watch.next.unwrap() <= Instant::now() + LOOK);
     }
 
     #[test]
