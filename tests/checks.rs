@@ -2871,7 +2871,43 @@ fn a_first_plan_has_the_usual_tests_of_each_language() {
     let phpunit = r#"{"require-dev":{"phpunit/phpunit":"^11"}}"#;
     let rake = "require \"rake/testtask\"\nRake::TestTask.new\n";
     type Row<'a> = (&'a [(&'a str, &'a str)], &'a str, &'a str);
-    let rows: [Row; 10] = [
+    let cmake = "project(sums CXX)\nenable_testing()\n";
+    let rows: [Row; 15] = [
+        (
+            &[("CMakeLists.txt", cmake), ("src/mean.cpp", "\n")],
+            "sh -c cmake -S . -B build && cmake --build build --parallel 4 && \
+             ctest --test-dir build --output-on-failure",
+            "",
+        ),
+        (
+            &[("meson.build", "\n"), ("build/mean.c", "\n")],
+            "sh -c meson setup build-tests && meson test -C build-tests --print-errorlogs",
+            "",
+        ),
+        (
+            &[("deno.json", "{}"), ("src/mean.ts", "\n")],
+            "deno test",
+            "",
+        ),
+        (
+            &[
+                ("deno.json", r#"{"tasks":{"test":"deno test -A"}}"#),
+                ("src/mean.ts", "\n"),
+            ],
+            "deno task test",
+            "",
+        ),
+        (
+            &[
+                (
+                    "pubspec.yaml",
+                    "dependencies:\n  flutter:\n    sdk: flutter\n",
+                ),
+                ("lib/mean.dart", "\n"),
+            ],
+            "flutter test",
+            "flutter pub get",
+        ),
         (&[("pom.xml", "\n")], "mvn -B test", ""),
         (&[("pom.xml", "\n"), ("mvnw", "")], "./mvnw -B test", ""),
         (&[("build.gradle.kts", "\n")], "gradle test --no-daemon", ""),
@@ -2938,6 +2974,7 @@ fn a_first_plan_has_the_usual_tests_of_each_language() {
         repo.git(&["add", "-A"]);
         for name in [
             "mvn", "gradle", "dotnet", "swift", "mix", "php", "composer", "bundle", "rake",
+            "cmake", "ctest", "meson", "deno", "flutter",
         ] {
             repo.program(name, tool);
         }
