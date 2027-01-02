@@ -1045,7 +1045,8 @@ impl Server {
             .append(true)
             .open(self.state.join("remote.log"))
         {
-            let _ = writeln!(file, "{row}");
+            // In one write, because another phone can do something at this moment.
+            let _ = file.write_all(format!("{row}\n").as_bytes());
         }
     }
 

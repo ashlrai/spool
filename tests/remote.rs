@@ -608,6 +608,27 @@ fn hold(factory: &Factory, id: &str) {
 }
 
 #[test]
+fn what_several_phones_do_at_once_is_one_line_each() {
+    let factory = Factory::new(&[]);
+    let token = factory.join();
+    thread::scope(|all| {
+        for _ in 0..8 {
+            all.spawn(|| {
+                for _ in 0..80 {
+                    // Nobody needs that job for a line about it.
+                    let note = json!({"id":"none","text":"Mind the tests."});
+                    factory.post("/api/note", &token, note);
+                }
+            });
+        }
+    });
+    let log = fs::read_to_string(factory.root().join(".spool/remote.log")).unwrap();
+    let rows = log.lines().map(serde_json::from_str::<Value>);
+    let notes = rows.map(|row| row.expect("a whole line"));
+    assert_eq!(notes.filter(|row| row["action"] == "note").count(), 640);
+}
+
+#[test]
 fn a_phone_sees_what_waits_and_answers_it() {
     let factory = Factory::new(&[]);
     let token = factory.join();
