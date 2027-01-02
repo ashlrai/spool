@@ -434,7 +434,7 @@ on this computer is left to GitHub.
    what each says about itself. Paths of this computer are taken out of all that goes
    there. More can land meanwhile. The next request begins after the merge, and at the
    earliest `every_minutes` after this one. Only a repair of your main branch does not wait
-   for that.
+   for that, and what landed last, once the loop has nothing else left to do.
 2. Once all its checks there have passed, also those that wait for others, that exact
    commit is merged. A merge queue is fine: if it gives the request back, Spool takes in
    what landed before it, and the checks run once more on both together. The branch has

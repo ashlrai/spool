@@ -1224,6 +1224,33 @@ fn the_next_request_begins_right_after_a_merge() {
     assert_eq!(f.called("\"create\""), 2);
 }
 
+/// The budget ends right after a merge, and one more change has landed by then.
+#[cfg(unix)]
+#[test]
+fn what_waits_for_its_time_goes_out_before_the_loop_rests() {
+    let f = on_github();
+    f.program(json!({"ship":{"every_minutes":1440},"budget":8}));
+    f.ci("");
+    assert_eq!(f.round()["delivery"]["stage"], "checking");
+    f.another();
+    assert_eq!(f.round()["landed"], 2);
+    f.ci("SUCCESS");
+    let done = f.until("merged", json!(1));
+    assert_eq!(done["delivery"]["waits"].as_array().unwrap().len(), 1);
+    assert_eq!(f.called("\"create\""), 1);
+
+    let args = ["--for-seconds", "600", "--interval-seconds", "1"];
+    let mut run = f.spawn(&[&["improve", "run", "improve.json"], &args[..]].concat());
+    while f.called("\"create\"") < 2 {
+        assert!(run.try_wait().unwrap().is_none(), "it ended before that went out");
+        sleep(Duration::from_millis(40));
+    }
+    f.json(&["queue", "stop"]);
+    assert!(run.wait().unwrap().success());
+    f.until("merged", json!(2));
+    assert_eq!(f.pass()["status"], "resting");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_request_is_merged_while_a_landing_is_checked() {

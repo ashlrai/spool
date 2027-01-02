@@ -4265,16 +4265,25 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             || p.progress.tracker.sorting()
             || p.progress.log.iter().any(|c| c.state.open())
             || look::waits(&p);
+        // What landed can wait for `every_minutes`, and nobody else would send it.
+        let later = !busy && p.progress.delivery.later(&p.tree);
         // Even when paused, there may be more issues or repairs to check later.
-        if !moved
+        let done = !moved
             && !busy
             && !held
-            && (time_is_up || p.program.issues.is_none() && next_repair.is_none())
-        {
+            && (time_is_up || p.program.issues.is_none() && next_repair.is_none());
+        if done && !later {
             break "resting";
         }
         if time_is_up {
-            break if held && !busy { "paused" } else { "working" };
+            break if held && !busy && !later {
+                "paused"
+            } else {
+                "working"
+            };
+        }
+        if done && watch.hurry() {
+            continue;
         }
         // Whoever starts both needs a moment for the second.
         let waits = stuck(&queue, &p.progress);
