@@ -4496,11 +4496,12 @@ fn a_smaller_job_can_take_a_file_of_the_whole_away() {
 
     // Nothing is left that the last one could work on.
     fs::write(q.root().join("gone"), "a b").unwrap();
-    add_checked_job(&q, "none", [220_000, 220_000], "print()");
+    let check = "from pathlib import Path; raise SystemExit(Path('a').exists())";
+    add_checked_job(&q, "none", [220_000, 220_000], check);
     shift_ends(&q);
-    let job = q.json(&["describe", "none"]);
-    assert_eq!(job["status"], "failed", "{job}");
-    assert!(job.to_string().contains("deleted all of its files"), "{job}");
+    q.status("none", "failed", 2);
+    let why = &q.json(&["status", "none"])["why"];
+    assert_eq!(why, "the smaller jobs deleted all of its files");
 }
 
 #[test]
