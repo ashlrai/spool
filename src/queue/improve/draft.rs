@@ -131,34 +131,47 @@ fn nearest<'a>(test: &str, sources: &[&'a String]) -> Option<&'a String> {
     all.next().filter(|_| all.next().is_none()).copied()
 }
 
-/// A short name that no other area has.
-fn name(path: &str, used: &mut BTreeSet<String>) -> String {
-    let fit = |text: &str| {
-        let keep = |c: char| {
-            if c.is_ascii_alphanumeric() || c == '_' {
-                c
-            } else {
-                '-'
-            }
-        };
-        let text: String = text.to_lowercase().chars().map(keep).collect();
-        let text = text.trim_matches('-');
-        text[text.len().saturating_sub(28)..]
-            .trim_matches('-')
-            .to_owned()
+/// What makes a name for an area.
+fn plainest(text: &str) -> String {
+    let keep = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let text: String = text.to_lowercase();
+    let text = text.replace(|c| !keep(c), "-");
+    let text = text.trim_matches('-');
+    let text = text[text.len().saturating_sub(28)..].trim_matches('-');
+    if text.is_empty() { "area" } else { text }.to_owned()
+}
+
+/// A short name for each of these sources: its own, with as many folders before it as it takes
+/// to tell it from the others. So it does not depend on their order.
+fn label(sources: &[&str]) -> Vec<String> {
+    let with = |path: &str, most: usize| {
+        let mut all: Vec<_> = folders(path).collect();
+        if one_of(stem(path), "mod index") {
+            all.pop();
+        }
+        let all = &all[all.len().saturating_sub(most)..];
+        plainest(&[all, &[&called(path)]].concat().join("-"))
     };
-    let mut parts: Vec<_> = folders(path).collect();
-    let mut id = fit(&called(path));
-    while (id.is_empty() || used.contains(&id)) && !parts.is_empty() {
-        id = fit(&format!("{}-{id}", parts.pop().unwrap_or_default()));
-    }
-    let base = if id.is_empty() { "area".into() } else { id };
-    let mut all = (2..).map(|n| format!("{base}-{n}"));
-    let mut id = base.clone();
-    while !used.insert(id.clone()) {
-        id = all.next().unwrap_or_default();
-    }
-    id
+    let deepest = sources.iter().map(|path| folders(path).count()).max();
+    let all = (0..=deepest.unwrap_or(0)).map(|most| {
+        let mut all = BTreeMap::<String, usize>::new();
+        for path in sources {
+            *all.entry(with(path, most)).or_default() += 1;
+        }
+        all
+    });
+    let all: Vec<_> = all.collect();
+    let mut used = BTreeSet::new();
+    let one = |path: &&str| {
+        let mut ids = (0..all.len()).map(|most| (most, with(path, most)));
+        let id = ids.find(|(most, id)| all[*most][id] == 1);
+        let id = id.map_or_else(|| with(path, all.len()), |(_, id)| id);
+        // They can still be the same once they are cut.
+        let more = (2..).map(|n| format!("{id}-{n}"));
+        let mut ids = std::iter::once(id.clone()).chain(more);
+        ids.find(|id| used.insert(id.clone())).unwrap_or_default()
+    };
+    sources.iter().map(one).collect()
 }
 
 type Left = BTreeMap<&'static str, BTreeSet<String>>;
@@ -193,7 +206,7 @@ fn pair(
         !found.contains_key(*path) && !folders(path).any(apart)
     };
     let mut left: BTreeSet<_> = sources.into_iter().filter(needs).cloned().collect();
-    let (mut used, mut areas) = (BTreeSet::new(), vec![]);
+    let mut areas = vec![];
     for (source, tests) in found {
         // What lies in a folder of that name belongs to it.
         let at = source.rsplit_once('.').map_or("", |(at, _)| at);
@@ -205,9 +218,8 @@ fn pair(
         });
         left = rest;
         files.insert(source.clone());
-        let id = name(&source, &mut used);
         areas.push(Area {
-            id,
+            id: source,
             files,
             tests,
             test: vec![],
@@ -216,18 +228,22 @@ fn pair(
     let own: BTreeSet<_> = left.iter().filter(|path| inside(path)).cloned().collect();
     for source in own {
         left.remove(&source);
-        let id = name(&source, &mut used);
-        let files = BTreeSet::from([source]);
+        let files = BTreeSet::from([source.clone()]);
         areas.push(Area {
-            id,
+            id: source,
             tests: files.clone(),
             files,
             test: vec![],
         });
     }
+    let sources: Vec<_> = areas.iter().map(|area: &Area| area.id.as_str()).collect();
+    let ids = label(&sources);
+    for (area, id) in areas.iter_mut().zip(ids) {
+        area.id = id;
+    }
     if areas.is_empty() && !alone.is_empty() && (1..=SMALL).contains(&left.len()) {
         areas.push(Area {
-            id: name(project, &mut used),
+            id: plainest(project),
             files: std::mem::take(&mut left),
             tests: std::mem::take(&mut alone),
             test: vec![],

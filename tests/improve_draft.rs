@@ -100,7 +100,7 @@ fn each_source_with_a_test_of_its_own_becomes_an_area() {
             &["a/mean.py", "a/test_mean.py", "b/mean.py", "b/test_mean.py"],
             "python3 -m unittest discover -s . -p test_*.py",
             &[
-                "mean: a/mean.py | a/test_mean.py | python3 -m unittest discover -s . -p test_mean.py",
+                "a-mean: a/mean.py | a/test_mean.py | python3 -m unittest discover -s . -p test_mean.py",
                 "b-mean: b/mean.py | b/test_mean.py | python3 -m unittest discover -s . -p test_mean.py",
             ],
         ),
