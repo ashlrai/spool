@@ -26,8 +26,8 @@ pub(super) struct Tree {
     pub(super) hosts: Vec<String>,
 }
 
-/// Settles each file that clashes in this index where both sides only add lines at one place of
-/// it and both belong there. False if one of them does more, or if none clashes.
+/// Settles each file that clashes in this index where one side only adds something that stands by
+/// itself. False if both do more in one of them, or if none clashes.
 fn keep_both(dir: &Path, index: &Path) -> Result<bool> {
     let said = |args: &[&str], input: &[u8]| {
         let out = transport::project_git(dir, args, input, Some(index))?;
@@ -55,7 +55,7 @@ fn keep_both(dir: &Path, index: &Path) -> Result<bool> {
         let (Ok(base), Ok(one), Ok(two)) = (text(base)?, text(one)?, text(two)?) else {
             return Ok(false);
         };
-        let Some((both, _)) = land::both_add(&base, &one, &two)? else {
+        let Some(both) = land::both_fit(&base, &one, &two)? else {
             return Ok(false);
         };
         let blob = said(&["hash-object", "-w", "--stdin"], both.as_bytes())?;
@@ -2224,6 +2224,28 @@ pub(super) mod tests {
         let (shared, also) = (long.read("shared"), long.read("also"));
         assert!(shared.contains("theirs 30\n") && shared.contains("line ten\n"));
         assert!(also.contains("theirs 30\n") && also.contains("line 50\n"));
+        Ok(())
+    }
+
+    #[test]
+    fn what_landed_below_a_change_that_is_taken_out_stays() -> Result<()> {
+        let long = Long::new()?;
+        let base = long.tree.text(&["rev-parse", "main"])?;
+        let file = |names: &[&str]| {
+            let tests = names
+                .iter()
+                .map(|n| format!("\ndef test_{n}():\n    {n}()\n"));
+            format!("import sums\n{}", tests.collect::<String>())
+        };
+        let land = |title, names: &[&str]| long.change(title, &[("tests.py", &file(names))]);
+        land("Begin", &[])?;
+        let wrong = land("Wrong", &["wrong"])?;
+        land("Right", &["wrong", "right"])?;
+        land("Also right", &["wrong", "right", "also"])?;
+
+        let lost = long.tree.leave_out(&base, std::slice::from_ref(&wrong))?;
+        assert_eq!(lost, [wrong]);
+        assert_eq!(long.read("tests.py"), file(&["right", "also"]));
         Ok(())
     }
 

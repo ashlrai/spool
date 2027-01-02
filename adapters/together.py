@@ -78,14 +78,21 @@ class Suite(unittest.TestSuite):
 
     alone = ()
 
+    def changes(self, test):
+        """One that uses `patch`, also around itself, changes what the others call too. It would
+        count their calls."""
+        name = test._testMethodName
+        made = getattr(test, name)
+        return name in self.alone or hasattr(made, "__wrapped__") or "patch" in made.__code__.co_names
+
     def run(self, result, debug=False):
         def run(test):
             own = unittest.TestResult()
             test.run(own)
             return own
 
-        first = [t for t in self if t._testMethodName in self.alone]
-        rest = [t for t in self if t._testMethodName not in self.alone]
+        first = [t for t in self if self.changes(t)]
+        rest = [t for t in self if not self.changes(t)]
         with ThreadPoolExecutor(8) as pool:
             for own in (*map(run, first), *pool.map(run, rest)):
                 result.testsRun += own.testsRun

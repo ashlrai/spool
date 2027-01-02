@@ -49,8 +49,9 @@ if [ -e "$SPOOL_FAKE/flood" ]; then
   while [ "$1" != /bin/sh ]; do shift; done
   fifo="$SPOOL_FAKE/line"
   mkfifo "$fifo"
-  exec 3<>"$fifo"
-  "$@" > "$fifo" &
+  # What runs in the background gets an empty input otherwise. Then it would let go at once.
+  exec 3<>"$fifo" 4<&0
+  "$@" <&4 > "$fifo" &
   IFS= read -r line <&3
   printf '%s\n' "$line"
   py=$(command -v python3 2>/dev/null || true)

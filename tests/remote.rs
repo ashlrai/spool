@@ -978,6 +978,12 @@ fn later(factory: &Factory, place: &str, things: usize) {
         known.as_object().map_or(0, |known| known.len())
     };
     factory.until("new entry", || known(read()) == things);
+    // The server changes this file too, and would put back what it read before.
+    let lock = fs::File::options()
+        .write(true)
+        .open(file.with_extension("lock"))
+        .unwrap();
+    lock.lock().unwrap();
     let mut book = read();
     let place = &mut book["tell"]["places"][place];
     let back = |at: &mut Value| *at = json!(at.as_u64().unwrap().saturating_sub(900));
@@ -1998,7 +2004,9 @@ assert sys.stdin.errors == "replace"
 def call(_host, _method, path, _headers, body=None, timeout=20):
     from pathlib import Path
     root, what = Path("ROOT"), path.rsplit("/", 1)[1]
-    if (root / "away").exists(): raise Trouble("offline", 0.02)
+    if (root / "away").exists():
+        if what == "sendMessage": (root / "lost").touch()
+        raise Trouble("offline", 0.02)
     result = dict(username="my_bot")
     if what == "getUpdates":
         rows = [json.loads(row) for row in (root / "in").read_text().splitlines()] if (root / "in").exists() else []
@@ -2071,7 +2079,8 @@ fn a_word_that_never_arrived_is_said_again_and_its_numbers_do_not_count() {
     factory.until("the second word", || {
         place()["last"].as_u64().unwrap_or(0) + 60 > Chat::now()
     });
-    thread::sleep(Duration::from_millis(500));
+    // Only then it cannot arrive after all once the way is back.
+    factory.until("its loss", || factory.root().join("lost").exists());
     let chats = factory.json(&["remote", "chat", "list"]);
     assert_eq!(chats["services"][0]["state"], "offline");
     fs::remove_file(factory.root().join("away")).unwrap();

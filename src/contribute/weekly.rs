@@ -70,6 +70,9 @@ pub(super) struct Yes {
     /// before Spool could do that has not said yes to it.
     #[serde(default)]
     pub answers: bool,
+    /// That it loads the packages that a check needs. The same holds for this.
+    #[serde(default)]
+    pub packages: bool,
 }
 
 /// One job that an agent did for a project, or tried to.
@@ -558,6 +561,7 @@ pub(super) fn start(
         check: options.check.clone(),
         since: now(),
         answers: true,
+        packages: true,
     };
     fs::create_dir_all(state)?;
     save(&state.join(YES), &yes)?;
@@ -717,6 +721,7 @@ fn allowed(pool: &Pool, state: &Path, projects: &[String]) -> Result<Result<Opti
         no_numbers: yes.no_numbers,
         check: yes.check,
         standing: true,
+        no_packages: !yes.packages,
         ..Options::default()
     }))
 }

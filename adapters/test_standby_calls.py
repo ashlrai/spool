@@ -73,6 +73,7 @@ class CallsTests(OverSsh):
             if laptop.at_work():
                 last = seen
             time.sleep(.05)
+        self.assertEqual(laptop.at_work(), 0, "both make the same call")
         # It could go on for as long as that is safe.
         self.assertGreater(last - broke, 60 / PACE)
         self.assertLess(last, standby.starts()[0])

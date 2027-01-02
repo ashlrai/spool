@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Say what failed in Verify: once on a pull request, or in one issue while `main` is red."""
+"""Say what failed in Verify: once on a pull request, or in one issue while `main` is red.
+
+With `--alone` and a commit, ends well only if that commit has passed by itself.
+"""
 
 from __future__ import annotations
 
@@ -9,6 +12,7 @@ from pathlib import Path
 import re
 import shlex
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -220,8 +224,32 @@ def queued(ref: str) -> str:
     return found[1] if found else ""
 
 
+def alone(repo: str, sha: str, token: str, opener=urllib.request.urlopen, sleep=time.sleep) -> str:
+    """How Verify of this commit ended, and nothing if it still runs after ten minutes.
+
+    GitHub can queue a request before it knows any check of its latest commit. The queue runs few
+    checks, so it would merge what only an earlier commit has passed.
+    """
+    url = f"https://api.github.com/repos/{repo}/commits/{sha}/check-runs?check_name=Verified&per_page=100"
+    for _ in range(40):
+        try:
+            runs = _request(url, token, opener=opener)["check_runs"]
+        except (urllib.error.URLError, OSError, ValueError) as err:
+            print(f"GitHub gave no answer ({err}).", file=sys.stderr)
+            runs = []
+        newest = max(runs, key=lambda run: run["id"], default={})
+        if newest.get("status") == "completed":
+            return newest["conclusion"]
+        sleep(15)
+    return ""
+
+
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
+    if args[:1] == ["--alone"]:
+        end = alone(os.environ["GITHUB_REPOSITORY"], args[1], os.environ["GITHUB_TOKEN"])
+        print(f"Verify of {args[1]} by itself: {end or 'no end yet'}")
+        return 0 if end == "success" else 1
     reports_dir = Path(args[0]) if args else None
     repo = os.environ.get("GITHUB_REPOSITORY", "")
     run_id = os.environ.get("GITHUB_RUN_ID", "")
