@@ -209,10 +209,21 @@ impl Queue<'_> {
             true => notes.len().saturating_sub(1),
             false => notes.iter().rposition(|note| back(&note.text)).unwrap_or(0),
         };
-        let duplicate = notes[since..].iter().any(|note| note.text == text);
+        let record = self.record(&entry);
+        let asks = entry.status == Status::Held && entry.reason.as_deref() == Some("asked");
+        // An agent that waits for an answer had the notes that it read before it asked.
+        let had = |note: &Note| {
+            let sent = record
+                .as_ref()
+                .map_or(vec![], |rec| recipients(rec, note.id));
+            asks && !sent.is_empty()
+        };
+        let duplicate = notes[since..]
+            .iter()
+            .any(|note| note.text == text && !had(note));
         // The inbox has to see an Undo, also after the last call.
         ensure!(
-            duplicate || back(&text) || reachable(&entry, self.record(&entry).as_ref()),
+            duplicate || back(&text) || reachable(&entry, record.as_ref()),
             "this job will not call another agent, so no agent would read a note"
         );
         // The hosted runner accepts one exact public request. Any extra text
@@ -235,7 +246,7 @@ impl Queue<'_> {
             save(&self.note_path(id), &Book { version: 1, notes })?;
         }
         // Its agent asked, and this is the answer.
-        if entry.status == Status::Held && entry.reason.as_deref() == Some("asked") {
+        if asks {
             entry.set(Status::Queued, None);
             save(&self.receipt(id), &entry)?;
         }

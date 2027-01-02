@@ -171,6 +171,7 @@ pub(super) fn run(queue: &Queue, pool: &Path, options: &Options) -> Result<Value
         argv.extend([name.into(), text(path)?]);
     }
     let begun = queue.stop_generation()?;
+    let over = || queue.stop_generation().is_ok_and(|now| now != begun);
     let end = Instant::now() + Duration::from_secs(options.for_seconds);
     let (mut added, mut all) = (vec![], Map::<Value>::new());
     let mut missions = BTreeSet::new();
@@ -184,7 +185,7 @@ pub(super) fn run(queue: &Queue, pool: &Path, options: &Options) -> Result<Value
         };
         // A precheck may take long enough for another edit.
         let before = inputs.stamps(&file);
-        let last_look = match look(&argv, &file) {
+        let last_look = match look(&argv, &file, &over) {
             Ok(rows) => {
                 for (name, row) in rows {
                     if row["state"] == "queued" {
@@ -232,13 +233,16 @@ pub(super) fn run(queue: &Queue, pool: &Path, options: &Options) -> Result<Value
     Ok(json!({"version":1,"added":added,"schedules":all,"summary":lines.join("\n")}))
 }
 
-/// One look at all schedules, with what is new about each.
-fn look(argv: &[String], file: &Path) -> Result<Vec<(String, Value)>> {
+/// One look at all schedules, with what is new about each. A precheck can take an hour. It ends
+/// with Spool, and once somebody stops the queue, so that it adds nothing after that.
+fn look(argv: &[String], file: &Path, over: &dyn Fn() -> bool) -> Result<Vec<(String, Value)>> {
     let mut log = tempfile::tempfile()?;
     let folder = file.parent().context("missing folder")?;
     let command = transport::command(argv, folder, &["HOME".into()])?;
-    let fine = transport::run_logged(command, LONGEST_LOOK_MS, log.try_clone()?)
-        .context("Python 3.9 or later is required")?;
+    let fine = match transport::run_wanted(command, LONGEST_LOOK_MS, log.try_clone()?, over) {
+        Err(_) if over() => true,
+        ran => ran.context("Python 3.9 or later is required")?,
+    };
     log.rewind()?;
     let mut said = String::new();
     log.take(spec::MAX as u64).read_to_string(&mut said)?;

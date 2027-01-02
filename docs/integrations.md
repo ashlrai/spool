@@ -283,7 +283,9 @@ work, it asks the queue to hold new jobs. What is running goes on to its end. Th
 at most 15 minutes. If a call is still going then, it puts the update off and the queue goes
 on. A pass that dies lets go within 20 seconds, because the request has an end time that the
 queue reads. If the update of a tool breaks off, Spool does not try that version again and says
-so in the inbox. It goes on with the next version. `spool queue status` says why the queue waits and until when. The app does the
+so in the inbox. It goes on with the next version. If you go back to the version before an
+update, it leaves that until the next one too. `spool upkeep apply --now` tries either again.
+`spool queue status` says why the queue waits and until when. The app does the
 same while it is open, once you allow it there. A change of `pool.json` ends the permission,
 and so does `spool upkeep disable`.
 

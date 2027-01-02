@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use std::{
     fs,
     path::PathBuf,
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -340,4 +340,67 @@ fn stopping_the_queue_ends_a_schedule_that_waits() {
         thread::sleep(Duration::from_millis(50));
     }
     assert!(waits.wait().unwrap().success());
+}
+
+/// A schedule whose precheck found something to do, but does not say so before its time is up.
+fn slow_precheck() -> Example {
+    let example = Example::new(
+        "import time\nopen('began', 'w').write(str(os.getpid()))\n\
+        for _ in range(900):\n    os.path.exists('go') and sys.exit()\n    time.sleep(0.05)",
+    );
+    example.approve_what_it_names();
+    example
+}
+
+fn start(example: &Example) -> Child {
+    let mut schedule = example.command(&["schedule", "nightly.json"]);
+    schedule.stdout(Stdio::piped()).spawn().unwrap()
+}
+
+/// The process of the precheck, once it runs.
+fn precheck(example: &Example) -> i32 {
+    let end = Instant::now() + Duration::from_secs(60);
+    loop {
+        assert!(Instant::now() < end, "no precheck began");
+        let began = fs::read_to_string(example.root().join("began")).unwrap_or_default();
+        if let Ok(id) = began.parse() {
+            return id;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_stop_ends_a_precheck_and_adds_nothing() {
+    let example = slow_precheck();
+    let schedule = start(&example);
+    precheck(&example);
+    example.run(&["stop"]);
+    let out = schedule.wait_with_output().unwrap();
+    fs::write(example.root().join("go"), "").unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(said["added"], json!([]), "{said}");
+    assert_eq!(example.jobs(), 0);
+    // That time is not lost. Whoever starts it again gets the job.
+    let out = example.run(&["schedule", "nightly.json"]);
+    assert_eq!(out["schedules"]["tidy"]["state"], "queued", "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_precheck_ends_with_the_command_that_waits_for_it() {
+    let example = slow_precheck();
+    let mut schedule = start(&example);
+    let precheck = precheck(&example);
+    // SAFETY: plain calls without memory. Zero asks whether the process is still there.
+    let signal = |id: i32, signal: i32| unsafe { libc::kill(id, signal) == 0 };
+    assert!(signal(schedule.id() as i32, libc::SIGINT));
+    assert!(!schedule.wait().unwrap().success());
+    let end = Instant::now() + Duration::from_secs(20);
+    while signal(precheck, 0) {
+        assert!(Instant::now() < end, "the precheck goes on");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(example.jobs(), 0);
 }
