@@ -673,20 +673,28 @@ impl<'a> See<'a> {
             if linked {
                 answers.push(Answer::open("", &draft.link, &[]));
             }
+            let key = draft.key();
             Some(Entry {
                 since: draft.at,
                 from: Some(draft.by).filter(|by| !by.is_empty()),
                 answers,
-                ..Entry::new(
-                    "request",
-                    &draft.id,
-                    format!("Give “{title}” to an agent?"),
-                    why,
-                )
+                ..Entry::new("request", &key, format!("Give “{title}” to an agent?"), why)
             })
         };
         let drafts = requests::waiting(self.state).into_iter();
-        drafts.filter_map(entry).collect()
+        let drafts = drafts.filter(|draft| !draft.declined(self.book.gone.keys()));
+        let mut all: Vec<_> = drafts.filter_map(entry).collect();
+        all.extend(requests::gaps(self.state).into_iter().map(|gap| {
+            let there = format!("https://github.com/{}/issues", gap.repo);
+            let about = digest(format!("{} {}", gap.repo, gap.why).as_bytes());
+            let ask = format!("Look at what people asked for in {}.", gap.repo);
+            Entry {
+                since: Some(gap.at),
+                answers: vec![Answer::open("", &there, &[]), Answer::go("")],
+                ..Entry::new("gap", &about[..12], ask, gap.why)
+            }
+        }));
+        all
     }
 
     /// What somebody asked for and nobody did, since its check passed before anybody began.
@@ -932,6 +940,23 @@ impl<'a> See<'a> {
                         "It failed, and Spool keeps trying.{BROKE}{}",
                         show::plain(&why)
                     ),
+                )
+            });
+        }
+        let stuck = service::stuck_schedules(self.state).into_iter();
+        for (_, name, stuck) in stuck.filter(|(_, _, stuck)| stuck.asks()) {
+            let why = show::plain(&stuck.why);
+            out.push(Entry {
+                since: Some(stuck.since),
+                answers: vec![
+                    Answer::open("See what runs", "queue", &["service", "status"]),
+                    Answer::go("Not now"),
+                ],
+                ..Entry::new(
+                    "schedule",
+                    &format!("{name}-{}", &digest(why.as_bytes())[..8]),
+                    format!("Look at why the schedule {name} adds no job."),
+                    why,
                 )
             });
         }

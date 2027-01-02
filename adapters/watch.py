@@ -263,10 +263,17 @@ class Pins:
                 self.files[path] = (target, now, digest, kind)
 
 
+# The way to the internet where that leads through a proxy or needs certificates of its own, and where
+# settings are. `spool service` keeps the same ones.
+WAYS = ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy", "SSL_CERT_FILE",
+        "SSL_CERT_DIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME")
+
+
 def shell():
-    """What the queue needs of ours: its programs, and where a person is signed in to them."""
+    """What the queue needs of ours: its programs, where a person is signed in to them, and how they
+    get there."""
     path = os.environ.get("PATH", os.defpath).split(os.pathsep)
-    kept = {key: os.environ[key] for key in ("HOME", "USERPROFILE", "SystemRoot") if key in os.environ}
+    kept = {key: os.environ[key] for key in ("HOME", "USERPROFILE", "SystemRoot", *WAYS) if key in os.environ}
     return dict(kept, PATH=os.pathsep.join(filter(os.path.isabs, path)))
 
 

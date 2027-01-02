@@ -1179,7 +1179,8 @@ class WatchTests(unittest.TestCase):
             return real(*args, **kwargs)
 
         path = os.pathsep.join(("relative", str(self.root), ""))
-        given = {"PATH": path, "HOME": str(self.root), "WATCH_SECRET": "PRIVATE"}
+        kept = {"HOME": str(self.root), "https_proxy": "http://proxy.invalid", "XDG_CONFIG_HOME": "/settings"}
+        given = {"PATH": path, "WATCH_SECRET": "PRIVATE", **kept}
         output = io.StringIO()
         with patch.object(sys, "argv", self.command("--once")), contextlib.redirect_stdout(output):
             with patch.dict(watch.os.environ, given, clear=True), patch.object(
@@ -1188,7 +1189,7 @@ class WatchTests(unittest.TestCase):
                 self.assertEqual(watch.main(), 0)
         self.assertTrue(said)
         for env in said:
-            self.assertEqual(env, {"PATH": str(self.root), "HOME": str(self.root)})
+            self.assertEqual(env, {"PATH": str(self.root), **kept})
 
     def test_closed_output_exits_cleanly_and_keeps_the_job(self):
         reader, writer = os.pipe()
