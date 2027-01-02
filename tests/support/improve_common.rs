@@ -307,7 +307,7 @@ fn edit(path: &Path, change: impl Fn(&mut Value)) {
     fs::write(path, data.to_string()).unwrap();
 }
 
-/// Stands in for GitHub: one bare repository, one pull request, the checks
+/// Stands in for GitHub: one bare repository, one pull request for each branch, the checks
 /// named in `ci` and the open issues in `issues`. With `strict` it merges only what has the
 /// newest commit of `main`, and says that otherwise. It lists the issues with the label,
 /// one on a page, merges for real and closes what the merged text says it does.
@@ -324,6 +324,9 @@ def git(*args):
                           check=True, capture_output=True, text=True).stdout.strip()
 with (root / "calls").open("a") as log:
     print(json.dumps(argv), file=log)
+if len(argv) > 2 and (root / f"request-{argv[2]}").exists():
+    file = root / f"request-{argv[2]}"
+login = os.environ.get("LOGIN")
 now = json.loads(file.read_text()) if file.exists() else None
 verb = argv[1]
 def lines(name):
@@ -341,7 +344,9 @@ def result(check, head):
     if "then" in check and head in lines("again"):
         check["conclusion"] = check["then"]
     return check
-if argv[0] == "repo" and "visibility" in argv:
+if argv[:2] == ["api", "user"]:
+    print(login or sys.exit("HTTP 403: Resource not accessible by integration"))
+elif argv[0] == "repo" and "visibility" in argv:
     print((root / "visibility").read_text())
 elif argv[0] == "api" and "/check-runs" in verb and "details_url" in argv[-1]:
     link = "https://github.com/acme/app/actions/runs/1/job/22"
@@ -377,11 +382,17 @@ elif argv[0] == "run":
     said = job if job.exists() else root / "said"
     print("test\tRun\t" + (said.read_text() if said.exists() else "KeyError: 'windows'"))
 elif verb == "list":
-    theirs = now and "--head" in argv and now.get("headRefName", "spool/improve") not in argv
-    print(json.dumps([now] if now and now["state"] == "OPEN" and not theirs else []))
+    each = [json.loads(one.read_text()) for name in ("request", "request-*") for one in root.glob(name)]
+    named = lambda one: "--head" not in argv or one.get("headRefName", "spool/improve") in argv
+    print(json.dumps([one for one in each if one["state"] == "OPEN" and named(one)]))
 elif verb == "create":
-    now = dict(number=7, url="https://github.com/acme/app/pull/7", state="OPEN", body=sys.stdin.read(),
-               headRefName=argv[argv.index("--head") + 1],
+    number, head = 7, argv[argv.index("--head") + 1]
+    other = lambda one: one["state"] == "OPEN" and one.get("headRefName", "spool/improve") != head
+    while file.exists() and other(json.loads(file.read_text())):
+        number += 1
+        file = root / f"request-{number}"
+    now = dict(number=number, url=f"https://github.com/acme/app/pull/{number}", state="OPEN",
+               body=sys.stdin.read(), headRefName=head, author=dict(login=login or "app/bot"),
                title=argv[argv.index("--title") + 1], mergeCommit=None, isCrossRepository=False)
     print(now["url"])
 elif verb == "view":

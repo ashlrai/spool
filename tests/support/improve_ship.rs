@@ -3,13 +3,20 @@
 #[cfg(unix)]
 fn four_are_ready(file: &str, text: &str, log: &str) -> Factory {
     let f = four_wait("import a, b, c, d");
-    f.ships();
-    fs::write(f.root().join("said"), log).unwrap();
-    f.checks(
-        json!([{"name":"Linux","conclusion":"SUCCESS"}, {"name":"Windows","with":[file, text],
-        "detailsUrl":"https://github.com/acme/app/actions/runs/1/job/22"}]),
-    );
+    f.waits_for_github(file, text, log);
     f
+}
+
+#[cfg(unix)]
+impl Factory {
+    fn waits_for_github(&self, file: &str, text: &str, log: &str) {
+        self.ships();
+        fs::write(self.root().join("said"), log).unwrap();
+        self.checks(
+            json!([{"name":"Linux","conclusion":"SUCCESS"}, {"name":"Windows","with":[file, text],
+            "detailsUrl":"https://github.com/acme/app/actions/runs/1/job/22"}]),
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -264,6 +271,158 @@ fn what_is_merged_without_its_commits_has_arrived() {
         f.json(&["queue", "work", "--live"]);
         f.until("released", json!(merged));
     }
+}
+
+#[cfg(unix)]
+fn only(f: &Factory, parts: &[&str]) {
+    edit(&f.root().join("improve.json"), |program| {
+        let areas = program["areas"].as_array_mut().unwrap();
+        areas.retain(|area| parts.contains(&area["id"].as_str().unwrap()));
+    });
+}
+
+/// The same project with a loop of somebody else, who has `login` on GitHub and these parts.
+#[cfg(unix)]
+fn colleague(of: &Factory, login: &str, parts: &[&str]) -> Factory {
+    let f = four_parts("import a, b, c, d");
+    only(&f, parts);
+    let (app, hub) = (f.root().join("app"), of.root().join("hub.git"));
+    fs::remove_dir_all(&app).unwrap();
+    of.git(&["clone", "-q", hub.to_str().unwrap(), app.to_str().unwrap()]);
+    edit(&f.root().join("improve.json"), |program| {
+        program["ship"] = json!({"every_minutes":0});
+    });
+    fs::create_dir(f.root().join("bin")).unwrap();
+    fs::write(f.root().join("bin/gh"), "").unwrap();
+    of.before("gh", "LOGIN=ann; export LOGIN");
+    let gh = of.root().join("bin/real-gh");
+    f.before("gh", &format!("LOGIN={login} exec {gh:?} \"$@\""));
+    f
+}
+
+#[cfg(unix)]
+impl Factory {
+    fn branch_there(&self) -> String {
+        let status = self.json(&["improve", "status"]);
+        let branch = status["delivery"]["branch"].as_str();
+        branch.unwrap_or("spool/improve").to_owned()
+    }
+    /// What GitHub has on a branch, if it has that.
+    fn on_hub(&self, what: &str) -> String {
+        let hub = self.root().join("hub.git");
+        self.git(&["-C", hub.to_str().unwrap(), "show", what])
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn two_people_with_one_branch_hold_each_other_up_no_more() {
+    // An app has no login of its own. Then nobody knows at first whose the request is.
+    for login in ["ben", ""] {
+        let ann = four_parts("import a, b, c, d");
+        only(&ann, &["a", "b", "d"]);
+        ann.turns(2);
+        // One check fails with a change of Ann, and its log names nobody.
+        ann.waits_for_github("a.py", "return 1", "");
+        let ben = colleague(&ann, login, &["a", "c"]);
+        assert_eq!(ann.pass()["delivery"]["stage"], "checking");
+        let first = ann.request();
+        // A part that the request changes comes last, also if that branch has our own name.
+        let open = ben.pass()["open"].as_array().unwrap().clone();
+        let open: Vec<_> = open.iter().map(|row| row["area"].as_str().unwrap()).collect();
+        assert_eq!(open, ["c", "a"]);
+        ben.round();
+        if login == "ben" {
+            assert_ne!(ben.branch_there(), "spool/improve");
+            assert_eq!(ann.request()["body"], first["body"]);
+        }
+        let there = |file: &str| ann.on_hub(&format!("main:{file}")).ends_with("return 1");
+        for _ in 0..12 {
+            if there("b.py") && there("c.py") && there("d.py") {
+                break;
+            }
+            ann.pass();
+            ben.pass();
+        }
+        assert!(there("b.py") && there("c.py") && there("d.py"), "{login:?}");
+        assert!(!there("a.py"));
+        assert_ne!(ann.branch_there(), ben.branch_there());
+        // Nothing in its name says whose it is.
+        for branch in [ann.branch_there(), ben.branch_there()] {
+            let rest = branch.strip_prefix("spool/improve").unwrap();
+            let id = rest.strip_prefix('-').unwrap_or_default();
+            assert!(rest.is_empty() || id.len() == 6 && id.bytes().all(|b| b.is_ascii_hexdigit()));
+        }
+    }
+}
+
+/// Whoever merges it, a change closes the issue that it is for.
+#[cfg(unix)]
+#[test]
+fn a_request_that_another_spool_rewrites_still_closes_its_issue() {
+    let ann = four_are_ready("a.py", "never there", "");
+    let ben = colleague(&ann, "ann", &["c"]);
+    edit(&ben.root().join("improve.json"), |program| program["issues"] = json!("agent ready"));
+    let set = json!({"createdAt":"2026-01-01T12:00:00Z","label":{"name":"agent ready"},"actor":{"login":"ann"}});
+    ann.issues(&[json!({"number":12,"title":"Return one","bodyText":"In c.","lastEditedAt":null,
+        "authorAssociation":"OWNER","author":{"login":"ann"},"comments":{"nodes":[]},
+        "labels":{"nodes":[{"name":"agent ready"},{"name":"c"}]},"timelineItems":{"nodes":[set]}})]);
+    ann.checks(json!([{"name":"Linux"}]));
+    ben.round();
+    assert!(ann.request()["body"].as_str().unwrap().contains("\n\nCloses #12\n\n"));
+    ann.lands("later.py");
+    for _ in 0..2 {
+        // Sent with what both made, and once more with the next change.
+        ann.pass();
+        ann.recall("at", json!(1));
+        let request = ann.request();
+        let body = request["body"].as_str().unwrap();
+        assert!(body.contains("Add later.py"), "{body}");
+        assert_eq!(body.matches("Closes #12\n").count(), 1, "{body}");
+    }
+    ann.checks(json!([{"name":"Linux","conclusion":"SUCCESS"}]));
+    ann.until("merged", json!(1));
+    assert_eq!(ann.still_open(), Vec::<u64>::new());
+}
+
+/// The record of a loop can get lost, or it goes on somewhere else. Its request goes on with it.
+#[cfg(unix)]
+#[test]
+fn a_loop_without_its_record_finds_its_own_branch_and_request() {
+    let ann = four_are_ready("a.py", "never there", "");
+    ann.checks(json!([{"name":"Linux"}]));
+    let ben = colleague(&ann, "ben", &["c"]);
+    ann.pass();
+    ben.round();
+    let own = ben.branch_there();
+    assert_ne!(own, "spool/improve");
+    let record = |f: &Factory| f.root().join(".spool/improve/main/progress.json");
+    for f in [&ann, &ben] {
+        fs::remove_file(record(f)).unwrap();
+        f.json(&["improve", "pause"]);
+        f.lands("later.py");
+        f.pass();
+        assert_eq!(ann.on_hub(&format!("{}:later.py", f.branch_there())), "# More.");
+    }
+    assert_eq!((ann.branch_there(), ben.branch_there()), ("spool/improve".into(), own));
+
+    // On another computer, with a new clone and a record from before the last change.
+    let before = fs::read_to_string(record(&ann)).unwrap();
+    ann.lands("last.py");
+    fs::remove_file(record(&ann)).unwrap();
+    ann.pass();
+    ann.on_hub("spool/improve:last.py");
+    fs::remove_dir_all(ann.root().join(".spool/improve/main/tree")).unwrap();
+    ann.git(&["worktree", "prune"]);
+    ann.git(&["branch", "-qD", "spool/improve"]);
+    ann.git(&["update-ref", "-d", "refs/remotes/origin/spool/improve"]);
+    fs::write(record(&ann), before).unwrap();
+    ann.pass();
+    ann.checks(json!([{"name":"Linux","conclusion":"SUCCESS"}]));
+    ann.until("merged", json!(1));
+    ann.on_hub("main:last.py");
+    assert_eq!(ann.branch_there(), "spool/improve");
+    assert_eq!(ann.called("\"create\""), 2);
 }
 
 /// The four are out, and one of them fails there.

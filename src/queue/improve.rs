@@ -4056,7 +4056,8 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         }
         moved |= issues::step(&mut p, &mut found, held || queue.paused()?)?;
         if let Some(ship) = p.program.ship.as_ref().filter(|_| !held) {
-            p.others.look(&p.tree, ship);
+            let own = (&p.progress.delivery, &*p.progress.log);
+            p.others.look(&p.tree, ship, own);
         }
         if p.program.ship.is_some() {
             // Without an answer only a number is missing.

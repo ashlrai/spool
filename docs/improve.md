@@ -512,6 +512,15 @@ change opens a new one with all of them. `spool improve status --all` and a [pai
 phone](phone.md) name what was released last and what waits. The phone can also pause
 the loop.
 
+Several people can run a loop for one project. Give each of them a `branch` of their own in
+`improve.json`, such as `spool/ann`. Two loops that push to one branch would undo each
+other's work there. So if the open request on its branch has changes of a loop that somebody
+else runs, Spool leaves both alone and goes on with a new branch, such as
+`spool/improve-3f9a1c`. `branch` under `delivery` in `spool improve status` names it. Where
+it cannot tell who that is, it does so when such changes come a second time within a day,
+because the first ones can be its own, from before its record was lost. Here your project
+keeps the one branch that `improve.json` names.
+
 It uses `git` and [`gh`](https://cli.github.com) as you, or as the
 [account](vault.md#the-right-account-for-each-organization) you added for the owner of the
 project that `ship` goes to. If it is not clear which one that is, it does nothing on GitHub

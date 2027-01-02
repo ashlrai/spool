@@ -30,6 +30,7 @@ use std::{
 
 const LOOK: Duration = Duration::from_secs(20);
 const RETRY: Duration = Duration::from_secs(300);
+const DAY: u64 = 86_400;
 
 /// Where the last answer from GitHub never came, and until when nobody asks there again. The
 /// loop has one thread, so each of those who ask would hold up all other work once more.
@@ -535,6 +536,13 @@ pub struct Delivery {
     /// Where it delivers to, as Git calls it here. Empty while it does not.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     there: String,
+    /// What our branch is called on GitHub, since another Spool has the one of that name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    branch: Option<String>,
+    /// When changes of another Spool were seen on our branch there, and the commit it ended
+    /// with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    met: Option<(u64, String)>,
     /// The name of that branch, and the commit it ended with when it was last looked at.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     seen: Option<(String, String)>,
@@ -591,6 +599,17 @@ impl Delivery {
     pub(super) fn repeats(&self, tree: &Path) -> Vec<String> {
         let red = self.red.as_ref();
         red.map_or_else(Vec::new, |red| checks::known(tree, &red.ids))
+    }
+
+    /// Whether we pushed this commit, for a request or a search.
+    pub(super) fn sent(&self, commit: &String) -> bool {
+        let mut searches = self.search.iter();
+        self.commit == *commit || searches.any(|search| search.steps.contains(commit))
+    }
+
+    /// Our branch on GitHub.
+    pub(super) fn branch<'n>(&'n self, tree: &'n Tree) -> &'n str {
+        self.branch.as_deref().unwrap_or(&tree.branch)
     }
 
     /// Whether a request of this loop was ever there.
@@ -883,6 +902,22 @@ fn why(checks: &str, said: &str) -> String {
 
 fn still_fails(id: &str) -> String {
     format!("{id} still fails here after leaving changes out")
+}
+
+/// What stands before the issues that only the changes of another Spool close.
+const THEIRS: &str = "Another Spool put changes here, too.";
+
+/// Whether the branch that ends with this commit has changes that a Spool made and that are not
+/// of this loop.
+pub(super) fn strange(tree: &Tree, log: &[Change], there: &str, commit: &str) -> Result<bool> {
+    let made = tree.made(&format!("{there}..{commit}"))?;
+    let new = tree.text(&["rev-list", &format!("HEAD..{commit}")])?;
+    let new: BTreeSet<_> = new.lines().collect();
+    let known = |id: &String| log.iter().any(|c| c.commit.as_ref() == Some(id));
+    let mut made = made
+        .iter()
+        .filter(|(_, text)| text.contains("\nSpool-Job: "));
+    Ok(made.any(|(id, _)| new.contains(&**id) && !known(id)))
 }
 
 /// What GitHub says about a commit.
@@ -1425,7 +1460,7 @@ impl<'a> Hub<'a> {
             "--state",
             state,
             "--json",
-            "number,url,isCrossRepository,baseRefName,state",
+            "number,url,isCrossRepository,baseRefName,state,author,body",
         ];
         let base = base.map(|base| ["--base", base]);
         let known = self.hub(
@@ -1698,20 +1733,23 @@ impl<'a> Hub<'a> {
     }
 
     /// Take in what has changed on GitHub before preparing the next delivery.
-    fn prepare(&self, d: &Delivery) -> Result<(Option<String>, Vec<String>)> {
-        let branch = &self.tree.branch;
-        let seen = self.fetch(branch)?;
+    fn prepare(&self, d: &mut Delivery) -> Result<(Option<String>, Vec<String>)> {
+        let mut seen = self.fetch(d.branch(self.tree))?;
         // What someone else added to either branch is kept, and checked too.
         // What was sent or tried there last is our own.
-        let tried = |c: &&String| d.search.as_ref().is_some_and(|s| s.steps.contains(c));
-        let own = |c: &&String| **c == d.commit || tried(c);
-        if let Some(theirs) = seen.as_ref().filter(|c| !own(c)) {
-            ensure!(
-                self.brings_back(d, theirs)?.is_empty(),
-                "{branch} on GitHub has commits of somebody else, and also what was taken out of {} by force. Save what you need of it and delete it there",
-                self.ship.into
-            );
-            self.tree.take(theirs)?;
+        if let Some(theirs) = seen.clone().filter(|c| !d.sent(c)) {
+            if self.shares(d, &theirs, None)? {
+                self.part(d)?;
+                seen = self.fetch(d.branch(self.tree))?;
+            } else {
+                ensure!(
+                    self.brings_back(d, &theirs)?.is_empty(),
+                    "{} on GitHub has commits of somebody else, and also what was taken out of {} by force. Save what you need of it and delete it there",
+                    d.branch(self.tree),
+                    self.ship.into
+                );
+                self.tree.take(&theirs)?;
+            }
         }
         let left = self.tree.take(&self.there())?;
         // It may have landed with only the quick ones, and now all of them count.
@@ -1719,6 +1757,74 @@ impl<'a> Hub<'a> {
             self.tree.sift(&self.there())?;
         }
         Ok((seen, left))
+    }
+
+    /// Whether another factory works on our branch there, which then ends with the commit `seen`.
+    /// Its changes can also be our own from before this record was lost or put back to an older
+    /// one. So they count only if the request is somebody else's, or once more of them come.
+    fn shares(&self, d: &mut Delivery, seen: &str, open: Option<&Value>) -> Result<bool> {
+        let at = store::now();
+        let met = d.met.take_if(|(since, _)| !store::went_by(*since, DAY, at));
+        if let Some(met) = met.as_ref().filter(|(_, last)| last == seen) {
+            d.met = Some(met.clone());
+            return Ok(false);
+        }
+        if !strange(self.tree, self.log, &self.there(), seen)? {
+            d.met = met;
+            return Ok(false);
+        }
+        d.met = Some((at, seen.into()));
+        let listed = match open {
+            Some(_) => None,
+            None => self.pull(&[], d.branch(self.tree), "open", Some(self.target()))?,
+        };
+        let by = open
+            .or(listed.as_ref())
+            .map(|open| &open["author"]["login"]);
+        // An app has no such name, and then only time can tell.
+        let me = || {
+            self.text(&["gh", "api", "user", "--jq", ".login"], &[])
+                .ok()
+        };
+        let other = by.and_then(Value::as_str).is_some_and(|by| {
+            me().is_some_and(|me| !me.is_empty() && !me.eq_ignore_ascii_case(by))
+        });
+        Ok(other || met.is_some())
+    }
+
+    /// Leave our branch there, with its request, to the other factory. Two that push to one undo
+    /// each other's search for a change that fails. Ours go on with a branch of their own.
+    fn part(&self, d: &mut Delivery) -> Result<()> {
+        if !d.out.is_empty() {
+            self.closed(d, "")?;
+        }
+        let head = self.tree.head()?;
+        let own = format!("{}-", self.tree.branch);
+        // It can have one from before its record was lost.
+        let all = [
+            "git",
+            "ls-remote",
+            "--heads",
+            self.remote(),
+            &format!("{own}*"),
+        ];
+        let all = self.text(&all, &[])?;
+        let mut all = all
+            .lines()
+            .filter_map(|row| row.split_once("\trefs/heads/"));
+        let known = |commit: &str| {
+            let there = self.within(commit, &self.there()).unwrap_or(true);
+            !there && self.within(commit, &head).unwrap_or(false)
+        };
+        let known = all.find(|(commit, _)| known(commit));
+        let name = known.map_or_else(|| format!("{own}{}", &head[..6]), |(_, name)| name.into());
+        eprintln!(
+            "another Spool has {} on GitHub, so this one goes on with {name}",
+            d.branch(self.tree)
+        );
+        self.leave_foreign(d);
+        (d.branch, d.met) = (Some(name), None);
+        Ok(())
     }
 
     /// What this commit would bring back that somebody took out of the branch there by
@@ -2003,12 +2109,14 @@ impl<'a> Hub<'a> {
     }
 
     fn send_head(&self, d: &mut Delivery, head: &str, seen: Option<&str>) -> Result<()> {
-        let branch = &self.tree.branch;
+        let branch = &d.branch(self.tree).to_owned();
         let made = self.tree.made(&format!("{}..{head}", self.there()))?;
         if made.is_empty() && !d.out.is_empty() {
-            let number = d.number.context("missing number")?.to_string();
-            let said = self.reasons(d);
-            self.text(&["gh", "pr", "close", &number, "--comment", &said], &[])?;
+            // There is none while this only changes its branch.
+            if let Some(number) = d.number {
+                let (number, said) = (number.to_string(), self.reasons(d));
+                self.text(&["gh", "pr", "close", &number, "--comment", &said], &[])?;
+            }
             return self.closed(d, "Every change in it failed a check.");
         }
         let old = !self.brings_back(d, &d.commit)?.is_empty();
@@ -2029,8 +2137,11 @@ impl<'a> Hub<'a> {
             (d.stage, d.commit, d.why) = (Stage::Idle, head.into(), None);
             return Ok(());
         }
-        let (title, body) = self.words(&made);
-        if let Some(open) = self.pull(&[], branch, "open", Some(self.target()))? {
+        let open = self.pull(&[], branch, "open", Some(self.target()))?;
+        let before = open.as_ref().and_then(|open| open["body"].as_str());
+        let ours = seen.is_some_and(|seen| d.sent(&seen.to_owned()));
+        let (title, body) = self.words(&made, before.unwrap_or_default(), ours);
+        if let Some(open) = open {
             d.number = open["number"].as_u64();
             d.url = open["url"].as_str().map(str::to_owned);
             let number = d.number.context("missing number")?.to_string();
@@ -2070,7 +2181,10 @@ impl<'a> Hub<'a> {
     /// Title and body of the request for these changes. `Closes` is written
     /// here, not in the commits, because a change left out later stays in the
     /// history, and an issue edited after the request went out must not close.
-    fn words(&self, made: &[(String, String)]) -> (String, String) {
+    ///
+    /// What another Spool made is in none of our records, so what the request said about its
+    /// issues stays. `ours` says that we wrote it.
+    fn words(&self, made: &[(String, String)], before: &str, ours: bool) -> (String, String) {
         let first = made.first().and_then(|(_, text)| text.lines().next());
         let title = match (first, made.len()) {
             (None, _) => "Bring the branches together".into(),
@@ -2095,6 +2209,29 @@ impl<'a> Hub<'a> {
                 }
             }
         }
+        let known = |commit: &String| self.log.iter().any(|c| c.commit.as_ref() == Some(commit));
+        let others = made
+            .iter()
+            .filter(|(_, text)| text.contains("\nSpool-Job: "));
+        if others.clone().any(|(commit, _)| !known(commit)) {
+            let head = before.split("\n### ").next().unwrap_or_default();
+            let from = if ours { THEIRS } else { "" };
+            let head = head.split_once(from).map_or("", |(_, rest)| rest);
+            let own = |line: &str| {
+                let issue = line.rsplit_once('#').and_then(|(_, n)| n.parse().ok());
+                issue.is_none_or(|n| self.log.iter().any(|c| c.issue == Some(n)))
+            };
+            let kept = head.lines().map(str::trim);
+            let kept = kept.filter(|line| {
+                ["Closes #", "Part of #"]
+                    .iter()
+                    .any(|w| line.starts_with(w))
+            });
+            let kept: Vec<_> = kept.filter(|line| !own(line)).collect();
+            if !kept.is_empty() {
+                body.push_str(&format!("\n\n{THEIRS}\n\n{}", kept.join("\n\n")));
+            }
+        }
         for (_, text) in made {
             body.push_str("\n\n### ");
             body.push_str(text);
@@ -2105,9 +2242,10 @@ impl<'a> Hub<'a> {
 
     /// Rewrite the open request from the log as it is now, without sending a
     /// new commit or starting the checks again.
-    fn refresh(&self, d: &Delivery, head: &str) -> Result<()> {
+    fn refresh(&self, d: &Delivery, head: &str, before: &Value) -> Result<()> {
         let made = self.tree.made(&format!("{}..{head}", self.there()))?;
-        let (title, body) = self.words(&made);
+        let before = before.as_str().unwrap_or_default();
+        let (title, body) = self.words(&made, before, d.sent(&head.to_owned()));
         let number = d.number.context("missing number")?.to_string();
         self.text(
             &[
@@ -2443,7 +2581,8 @@ impl<'a> Hub<'a> {
         let failed = search.checks.join(", ");
         if search.low < search.high {
             let at = search.next();
-            let there = self.fetch(&self.tree.branch)?;
+            let branch = d.branch.as_ref().unwrap_or(&self.tree.branch);
+            let there = self.fetch(branch)?;
             let known = |c: &String| *c == d.commit || search.steps.contains(c);
             if !there.as_ref().is_some_and(known) {
                 // Somebody added something. All of it is checked once more.
@@ -2465,7 +2604,7 @@ impl<'a> Hub<'a> {
             let next = &search.steps[at];
             // GitHub can be slow to show what is there already.
             if there.as_ref() != Some(next) {
-                self.push(&self.tree.branch, next, there.as_deref(), &[])?;
+                self.push(branch, next, there.as_deref(), &[])?;
                 d.at = store::now();
             }
             return Ok(());
@@ -2884,7 +3023,7 @@ impl<'a> Hub<'a> {
     fn foreign(&self, d: &Delivery, now: &Value) -> bool {
         let other = now["headRefName"]
             .as_str()
-            .is_some_and(|branch| branch != self.tree.branch);
+            .is_some_and(|branch| branch != d.branch(self.tree));
         let head = now["headRefOid"].as_str().unwrap_or_default();
         let sent =
             || head == d.commit || d.search.iter().any(|s| s.steps.iter().any(|c| c == head));
@@ -2937,7 +3076,7 @@ impl<'a> Hub<'a> {
     fn look(&self, q: &Queue, d: &mut Delivery, watch: &mut Watch) -> Result<Option<Value>> {
         let number = d.number.context("missing number")?.to_string();
         let view = || {
-            let what = "state,url,headRefName,headRefOid,mergeCommit,mergeable,statusCheckRollup";
+            let what = "state,url,headRefName,headRefOid,mergeCommit,mergeable,statusCheckRollup,author,body";
             self.hub(&["gh", "pr", "view", &number, "--json", what], &[])
         };
         let now = view()?;
@@ -2958,6 +3097,15 @@ impl<'a> Hub<'a> {
             _ => bail!("GitHub gave no state for the pull request"),
         }
         let head = now["headRefOid"].as_str().context("missing commit")?;
+        if !d.sent(&head.to_owned()) {
+            self.fetch_target()?;
+            self.fetch(d.branch(self.tree))?;
+            if self.shares(d, head, Some(&now))? {
+                // Ours go out again, as a request of our own.
+                self.part(d)?;
+                return Ok(None);
+            }
+        }
         let seen = self.seen(&now)?;
         if self.clashes(&now["mergeable"], head)? {
             // Someone else's merge came in between. Checks do not even start.
@@ -2979,11 +3127,10 @@ impl<'a> Hub<'a> {
             if self.stuck(d) {
                 // A search checks subsets. Put it back together so the repair
                 // sees the checks and the exact changes that went out together.
-                let there = self.fetch(&self.tree.branch)?;
-                if there.as_ref().is_some_and(|c| {
-                    *c == d.commit || d.search.as_ref().is_some_and(|s| s.steps.contains(c))
-                }) {
-                    self.push(&self.tree.branch, &d.commit, there.as_deref(), &[])?;
+                let branch = d.branch(self.tree);
+                let there = self.fetch(branch)?;
+                if there.as_ref().is_some_and(|c| d.sent(c)) {
+                    self.push(branch, &d.commit, there.as_deref(), &[])?;
                     d.search = None;
                     d.at = store::now();
                 } else {
@@ -3113,7 +3260,7 @@ impl<'a> Hub<'a> {
         if d.queued {
             if self.queued(&number)? {
                 // The queue merges later. Keep Closes in step with the issues.
-                self.refresh(d, head)?;
+                self.refresh(d, head, &now["body"])?;
                 d.why = Some("In GitHub's merge queue".into());
             } else {
                 let now = view()?;
@@ -3142,7 +3289,7 @@ impl<'a> Hub<'a> {
         }
         // The issue may have been edited since the request went out. GitHub
         // closes whatever the merged text still names.
-        self.refresh(d, head)?;
+        self.refresh(d, head, &now["body"])?;
         // Only the exact commit whose checks were read here.
         let merge = ["gh", "pr", "merge", &number, "--merge"];
         let merge = [&merge[..], &["--match-head-commit", head]].concat();
@@ -3466,6 +3613,9 @@ pub fn step(
     let mut d = progress.delivery.clone();
     let before = json!(d);
     d.there = hub.there();
+    // A person gave it another name since.
+    let own = format!("{}-", tree.branch);
+    d.branch.take_if(|branch| !branch.starts_with(&own));
     take_finished(&mut d, dir, watch);
     let mended = |(_, run): &(String, Option<Mending>)| {
         let run = run.as_ref();

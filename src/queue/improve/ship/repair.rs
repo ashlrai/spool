@@ -981,11 +981,11 @@ fn adopt(
         over("the request changed")
     );
     hub.fetch_target()?;
-    let (seen, _) = hub.prepare(d)?;
     ensure!(
-        seen.as_deref() == Some(expected),
+        hub.fetch(d.branch(hub.tree))?.as_deref() == Some(expected),
         over("the request changed on GitHub")
     );
+    hub.prepare(&mut d.clone())?;
     let head = hub.rest(d)?;
     if head != asked.head && hub.repaired(&head, &asked.head, ids)? {
         return Ok(Adopted::There(head));
