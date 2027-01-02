@@ -3179,12 +3179,22 @@ fn blamed(d: &mut Delivery, watch: &mut Watch) {
     let Some(run) = watch.blame.take() else {
         return;
     };
-    let found = run.join().ok().and_then(Result::ok).flatten();
-    if let Some(blame) = d.blame.take() {
-        match found {
-            Some(_) => d.blame = Some(Blame { found, ..blame }),
-            None => d.nobody(&blame.checks, NOBODY),
+    let found = run.join();
+    let Some(blame) = d.blame.take() else {
+        return;
+    };
+    match found {
+        Ok(Ok(Some(found))) => {
+            let found = Some(found);
+            d.blame = Some(Blame { found, ..blame });
         }
+        Ok(Ok(None)) => d.nobody(&blame.checks, NOBODY),
+        // It says nothing about the changes, so the next look begins again.
+        Ok(Err(error)) => {
+            eprintln!("no search for the change to blame: {error:#}");
+            d.unsent = None;
+        }
+        Err(_) => d.unsent = None,
     }
 }
 
