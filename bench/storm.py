@@ -8,7 +8,8 @@ computer, so it needs no account and no network.
     python3 -B bench/storm.py --seconds 600
 
 It ends with 1 if a change was lost or got in twice, if a wrong one got in, if a good one was
-blamed for a check, if an issue was closed without its change, or if the loop did not come to rest.
+blamed for a check or left out, if an issue was closed without its change, or if the loop did not
+come to rest.
 Then its folder stays for a look. `--seed` picks the weather of an earlier storm again, but not the
 exact moments."""
 
@@ -125,6 +126,10 @@ def faults(wrote, log, main, people, still, rest):
             found.append(f"g_{name} landed in {change['job']} and is lost")
         if state == "broke" and "failed" in why and kinds.get(name) == {"good"}:
             found.append(f"g_{name} is good and was blamed: {why}")
+        # Everybody adds to the end of a file, and all of that can stay. With an issue that
+        # somebody closed it says so.
+        if state == "overtaken" and not why:
+            found.append(f"g_{name} was left out because of what others added")
     issues = {}
     for did in people:
         issues.setdefault(did["number"], []).append(did)

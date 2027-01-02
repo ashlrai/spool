@@ -33,12 +33,15 @@ class Faults(unittest.TestCase):
         out = landed(ONE, state="broke", why="whole failed on GitHub with it.")
         self.assertEqual(self.faults("bad", [out, landed(TWO)], {TWO: 1}), [])
 
-    def test_a_good_change_must_not_be_blamed_for_a_check(self):
+    def test_a_good_change_must_not_be_blamed_or_left_out(self):
         out = landed(ONE, state="broke", why="whole failed on GitHub with it.")
         self.assertEqual(self.faults(log=[out, landed(TWO)], main={TWO: 1}),
                          [f"g_{ONE} is good and was blamed: whole failed on GitHub with it."])
-        # Somebody else can have changed the same lines.
-        out["why"] = "It no longer fits what is on main."
+        # Nor left out because somebody else added to the same file. Its issue can be closed.
+        out.update(state="overtaken", why=None)
+        self.assertEqual(self.faults(log=[out, landed(TWO)], main={TWO: 1}),
+                         [f"g_{ONE} was left out because of what others added"])
+        out["why"] = "Its issue was closed or lost its label."
         self.assertEqual(self.faults(log=[out, landed(TWO)], main={TWO: 1}), [])
 
     def test_an_issue_is_closed_only_with_its_change(self):
