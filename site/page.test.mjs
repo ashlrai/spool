@@ -189,7 +189,7 @@ describe('site pages', { concurrency: 6 }, () => {
       await expect.poll(frame).toBe(still)
       await page.getByRole('link', { name: 'Play the 21-second story' }).press('Enter')
       await expect(page).toHaveURL(play.to)
-      await expect(page.locator('svg')).toBeVisible()
+      await expect(page.locator('svg:root')).toBeVisible()
       await expect.poll(frame).not.toBe(await frame())
     } finally {
       await page.close()
