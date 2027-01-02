@@ -783,6 +783,40 @@ fn two_changes_that_fail_the_same_check_are_both_found() {
     assert_eq!((&done["landed"], &done["broke"]), (&json!(2), &json!(2)));
 }
 
+/// `b` fails a check only beside `a`, and no log says so. Meanwhile somebody merged what no longer
+/// fits with `d`.
+#[cfg(unix)]
+#[test]
+fn what_fails_only_together_is_found_also_when_a_merge_clashes_with_another_change() {
+    let log = "12:00:00.1Z ✗ slow 1.0 s\n12:00:00.2Z ✓ whole 0.1 s\nKeyError: 'nt'";
+    for (slow, merged) in [("assert a.value() + b.value() < 2", 1), ("raise SystemExit(1)", 0)] {
+        let f = four_are_ready("b.py", "return 1", log);
+        f.slow(&format!("import a, b\n{slow}\n"));
+        assert_eq!(f.pass()["landed"], 4);
+        fs::write(f.root().join("app/d.py"), "def value():\n    return 2\n").unwrap();
+        f.commit("By somebody else");
+        f.git(&["push", "-q", "origin", "main"]);
+        let mut done = f.pass();
+        for _ in 0..8 {
+            if done["delivery"]["merged"] == merged && done["delivery"]["stage"] != "checking" {
+                break;
+            }
+            done = f.pass();
+        }
+        assert_eq!(done["delivery"]["merged"], merged, "{}", done["delivery"]);
+        if merged == 0 {
+            // Main fails it by itself, so nothing is to blame and nothing was left out for it.
+            assert_eq!(done["delivery"]["why"], "slow fails here. Nothing was sent");
+            continue;
+        }
+        for (name, value) in [("a", 1), ("b", 0), ("c", 1), ("d", 2)] {
+            let code = f.git(&["show", &format!("origin/main:{name}.py")]);
+            assert!(code.ends_with(&format!("return {value}")), "{name}: {done}");
+        }
+        assert_eq!((count(&done), &done["overtaken"]), ([2, 0, 1], &json!(1)), "{done}");
+    }
+}
+
 /// The check fails with `a` until `c` comes, and with `d`. So it begins to fail with `a`, which is
 /// innocent once all of them are there.
 #[cfg(unix)]

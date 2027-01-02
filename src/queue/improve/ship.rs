@@ -1781,11 +1781,11 @@ impl<'a> Hub<'a> {
                 }
             }
             if d.out.len() == n {
-                // One wrong change hides the next one that fails the same check, and here no log
-                // points at it.
+                // One wrong change hides the next one that fails the same check, and two can fail
+                // it only together. Here no log points at them.
                 let mut hidden = None;
                 let state = state(&head)?;
-                let new = n > 0 && known.as_ref() != Some(&state);
+                let new = known.as_ref() != Some(&state);
                 d.unsent = Some((store::now(), state));
                 for (id, said) in failing.iter().filter(|_| new) {
                     if let Some(change) = self.culprit(&base, &head, id)? {
@@ -1800,14 +1800,12 @@ impl<'a> Hub<'a> {
             if d.out.len() == n {
                 let last = d.red.as_ref().and_then(|red| red.repair.as_ref());
                 d.why = last.and_then(|repair| repair.why.clone()).or_else(|| {
-                    Some(format!(
-                        "{} still fails here after leaving changes out. Nothing was sent",
-                        failing
-                            .iter()
-                            .map(|(id, _)| id.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ))
+                    let ids: Vec<_> = failing.iter().map(|(id, _)| id.as_str()).collect();
+                    let said = match n {
+                        0 => format!("{} fails here", ids.join(", ")),
+                        _ => still_fails(&ids.join(", ")),
+                    };
+                    Some(format!("{said}. Nothing was sent"))
                 });
                 d.stage = Stage::Failing;
                 d.search = None;
