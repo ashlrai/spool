@@ -46,11 +46,28 @@ def git(folder, *words):
     # Nothing is written, not even the index, and no program that the project names for this runs.
     argv = ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(folder), *words]
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+    # Git would get a file that a partial clone lacks with a program that the project can name.
+    env["GIT_ALLOW_PROTOCOL"] = "none"
     try:
         done = subprocess.run(argv, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=SECONDS)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return done.stdout.decode("utf-8", "surrogateescape") if done.returncode == 0 else None
+
+
+def uncommitted(folder):
+    """Whether files there are not committed. None says that nobody knows, for example
+    because the folder is gone."""
+    names = git(folder, "config", "--list", "--name-only", "-z")
+    # To see whether a file changed, Git starts its filter, and a project can name that one.
+    filters = {name for name in (names or "").split("\0") if name.startswith("filter.")}
+    # With -c the first "=" ends the name.
+    if names is None or any("=" in name for name in filters):
+        return None
+    blank = [word for name in sorted(filters) for word in ("-c", name + "=")]
+    # A repository inside of this one has settings of its own, so nobody looks into it.
+    found = git(folder, *blank, "status", "--porcelain", "--ignore-submodules=dirty")
+    return None if found is None else bool(found)
 
 
 def worktree(block):
@@ -65,9 +82,7 @@ def worktree(block):
             row["branch"] = value[len("refs/heads/"):] if value.startswith("refs/heads/") else value
     require(row["path"], "worktrees_unreadable")
     if row["commit"]:
-        found = git(row["path"], "status", "--porcelain")
-        # None says that nobody knows, for example because the folder is gone.
-        row["uncommitted"] = None if found is None else bool(found)
+        row["uncommitted"] = uncommitted(row["path"])
     return row
 
 

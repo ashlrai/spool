@@ -23,7 +23,10 @@ Leave it when
 
 - you can do the task yourself, now,
 - nothing in the project can fail, no test, build or linter, and nobody wants to add one,
-- the person looks for a service in the cloud. Spool works where they install it.
+- the person needs a hosted service that anyone can sign up for today.
+
+Local Spool works where they install it. Spool Cloud is a paid private beta.
+Public signup is closed. [Request beta access](https://spoolsf.com/contact?topic=spool-cloud).
 
 ## Try it without an account
 
