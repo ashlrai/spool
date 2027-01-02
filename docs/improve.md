@@ -449,11 +449,12 @@ on this computer is left to GitHub.
 2. Once all its checks there have passed, also those that wait for others, that exact
    commit is merged. A merge queue is fine: if it gives the request back, Spool takes in
    what landed before it, and the checks run once more on both together. So it is where the
-   branch wants each request to be up to date and somebody else merged first. The branch has
-   to allow merge commits and ask for no review. Spool does not sign its commits, so a rule
-   that wants signed ones stops it. Name what tests nothing under `ignore`, such as a
-   preview or a service that only comments. Nothing waits for it, and it does not count as a
-   check. `spool improve status` says so when a check has not ended after six hours.
+   branch wants each request to be up to date and somebody else merged first. Where the project
+   takes no merge commits, each request becomes one commit. The branch has to take one of the
+   two and ask for no review. Spool does not sign its commits, so a rule that wants signed ones
+   stops it. Name what tests nothing under `ignore`, such as a preview or a service that only
+   comments. Nothing waits for it, and it does not count as a check. `spool improve status`
+   says so when a check has not ended after six hours.
 3. If no check starts there within two minutes, or half an hour in a project with
    workflows, all of them run here before the merge, and what fails is left out. From
    then on they all run before a change lands, until GitHub has checks for it again.
