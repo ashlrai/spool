@@ -467,9 +467,10 @@ on this computer is left to GitHub.
    in `checks.json`, that runs here once, on all changes together, and goes on top of
    them as a commit of its own. Nobody is to blame then. Otherwise, if a log names a
    file of a change and shows words that are new in that file, such as the name of a
-   test, or a line that a change wrote, as a compiler does, that change is left out. The rest runs again and ships, so several faults cost
-   one more run. What was left out goes into the next pull request, and is given up if a
-   log points at it once more. If nothing else is left, Spool closes the pull request
+   test, or a line that a change wrote, as a compiler does, that change is left out. The
+   rest runs again and ships, so several faults cost one more run. What landed here since
+   waits for the next pull request, so this one only gets smaller. What was left out goes
+   into the next one too, and is given up if a log points at it once more. If nothing else is left, Spool closes the pull request
    and says why there. A log can also name what is innocent. So before the rest goes out,
    what failed runs here on it. If it fails as before, what the log pointed at comes back,
    and Spool tries the changes in halves until it has the one with which that check begins
