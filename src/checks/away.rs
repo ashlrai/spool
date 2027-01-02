@@ -1238,7 +1238,11 @@ impl Drop for Line {
 
 impl Line {
     fn open(host: &str) -> Result<Self> {
-        let program = std::env::current_exe()?;
+        // Its file can be another one by now. Linux still has the one that works here.
+        let program = match cfg!(target_os = "linux") {
+            true => "/proc/self/exe".into(),
+            false => std::env::current_exe()?,
+        };
         let mut argv = transport::ssh(host);
         argv.insert(1, "-C".into());
         argv.push(format!(

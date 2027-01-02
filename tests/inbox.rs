@@ -413,6 +413,44 @@ fn a_question_answered_in_two_places_at_once_has_one_answer() {
 }
 
 #[test]
+fn of_two_answers_at_once_to_anything_else_the_first_one_counts_as_well() {
+    let f = Factory::new(&["a"]);
+    team(&f);
+    f.add("job", json!({}));
+    fs::write(f.root().join("says"), "broke").unwrap();
+    f.work();
+    f.became("job", "held", "execution_error");
+    let held = said(&f.entry("held"), "id").to_owned();
+    let to = ["--from", "builder", "--to", "operator", "--id", "ask"];
+    f.say(&[&["team", "send"][..], &to].concat(), QUESTION);
+    let asked = said(&f.entry("question"), "id").to_owned();
+    let teams = fs::read_dir(f.root().join(".spool/team")).unwrap();
+    let mut teams = teams.map(|dir| dir.unwrap().path().join("team.lock"));
+    let team = teams.find(|lock| lock.exists()).unwrap();
+    let queue = f.root().join(".spool/queue/edit.lock");
+    for (id, lock, ways) in [
+        (held, queue, ["retry", "cancel"]),
+        (asked, team, ["quiet", "silent"]),
+    ] {
+        // Both have read what waits before either can do anything about it.
+        let busy = fs::File::options().append(true).open(lock).unwrap();
+        busy.lock().unwrap();
+        let press = |answer| {
+            let mut press = f.command(&["inbox", "answer", &id, answer]);
+            press.stdout(Stdio::piped()).stderr(Stdio::piped());
+            press.spawn().unwrap()
+        };
+        let both = ways.map(press);
+        thread::sleep(Duration::from_secs(1));
+        drop(busy);
+        let outs = both.map(|one| one.wait_with_output().unwrap());
+        let not: Vec<_> = outs.iter().filter(|out| !out.status.success()).collect();
+        assert_eq!(not.len(), 1, "{outs:?}");
+        assert_eq!(why(not[0]), "this is settled already");
+    }
+}
+
+#[test]
 fn the_same_answer_later_is_no_error_and_another_one_is() {
     let f = Factory::new(&["a"]);
     let ask = "Which name should it get?";
@@ -446,6 +484,29 @@ fn asked_before(f: &Factory, seconds: u64) {
             question["at"] = json!(now() - seconds);
         }
     });
+}
+
+#[test]
+fn a_question_stays_for_as_long_as_its_job_waits_for_it() {
+    let f = Factory::new(&["a"]);
+    f.json(&["ask", "Is it Monday?"]);
+    f.add("name", json!({}));
+    f.says(&[json!({"brief":QUESTION,"edits":{}})]);
+    f.work();
+    asked_before(&f, 29 * 86_400);
+    f.json(&["inbox", "tell", "--about", "everything"]);
+    // Nothing waits for the other one, so that is over by now.
+    let entry = f.entry("question");
+    assert_eq!(entry["job"], "name");
+    // An older Spool took it away all the same. No check broke then.
+    let book = f.read(".spool/inbox.json");
+    f.change(".spool/inbox.json", |book| book["questions"] = json!({}));
+    let held = f.entry("held");
+    assert_eq!(held["ask"], "The question about “Name” is gone. Try again?");
+    assert_eq!(answers(&held), ["retry", "cancel"]);
+    f.write(".spool/inbox.json", &book);
+    f.answer(&entry, "silent");
+    assert_eq!(heard(&f, "name"), ["silent"]);
 }
 
 #[test]
@@ -641,6 +702,42 @@ fn whoever_agrees_with_what_an_agent_did_starts_nobody() {
     assert_eq!(told["says"], "You agree with what the job brought.");
     assert_eq!(f.kinds(), [""; 0]);
     assert!(!f.root().join(".spool/queue/jobs/name-r2").exists());
+}
+
+#[test]
+fn a_button_from_before_its_job_ended_is_never_the_words_of_a_person() {
+    let f = Factory::new(&["a"]);
+    for job in ["one", "two", "three"] {
+        f.add(job, json!({}));
+        f.says(&[json!({"brief":QUESTION,"edits":{"code":"fixed"}})]);
+        f.work();
+    }
+    // While its job goes on, a question has the names `choice-1`, `choice-2` and `yourself`.
+    let entry = |job: &str| {
+        let mut all = f.inbox().into_iter();
+        all.find(|e| e["job"] == job && e["kind"] == "question")
+            .unwrap()
+    };
+    let begun = |job: &str| f.root().join(".spool/queue/jobs").join(job).exists();
+    let why = f.refused(&["inbox", "answer", said(&entry("one"), "id"), "yourself"]);
+    assert!(why.contains("has changed since"), "{why}");
+    assert!(!begun("one-r2"));
+    // It said that it would take this one, so nobody starts again.
+    let told = f.answer(&entry("one"), "choice-1");
+    assert_eq!(told["says"], "You agree with what the job brought.");
+    assert!(!begun("one-r2"));
+    for (job, answer, hears) in [
+        ("two", "choice-2", "silent"),
+        ("three", "Take calm.", "Take calm."),
+    ] {
+        f.answer(&entry(job), answer);
+        let new = f.read(&format!(".spool/queue/jobs/{job}-r2/revision.json"));
+        let goal = new["text"].as_str().unwrap();
+        assert!(
+            goal.contains(&format!("The operator answers: {hears}")),
+            "{goal}"
+        );
+    }
 }
 
 #[test]

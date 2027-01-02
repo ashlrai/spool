@@ -39,6 +39,20 @@ elif sys.argv[1] == "beside":
         print(json.dumps({"version": 1, "status": "quota_paused"}))
         sys.exit(75)
     print(json.dumps({"brief": "fixed", "edits": {"code": "fixed"}}))
+elif sys.argv[1] == "pair":
+    # Waits until another one works too, and says how many do.
+    json.load(sys.stdin)
+    (here / f"at-work-{time.time_ns()}").touch()
+    end = time.monotonic() + 15
+    while len(list(here.glob("at-work-*"))) < 2 and time.monotonic() < end: time.sleep(0.02)
+    with (here / "beside").open("a") as log: print(len(list(here.glob("at-work-*"))), file=log)
+    print(json.dumps({"brief": "fixed", "edits": {"code": "fixed"}}))
+elif sys.argv[1] == "held":
+    json.load(sys.stdin)
+    (here / "working").touch()
+    end = time.monotonic() + 8
+    while (here / "hold").exists() and time.monotonic() < end: time.sleep(0.02)
+    print(json.dumps({"brief": "fixed", "edits": {"code": "fixed"}}))
 elif sys.argv[1] == "slow-check":
     (here / "checking").touch()
     end = time.monotonic() + 20
@@ -690,6 +704,93 @@ fn a_plan_that_would_lose_something_gets_one_place_more() {
     );
 }
 
+/// The call that runs can take longer than what is left of the week.
+#[test]
+fn another_place_opens_while_all_of_them_work() {
+    let plan = Plan::new();
+    let end = now() + DAY;
+    plan.day(50, 7000, end);
+    plan.read(7000, end, true);
+    let path = plan.0.path().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    pool["resources"].as_object_mut().unwrap().remove("local");
+    pool["actions"].as_object_mut().unwrap().remove("local");
+    pool["groups"].as_object_mut().unwrap().remove("machine");
+    pool["resources"]["opus"]["command"][4] = json!("pair");
+    plan.write("pool.json", &pool.to_string());
+    // Nobody knows yet what a call takes of the part that Spool may use, so there is one place.
+    plan.cli(&["pool", "--use", "80%"]);
+    for id in ["one", "two"] {
+        plan.cli(&["queue", "add", "mission.json", "--id", id]);
+    }
+    let shift = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(plan.0.path())
+        .env("SPOOL_CORES", "2")
+        .args(["queue", "work", "--all-in"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let at_work = || {
+        let files = fs::read_dir(plan.0.path()).unwrap();
+        let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
+        names.filter(|name| name.starts_with("at-work-")).count()
+    };
+    let until = Instant::now() + Duration::from_secs(20);
+    while at_work() == 0 && Instant::now() < until {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(at_work(), 1);
+    // Now it may use all of it, and some of that would be lost.
+    plan.cli(&["pool", "--use", "all"]);
+    let out = shift.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let beside = fs::read_to_string(plan.0.path().join("beside")).unwrap();
+    assert_eq!(beside, "2\n2\n");
+}
+
+/// What is left of a plan tells whether another place would help.
+#[test]
+fn a_shift_reads_its_plans_while_all_of_its_places_are_at_work() {
+    let plan = Plan::new();
+    let path = plan.0.path().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    pool["resources"].as_object_mut().unwrap().remove("local");
+    pool["actions"].as_object_mut().unwrap().remove("local");
+    pool["groups"].as_object_mut().unwrap().remove("machine");
+    pool["resources"]["opus"]["command"][4] = json!("held");
+    plan.write("pool.json", &pool.to_string());
+    for id in ["one", "two"] {
+        plan.cli(&["queue", "add", "mission.json", "--id", id]);
+    }
+    plan.write("hold", "");
+    let reset = now() + 3;
+    plan.write("left", &json!([5000, reset]).to_string());
+    let shift = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(plan.0.path())
+        .args(["queue", "work", "--all-in", "--for-seconds", "20"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let wait = |done: &dyn Fn() -> bool| {
+        let until = Instant::now() + Duration::from_secs(4);
+        while !done() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    wait(&|| plan.0.path().join("working").exists());
+    plan.write("left", &json!([9000, now() + 7 * DAY]).to_string());
+    wait(&|| now() > reset);
+    // It looks at once if something changed, and once a minute otherwise.
+    plan.cli(&["pool", "--use", "90%"]);
+    wait(&|| plan.history().contains("9000"));
+    let seen = plan.history();
+    plan.cli(&["queue", "stop"]);
+    fs::remove_file(plan.0.path().join("hold")).unwrap();
+    let out = shift.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(seen.contains("9000"), "{seen}");
+}
+
 #[test]
 fn a_plan_that_runs_out_anyway_keeps_its_places() {
     let (seen, account) = beside(400, 3000, None);
@@ -747,6 +848,79 @@ fn the_last_tenth_of_a_plan_that_runs_out_is_for_judges_and_what_a_person_puts_f
     plan.cli(&["queue", "add", "mission.json", "--id", "other"]);
     plan.cli(&["queue", "work", "--all-in"]);
     assert_eq!(job("other")["writer"], "local");
+}
+
+#[test]
+fn what_a_person_keeps_is_the_reason_why_a_place_stands_idle() {
+    for (way, why) in [
+        ("80%", "opus: 20% of Claude's week stays for you."),
+        (
+            "leftover",
+            "opus: claude gives only what would be lost, and now nothing would.",
+        ),
+    ] {
+        let plan = Plan::new();
+        let end = now() + DAY;
+        plan.day(200, 2000, end);
+        plan.read(2000, end, true);
+        let path = plan.0.path().join("pool.json");
+        let mut pool: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        pool["resources"]["local"]["command"][4] = json!("held");
+        plan.write("pool.json", &pool.to_string());
+        plan.cli(&["pool", "--use", &format!("claude={way}")]);
+        for id in ["one", "two"] {
+            plan.cli(&["queue", "add", "mission.json", "--id", id]);
+        }
+        plan.write("hold", "");
+        let shift = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(plan.0.path())
+            .args(["queue", "work", "--all-in"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The model of one's own works, and the plan has a place and nothing to give.
+        let until = Instant::now() + Duration::from_secs(8);
+        let mut two = Value::Null;
+        let works = plan.0.path().join("working");
+        while (two["why"].is_null() || !works.exists()) && Instant::now() < until {
+            thread::sleep(Duration::from_millis(50));
+            two = plan.cli(&["queue", "status", "two"]);
+        }
+        let busy = format!("{why} Everyone else who may do it is busy.");
+        assert_eq!(two["why"], busy, "{two}");
+        let status = plan.cli(&["status", "--all-in"]);
+        assert_eq!(status["idle_why"]["opus"], "yours", "{status}");
+        fs::remove_file(plan.0.path().join("hold")).unwrap();
+        let out = shift.wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+}
+
+/// Who works in the evening loses what is left at night.
+#[test]
+fn the_last_tenth_is_not_kept_for_hours_in_which_no_shift_works() {
+    let plan = Plan::new();
+    let end = now() + 10 * HOUR;
+    fs::create_dir_all(plan.0.path().join(".spool/queue")).unwrap();
+    // Three hours of a shift took three percent each, and it works for some seconds more.
+    let (mut readings, mut hours) = (String::new(), json!({}));
+    for ago in (0..=3).rev() {
+        let level = json!({"window":"claude-week","at":now() - ago * HOUR,
+            "left_bps":800 + ago * 300,"ends_at":end});
+        readings += &format!("{level}\n");
+        hours[(now() / HOUR - ago).to_string()] = json!({"":{"ran":3_600_000}});
+    }
+    plan.write(".spool/usage.jsonl", &readings);
+    plan.write(".spool/queue/places.json", &hours.to_string());
+    plan.read(800, end, true);
+    let path = plan.0.path().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    pool["resources"]["local"]["disabled"] = json!(true);
+    plan.write("pool.json", &pool.to_string());
+    plan.cli(&["queue", "add", "mission.json", "--id", "any"]);
+    plan.cli(&["queue", "work", "--all-in", "--for-seconds", "5"]);
+    let any = plan.cli(&["queue", "status", "any"]);
+    assert_eq!(any["status"], "verified", "{any}");
 }
 
 #[test]

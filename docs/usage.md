@@ -121,8 +121,13 @@ What a plan still has when its week starts over is lost. So Spool keeps the read
 `.spool/usage.jsonl`, and says ahead of time how much that will be. The first line is
 about all plans together, and each limit has its own sentence below the table.
 
-- A forecast goes on as fast as the last day went, or as much time as is still ahead if
-  that is less. If the last hours lead somewhere else, it says so.
+- A forecast goes on as the last day went, hour by hour, so a night stays a night. A limit
+  of a few hours goes on as fast as in the hours before. If the last hours lead somewhere
+  else, it says so.
+- It counts on your queue only while a shift works: until this one ends, and after that in
+  the hours in which one ran a week before. So what would be lost at night is used up before
+  the evening. A shift without an end and one that `spool service` keeps are always on, apart
+  from the hours in which the computer slept the day before.
 - Hours before a reset that nobody read belong to that day too, and say nothing. So after a
   pause of some days it does not go on as last week did.
 - It needs an hour, or a twentieth of the time that is still ahead if that is more, but no
@@ -144,14 +149,19 @@ In JSON, `leftover` has the first line, and each window its `summary`, its `fore
 its `past` periods. Shares are in hundredths of a percent, so 2000 is 20 percent.
 `past` begins with the latest. For the longest limit of a plan it goes four weeks back,
 and a period that nobody read has `null` for what was left, which is not nothing. For a
-shorter one such a period is left out. A reading counts if it came in the last
-twentieth, which is eight hours of a week, or if less than 5 percent was left.
+shorter one such a period is left out. If 5 percent or more was left and the last reading
+came before the last twentieth, which is eight hours of a week, somebody may have used it
+after that. Then `at_most` is true, because no more than that was left.
 `at_resets` is the line that each plan has about them: `last_bps`, `average_bps` over four
-weeks and `under_goal`, which is less than 5 percent. The average leaves out the `unread`
-ones and those that came early.
+weeks and `under_goal`, which is surely less than 5 percent. `last_at_most` and
+`average_at_most` say that it can have been less. The average leaves out the `unread` ones
+and those that came early.
 `left_bps` is what the last day leads to. That and what the last hours lead to lie
 between `low_bps` and `high_bps`, and `sure` says that both are known and close.
 `used_up_at` is when nothing is left, and `held_by` the window that holds the work back.
+A limit that runs for a shorter time than another one of the plan has `holds_back`: whether
+it lets less through until that one starts over than is left of it. It is missing while
+Spool cannot tell.
 
 Before you start a long run, `spool plan mission.json --all-in --forecast` says it for each
 plan in **Plans**: what is likely left when it starts over (`left_bps`) and how many
@@ -168,7 +178,8 @@ gives a plan or a credit one place more while something of it would be lost and 
 It counts how much an hour of a call takes of the plan, and stops at as many places as use
 it up by its end. They stay until then, whatever the forecast says meanwhile, and one goes
 only when fewer are enough. The next place follows only after a call ended well while all
-were taken, and at the earliest a quarter of an hour after the last. If a call is
+were taken, and at the earliest a quarter of an hour after the last. In the last hour in
+which a shift works before the end, up to four open at once. If a call is
 refused although something is left, there is one place fewer than before, never none, and
 no more for an hour. A limit that is used up is not such a refusal.
 
@@ -384,9 +395,10 @@ it may have and the longest answer. What it did not need comes back when it ends
 also needs [the key](providers.md#api-credits) and a worker of the group.
 
 With `--all-in`, a credit is spent evenly up to its end. In 24 hours it gives what is left
-divided by the days until then, so of $196 with 28 days to go about $7. After that, new jobs
-go to others or wait. A job that has begun goes on. What a quiet day leaves makes the
-shares of the days after it larger. A plan that ends sooner goes first, as with [any
+divided by the days on which a shift works until then, so of $196 with 28 such days to go
+about $7. After that, new jobs go to others or wait. A job that has begun goes on. What a
+quiet day leaves makes the shares of the days after it larger, and on the last one it gives
+all. A plan that ends sooner goes first, as with [any
 other limit](all-in.md#who-gets-the-next-job).
 
 A reader in Chrome can [read the same page](browser.md) instead. It takes the grant that ends

@@ -631,7 +631,7 @@ impl Snapshot {
     fn new(pool: &Pool, state: &Path, opts: &Options, from: From<'_>) -> Result<Self> {
         let (assignment, still) = match from {
             From::Person => (None, None),
-            From::Teammate(message) => (Some(message), None),
+            From::Teammate(message, _) => (Some(message), None),
             From::Spool(still) => (None, Some(still)),
         };
         let ids = &opts.resource;
@@ -1164,7 +1164,8 @@ fn receipt(record: &Record, dir: &Path, mut files: Map<String>) -> Result<Value>
 enum From<'a> {
     Person,
     /// It asks this.
-    Teammate(&'a str),
+    /// And what to do once the turn is saved, before anybody is asked.
+    Teammate(&'a str, &'a dyn Fn() -> Result<()>),
     /// Nobody asks. This stands still.
     Spool(&'a Value),
 }
@@ -1222,7 +1223,12 @@ impl MapReply {
     }
 }
 
-pub(crate) fn respond(pool: &Pool, state: &Path, job: Assignment) -> Result<Value> {
+pub(crate) fn respond(
+    pool: &Pool,
+    state: &Path,
+    job: Assignment,
+    saved: &dyn Fn() -> Result<()>,
+) -> Result<Value> {
     let opts = Options {
         id: Some(job.id),
         resource: job.resources,
@@ -1234,7 +1240,7 @@ pub(crate) fn respond(pool: &Pool, state: &Path, job: Assignment) -> Result<Valu
     execute(
         (pool, state, Path::new("")),
         opts,
-        From::Teammate(&job.message),
+        From::Teammate(&job.message, saved),
     )
 }
 
@@ -1722,9 +1728,9 @@ fn picked(pool: &mut Cow<'_, Pool>, ids: &[String], pick: Option<Pick>) {
 
 fn execute(place: Place<'_>, opts: Options, from: From<'_>) -> Result<Value> {
     let (pool, state, path) = place;
-    let assignment = match from {
-        From::Teammate(message) => Some(message),
-        _ => None,
+    let (assignment, begun) = match from {
+        From::Teammate(message, begun) => (Some(message), Some(begun)),
+        _ => (None, None),
     };
     if opts.history {
         return history::list(
@@ -1863,7 +1869,8 @@ fn execute(place: Place<'_>, opts: Options, from: From<'_>) -> Result<Value> {
                 check()?;
             }
             fs::write(dir.join(PROGRAM), &m.verify[0])?;
-            return save(&snapshot_path, &snapshot);
+            save(&snapshot_path, &snapshot)?;
+            return begun.map_or(Ok(()), |begun| begun());
         }
         let saved: Record = history::checkpoint(&dir.join("record.json"))?;
         history::verify_completion(&saved, &dir, &snapshot)?;

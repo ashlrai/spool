@@ -54,7 +54,7 @@ fn told(pool: &Pool, all: History) -> Value {
             None => json!({"error":"missing observation"}),
         };
     }
-    report(pool, all, &mut data, |at| at);
+    report(pool, all, &mut data, |at| at, Worked::default());
     data
 }
 
@@ -569,6 +569,31 @@ fn a_longer_limit_holds_a_shorter_one_and_the_other_way_round() {
 }
 
 #[test]
+fn a_shorter_limit_holds_a_week_back_if_all_of_it_together_lets_less_through() {
+    let pool = pool();
+    // Four hours took so much of both, and for two more nobody looked. The week has five days
+    // to go, in which 24 times five hours begin.
+    let holds = |short: u64, week: u64, left: u64| {
+        let steady = |per_hour, left, end| until(NOW - 2 * HOUR, 4, per_hour, left, end);
+        let all = history(vec![
+            ("google-short", steady(short, 2000, NOW + HOUR)),
+            ("google-week", steady(week, left, NOW + 5 * DAY)),
+        ]);
+        let mut found = View::new(&pool, all, &json!({"windows":{}}), NOW, Worked::default())
+            .holds_back()
+            .into_iter();
+        (found.next(), found.next())
+    };
+    let short = |holds: bool| (Some(("google-short".to_owned(), holds)), None);
+    // A tenth of the week in five hours is more than enough, and three percent are not.
+    assert_eq!(holds(1000, 100, 8500), short(false));
+    assert_eq!(holds(2000, 60, 8500), short(true));
+    assert_eq!(holds(2000, 60, 7000), short(false));
+    // Too little went to say so.
+    assert_eq!(holds(1000, 40, 8500), (None, None));
+}
+
+#[test]
 fn the_tightest_limit_holds() {
     let mut pool = pool();
     let window = pool.windows["key"];
@@ -690,7 +715,7 @@ fn a_limit_whose_time_has_not_begun_loses_nothing() {
     // Nobody looked since, and the near end passed. Nothing ended with it.
     let mut data = json!({"as_of":NOW,"windows":{"claude-week":{"error":"stale observation"}}});
     let once = history(vec![("claude-week", vec![near(HOUR)])]);
-    report(&pool, once, &mut data, |at| at);
+    report(&pool, once, &mut data, |at| at, Worked::default());
     assert_eq!(data["windows"]["claude-week"]["past"], json!([]));
     // An end that stays is one of a time that runs, and all of it can be lost.
     let end = NOW - HOUR;
@@ -819,7 +844,7 @@ fn a_limit_of_your_own_that_you_change_did_not_start_over() {
     let before = history(vec![("key-month", vec![used(NOW - 2 * HOUR, 3, 12)])]);
     let row = json!({"error":null,"remaining":37,"reset_at":ends});
     let mut data = json!({"as_of":NOW,"windows":{"key-month":row}});
-    report(&pool, before, &mut data, |at| at);
+    report(&pool, before, &mut data, |at| at, Worked::default());
     assert_eq!(data["windows"]["key-month"]["past"], json!([]));
     // What really comes back early still does.
     let mut levels = vec![used(NOW - HOUR, 9, 12)];
@@ -844,7 +869,7 @@ fn the_report_tells_how_the_last_periods_ended() {
     let google = &data["windows"]["google-short"];
     assert_eq!(
         google["past"][0],
-        json!({"ended_at":NOW - 5 * HOUR,"left_bps":0,"read_at":NOW - 5 * HOUR - 60,"early":false})
+        json!({"ended_at":NOW - 5 * HOUR,"left_bps":0,"read_at":NOW - 5 * HOUR - 60,"at_most":false,"early":false})
     );
     assert_eq!(google["past"].as_array().unwrap().len(), 3);
     assert!(
@@ -871,6 +896,7 @@ fn the_report_tells_how_the_last_periods_ended() {
         history(vec![("google-short", later)]),
         &mut data,
         |at| at,
+        Worked::default(),
     );
     assert_eq!(data["windows"]["google-short"]["past"][0]["left_bps"], 0);
     assert_eq!(data["leftover"], Value::Null);
@@ -929,7 +955,7 @@ fn a_plan_tells_four_weeks_of_resets_and_which_of_them_nobody_saw() {
     let row = &data["windows"]["claude-week"]["past"][1];
     assert_eq!(
         *row,
-        json!({"ended_at":back(2),"left_bps":null,"read_at":null,"early":false})
+        json!({"ended_at":back(2),"left_bps":null,"read_at":null,"at_most":false,"early":false})
     );
     let says = summary(&data, "claude-week");
     let ends = "Its last periods ended with 3%, unknown, 8%, 12%, 70% left, the latest first.";
@@ -944,6 +970,7 @@ fn a_plan_tells_four_weeks_of_resets_and_which_of_them_nobody_saw() {
         history(vec![("claude-week", silent)]),
         &mut later,
         |at| at,
+        Worked::default(),
     );
     let latest = [(end + 7 * DAY, None), (end, None), (back(1), Some(300))];
     assert_eq!(past(&later, "claude-week")[..3], latest);
@@ -1032,13 +1059,15 @@ fn a_plan_says_what_it_left_at_its_last_reset_and_on_average_of_four_weeks() {
     let says = "Claude's week had 3% left at its last reset. Over four weeks it was 8% on average, which is not under 5%. Of 4 resets, 1 had no reading.";
     assert_eq!(
         resets(&data),
-        json!({"last_bps":300,"average_bps":766,"under_goal":false,"read":3,"unread":1,"says":says})
+        json!({"last_bps":300,"last_at_most":false,"average_bps":766,"average_at_most":false,
+            "under_goal":false,"read":3,"unread":1,"says":says})
     );
     // A shorter limit of the same plan loses nothing by itself, and a key costs what it does.
     for id in ["google-short", "key"] {
         assert_eq!(data["windows"][id]["at_resets"], Value::Null);
     }
-    let none = json!({"last_bps":null,"average_bps":null,"under_goal":null,"read":0,"unread":0,
+    let none = json!({"last_bps":null,"last_at_most":false,"average_bps":null,
+        "average_at_most":false,"under_goal":null,"read":0,"unread":0,
         "says":"Antigravity's week was not read yet."});
     assert_eq!(data["windows"]["google-week"]["at_resets"], none);
     let good = resets(&left(&[(2, 600), (1, 200)]));
@@ -1053,23 +1082,43 @@ fn a_plan_says_what_it_left_at_its_last_reset_and_on_average_of_four_weeks() {
         (&gone["says"], &gone["last_bps"]),
         (&json!(says), &Value::Null)
     );
-    // Much that was left days before the end somebody may have used after that.
+    // What was left long before the end somebody may have used after that. So it is the most
+    // that was lost, and no reason to say nothing of it.
     let old = |bps: u64| {
-        let mut levels = vec![Level::new(end - 14 * DAY - HOUR, 600, end - 14 * DAY)];
-        note(&mut levels, Level::new(end - 12 * DAY, bps, end - 7 * DAY));
+        let mut levels = vec![Level::new(end - 14 * DAY - HOUR, 200, end - 14 * DAY)];
+        note(
+            &mut levels,
+            Level::new(end - 7 * DAY - 13 * HOUR, bps, end - 7 * DAY),
+        );
         note(&mut levels, Level::new(NOW, 9000, end));
         told(&pool, history(vec![("claude-week", levels)]))
     };
-    let data = old(6200);
-    assert_eq!(resets(&data), gone);
-    let ends = "Its last periods ended with unknown, 6% left, the latest first.";
+    let data = old(900);
+    let says = "Claude's week had at most 9% left at its last reset, read 13 hours before. Over four weeks it was at most 6% on average, which is not surely under 5%.";
+    assert_eq!(
+        resets(&data),
+        json!({"last_bps":900,"last_at_most":true,"average_bps":550,"average_at_most":true,
+            "under_goal":false,"read":2,"unread":0,"says":says})
+    );
+    let ends = "Its last periods ended with at most 9%, 2% left, the latest first.";
     assert!(summary(&data, "claude-week").ends_with(ends), "{data:#}");
     let row = &data["windows"]["claude-week"]["past"][0];
+    let read_at = json!(end - 7 * DAY - 13 * HOUR);
     assert_eq!(
-        (&row["left_bps"], &row["read_at"]),
-        (&Value::Null, &Value::Null)
+        (&row["left_bps"], &row["at_most"], &row["read_at"]),
+        (&json!(900), &json!(true), &read_at)
     );
-    assert_eq!(resets(&old(400))["last_bps"], 400);
+    // Also if somebody used it after that, the average is under the goal.
+    let good = resets(&old(700));
+    let ends = "Over four weeks it was at most 4% on average, which is under 5%.";
+    assert!(good["says"].as_str().unwrap().ends_with(ends), "{good}");
+    assert_eq!(good["under_goal"], true);
+    // With so little nobody asks when it was read.
+    let little = resets(&old(400));
+    assert_eq!(
+        (&little["last_bps"], &little["last_at_most"]),
+        (&json!(400), &json!(false))
+    );
     // One that came early ended nothing that somebody could have used in time.
     let mut levels = vec![];
     note(&mut levels, Level::new(NOW - 7 * DAY, 200, NOW - 6 * DAY));
@@ -1138,7 +1187,7 @@ fn only_what_counts_now_has_a_forecast() {
             ("google-week", levels.clone()),
             ("claude-week", levels),
         ]);
-        report(&pool, all, &mut data, |at| at);
+        report(&pool, all, &mut data, |at| at, Worked::default());
         let forecast = &data["windows"]["google-week"]["forecast"];
         assert_eq!(forecast.is_object(), counts, "{data:#}");
         let silent = data["leftover"]["no_forecast"].as_array().unwrap();
@@ -1158,13 +1207,13 @@ fn only_what_counts_now_has_a_forecast() {
     let mut data = json!({"as_of":NOW,"windows":{"claude-week":{"error":"collector unavailable",
         "observed_at":NOW,"observed_remaining_bps":4500,"reset_at":end}}});
     let all = history(vec![("claude-week", levels)]);
-    report(&pool, all, &mut data, |at| at);
+    report(&pool, all, &mut data, |at| at, Worked::default());
     assert_eq!(data["windows"]["claude-week"]["past"][0]["left_bps"], 4500);
     // What Spool counts itself always has a reading, but not from the start a forecast.
     let window = serde_json::from_value(credit(end)).unwrap();
     pool.windows.insert("google-week".into(), window);
     let mut data = json!({"as_of":NOW,"windows":{"google-week":ends(end, 5000, false)}});
-    report(&pool, History::new(), &mut data, |at| at);
+    report(&pool, History::new(), &mut data, |at| at, Worked::default());
     assert_eq!(data["leftover"]["no_forecast"].as_array().unwrap().len(), 4);
     assert_eq!(
         summary(&data, "google-week"),
@@ -1287,7 +1336,7 @@ fn only_a_plan_that_surely_keeps_some_has_something_to_give() {
     let end = NOW + 40 * HOUR;
     let unused = |all: History| {
         let data = json!({"windows":{}});
-        View::new(&pool, all, &data, NOW).unused()
+        View::new(&pool, all, &data, NOW, Worked::default()).unused()
     };
     let claude = |levels| history(vec![("claude-week", levels)]);
     // At one percent an hour 60 are left, and at two nothing is.
@@ -1322,7 +1371,13 @@ fn the_pace_since_a_plan_started_over_counts_until_the_last_hours_are_known() {
     let pool = pool();
     let early = |levels: Vec<Level>| {
         let data = json!({"windows":{}});
-        let view = View::new(&pool, history(vec![("claude-week", levels)]), &data, NOW);
+        let view = View::new(
+            &pool,
+            history(vec![("claude-week", levels)]),
+            &data,
+            NOW,
+            Worked::default(),
+        );
         [false, true].map(|sure| view.early(sure).contains("claude"))
     };
     let end = NOW + 86 * HOUR;
@@ -1357,10 +1412,8 @@ fn calls_beside(
     let hours: serde_json::Map<_, _> = work.iter().enumerate().map(hour).collect();
     let worked = Worked::new(serde_json::from_value(hours.into()).unwrap(), NOW);
     let pool = pool();
-    let view = View::new(&pool, history(all), &json!({"windows":{}}), NOW);
-    view.needed(&worked, ledger)
-        .get(id)
-        .map(|(calls, _)| *calls)
+    let view = View::new(&pool, history(all), &json!({"windows":{}}), NOW, worked);
+    view.needed(ledger).get(id).map(|(calls, ..)| *calls)
 }
 
 #[test]
@@ -1419,6 +1472,97 @@ fn how_many_calls_use_up_a_plan_does_not_depend_on_how_many_there_are() {
     assert_eq!(calls_needed(week(&old), "claude", &[1.0; 24], 1.0), None);
 }
 
+/// The hours of a queue that works each day from midnight to noon with one call at a time. It
+/// is ten o'clock now.
+fn until_noon(id: &str) -> Worked {
+    let day = |ago: u64| NOW / HOUR - 10 - ago * 24;
+    let hours = [1, 0].into_iter().flat_map(|ago| day(ago)..day(ago) + 12);
+    let does = json!({id:{"works":3_600_000},"":{"ran":3_600_000}});
+    let hours = hours.filter(|hour| *hour < NOW / HOUR);
+    let mut hours: serde_json::Map<_, _> = hours.map(|h| (h.to_string(), does.clone())).collect();
+    hours.insert(
+        (NOW / HOUR).to_string(),
+        json!({"":{"until":NOW + 2 * HOUR}}),
+    );
+    Worked::new(serde_json::from_value(hours.into()).unwrap(), NOW)
+}
+
+#[test]
+fn what_no_shift_can_use_before_a_reset_at_night_is_used_before_that() {
+    let pool = pool();
+    // An hour of work takes one percent. Eight are left, and the week starts over at ten in the
+    // evening, ten hours after the last shift is over.
+    let end = NOW + 12 * HOUR;
+    let today = || steady(10, 100, 800, end);
+    let mut both = until(NOW - 22 * HOUR, 2, 100, 1800, end);
+    both.extend(today());
+    for levels in [today(), both] {
+        let week = history(vec![("claude-week", levels)]);
+        let view = |worked| View::new(&pool, week.clone(), &json!({"windows":{}}), NOW, worked);
+        let view = view(until_noon("claude"));
+        let f = view.forecast("claude-week").unwrap();
+        assert_eq!((f.left.round(), f.used_up_at), (600.0, None));
+        assert!(f.sure());
+        // So nothing of it is kept for judges, and it goes before others.
+        assert!(view.early(true).is_empty() && view.early(false).is_empty());
+        // Two hours are left for it, and not twelve. Each call looks a little dearer than it is.
+        let (calls, ends_at, over_at) = view.needed(&Ledger::default())["claude"];
+        assert!((3.0..3.5).contains(&calls), "{calls}");
+        assert_eq!((ends_at, over_at), (end, NOW + 2 * HOUR));
+    }
+    // At noon of the day after that there is time enough, and eight percent do not last.
+    let week = history(vec![("claude-week", steady(10, 100, 800, end + DAY))]);
+    let view = View::new(
+        &pool,
+        week,
+        &json!({"windows":{}}),
+        NOW,
+        until_noon("claude"),
+    );
+    let f = view.forecast("claude-week").unwrap();
+    assert_eq!(f.used_up_at, Some(NOW + 14 * HOUR + 6 * HOUR));
+    assert!(view.early(true).contains("claude"));
+}
+
+#[test]
+fn the_last_day_of_a_person_goes_like_the_one_before() {
+    let pool = pool();
+    // They use one and a half percent an hour, each day from noon to nine. Their week starts
+    // over at ten in the evening. Now it is ten in the morning, and the night was quiet.
+    let end = NOW + 12 * HOUR;
+    let left = |at: u64| {
+        let used = |day: u64| at.clamp(day + 12 * HOUR, day + 21 * HOUR) - day - 12 * HOUR;
+        let today = NOW / DAY * DAY;
+        let hours = [2, 1, 0]
+            .map(|ago| used(today - ago * DAY))
+            .iter()
+            .sum::<u64>()
+            / HOUR;
+        3 * 9 * 150 + 50 - hours * 150
+    };
+    let week = |now: u64| {
+        let mut levels = vec![];
+        for at in (NOW - 2 * DAY..=now).step_by(HOUR as usize) {
+            note(&mut levels, Level::new(at, left(at), end));
+        }
+        history(vec![("claude-week", levels)])
+    };
+    let lost = |now: u64| !unused_from(&pool, week(now), json!({"windows":{}}), now).is_empty();
+    for ago in [13, 9, 4, 1, 0] {
+        assert!(!lost(NOW - ago * HOUR), "{ago} hours ago");
+    }
+    for hours in 1..12 {
+        assert!(!lost(NOW + hours * HOUR), "in {hours} hours");
+    }
+    // With 28 percent more, some of it is lost also if it goes on as in the last hour, in which
+    // somebody was busy. That and the day before are more than ten points apart.
+    let mut levels = week(NOW - HOUR)["claude-week"].clone();
+    levels.iter_mut().for_each(|level| level.left_bps += 3000);
+    note(&mut levels, Level::new(NOW, left(NOW) + 2800, end));
+    let all = history(vec![("claude-week", levels)]);
+    assert!(!unused_from(&pool, all, json!({"windows":{}}), NOW).is_empty());
+}
+
 #[test]
 fn a_credit_gives_each_day_its_share() {
     let mut pool = pool();
@@ -1429,7 +1573,7 @@ fn a_credit_gives_each_day_its_share() {
     key.windows = vec!["openai-grant".into()];
     let given = |pool: &Pool, levels| {
         let all = history(vec![("openai-grant", levels)]);
-        !View::new(pool, all, &json!({"windows":{}}), NOW)
+        !View::new(pool, all, &json!({"windows":{}}), NOW, Worked::default())
             .given()
             .is_empty()
     };
@@ -1445,19 +1589,42 @@ fn a_credit_gives_each_day_its_share() {
     };
     assert!(given(&pool, busy(20)));
     assert!(!given(&pool, busy(24)));
-    // On its last day it may give all.
+    // On its last day it may give all, also once more went in that than is left.
     assert!(!given(&pool, steady(24, 200, 5000, NOW + 20 * HOUR)));
-    // It gave its share, and then it ended. Tomorrow it gives nothing either.
     let last_day = |end| until(NOW - 2 * HOUR, 20, 100, 100, end);
-    assert!(given(&pool, last_day(NOW + HOUR)));
+    assert!(given(&pool, last_day(NOW + 25 * HOUR)));
+    assert!(!given(&pool, last_day(NOW + 23 * HOUR)));
+    assert!(!given(&pool, last_day(NOW + HOUR)));
+    // It ended, so tomorrow it gives nothing.
     assert!(!given(&pool, last_day(NOW)));
     // A key without a credit costs what it is used for, and a plan has its own pace.
     pool.groups.get_mut("key").unwrap().billing = "subscription".into();
     assert!(!given(&pool, busy(20)));
     let week = history(vec![("claude-week", steady(24, 200, 5000, end))]);
     pool.groups.get_mut("claude").unwrap().billing = "credit".into();
-    let view = View::new(&pool, week, &json!({"windows":{}}), NOW);
+    let view = View::new(&pool, week, &json!({"windows":{}}), NOW, Worked::default());
     assert!(view.given().is_empty());
+}
+
+#[test]
+fn a_credit_is_shared_out_among_the_shifts_that_are_left() {
+    let mut pool = pool();
+    pool.windows
+        .insert("openai-grant".into(), pool.windows["key"]);
+    let key = pool.groups.get_mut("key").unwrap();
+    (key.billing, key.windows) = ("credit".into(), vec!["openai-grant".into()]);
+    let given = |used: u64, end: u64, worked: Worked| {
+        let levels = steady(10, used / 10, 2000, end);
+        let all = history(vec![("openai-grant", levels)]);
+        let view = View::new(&pool, all, &json!({"windows":{}}), NOW, worked);
+        !view.given().is_empty()
+    };
+    // A shift works for the first twelve hours of each day, and ten of them are over today. The
+    // credit ends at eleven in the evening two days from now. That is two shifts and two hours
+    // more, and two and a half days.
+    let end = NOW + 61 * HOUR;
+    assert!(!given(900, end, until_noon("key")) && given(950, end, until_noon("key")));
+    assert!(!given(750, end, Worked::default()) && given(900, end, Worked::default()));
 }
 
 #[test]
@@ -1472,7 +1639,7 @@ fn what_is_left_of_a_credit_stays_known_without_a_call() {
             until(NOW - 3 * HOUR, 3, 400, 5000, end),
         )]);
         let data = json!({"windows":{"openai-grant":row}});
-        let view = View::new(&pool, quiet, &data, NOW);
+        let view = View::new(&pool, quiet, &data, NOW, Worked::default());
         view.forecast("openai-grant").map(|f| f.per_hour)
     };
     assert_eq!(forecast(json!({"credit":{}})), Some(200.0));

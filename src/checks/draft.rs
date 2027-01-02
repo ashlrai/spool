@@ -2274,6 +2274,7 @@ fn draft(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Result<(Value, 
         source: source(repo, memory)?,
         memory,
         tools: vec![],
+        texts: Mutex::default(),
     };
     let files = room.source.files(&room.source.tree(None)?)?;
     let mut files = room.source.as_they_lie(files)?;

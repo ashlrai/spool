@@ -836,6 +836,10 @@ impl Queue<'_> {
         if until <= now() || hold["reason"].as_str() != Some("update") {
             return Ok(None);
         }
+        // A pass that died cannot take its request back, and the clock may have been ahead then.
+        if !crate::store::held(&self.state.join("upkeep.lock")) {
+            return Ok(None);
+        }
         Ok(Some(json!({"reason":"update","until":until})))
     }
     pub(crate) fn holding(&self) -> Result<bool> {
@@ -1270,7 +1274,7 @@ impl Queue<'_> {
             view["why"] = json!(PASSED);
         }
         // The last shift left it, and without one nobody is busy.
-        if !active && e.why.as_deref() == Some(work::BUSY) {
+        if !active && e.why.as_ref().is_some_and(|why| why.ends_with(work::BUSY)) {
             view.as_object_mut().map(|row| row.remove("why"));
         }
         view.as_object_mut().map(|row| row.remove("used"));

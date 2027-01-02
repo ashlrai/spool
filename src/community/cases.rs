@@ -576,7 +576,8 @@ fn runs([a, b, c, d]: Numbers) -> [[u64; 2]; 2] {
     let text = (1..=a)
         .map(|k| {
             let import = (k + b <= a).then(|| format!("import file{}\n", k + b));
-            (name(k), import.unwrap_or_default().into_bytes())
+            let text = import.unwrap_or_default().into_bytes();
+            (name(k), std::sync::Arc::new(text.into()))
         })
         .collect();
     let edited = [name(c.into()), name(d.into())];

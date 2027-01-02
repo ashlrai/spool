@@ -225,7 +225,8 @@ answer goes to the agent in Messages at once, with the question before it. The a
 Spool asks how far it is after four hours.
 
 Only what is yours comes to your inbox: money, accounts, keys, the way into something, other
-people, and the direction of the project. Write your answer there, and Spool sends it.
+people, and the direction of the project. Write your answer there, and Spool sends it once.
+If the agent asks the same again later, that is a new question and can get the same answer.
 
 The leader reads only this one question then, and nothing of your jobs, because its answer leaves
 this computer. **Undo** below what it decided tells the agent that the answer no longer holds, and

@@ -16,7 +16,7 @@ At this pace 20% of Codex's week would expire on Sunday at 10 AM.
 ```
 
 This starts no model. Below that line, each limit has a row and a sentence of its own.
-The forecast goes on as fast as your last day went. One reading tells how fast it went since
+The forecast goes on as your last day went. One reading tells how fast it went since
 the limit started over. If that was less than an hour ago, or less than a twentieth of the
 time still ahead, it says that it is too early.
 

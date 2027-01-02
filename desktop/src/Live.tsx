@@ -359,6 +359,7 @@ const idleSays={
   stands_back:'A model of your own left the job to a plan that was only busy',
   gave_share:'The credit gave its share for the day',
   kept:'The last tenth of the plan is kept for judges and urgent jobs',
+  yours:'What is left of its allowance stays for you',
   new_version:'The shift let its calls end for a new version of Spool',
   shift_ends:'The shift was over and only finished its jobs',
   paused:'The queue was paused',

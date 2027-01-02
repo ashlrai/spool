@@ -473,6 +473,18 @@ impl Book {
     fn wanted(&self) -> impl Iterator<Item = (&String, &Kept)> {
         self.commands.iter().filter(|(_, kept)| !kept.stopped)
     }
+
+    /// What is gone, so that the system starts none of these any more, and one of them.
+    fn lost(&self) -> Option<(&Path, &String, &Kept)> {
+        let gone = |path: &Path| path.is_absolute() && matches!(path.try_exists(), Ok(false));
+        let (name, kept) = self
+            .wanted()
+            .find(|(_, kept)| !gone(&kept.order.pool))
+            .or_else(|| self.wanted().next())?;
+        let paths = [&*self.program, &*kept.order.pool];
+        let path = paths.into_iter().find(|path| gone(path))?;
+        Some((path, name, kept))
+    }
 }
 
 /// An empty one if there is none.
@@ -565,6 +577,14 @@ pub(crate) fn failing(state: &Path) -> Vec<(String, String, bool, Option<u64>)> 
         Some((name.clone(), why.clone(), queue, since))
     };
     live(state).wanted().filter_map(bad).collect()
+}
+
+/// What is kept going and does not run, also not after the next sign-in, because something is
+/// gone: one of its names, whether that is the queue, and what is gone.
+pub(crate) fn lost(state: &Path) -> Option<(String, bool, PathBuf)> {
+    let book = load(state).ok().filter(|_| !alive(state))?;
+    let (path, name, kept) = book.lost()?;
+    Some((name.clone(), kept.is_queue(), path.to_owned()))
 }
 
 /// Schedules that are kept going and add no job until somebody does something: the command, the
@@ -724,7 +744,7 @@ fn start(name: &str, mut order: Order, entry: &Entry, state: &Path, pool: &Path)
     let alive = held(&life);
     // One that cannot be understood has nothing left to keep.
     let (mut book, _) = load_or_empty(state)?;
-    let program = crate::upkeep::lasting(absolute(env::current_exe()?)?);
+    let program = absolute(crate::upkeep::spool()?)?;
     let moved = book.program != program;
     book.program = program;
     let old = book.commands.remove(name);
@@ -817,9 +837,21 @@ fn status(entry: &Entry, state: &Path, pool: &Path) -> Value {
         commands.insert(name.clone(), row);
         lines += &text;
     }
+    let lost = book.lost();
     let more = if let Some(error) = &error {
         format!(
             "The record cannot be read: {error}\nGive each command to spool service start again."
+        )
+    } else if let Some((path, name, kept)) = lost
+        && known
+    {
+        let next = match path == book.program {
+            true => format!("let this Spool start it: {}", kept.again(name)),
+            false => "end it: spool service stop".into(),
+        };
+        format!(
+            "It does not start when you sign in, because {} is gone.\nTo {next}",
+            path.display()
         )
     } else {
         match book.wanted().next() {
@@ -863,7 +895,7 @@ fn status(entry: &Entry, state: &Path, pool: &Path) -> Value {
     }
     let gap = if lines.is_empty() { "" } else { "\n" };
     let mut row = json!({
-        "version":1, "running":alive, "starts_at_sign_in":known, "commands":commands, "error":error,
+        "version":1, "running":alive, "starts_at_sign_in":known && lost.is_none(), "commands":commands, "error":error,
     });
     if let Some(turn) = turn(state).filter(|_| alive) {
         row["turn"] = json!({"works":turn.works, "says":turn.says});
@@ -949,6 +981,19 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
     )
 }
 
+/// This factory was moved, so the system starts nothing at its old place any more.
+pub(crate) fn forget(old: &Path, state: &Path) -> Result<()> {
+    let entry = Entry::new(old)?;
+    if entry.known() {
+        entry.remove()?;
+        // One that still ends its work came along and goes by itself.
+        if !alive(state) {
+            entry.unload();
+        }
+    }
+    Ok(())
+}
+
 fn follow_links(out: &mut PathBuf, path: &Path, links: &mut u8) {
     for part in path.components() {
         match part {
@@ -985,18 +1030,24 @@ fn linked(path: &Path, mut links: u8) -> PathBuf {
     out
 }
 
-/// Whether the pool is there. A disk can come later than the sign-in, but what
-/// is missing in the home folder was deleted.
-pub fn await_pool(pool: &Path) -> bool {
+/// The pool to begin with, once it is there. A disk can come later than the sign-in, but what
+/// is missing in the home folder was deleted. The system knows only the pool of whoever asked
+/// last, and what is kept going for another one in that folder goes on without that.
+pub fn await_pool(pool: &Path) -> Option<PathBuf> {
     let home = env::home_dir().and_then(|home| home.canonicalize().ok());
     while let Ok(false) = pool.try_exists() {
+        let book = load(&pool.with_file_name(".spool")).unwrap_or_default();
+        let mut others = book.wanted().map(|(_, kept)| &kept.order.pool);
+        if let Some(other) = others.find(|other| other.exists()) {
+            return Some(other.clone());
+        }
         let target = linked(pool, 40);
         if home.as_ref().is_some_and(|home| target.starts_with(home)) {
-            return false;
+            return None;
         }
         thread::sleep(Duration::from_secs(5));
     }
-    true
+    Some(pool.to_owned())
 }
 
 static KEPT: AtomicBool = AtomicBool::new(false);

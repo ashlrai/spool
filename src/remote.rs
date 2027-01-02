@@ -49,6 +49,9 @@ const ALPHABET: &[u8; 30] = b"23456789ABCDEFGHJKMNPQRSTVWXYZ";
 /// So many jobs a phone lists at most.
 const LISTED: usize = queue::LAST;
 const FRESH: Duration = Duration::from_millis(900);
+/// How long somebody far away waits for what their answer does. It goes on after that.
+const SOON: Duration = Duration::from_secs(5);
+type Coming = mpsc::Receiver<Result<Value>>;
 /// The improvement loop the app shows, and `spool improve` runs by default.
 const LOOP: &str = "main";
 
@@ -603,8 +606,8 @@ struct Server {
     lines: chat::Lines,
     /// What a number means in each chat, by the device.
     numbers: Mutex<chat::Numbers>,
-    /// The same of a word that is on its way there. Until it arrives, the ones before hold.
-    coming: Mutex<chat::Numbers>,
+    /// What each chat knows of the finished work.
+    told: Mutex<BTreeMap<String, chat::Told>>,
     open: AtomicUsize,
     /// The name that a page tells this factory from another one by, which the same address
     /// can lead to later.
@@ -690,7 +693,7 @@ fn serve(options: Serve, state: &Path, pool: &Path) -> Result<Value> {
         asking: Mutex::new(None),
         lines: Default::default(),
         numbers: Mutex::new(chat::numbers(state)),
-        coming: Default::default(),
+        told: Mutex::new(chat::told(state)),
         open: AtomicUsize::new(0),
         factory: named(state)?,
         joined: Mutex::new(None),
@@ -1042,7 +1045,8 @@ impl Server {
             .append(true)
             .open(self.state.join("remote.log"))
         {
-            let _ = writeln!(file, "{row}");
+            // In one write, because another phone can do something at this moment.
+            let _ = file.write_all(format!("{row}\n").as_bytes());
         }
     }
 
@@ -1346,6 +1350,12 @@ impl Server {
     /// Only what needs nobody at the computer. What takes longer than a phone
     /// waits goes on without it, and the list says how.
     fn settle(&self, id: &str, said: inbox::Said, device: &Device) -> Result<Value> {
+        let answered = self.settling(id, said, device)?.recv_timeout(SOON);
+        answered.unwrap_or_else(|_| Ok(json!({"version":1,"answered":[]})))
+    }
+
+    /// The same for whoever hears later what came of it.
+    fn settling(&self, id: &str, said: inbox::Said, device: &Device) -> Result<Coming> {
         let pool = self.reviewed()?;
         self.log(&device.id, "answer", Some(id));
         let (state, path, id) = (self.state.clone(), self.pool.clone(), id.to_owned());
@@ -1353,8 +1363,7 @@ impl Server {
         thread::spawn(move || {
             let _ = done.send(inbox::answer((&pool, &state, &path), &id, &said, true));
         });
-        let answered = answered.recv_timeout(Duration::from_secs(5));
-        answered.unwrap_or_else(|_| Ok(json!({"version":1,"answered":[]})))
+        Ok(answered)
     }
 
     /// Leave one kind of what waits to Spool, or ask the person again.
@@ -1579,6 +1588,14 @@ impl Server {
     /// Do what the leader offered, or take it back, as the buttons on the computer do. What takes
     /// longer than a phone waits goes on without it, and the conversation says how it ended.
     fn step(&self, turn: &str, n: usize, undo: bool, device: &Device) -> Result<Value> {
+        let answered = self.stepping(turn, n, undo, device)?.recv_timeout(SOON);
+        answered.map_or_else(
+            |_| Ok(json!({"goes_on":true})),
+            |done| done.map(|_| json!({"done":true})),
+        )
+    }
+
+    fn stepping(&self, turn: &str, n: usize, undo: bool, device: &Device) -> Result<Coming> {
         ensure!(
             !self.options.leader.is_empty(),
             "Messaging the leader from away is turned off on your computer"
@@ -1604,11 +1621,7 @@ impl Server {
         thread::spawn(move || {
             let _ = done.send(lead::step((&pool, &state, &path), &turn, n, undo));
         });
-        let answered = answered.recv_timeout(Duration::from_secs(5));
-        answered.map_or_else(
-            |_| Ok(json!({"goes_on":true})),
-            |done| done.map(|_| json!({"done":true})),
-        )
+        Ok(answered)
     }
 
     fn ask(&self, message: String, device: &Device) -> Result<String> {

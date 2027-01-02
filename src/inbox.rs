@@ -663,9 +663,9 @@ impl Book {
             Self::default()
         };
         // A crash can come after its job has the answer and before it is in here.
-        for question in book.questions.values_mut() {
+        for (id, question) in &mut book.questions {
             if question.answer.is_none() {
-                question.answer = question.noted(state);
+                question.answer = question.noted(state, id);
             }
         }
         Ok(book)
@@ -684,7 +684,7 @@ impl Book {
         let at = now();
         book.questions.retain(|_, q| match q.answer {
             Some((answered, _)) => at < answered + WEEK,
-            None => at < q.at + 4 * WEEK,
+            None => at < q.at + 4 * WEEK || q.holds(state),
         });
         book.gone.retain(|_, went| at < *went + 52 * WEEK);
         book.tries.retain(|_, (_, last)| at < *last + WEEK);
@@ -714,7 +714,7 @@ impl Book {
             None if self.gone.contains_key(id) => text.is_none(),
             None => return Ok(false),
         };
-        ensure!(same, "this is settled already");
+        ensure!(same, SETTLED);
         Ok(true)
     }
 
@@ -724,7 +724,9 @@ impl Book {
             let go = matches!(said, Said::Answer(name) if name == "go");
             return (go && self.gone.contains_key(id)).then(|| "go".into());
         };
-        let (sent, text) = question.means(said)?;
+        let (Said::Answer(own) | Said::Words(own)) = said;
+        let own = || (own.trim().into(), own.trim().into());
+        let (sent, text) = question.means(said).unwrap_or_else(own);
         self.settled(id, Some(&text)).ok()?.then_some(sent)
     }
 
@@ -876,6 +878,10 @@ fn counts<'a>(ask: &str, mut labels: impl Iterator<Item = &'a str>) -> bool {
     HOW.iter().any(|how| ask.contains(how)) || labels.any(|label| label.parse::<f64>().is_ok())
 }
 
+const SETTLED: &str = "this is settled already";
+/// The names of the answers can change while somebody looks at them.
+const CHANGED: &str = "this has changed since, so nothing was done. Look at it again";
+
 /// The name of an answer, or a person's own words.
 pub(crate) enum Said {
     Answer(String),
@@ -890,6 +896,8 @@ pub(crate) fn answer(
     said: &Said,
     away: bool,
 ) -> Result<Value> {
+    // Read behind the lock, so that whoever comes second sees what became of the first answer.
+    let mut turn = Some(one_turn(state)?);
     if matches!(said, Said::Answer(name) if name.eq_ignore_ascii_case("undo")) {
         return undo((pool, state, path), ids);
     }
@@ -917,7 +925,7 @@ pub(crate) fn answer(
         if let Some(id) = other {
             bail!("{id} has other words by now. `spool inbox` shows it with those");
         }
-        ensure!(!away && !ids.iter().any(known), "this is settled already");
+        ensure!(!away && !ids.iter().any(known), SETTLED);
         bail!(
             "nothing waits as {}. `spool inbox` shows what does",
             ids.join(", ")
@@ -928,7 +936,10 @@ pub(crate) fn answer(
     }
     let (mut done, mut failed, mut sent) = (vec![], vec![], None);
     for entry in &wanted {
-        match give((pool, state, path), entry, said, away) {
+        let asked = book.questions.get(&entry.id);
+        let given = pick(entry, asked, said, away)
+            .and_then(|picked| give((pool, state, path), entry, picked, said, away, &mut turn));
+        match given {
             Ok(answer) => {
                 done.push(&entry.id);
                 sent = Some(answer);
@@ -970,18 +981,34 @@ pub(crate) fn answer(
     }
 }
 
+/// The answer that a name stands for. Those of a question are others once its job has ended,
+/// so one that is gone goes by its label. Only in a terminal can it be a person's own words.
+fn pick(
+    entry: &Entry,
+    asked: Option<&Question>,
+    said: &Said,
+    away: bool,
+) -> Result<Option<Answer>> {
+    let Said::Answer(name) = said else {
+        return Ok(None);
+    };
+    let before = asked.and_then(|q| q.means(said));
+    let same = |label: &str| entry.answers.iter().find(|a| a.label == label);
+    let found = entry.answer(name);
+    let found = found.or_else(|| same(&before.as_ref()?.0));
+    ensure!(found.is_some() || before.is_none() && !away, CHANGED);
+    Ok(found.map(|answer| if away { answer.afar() } else { answer.clone() }))
+}
+
 /// Give one entry its answer, and say which one that was and what comes of it.
 fn give(
     (pool, state, path): (&Pool, &Path, &Path),
     entry: &Entry,
+    picked: Option<Answer>,
     said: &Said,
     away: bool,
+    turn: &mut Option<File>,
 ) -> Result<(String, Option<String>)> {
-    let picked = match said {
-        Said::Answer(name) if away => entry.answer(name).map(Answer::afar),
-        Said::Answer(name) => entry.answer(name).cloned(),
-        Said::Words(_) => None,
-    };
     let picked = picked.as_ref();
     let (Said::Answer(text) | Said::Words(text)) = said;
     let (run, text) = match (picked, &entry.text) {
@@ -1004,6 +1031,12 @@ fn give(
         (None, None) => bail!("{}", entry.choices()),
     };
     let id = &entry.id;
+    let left = |entries: &[Entry]| entries.iter().any(|e| e.id == *id);
+    if turn.is_none() {
+        // The one before took long, and others had their turn.
+        *turn = Some(one_turn(state)?);
+        ensure!(left(&everything(pool, state)?.1), SETTLED);
+    }
     Book::edit(state, |book| {
         ensure!(book.doing(id).is_none(), "somebody does this already");
         if let Some(doing) = picked.and_then(|a| a.doing.clone()) {
@@ -1012,9 +1045,12 @@ fn give(
         Ok(())
     })?;
     let slow = picked.is_some_and(|a| a.doing.is_some());
+    if slow {
+        // That can take minutes. Nobody else can begin it meanwhile, and all others go on.
+        drop(turn.take());
+    }
     let back = back_of(picked, run);
     let result = act(state, path, entry, run, text).and_then(|()| {
-        let left = |entries: &[Entry]| entries.iter().any(|e| e.id == *id);
         let helped = !slow || !left(&everything(pool, state)?.1);
         ensure!(helped, "it still does not work");
         Ok(())
@@ -1099,7 +1135,7 @@ fn still(state: &Path, taken: &Taken) -> Result<()> {
             let book = Book::load(state)?;
             ensure!(
                 taken.ids.iter().any(|id| book.gone.contains_key(id)),
-                "this is settled already"
+                SETTLED
             );
         }
         Back::Pause | Back::On(_) => {}
@@ -1160,8 +1196,15 @@ pub(crate) fn says(state: &Path, id: &str, what: &str) -> Result<()> {
     })
 }
 
-/// Somebody else can answer the same question at this moment. Whoever comes second waits
-/// here, and then sees that it has an answer.
+/// Somebody else can answer the same at this moment. Whoever comes second waits here, and
+/// then sees that it is settled.
+fn one_turn(state: &Path) -> Result<File> {
+    fs::create_dir_all(state)?;
+    wait(&state.join("turns.lock"))
+}
+
+/// The same for a question, which the leader can answer too. What another answer starts can
+/// do that while the turn lasts, so this is a lock of its own.
 fn one_answer(state: &Path) -> Result<File> {
     wait(&state.join("answers.lock"))
 }
@@ -1274,10 +1317,17 @@ pub(crate) fn by_itself(pool: &Pool, state: &Path, path: &Path) -> Result<()> {
             }
             run = words(&["offers", "--refresh", "--behind"]);
         }
+        let turn = one_turn(state)?;
+        let (book, left) = everything(pool, state)?;
+        let waits = left.iter().any(|e| e.id == entry.id) && book.covers(entry);
+        if !waits || book.doing(&entry.id).is_some() {
+            continue;
+        }
         // Counted first, so what breaks off here does not go on without end.
         Book::edit(state, |book| {
             Ok(book.tries.insert(entry.id.clone(), (count + 1, now())))
         })?;
+        let _turn = answer.doing.is_none().then_some(turn);
         // What does not work comes to a person once the tries are used up.
         let _ = act(state, path, entry, &run, answer.says.as_deref());
     }
@@ -1586,7 +1636,7 @@ pub(crate) fn answered(state: &Path, path: &Path, id: &str, text: &str) -> Resul
         spool(path, &run, Some(note))?;
     }
     if let Some(mate) = &question.mate {
-        let run = ["teammates", "--write", mate, "--answer"];
+        let run = ["teammates", "--write", mate, "--answer", id];
         spool(path, &words(&run), Some(question.told(text)))?;
     }
     Book::edit(state, |book| {
@@ -1614,7 +1664,7 @@ pub(crate) fn pass_on(state: &Path, id: &str, passed: Passed) -> Result<()> {
             .questions
             .get_mut(id)
             .with_context(|| format!("there is no question {id}"))?;
-        ensure!(question.answer.is_none(), "this is settled already");
+        ensure!(question.answer.is_none(), SETTLED);
         ensure!(
             ask != question.text,
             "a decision is in the leader's own words"
@@ -1642,8 +1692,13 @@ pub(crate) fn reopen(state: &Path, path: &Path, id: &str) -> Result<()> {
     }
     if let Some(mate) = &question.mate {
         let note = Some(teammates::TAKEN_BACK.into());
-        let run = ["teammates", "--write", mate, "--answer"];
-        let _ = spool(path, &words(&run), note);
+        let run = ["teammates", "--write", mate, "--answer", id];
+        // Without a line in the talk the answer goes on to count.
+        if let Err(why) = spool(path, &words(&run), note)
+            && question.noted(state, id).is_some()
+        {
+            return Err(why);
+        }
     }
     Book::edit(state, |book| {
         if let Some(question) = book.questions.get_mut(id) {
@@ -1785,6 +1840,14 @@ impl Question {
         &self.text
     }
 
+    /// Whether its job does nothing before the answer.
+    fn holds(&self, state: &Path) -> bool {
+        let job = self.job.as_ref().filter(|_| self.waits);
+        let path = job.map(|job| state.join("queue/jobs").join(job).join("receipt.json"));
+        let row = path.and_then(|path| read::<Value>(&path).ok());
+        row.is_some_and(|row| (said(&row, "status"), said(&row, "reason")) == (HELD, "asked"))
+    }
+
     /// Whether it said that it would take this one of its choices.
     fn takes(&self, choice: &str) -> bool {
         let said = self.text.to_lowercase();
@@ -1844,8 +1907,17 @@ impl Question {
         Some((answer.label.clone(), answer.says.clone()?))
     }
 
-    /// The answer that its job has as a note, since it asked this and since the last Undo.
-    fn noted(&self, state: &Path) -> Option<(u64, String)> {
+    /// The answer that its job has as a note, since it asked this and since the last Undo. A
+    /// persistent agent has it in the talk.
+    fn noted(&self, state: &Path, id: &str) -> Option<(u64, String)> {
+        if let Some(mate) = &self.mate {
+            let (at, text) = teammates::sent_to(state, mate, id)?;
+            let told = self.told("\0");
+            let (before, after) = told.split_once('\0')?;
+            let answer = text.strip_prefix(before);
+            let answer = answer.and_then(|rest| rest.strip_suffix(after));
+            return Some((at, answer.unwrap_or(&text).into()));
+        }
         let notes = notes::said(state, self.job.as_deref()?, self.at);
         let passed = self.passed.as_ref().map(|passed| &passed.ask);
         let asks = [Some(&self.text), passed].into_iter().flatten();

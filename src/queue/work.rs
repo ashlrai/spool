@@ -761,7 +761,9 @@ fn prepare(
         };
         let mut choose =
             |ledger: &Ledger| engine.choose_on(None, None, false, ledger, &mut cache.live, at);
-        let Ok(mut choice) = choose(ledger) else {
+        let choice = choose(ledger);
+        let busy = choice.as_ref().err().map(ToString::to_string);
+        let Ok(mut choice) = choice else {
             let mut roomy = ledger.clone();
             roomy.pending.clear();
             roomy.sessions.clear();
@@ -825,7 +827,17 @@ fn prepare(
                 // Nothing is wrong. It takes the next place that gets free.
                 let mut next = e.clone();
                 next.set(Status::Queued, None);
-                next.why = Some(BUSY.into());
+                // One that has a place and a plan that gives nothing now is not busy.
+                let may = |id: &String| !ledger.off.contains(id) && engine.allowed(id).is_ok();
+                let rows = busy.iter().flat_map(|busy| busy.lines());
+                let rows = rows.filter(|row| used_up(row, &engine, ledger, may, at).is_some());
+                let rows: String = rows.map(|row| format!("{}. ", row.trim())).collect();
+                let everyone = if rows.is_empty() {
+                    "Everyone"
+                } else {
+                    "Everyone else"
+                };
+                next.why = Some(format!("{rows}{everyone} {BUSY}"));
                 queue.replace(e, &next, None, None)?;
             }
             let mut blocked = Blocked::new(&engine, ledger, at, at + 30);
@@ -1563,7 +1575,8 @@ impl PoolStamp {
     }
 }
 
-pub(super) const BUSY: &str = "Everyone who may do it is busy.";
+/// What is true of the agents only as long as a shift works.
+pub(super) const BUSY: &str = "who may do it is busy.";
 
 /// How many agents could take a job now and have none.
 fn idle(pool: &Pool, ledger: &Ledger) -> u32 {
@@ -1772,6 +1785,8 @@ fn consume(
     let watching = timed && (opts.discover.is_some() || !opts.feed.is_empty());
     let mut meters = meter::QueueMeters::default();
     let mut meter_keys = Map::new();
+    // The workers whose limits the last look read for the jobs that wait.
+    let mut asked = BTreeSet::new();
     let mut cache = Checks::default();
     let mut timeouts = outcomes::History::default();
     let mut checked = Map::<Wait>::new();
@@ -1783,6 +1798,7 @@ fn consume(
     let mut waiting_for_peer = BTreeSet::new();
     let mut skipped = Map::<String>::new();
     let mut next_scan = Instant::now();
+    let mut next_places = Instant::now();
     let watched = [
         "queue/active",
         "queue/registered",
@@ -1791,7 +1807,12 @@ fn consume(
     ]
     .map(|p| queue.state.join(p));
     let mut last_saved = [None; 4];
-    let mut record = Places::new(queue.state);
+    // A shift that `spool service` keeps is followed by the next one.
+    let over = (timed && !crate::service::kept()).then(|| match opts.at_most {
+        Some(most) => end.min(began + Duration::from_secs(most)),
+        None => end,
+    });
+    let mut record = Places::new(queue.state, over);
     let (mut left, mut told) = (false, false);
     let mut final_rescan = false;
     let mut finished = 0usize;
@@ -2025,7 +2046,7 @@ fn consume(
             let latest = watched.each_ref().map(|path| saved(path));
             if latest != last_saved {
                 last_saved = latest;
-                next_scan = Instant::now();
+                (next_scan, next_places) = (Instant::now(), Instant::now());
             }
             // An edit can add places, so this also looks while all are busy.
             if !stopping && !handing_back && Instant::now() >= next_scan && !source.current() {
@@ -2051,6 +2072,7 @@ fn consume(
                         beside = Beside::new(queue, pool, opts);
                         most_now.set(most(pool));
                         (meter_keys, checked, skipped) = Default::default();
+                        asked.clear();
                         (cache, inbox) = Default::default();
                     }
                     Err(error) if timed => {
@@ -2065,6 +2087,28 @@ fn consume(
                 if source.current() {
                     (next_scan, told) = (Instant::now(), false);
                 }
+            }
+            // While all are at work, one more place can still use what would be lost. Once the
+            // first of them is done it may be too late.
+            if left
+                && !stopping
+                && !handing_back
+                && opts.permissions.all_in
+                && opts.jobs.is_none()
+                && room(&active) == 0
+                && Instant::now() >= next_places
+                && (!timed || Instant::now() < end)
+                && !queue.paused()?
+            {
+                next_places = Instant::now() + Duration::from_secs(60);
+                let mut ledger = Ledger::load(queue.state)?;
+                if timed && !pool.collectors.is_empty() {
+                    let (source, keys) = ((pool, queue.state), asked.iter().collect());
+                    meters.refresh_beside(scope, &mut readers, source, &mut ledger, &keys)?;
+                }
+                let standing = crate::leftover::standing(pool, queue.state, &ledger, now());
+                extra::look(pool, queue.state, &mut ledger, &standing.needed)?;
+                most_now.set(extra::all(&ledger, pool, now()));
             }
             let mut started = false;
             if !stopping
@@ -2297,6 +2341,7 @@ fn consume(
                         ledger.given = standing.given.clone();
                         ledger.last = standing.last.clone();
                         ledger.unbegun = standing.unbegun.clone();
+                        ledger.holds_back = standing.holds_back.clone();
                         if no_more {
                             extra::only_fewer(&mut ledger);
                         }
@@ -2516,6 +2561,7 @@ fn consume(
                         });
                         started = true;
                     }
+                    asked = seen;
                     // The jobs that waited for one that was split come into line with the next
                     // look, and no agent that ends would bring that about.
                     if whole && active.is_empty() && !interrupted()? {

@@ -31,8 +31,9 @@ export type NativeUsage<S extends 'grok'|GrantSource> = {
 export type Maintenance = {fleet:boolean; tools:string[]; integrations:boolean; cleanup?:boolean; news?:boolean; newsReaders?:string[]; keepImprove?:boolean; spoolCli:boolean; spoolDesktop:boolean; source:boolean; intervalHours:number}
 export type Grant = {free_slots:number; funded:number; paused:boolean; spend_by:number|null; next_hour:number|null;limiting_windows:string[]; limiting_groups:string[]}
 export type GrantCheck = {binding_sha256:string; checked_at:number; status:'observed'|'inactive'|'unavailable'; interval_seconds:number}
-/** What a plan had left at its last reset, and on average over four weeks. An unread reset is `null`, not zero. */
-export type AtResets = {last_bps:number|null; average_bps:number|null; under_goal?:boolean|null; read?:number; unread?:number; says?:string}
+/** What a plan had left at its last reset, and on average over four weeks. An unread reset is `null`, not zero.
+ * What was read long before it is the most that can have been left. */
+export type AtResets = {last_bps:number|null; last_at_most?:boolean; average_bps:number|null; average_at_most?:boolean; under_goal?:boolean|null; read?:number; unread?:number; says?:string}
 export type Reading = {kind:string; limit:number; seconds?:number; used:number|null; remaining:number; observed_at:number|null; observed_remaining_bps:number|null; reset_at:number|null; expires_at:number|null; expired:boolean; error:string|null; valid_until:number|null;
   /** Whether its time begins with the first request, and there was none yet. The end it names only stands in. */
   unbegun?:boolean

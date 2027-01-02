@@ -671,6 +671,54 @@ fn whoever_has_no_factory_yet_hears_what_makes_one_with_the_agents_that_are_here
 }
 
 #[test]
+fn who_connects_an_agent_or_moves_a_factory_waits_for_another_edit_of_its_file() {
+    let desk = Desk::new(&[], &[]);
+    assert!(desk.spool("init new").0);
+    let root = desk.0.path();
+    fs::create_dir_all(root.join("new/.spool")).unwrap();
+    let run = |words: &str| {
+        let mut spool = Command::new(env!("CARGO_BIN_EXE_spool"));
+        spool.args(words.split(' ')).current_dir(root.join("new"));
+        spool
+            .env("HOME", root.join("home"))
+            .env("PATH", "/usr/bin:/bin");
+        spool.stdout(Stdio::piped()).stderr(Stdio::piped());
+        spool.spawn().unwrap()
+    };
+    // Each of them while somebody else changes the file, as another `pool --connect` does.
+    for (n, words) in [
+        "pool --connect codex --track codex",
+        "pool --connect grok --track grok-cli",
+        "pool --moved",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut old = desk.pool();
+        if words.ends_with("--moved") {
+            old = serde_json::from_str(&old.to_string().replace("/new/", "/before/")).unwrap();
+        }
+        let edit = fs::File::create(root.join("new/.spool/pool.lock")).unwrap();
+        edit.lock().unwrap();
+        fs::write(root.join("new/pool.json"), old.to_string()).unwrap();
+        let mut late = run(words);
+        thread::sleep(Duration::from_secs(1));
+        assert!(late.try_wait().unwrap().is_none(), "{words} did not wait");
+        old["groups"]["glm"]["slots"] = json!(5 + n);
+        fs::write(root.join("new/pool.json"), old.to_string()).unwrap();
+        drop(edit);
+        let out = late.wait_with_output().unwrap();
+        assert!(out.status.success(), "{words}: {out:?}");
+        assert_eq!(desk.pool()["groups"]["glm"]["slots"], 5 + n, "{words}");
+    }
+    let pool = desk.pool();
+    for id in ["codex", "grok"] {
+        assert_ne!(pool["resources"][id]["disabled"], true, "{id}");
+    }
+    assert!(!pool.to_string().contains("/before/"));
+}
+
+#[test]
 fn a_factory_gets_a_plan_later_as_if_it_had_been_made_with_it() {
     let made = |words: &str| {
         let desk = Desk::new(&[], &[]);

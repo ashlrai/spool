@@ -27,9 +27,11 @@ use std::{
 mod alone;
 mod away;
 mod draft;
+mod links;
 pub(crate) use alone::alone;
 pub(crate) use away::{Said, There, elsewhere, serve, there};
 pub(crate) use draft::{aside, begins, language, one_of, page, tests};
+pub(crate) use links::{Texts, follow, links};
 
 pub(crate) const FILE: &str = "checks.json";
 const DAY: u64 = 86_400;
@@ -389,7 +391,7 @@ impl Group {
         naming: &str,
         mut names: Vec<(&'a String, &'a str)>,
         files: &'a Files,
-        text: &BTreeMap<String, Vec<u8>>,
+        text: &Texts,
     ) -> Result<Vec<(&'a String, &'a str)>> {
         let file = naming.strip_prefix('!').unwrap_or(naming);
         let there = files.get_key_value(file);
@@ -1119,89 +1121,6 @@ fn stays_inside(root: &Path, link: &Path, target: &Path) -> bool {
     true
 }
 
-/// The files each file names. A name counts where it is written in full, or on
-/// a line that imports it. Missing one is safe: the check fails in its small
-/// folder and gets the whole set instead. A pattern such as `*.py` is different: a
-/// test that looks at all it finds passes without the file that is missing. So it
-/// names every file with that ending.
-type Links<'a> = HashMap<&'a str, BTreeSet<&'a str>>;
-
-pub(crate) fn links<'a>(among: &'a Files, text: &BTreeMap<String, Vec<u8>>) -> Links<'a> {
-    let (mut names, mut stems) = (Links::new(), Links::new());
-    for path in among.keys() {
-        let base = path.rsplit('/').next().unwrap_or(path);
-        names.entry(base).or_default().insert(path);
-        let stem = base.split('.').next().unwrap_or(base);
-        stems.entry(stem).or_default().insert(path);
-        // A Python package goes by the name of its folder.
-        if let Some(folder) = path.strip_suffix("/__init__.py") {
-            let name = folder.rsplit('/').next().unwrap_or(folder);
-            stems.entry(name).or_default().insert(path);
-        }
-    }
-    let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
-    let mut out = Links::new();
-    for (path, (id, _)) in among {
-        // A document may be read by a test, but it uses none of what it names.
-        let prose = [".md", ".txt", ".html", ".css", ".svg"];
-        let Some(body) = text
-            .get(id)
-            .filter(|_| !prose.iter().any(|end| path.ends_with(end)))
-        else {
-            continue;
-        };
-        let near = out.entry(path).or_default();
-        if path.ends_with(".py") {
-            // Python and pytest read these on the way to it, and nobody names them.
-            let above = path.match_indices('/').map(|(n, _)| &path[..=n]);
-            for folder in std::iter::once("").chain(above) {
-                let own = ["__init__.py", "conftest.py"].map(|name| format!("{folder}{name}"));
-                near.extend(
-                    own.iter()
-                        .filter_map(|p| Some(among.get_key_value(p)?.0.as_str())),
-                );
-            }
-        }
-        for line in String::from_utf8_lossy(body).lines() {
-            for end in line.split('*').skip(1) {
-                let end = end.split(|c| !part(c)).next().unwrap_or_default();
-                if end.starts_with('.') && end.ends_with(char::is_alphanumeric) {
-                    let found = among.keys().filter(|path| path.ends_with(end));
-                    near.extend(found.map(String::as_str));
-                }
-            }
-            let start = line.trim_start();
-            let import = ["import ", "from ", "mod ", "use ", "export ", "require"]
-                .iter()
-                .any(|k| start.starts_with(k))
-                || line.contains("import(")
-                || line.contains("import_module(")
-                || line.contains("require(");
-            for word in line.split(|c| !part(c)) {
-                near.extend(names.get(word.trim_matches('.')).into_iter().flatten());
-                if import {
-                    near.extend(word.split('.').filter_map(|w| stems.get(w)).flatten());
-                }
-            }
-        }
-    }
-    out
-}
-
-/// A file, the files it names, and the files those name in turn.
-pub(crate) fn follow<'a>(start: &'a str, links: &Links<'a>) -> BTreeSet<&'a str> {
-    let mut found = BTreeSet::from([start]);
-    let mut open = vec![start];
-    while let Some(path) = open.pop() {
-        for near in links.get(path).into_iter().flatten() {
-            if found.insert(near) {
-                open.push(near);
-            }
-        }
-    }
-    found
-}
-
 /// What earlier runs taught about one check.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 struct Habit {
@@ -1386,6 +1305,8 @@ struct Room<'a> {
     memory: &'a Path,
     /// Each tool that the plan names, and its version.
     tools: Vec<(String, String)>,
+    /// What was read so far. Groups often share files, and so do commits.
+    texts: Mutex<Texts>,
 }
 
 /// The same folder or file in two places.
@@ -1433,6 +1354,16 @@ fn lend(there: &Path, here: &Path) -> Result<()> {
 }
 
 impl Room<'_> {
+    /// What these files say, and no other, so that no other group changes what leads where.
+    fn texts(&self, ids: &BTreeSet<&str>) -> Result<Texts> {
+        let mut seen = self.texts.lock().expect("texts");
+        let new = ids.iter().copied().filter(|id| !seen.contains_key(*id));
+        let new = self.source.contents(new.collect())?.into_iter();
+        seen.extend(new.map(|(id, body)| (id, Arc::new(body.into()))));
+        let own = ids.iter().map(|id| ((*id).to_owned(), seen[*id].clone()));
+        Ok(own.collect())
+    }
+
     fn said(&self) -> Vec<String> {
         self.tools.iter().map(|(_, said)| said.clone()).collect()
     }
@@ -2452,8 +2383,6 @@ fn plan_checks<'a>(
     habits: &Map<Habit>,
 ) -> Result<Vec<Check<'a>>> {
     let mut checks = vec![];
-    // Groups often share files. Each is read once.
-    let mut seen: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     for &group in chosen {
         let (build, from) = (plan.builder(group), plan.from(group));
         let base = from.map(|g| g.common(files));
@@ -2515,14 +2444,7 @@ fn plan_checks<'a>(
         let ids = shared.values().filter(|id| !whole && id.1 != MODULE);
         let ids = ids.chain(names.iter().map(|(p, _)| &files[*p]));
         let ids: BTreeSet<&str> = ids.map(|id| id.0.as_str()).collect();
-        let new = ids.iter().copied();
-        let new: BTreeSet<&str> = new.filter(|id| !seen.contains_key(*id)).collect();
-        seen.extend(room.source.contents(new)?);
-        // Only its own, so that no other group changes what leads where.
-        let text: BTreeMap<String, Vec<u8>> = ids
-            .iter()
-            .map(|id| ((*id).to_owned(), seen[*id].clone()))
-            .collect();
+        let text = room.texts(&ids)?;
         let names = match &group.naming {
             Some(naming) => group.naming(naming, names, files, &text)?,
             None => names,
@@ -2877,6 +2799,7 @@ fn run_on(
         source,
         memory,
         tools,
+        texts: Mutex::default(),
     };
     let habits: Map<Habit> = read(&memory.join("habits.json")).unwrap_or_default();
     let mut checks = plan_checks(&room, &plan, &chosen, files, &habits)?;
@@ -3420,6 +3343,7 @@ fn repair(repo: &Path, memory: &Path, wanted: impl Fn(&Group) -> bool) -> Result
         source: source(repo, memory)?,
         memory,
         tools: vec![],
+        texts: Mutex::default(),
     };
     let can = plan.groups.iter().filter(|g| !g.fix.is_empty() && g.here());
     let can = can.filter(|g| wanted(g));
@@ -3832,6 +3756,40 @@ mod tests {
             let read = |dir: &Path| fs::read(dir.join(name)).unwrap();
             assert_eq!(read(&to), read(&repo), "{name}");
         }
+    }
+
+    #[test]
+    fn what_two_groups_or_two_commits_share_is_read_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, memory) = (dir.path().join("app"), dir.path().join("memory"));
+        let git = |args: &[&str]| {
+            let done = transport::project_git(&repo, args, &[], None).unwrap();
+            assert!(done.success, "{args:?}");
+        };
+        fs::create_dir(&repo).unwrap();
+        for name in ["a.py", "test_a.py"] {
+            fs::write(repo.join(name), name).unwrap();
+        }
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "Start"]);
+        let room = Room {
+            source: source(&repo, &memory).unwrap(),
+            memory: &memory,
+            tools: vec![],
+            texts: Mutex::default(),
+        };
+        let files = room.source.files("HEAD").unwrap();
+        let ids: BTreeSet<&str> = files.values().map(|id| id.0.as_str()).collect();
+        let first = room.texts(&ids).unwrap();
+        // From here on Git has nothing to read.
+        fs::remove_dir_all(repo.join(".git/objects")).unwrap();
+        let again = room.texts(&ids).unwrap();
+        assert_eq!(again.len(), 2);
+        assert!(again.iter().all(|(id, it)| Arc::ptr_eq(it, &first[id])));
+        // Each group gets only its own.
+        let one = BTreeSet::from([files["a.py"].0.as_str()]);
+        assert_eq!(room.texts(&one).unwrap().len(), 1);
     }
 
     #[test]
@@ -4279,49 +4237,6 @@ mod tests {
         let both = checks(&["site/page.mjs", "tests/mcp.rs"]);
         assert_eq!(both, ["engine/mcp", "pages"]);
         assert!(checks(&["notes/of_nobody.txt"]).is_empty() && checks(&[]).is_empty());
-    }
-
-    #[test]
-    fn a_test_leads_to_the_files_it_names_and_no_others() {
-        let body = [
-            ("test_a.py", "import a\nfrom b import thing\n"),
-            ("a.py", "# talks about c and models\nRUN = 'tool.sh'\n"),
-            ("b.py", ""),
-            ("c.py", ""),
-            ("models.py", ""),
-            ("tool.sh", "python3 deep.py"),
-            ("deep.py", ""),
-            ("conftest.py", ""),
-            ("test_d.py", "from kit import part\n"),
-            ("kit/__init__.py", ""),
-            ("kit/part.py", ""),
-            ("kit/other.py", ""),
-            ("test_e.py", "ALL = HERE.glob('*.sh')\nTEXT = r'(.*?)*.'\n"),
-            ("new.sh", ""),
-        ];
-        let files: Files = body
-            .map(|(p, _)| (p.into(), (p.into(), String::new())))
-            .into();
-        let text = body
-            .map(|(p, t)| (p.to_owned(), t.as_bytes().to_vec()))
-            .into();
-        let links = links(&files, &text);
-        let found = |from| Vec::from_iter(follow(from, &links));
-        let own = [
-            "a.py",
-            "b.py",
-            "conftest.py",
-            "deep.py",
-            "test_a.py",
-            "tool.sh",
-        ];
-        assert_eq!(found("test_a.py"), own);
-        // A package goes by its folder.
-        let own = ["conftest.py", "kit/__init__.py", "kit/part.py", "test_d.py"];
-        assert_eq!(found("test_d.py"), own);
-        // Nobody names `new.sh`, and without it that test would pass.
-        let own = ["conftest.py", "deep.py", "new.sh", "test_e.py", "tool.sh"];
-        assert_eq!(found("test_e.py"), own);
     }
 
     #[test]

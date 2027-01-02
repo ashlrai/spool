@@ -3048,7 +3048,6 @@ fn shop(p: &Pool) {
         let dir = p.root().join(id);
         fs::create_dir(&dir).unwrap();
         fs::write(dir.join("code"), "open\n").unwrap();
-        // More than the 20 seconds for which a pass that died still holds jobs.
         let mission = json!({"version":1,"family":"repair","goal":id,"root":".",
             "files":["code"],"writable":["code"],"budget":2,"timeout_ms":40000,
             "verify":["sh","-c","grep -qx fixed code"]});
@@ -3136,7 +3135,7 @@ fn a_busy_shift_holds_new_jobs_until_an_update_is_in_place() {
 
 #[cfg(unix)]
 #[test]
-fn a_pass_that_dies_lets_the_queue_go_on_after_the_end_time() {
+fn a_pass_that_dies_lets_the_queue_go_on_at_once() {
     let mut p = Pool::new();
     // Models of one's own work one at a time here, whatever their places.
     p.config["groups"]["cpu"]["billing"] = json!("subscription");
@@ -3167,7 +3166,7 @@ fn a_pass_that_dies_lets_the_queue_go_on_after_the_end_time() {
     assert!(!order(&p).contains("job2"));
     pass.kill().unwrap();
     let _ = pass.wait();
-    wait_until(Duration::from_secs(25), || {
+    wait_until(Duration::from_secs(10), || {
         p.ok(&["queue", "status"]).get("hold").is_none() && order(&p).contains("job2")
     });
     assert!(p.root().join("first.started").exists());
@@ -3181,17 +3180,19 @@ fn a_pass_that_dies_lets_the_queue_go_on_after_the_end_time() {
 
 #[cfg(unix)]
 #[test]
-fn an_ended_hold_does_not_keep_the_queue_waiting() {
+fn a_hold_that_nobody_keeps_does_not_keep_the_queue_waiting() {
     let p = Pool::new();
     shop(&p);
     fs::create_dir_all(p.state().join("queue")).unwrap();
     fs::write(
         p.state().join("queue/hold.json"),
-        json!({"reason":"update","until":1}).to_string(),
+        // From a pass that died while the clock was ahead.
+        json!({"reason":"update","until":p.now + 3 * 86400}).to_string(),
     )
     .unwrap();
     fs::write(p.root().join("go"), "").unwrap();
-    let done = p.ok(&["queue", "work", "--jobs", "1"]);
+    let mut shift = p.spawn(&["queue", "work", "--jobs", "1"]);
+    let done = finish(&mut shift, Duration::from_secs(20));
     assert_eq!(done["finished"], 2);
     assert!(p.ok(&["queue", "status"]).get("hold").is_none());
 }

@@ -97,9 +97,12 @@ def unload(name, how=signal.SIGTERM):
     here = jobs / name
     if not here.exists():
         sys.exit("Boot-out failed: 3: No such process")
-    while not (text := here.read_text()):
+    end = time.monotonic() + 10
+    while not (text := here.read_text()) and time.monotonic() < end:
         time.sleep(0.05)
     here.unlink()
+    if not text:
+        return  # Nothing could start its program.
     keeper, child = json.loads(text)
     os.kill(keeper, how)
     if how == signal.SIGKILL:
@@ -721,6 +724,122 @@ fn it_goes_on_after_a_restart_and_the_next_sign_in() {
         place.events("started").len() >= count + 2
     });
     assert_eq!(place.kept(), ["queue"]);
+    place.end();
+}
+
+#[test]
+fn another_pool_that_was_tried_in_the_same_folder_is_not_missed_at_the_next_sign_in() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    // The system knows one pool for each folder, the one that was named last.
+    let other = place.at("try.json");
+    fs::copy(place.at("pool.json"), &other).unwrap();
+    let args = "--pool try.json service start --name try usage --watch 60";
+    place.json(&args.split(' ').collect::<Vec<_>>());
+    place.json(&["service", "stop", "try"]);
+    place.until("end of the other one", || place.kept() == ["usage"]);
+    fs::remove_file(other).unwrap();
+    let old = place.supervisor();
+    place.system("power-off");
+    place.until("end of the old one", || !kill(old, 0));
+    assert_eq!(place.status()["starts_at_sign_in"], true);
+    place.system("sign-in");
+    place.until_status("usage", "running");
+    place.end();
+}
+
+#[test]
+fn a_factory_that_is_moved_keeps_its_name_and_leaves_nothing_at_the_sign_in() {
+    let place = Place::new();
+    let mut pool: Value =
+        serde_json::from_slice(&fs::read(place.at("pool.json")).unwrap()).unwrap();
+    // `spool init` names its own scripts by their whole path.
+    let root = place.pool().canonicalize().unwrap();
+    pool["resources"]["solo"]["command"] = json!(["python3", "-I", "-S", root.join("worker.py")]);
+    fs::write(place.at("pool.json"), pool.to_string()).unwrap();
+    for name in ["worker.py", "watch.py"] {
+        fs::write(place.at(name), "").unwrap();
+    }
+    place.json(&["factories", "--name", "Night shift"]);
+    place.start("usage --watch 60");
+    let old = place.supervisor();
+    place.system("power-off");
+    place.until("end of the old one", || !kill(old, 0));
+
+    let new = place.0.path().join("home/new place");
+    fs::rename(place.pool(), &new).unwrap();
+    let there = |args: &[&str]| -> Value {
+        let mut command = place.command(&place.program(), args);
+        command.current_dir(&new);
+        serde_json::from_slice(&place.output(command).stdout).unwrap()
+    };
+    let moved = there(&["pool", "--moved"]);
+    assert_eq!(moved["moved_from"], json!([root]), "{moved}");
+    let known = there(&["factories"]);
+    let known = known["factories"].as_array().unwrap();
+    assert_eq!(known.len(), 1, "{known:?}");
+    assert_eq!(known[0]["name"], "Night shift");
+    assert_eq!(place.entries(), [] as [PathBuf; 0]);
+    fs::rename(&new, place.pool()).unwrap();
+    place.end();
+}
+
+#[test]
+fn what_cannot_start_at_the_next_sign_in_says_so() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    let old = place.supervisor();
+    place.system("power-off");
+    place.until("end of the old one", || !kill(old, 0));
+    // Somebody installed Spool in another folder and removed the first one.
+    let program = place.tools().join("new place");
+    fs::rename(place.program(), &program).unwrap();
+    let ask = |args: &[&str]| -> Value {
+        let out = place.output(place.command(&program, args));
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let status = ask(&["service", "status"]);
+    assert_eq!(status["starts_at_sign_in"], false);
+    let gone = format!("because {} is gone", place.program().display());
+    assert!(says(&status, "summary", &gone), "{status}");
+    let again = "spool service start --name usage usage --watch 60";
+    assert!(says(&status, "summary", again), "{status}");
+    let inbox = ask(&["inbox"]);
+    let entries = inbox["entries"].as_array().unwrap();
+    let entry = entries.iter().find(|entry| entry["kind"] == "failing");
+    let entry = entry.unwrap_or_else(|| panic!("{inbox}"));
+    assert_eq!(entry["ask"], "Look at why usage cannot run.");
+    assert!(says(entry, "why", "is gone"), "{entry}");
+
+    ask(&[
+        "service", "start", "--name", "usage", "usage", "--watch", "60",
+    ]);
+    let status = ask(&["service", "status"]);
+    assert_eq!(status["starts_at_sign_in"], true, "{status}");
+    assert!(!says(&ask(&["inbox"]), "summary", "cannot run"));
+    fs::hard_link(&program, place.program()).unwrap();
+    // The same for the pool, while another one in that folder still asks.
+    place.system("power-off");
+    let pool = place.at("pool.json").canonicalize().unwrap();
+    fs::rename(&pool, place.at("new.json")).unwrap();
+    let status = place.json(&["--pool", "new.json", "service", "status"]);
+    let gone = format!("because {} is gone", pool.display());
+    assert!(says(&status, "summary", &gone), "{status}");
+    fs::rename(place.at("new.json"), pool).unwrap();
+    place.system("sign-in");
+    place.end();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_update_in_the_moment_of_the_start_leaves_a_program_that_can_start() {
+    let place = Place::new();
+    let args = ["service", "start", "usage", "--watch", "60"];
+    let typed = place.command(&place.program(), &args);
+    let out = place.output(support::replaced(&typed, &place.program()));
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(place.record()["program"], json!(place.program()));
+    place.until_status("usage", "running");
     place.end();
 }
 

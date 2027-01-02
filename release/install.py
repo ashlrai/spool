@@ -1150,7 +1150,7 @@ class Installer:
     def transaction(self, slot):
         return self.destination.parent / (".spool-update-" + slot)
 
-    def recover(self):
+    def recover(self, undo=False):
         pending = self.state["pending"]
         active = self.state["installed"]
         if pending is None:
@@ -1160,7 +1160,12 @@ class Installer:
         folder = self.transaction(pending["slot"])
         old = active["payload"] if active else None
         actual = fingerprint(path)
-        if actual != old:
+        left, done = active, {}
+        back = self.state["previous"] if pending.get("back") and not undo else None
+        if back and actual == back["payload"]:
+            # A person went back, and that version is in its place and whole. Only the note is missing.
+            active, done = back, {"installed": back, "previous": None}
+        elif actual != old:
             # An interrupted journal write can leave no folder, but then
             # the destination never changed and needs nothing from it.
             require(actual == pending["payload"] and exists(folder), "recovery_conflict")
@@ -1180,8 +1185,9 @@ class Installer:
                 else:
                     os.replace(backup, path)
             sync_dir(path.parent)
-        require(fingerprint(path) == old, "recovery_conflict")
-        self.save(pending=None)
+        require(fingerprint(path) == (active["payload"] if active else None), "recovery_conflict")
+        self.save(pending=None, **done)
+        self.discard(left)
         self.managed = active is not None
         if "local_slot" in pending:
             self.discard({"adopted": True, "slot": pending["local_slot"], "asset": pending["local_asset"]})
@@ -1264,6 +1270,8 @@ class Installer:
             # The old receipt stays active until the replacement passes at
             # its final path. Interruption always recovers the prior state.
             pending = {"slot": slot, "payload": payload}
+            if rollback:
+                pending["back"] = True
             if adopted and not rollback:
                 pending.update(local_slot=row["slot"], local_asset=row["asset"])
             self.save(pending=pending)
@@ -1304,7 +1312,7 @@ class Installer:
             return self.result(status, installed, path, verified=True)
         except Exception:
             if self.state["pending"]:
-                self.recover()
+                self.recover(undo=True)
             raise
         finally:
             if not self.state["pending"]:
@@ -1317,7 +1325,7 @@ class Installer:
         return proposed >= version(self.current) and (not active or proposed > tag_version(active["tag"]))
 
     def run(self, action, tag, *, source=False, running=None, checksum=None, desktop_checksum=None,
-            expect_installed=None, failed=False):
+            expect_installed=None, failed=False, state=None):
         version(self.current)
         require(self.kind in ("cli", "desktop"), "invalid_arguments")
         require(tag is None or action in ("stage", "install", "build"), "invalid_arguments")
@@ -1347,8 +1355,6 @@ class Installer:
             return self.result("ready", staged or self.state["installed"], path)
         if action == "recover" and not self.state["pending"]:
             return self.result("ready", self.state["installed"])
-        if action != "recover":
-            require(self.state["pending"] is None, "recovery_required")
         if action == "install":
             require(tag is not None, "tag_required")
         elif action in ("stage", "check", "build"):
@@ -1380,14 +1386,16 @@ class Installer:
                 require(not in_use(self.destination),
                         "desktop_running" if self.kind == "desktop" else "destination_busy")
                 left, back = (self.state[key]["tag"][1:] for key in ("installed", "previous"))
-                keeper = Keeper(self.home, self.target)
-                # Written first, so that no pass by itself undoes what a person chose.
-                before = keeper.hold(self.destination, back, left, "did_not_open" if failed else None)
-                try:
-                    return self.activate(self.state["previous"], True)
-                except Exception:
-                    keeper.hold(self.destination, left, *before)
-                    raise
+                keeper = Keeper(self.home, self.target, state=state)
+                # Nobody has an app if the new one did not open, so that waits for no agent.
+                with contextlib.nullcontext() if failed else keeper.rest(keeper.BRIEF, "end_work"):
+                    # Written first, so that no pass by itself undoes what a person chose.
+                    before = keeper.hold(self.destination, back, left, "did_not_open" if failed else None)
+                    try:
+                        return self.activate(self.state["previous"], True)
+                    except Exception:
+                        keeper.hold(self.destination, left, *before)
+                        raise
             if action == "install":
                 row = self.state["staged"]
                 require(row, "not_staged")
@@ -1660,7 +1668,7 @@ class Keeper:
         return {"version": 1, "status": "busy" if worker_active() else "ready", "target": self.target, "places": places}
 
     @contextlib.contextmanager
-    def rest(self, wait):
+    def rest(self, wait, busy="at_work"):
         """Go on only while nobody works, and let nobody begin until this is done.
 
         Whoever calls an agent shares a lock in the folder of the factory, and a
@@ -1680,7 +1688,8 @@ class Keeper:
                 raise Stop("unsafe_settings" if linked else "factory_registry_unreadable") from error
             with contextlib.ExitStack() as held:
                 try:
-                    for state in sorted(states):
+                    # A factory can keep its work on another disk, with a link to there.
+                    for state in sorted({Path(os.path.realpath(state)) for state in states}):
                         # An old registration can outlive its folders. Where they still
                         # exist, take the locks even before the first shift or worker.
                         for path in (state / "software.lock", state / "queue/worker.lock"):
@@ -1693,8 +1702,10 @@ class Keeper:
                     require(not (PARCEL and worker_active()), "at_work")
                 except (Stop, OSError) as error:
                     # Wait only for contention, not an unsafe or unreadable path.
-                    if not isinstance(error, Stop) or str(error) != "update_busy" or time.monotonic() >= end:
-                        raise Stop("at_work") from error
+                    if not isinstance(error, Stop) or str(error) in ("unsafe_directory", "unsafe_file"):
+                        raise Stop("factory_closed") from error
+                    if str(error) != "update_busy" or time.monotonic() >= end:
+                        raise Stop(busy) from error
                 else:
                     yield
                     return
@@ -1838,7 +1849,8 @@ class Keeper:
             same = old if old.get("to") == latest else {}
             since = same.get("since", now)
             tries = same.get("tries", 0)
-            if tries >= 2 and (now < since or now - since >= 86400):
+            # It lies ahead if the clock was ahead when this was written.
+            if now < since or tries >= 2 and now - since >= 86400:
                 since, tries = now, 0
             row.update(to=latest, since=since, tries=tries)
 
@@ -1947,8 +1959,8 @@ class Keeper:
             runs = kind == "cli" and self.target in WIN_CPU and isinstance(error, PermissionError)
             if runs or reason == "desktop_running":
                 return ready
-            if reason in ("factory_registry_unreadable", "unsafe_settings"):
-                # A pause cannot repair an unreadable registry. Try again when due.
+            if reason in ("factory_registry_unreadable", "unsafe_settings", "factory_closed"):
+                # A pause cannot repair what nobody can read. Try again when due.
                 return {**ready, "state": "waiting", "reason": reason}
             if reason == "at_work":
                 return {**ready, "reason": reason}
@@ -1978,6 +1990,11 @@ class Keeper:
                     and folder.name not in keep and folder.lstat().st_mtime < time.time() - 86400):
                 directory(folder)
                 shutil.rmtree(folder, ignore_errors=True)
+            elif (folder.parent != app.base and re.fullmatch(r"\.spool-new-[A-Za-z0-9]+", folder.name)
+                    and folder.lstat().st_mtime < time.time() - 86400):
+                # The install line was ended by force.
+                with contextlib.suppress(OSError):
+                    shutil.rmtree(folder) if folder.is_dir() and not folder.is_symlink() else folder.unlink()
 
     def tidy(self):
         """Remove files for other computers that nobody needs any more."""
@@ -2185,7 +2202,7 @@ def main():
         app = Installer(home, args.kind, host(args.kind), args.current, place)
         return app.run(args.action, args.tag, source=args.source, running=args.running_cli,
                        checksum=args.running_sha256, desktop_checksum=args.desktop_sha256,
-                       expect_installed=args.expect_installed, failed=args.failed)
+                       expect_installed=args.expect_installed, failed=args.failed, state=args.state)
     except (Stop, SourceError) as error:
         reason = str(error)
     except PermissionError:
