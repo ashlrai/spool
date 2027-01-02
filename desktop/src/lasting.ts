@@ -6,14 +6,20 @@ const told=window as {spoolStood?:Stood|null}
 export const restarted='spoolStood' in told
 // A reload runs the same script once more, and what it tells is old by then.
 const [load]=performance.getEntriesByType('navigation') as PerformanceNavigationTiming[]
+const reloaded=load?.type==='reload'
 /** Where the page stood before that. */
-export const stood=load?.type==='reload'?null:told.spoolStood
+export const stood=reloaded?null:told.spoolStood
 
 const before=new Map(Object.entries(stood?.kept??{}))
 /** It was another factory that the page showed. */
 export const forget=()=>before.clear()
 /** What somebody has written and not sent, by the file of its factory. */
-const drafts=(before.get('drafts')??{}) as Record<string,Record<string,string>>
+const drafts=(reloaded?written():before.get('drafts')??{}) as Record<string,Record<string,string>>
+// Any menu of the right mouse button can reload the page. This window keeps it, and no file.
+addEventListener('pagehide',()=>{try{sessionStorage.setItem('drafts',JSON.stringify(drafts))}catch{/* No room. */}})
+function written():object{
+  try{return JSON.parse(sessionStorage.getItem('drafts')??'{}')}catch{return {}}
+}
 /** What the page would have to find again if it ended now. */
 export const lasting:Record<string,unknown>={drafts}
 

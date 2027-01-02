@@ -718,12 +718,12 @@ impl Pool {
                     "{name} works on {host}, so its variables are set there. Remove its env"
                 );
                 for word in &r.command {
-                    let plain = |c: &char| c.is_ascii_alphanumeric() || "._/-:=+".contains(*c);
+                    let plain = |c: &char| c.is_ascii_alphanumeric() || "._/-:=+@".contains(*c);
                     let odd = word.chars().find(|c| !plain(c));
                     ensure!(
                         !word.is_empty() && odd.is_none(),
                         "{name} works on {host}, where a command has only letters, digits and \
-                         ._/-:=+ in its words, not {:?}",
+                         ._/-:=+@ in its words, not {:?}",
                         odd.map(String::from).unwrap_or_default()
                     );
                 }

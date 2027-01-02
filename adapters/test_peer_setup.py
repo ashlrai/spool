@@ -1,6 +1,7 @@
 """Exercise the embedded installer using only disposable home directories."""
 
 from contextlib import redirect_stdout
+import errno
 import hashlib
 import io
 import json
@@ -715,6 +716,14 @@ class PeerSetupTests(unittest.TestCase):
         self.assertEqual(self.backup.read_bytes(), OLD)
         self.assertEqual(self.worker.read_bytes(), NEW)
         self.assertEqual(set(self.folder.iterdir()), {self.worker, self.backup})
+
+    def test_a_full_disk_has_a_word_of_its_own(self):
+        self.prior()
+        for code in (errno.ENOSPC, errno.EDQUOT):
+            with patch.object(os, "fsync", side_effect=OSError(code, "private diagnostic")):
+                self.assertEqual(self.call("unsafe", BEFORE, PAYLOAD), ("full", "~/spool-home"))
+        self.assertEqual(self.worker.read_bytes(), OLD)
+        self.assertEqual(list(self.folder.iterdir()), [self.worker])
 
     def test_stage_write_failure_leaves_old_worker(self):
         self.prior()

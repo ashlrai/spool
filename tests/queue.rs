@@ -4767,7 +4767,7 @@ fn a_job_whose_budget_does_not_pay_for_smaller_ones_is_not_split() {
 
 #[test]
 fn a_split_job_that_is_tried_again_is_not_done_twice() {
-    for cancelled in [false, true] {
+    for before in ["nothing", "retry", "cancel"] {
         let q = oversized_queue(393_216);
         let group = |limit: u64, room: u64| {
             q.edit_pool(|pool| {
@@ -4780,8 +4780,14 @@ fn a_split_job_that_is_tried_again_is_not_done_twice() {
         add_split_job(&q, "wide", 220_000, 220_000);
         shift_ends(&q);
         q.status("wide-s1", "verified", 1);
-        if cancelled {
-            q.json(&["cancel", "wide"]);
+        match before {
+            "cancel" => drop(q.json(&["cancel", "wide"])),
+            // Too early, because its account has no room yet.
+            "retry" => {
+                q.json(&["retry", "wide"]);
+                shift_ends(&q);
+            }
+            _ => {}
         }
         // Now there is room for all of it at once, too.
         group(20, 900_000);

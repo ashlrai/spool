@@ -1386,6 +1386,7 @@ pub fn valid_stage(stage: &str) -> bool {
             | "proposal_json"
             | "proposal_shape"
             | "reply_size"
+            | "context"
             | "refused"
     )
 }

@@ -246,7 +246,10 @@ test('it says in words what it shows, a click opens Spool and a drag moves it',a
 test('a pull at the edge asks to change the size, and does not open Spool',async({page})=>{
   await open(page,work)
   await expect(page.getByRole('img')).toBeVisible()
-  await page.mouse.move(2,120);await page.mouse.down();await page.mouse.move(0,120,{steps:3});await page.mouse.up()
+  await page.mouse.move(2,120);await page.mouse.down()
+  // So it also hears of a button that goes up outside of the window.
+  expect(await page.getByRole('img').evaluate(canvas=>canvas.hasPointerCapture(1))).toBe(true)
+  await page.mouse.move(0,120,{steps:3});await page.mouse.up()
   expect((await wishes(page)).filter(w=>w==='open'||w==='drag')).toEqual([])
   expect((await wishes(page)).some(w=>w==='resize')).toBe(true)
 })

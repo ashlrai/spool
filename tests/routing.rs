@@ -1113,10 +1113,14 @@ fn a_computer_that_sleeps_keeps_no_agent_here_waiting() {
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
-    f.wait("calls");
+    let end = Instant::now() + Duration::from_secs(60);
+    while f.calls().is_empty() {
+        assert!(Instant::now() < end);
+        thread::sleep(Duration::from_millis(20));
+    }
     let first = Instant::now();
     assert!(work.wait().unwrap().success());
-    // A probe of a computer that says nothing takes five seconds, and three jobs were left.
+    // A probe of a computer that says nothing takes 15 seconds, and three jobs were left.
     let took = first.elapsed();
     assert!(took < Duration::from_secs(10), "{took:?}");
     assert_eq!(f.calls().matches(" here").count(), 4, "{}", f.calls());
