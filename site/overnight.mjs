@@ -35,7 +35,7 @@ export function overnight(backdrop = false) {
     }
     return `<g><text x="${x}" y="${y - 6 * rows - 5}">${count}</text>${dots(0, marked[i], 'white')}${dots(marked[i], count, '#a2afff')}<rect x="${x - prs[i]}" y="${y + 16}" width="${2 * prs[i]}" height="8" rx="4" fill="#7be2cc"/><text x="${x}" y="${y + 52}" fill="#bdf8ec">${prs[i]}</text><text x="${x}" y="${y + 87}" fill="#e0e4ff" font-size="28" font-weight="400">${labels[i]}</text></g>`
   })
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 665" fill="white" font-family="system-ui,sans-serif" font-size="32" font-weight="600" text-anchor="middle">
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="720" height="665" viewBox="0 0 720 665" fill="white" font-family="system-ui,sans-serif" font-size="32" font-weight="600" text-anchor="middle">
 <title>1,423 checked commits and 300 checked pull requests, December 22–23, 2026, EST</title>
 ${backdrop ? '<rect width="720" height="665" rx="20" fill="#3f4bd1"/>' : ''}
 <g font-size="28"><text x="360" y="30">7 PM–1 AM EST</text><text x="360" y="304">1 AM–7 AM EST</text></g>
