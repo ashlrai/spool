@@ -3308,6 +3308,39 @@ fn a_job_of_a_dead_shift_can_be_dropped_as_soon_as_its_agent_has_ended() {
     assert_eq!(q.calls(), "interrupted a\n");
 }
 
+/// Its shift was killed between the two files that say so, the run and the receipt.
+#[test]
+fn a_cancelled_job_whose_shift_died_before_the_receipt_says_that_it_was_cancelled() {
+    let q = Queue::new();
+    q.add("hold", &["a"], 0);
+    q.dies("hold", &[]);
+    q.ends("hold");
+    q.json(&["add", "hold/m.json", "--id", "behind", "--after", "hold"]);
+    let receipt = q.root().join(".spool/queue/jobs/hold/receipt.json");
+    let before = fs::read(&receipt).unwrap();
+    q.json(&["cancel", "hold"]);
+    assert_eq!(q.run_state("hold"), "abandoned");
+    fs::write(&receipt, before).unwrap();
+    fs::write(receipt.with_file_name("cancel"), "").unwrap();
+    q.restore_active_marker("hold");
+
+    let told = || {
+        q.status("hold", "cancelled", 1);
+        assert_eq!(q.json(&["status"])["counts"]["cancelled"], 1);
+        assert_eq!(q.json(&["status", "--all"])["counts"]["cancelled"], 1);
+    };
+    told();
+    q.json(&["work"]);
+    told();
+    let why = q.json(&["status", "behind"])["why"].take();
+    let why = why.as_str().unwrap();
+    assert!(
+        why.starts_with("It waits for hold, which was cancelled."),
+        "{why}"
+    );
+    assert_eq!(q.calls(), "hold a\n");
+}
+
 #[test]
 fn a_shift_puts_down_what_another_one_began_with_other_options() {
     let q = Queue::new();

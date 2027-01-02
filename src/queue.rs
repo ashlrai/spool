@@ -963,7 +963,9 @@ impl Queue<'_> {
         {
             e.update_route(&rec);
             e.units = rec.units;
-            e.status = Status::Abandoned;
+            // Somebody cancelled it, and the shift was killed before it wrote that down.
+            let wish = self.wish(&e.run).filter(|wish| wish.exists());
+            e.status = wish.map_or(Status::Abandoned, |_| Status::Cancelled);
             e.reason = None;
         }
         Ok(e)
