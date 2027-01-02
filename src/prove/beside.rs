@@ -1,5 +1,6 @@
 //! Tests that stand beside the code they are for. A change that only makes code shorter has to
 //! leave them as they are.
+use crate::queue::improve::called_test;
 use std::{collections::BTreeMap, path::Path};
 
 /// Whether a line begins such a test, or something that only tests use.
@@ -222,6 +223,29 @@ pub(crate) fn changed(was: &BTreeMap<String, Vec<u8>>, is: &BTreeMap<String, Vec
     };
     let is = of(is);
     of(was).iter().any(|(test, many)| is.get(test) < Some(many))
+}
+
+/// Whether a file that only tests use is gone or has lost a line. No line of a case in a data
+/// file or of a check in a script says that it is a test.
+pub(crate) fn lost(was: &BTreeMap<String, Vec<u8>>, is: &BTreeMap<String, Vec<u8>>) -> bool {
+    let lines = |text: &[u8]| {
+        let mut all = BTreeMap::new();
+        for line in String::from_utf8_lossy(text).lines() {
+            *all.entry(line.trim().to_owned()).or_insert(0) += 1;
+        }
+        all.remove("");
+        all
+    };
+    let mut tests = was.iter().filter(|(name, _)| called_test(name));
+    tests.any(|(name, text)| {
+        let Some(new) = is.get(name) else {
+            return true;
+        };
+        let new = lines(new);
+        lines(text)
+            .iter()
+            .any(|(line, many)| new.get(line) < Some(many))
+    })
 }
 
 #[cfg(test)]
