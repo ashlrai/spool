@@ -2,64 +2,70 @@
  "version": 1,
  "repository": "ashlrai/spool",
  "branch": "main",
- "commit": "718a319cede995bdb8b3528cd42f2216c6a9e2bd",
- "read_at": "2027-01-02T03:44:30Z",
+ "commit": "eebecd4774882ddd0a8a2b5e2c8a6b4c76a579ec",
+ "read_at": "2027-01-02T10:54:19Z",
  "started_at": "2026-12-21T06:02:03Z",
- "days": 11,
- "changes": 8067,
- "verified": 7899,
+ "days": 12,
+ "changes": 9639,
+ "verified": 9467,
  "verified_since": "2026-12-22T08:44:16Z",
- "written_by_loop": 4412,
+ "written_by_loop": 5691,
  "last_7_days": {
-  "changes": 2743,
-  "verified": 2708
+  "changes": 4211,
+  "verified": 4175
  },
- "merges": 1848,
- "verified_merges": 1832,
+ "merges": 1968,
+ "verified_merges": 1951,
  "required_checks": [
   "Verified"
  ],
- "minutes_to_land": 42,
+ "minutes_to_land": 61,
  "minutes_to_release": 339,
- "changes_not_released": 171,
+ "changes_not_released": 1743,
  "releases": 51,
- "stars": 153,
+ "stars": 169,
  "agents": [
   {
    "id": "claude",
    "name": "Claude Code",
    "mark": "claude-code",
-   "changes": 2632
+   "changes": 2855
   },
   {
    "id": "agy",
    "name": "Antigravity",
    "mark": "antigravity",
-   "changes": 1599
+   "changes": 1900
   },
   {
    "id": "devin",
    "name": "Devin",
    "mark": "devin",
-   "changes": 1446
+   "changes": 1826
   },
   {
    "id": "codex",
    "name": "Codex",
    "mark": "codex",
-   "changes": 631
+   "changes": 1110
   },
   {
    "id": "cursor",
    "name": "Cursor",
    "mark": "cursor",
-   "changes": 223
+   "changes": 226
   },
   {
    "id": "anthropic",
    "name": "Anthropic",
    "mark": "anthropic",
-   "changes": 110
+   "changes": 117
+  },
+  {
+   "id": "glm",
+   "name": "Z.ai",
+   "mark": "zai",
+   "changes": 101
   },
   {
    "id": "grok",
@@ -68,10 +74,10 @@
    "changes": 92
   },
   {
-   "id": "glm",
-   "name": "Z.ai",
-   "mark": "zai",
-   "changes": 70
+   "id": "sonnet",
+   "name": "sonnet",
+   "mark": null,
+   "changes": 79
   },
   {
    "id": "instinct",
@@ -185,17 +191,17 @@
     null
    ],
    [
-    "2027-01-02T03:44:30Z",
-    8067,
-    7899,
+    "2027-01-02T10:54:19Z",
+    9639,
+    9467,
     null
    ]
   ]
  },
  "star_history": {
   "kind": "observed_github_counts",
-  "observed_at": "2027-01-02T03:44:31Z",
-  "count": 153,
+  "observed_at": "2027-01-02T10:54:20Z",
+  "count": 169,
   "rows": [
    [
     "2026-12-23T21:22:51Z",
@@ -238,8 +244,8 @@
     148
    ],
    [
-    "2027-01-02T03:44:31Z",
-    153
+    "2027-01-02T10:54:20Z",
+    169
    ]
   ]
  },
@@ -3228,6 +3234,151 @@
    ],
    [
     1798860600,
+    7,
+    7
+   ],
+   [
+    1798861500,
+    4,
+    4
+   ],
+   [
+    1798862400,
+    26,
+    26
+   ],
+   [
+    1798863300,
+    10,
+    10
+   ],
+   [
+    1798864200,
+    16,
+    16
+   ],
+   [
+    1798865100,
+    5,
+    5
+   ],
+   [
+    1798866000,
+    2,
+    2
+   ],
+   [
+    1798866900,
+    8,
+    8
+   ],
+   [
+    1798867800,
+    1292,
+    1292
+   ],
+   [
+    1798868700,
+    4,
+    4
+   ],
+   [
+    1798869600,
+    11,
+    11
+   ],
+   [
+    1798870500,
+    4,
+    4
+   ],
+   [
+    1798871400,
+    17,
+    17
+   ],
+   [
+    1798872300,
+    11,
+    11
+   ],
+   [
+    1798873200,
+    4,
+    4
+   ],
+   [
+    1798874100,
+    3,
+    3
+   ],
+   [
+    1798875000,
+    24,
+    24
+   ],
+   [
+    1798875900,
+    6,
+    6
+   ],
+   [
+    1798876800,
+    8,
+    8
+   ],
+   [
+    1798877700,
+    19,
+    19
+   ],
+   [
+    1798878600,
+    2,
+    2
+   ],
+   [
+    1798879500,
+    3,
+    3
+   ],
+   [
+    1798880400,
+    17,
+    17
+   ],
+   [
+    1798881300,
+    11,
+    11
+   ],
+   [
+    1798882200,
+    8,
+    4
+   ],
+   [
+    1798883100,
+    25,
+    25
+   ],
+   [
+    1798884000,
+    18,
+    18
+   ],
+   [
+    1798884900,
+    4,
+    4
+   ],
+   [
+    1798885800,
+    3,
+    3
+   ],
+   [
+    1798886700,
     4,
     4
    ]
@@ -3529,7 +3680,37 @@
    {
     "number": 2501,
     "created_at": "2027-01-02T03:40:20Z",
-    "closed_at": null
+    "closed_at": "2027-01-02T04:02:21Z"
+   },
+   {
+    "number": 2527,
+    "created_at": "2027-01-02T04:38:20Z",
+    "closed_at": "2027-01-02T05:07:28Z"
+   },
+   {
+    "number": 2540,
+    "created_at": "2027-01-02T05:10:06Z",
+    "closed_at": "2027-01-02T05:18:18Z"
+   },
+   {
+    "number": 2577,
+    "created_at": "2027-01-02T06:37:08Z",
+    "closed_at": "2027-01-02T06:49:10Z"
+   },
+   {
+    "number": 2591,
+    "created_at": "2027-01-02T07:19:06Z",
+    "closed_at": "2027-01-02T07:36:55Z"
+   },
+   {
+    "number": 2602,
+    "created_at": "2027-01-02T07:57:02Z",
+    "closed_at": "2027-01-02T08:07:28Z"
+   },
+   {
+    "number": 2613,
+    "created_at": "2027-01-02T08:16:35Z",
+    "closed_at": "2027-01-02T09:14:48Z"
    }
   ],
   "days": [
@@ -3583,26 +3764,26 @@
    ],
    [
     "2027-01-02",
-    250
+    9471
    ]
   ]
  },
  "downloads": {
   "kind": "github_release_assets",
-  "observed_at": "2027-01-02T03:44:58Z",
-  "total": 15262,
+  "observed_at": "2027-01-02T10:54:50Z",
+  "total": 15364,
   "platforms": {
    "macOS": {
-    "app": 645,
-    "cli": 4619
+    "app": 646,
+    "cli": 4622
    },
    "Linux": {
-    "app": 580,
-    "cli": 6004
+    "app": 581,
+    "cli": 6033
    },
    "Windows": {
-    "app": 509,
-    "cli": 2905
+    "app": 562,
+    "cli": 2920
    }
   }
  },
