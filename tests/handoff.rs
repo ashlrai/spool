@@ -55,12 +55,18 @@ if key == 'primary' and (root/'drop-review').exists():
     (root/'probes').touch()
 if key == 'primary' and (root/'takes-an-hour').exists():
     # Every reading is as old when this call ends.
+    # Spool reads and writes this file meanwhile, so do it as it does: one at a time and all at once.
+    import fcntl
     books = root/'.spool/capacity.json'
-    ledger = json.loads(books.read_text())
-    for limit in ledger['usage'].values():
-        if limit.get('observation'):
-            limit['observation']['observed_at'] -= 3600
-    books.write_text(json.dumps(ledger))
+    with books.with_suffix('.lock').open('r+') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        ledger = json.loads(books.read_text())
+        for limit in ledger['usage'].values():
+            if limit.get('observation'):
+                limit['observation']['observed_at'] -= 3600
+        later = books.with_suffix('.later')
+        later.write_text(json.dumps(ledger))
+        later.replace(books)
 if key == 'primary' and (root/'drop-cash').exists():
     (root/'cash.offline').touch()
 if mode == 'wrong-then-stop':
@@ -1721,27 +1727,18 @@ fn unfinished_work_waits_with_its_job_and_what_is_wrong_with_it_only_loses_it() 
         f.mission["writable"] = json!(["code", "spare"]);
         fs::write(f.dir.path().join("spare"), "").unwrap();
         fs::write(f.dir.path().join("large"), "x".repeat(1 << 20)).unwrap();
-        let soon = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs()
-            + 2;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let later = now.as_secs() + 3600;
         let receipt =
-            json!({"version":1,"status":"quota_paused","resets_at":soon,"unfinished":left});
+            json!({"version":1,"status":"quota_paused","resets_at":later,"unfinished":left});
         fs::write(
             f.dir.path().join("primary"),
             format!("each receipt:75:{receipt} solo"),
         )
         .unwrap();
         assert_eq!(f.run(1)["status"], "paused");
-        while SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs()
-            <= soon
-        {
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        // That hour is over, however long the calls took on a busy computer.
+        ledger(&f, json!({"cooldowns":{}}));
         assert_eq!(f.resume(0)["status"], "verified");
         let told = told_of_unfinished(&f);
         assert_eq!(told.len(), 2);

@@ -548,8 +548,12 @@ describe('site pages', { concurrency: 6 }, () => {
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await expect(page.locator('html')).toHaveCSS('scroll-behavior', 'auto')
     await expect(plans).toHaveCSS('transform', 'none')
-    await visit(page.locator('.pool h2').last())
-    await expect(page.locator('.pool h2').last()).toBeInViewport()
+    const last = page.locator('.pool h2').last()
+    // On a phone the story above is laid out anew a moment after that switch, and what is below it moves.
+    await expect(async () => {
+      await visit(last)
+      await expect(last).toBeInViewport({ timeout: 500 })
+    }).toPass({ timeout: 10_000 })
     await page.waitForTimeout(100)
     assert.equal(await starts(), 1)
   }, `window.entered = []

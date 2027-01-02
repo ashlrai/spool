@@ -2242,6 +2242,46 @@ class WatchTests(unittest.TestCase):
             ),
         )
 
+    def while_read(self, change):
+        """Submit once, and change the program each time that somebody begins or ends to read it."""
+        real_stamp, output = watch.stamp, io.StringIO()
+
+        def stamp(path):
+            mark = real_stamp(path)
+            if path == self.controller:
+                change()
+            return mark
+
+        with patch.object(sys, "argv", self.command("--once")), contextlib.redirect_stdout(output):
+            with patch.object(watch, "stamp", stamp):
+                try:
+                    code = watch.main()
+                except watch.Refused as error:
+                    return error.fields
+        return [code, *(json.loads(line)["event"] for line in output.getvalue().splitlines())]
+
+    def test_program_that_gets_another_name_while_it_is_read_is_still_the_same(self):
+        # Each shift of the queue gives the program a name of its own, and takes it away at its end.
+        other = self.root / "older"
+
+        def rename():
+            other.unlink() if other.exists() else os.link(self.controller, other)
+
+        self.assertEqual(self.while_read(rename), [0, "queued"])
+
+    def test_program_that_changes_while_it_is_read_is_refused_although_its_date_is_old(self):
+        before, turns = self.controller.stat(), iter(range(1000))
+
+        def rewrite():
+            self.controller.write_bytes(self.controller.read_bytes()[:-3] + b"%03d" % next(turns))
+            os.utime(self.controller, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+        self.controller.write_bytes(self.controller.read_bytes() + b"#000")
+        before = self.controller.stat()
+        refused = self.while_read(rewrite)
+        self.assertEqual((refused["reason"], refused["component"]), ("trusted_input_changed", "spool"))
+        self.assertFalse(self.calls.exists())
+
     def test_mission_swap_after_pinning_cannot_read_another_file(self):
         outside = self.root / "outside.json"
         outside.write_bytes(self.mission.read_bytes())

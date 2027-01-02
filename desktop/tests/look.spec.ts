@@ -1224,7 +1224,8 @@ test('only jobs that changed come again, and all of them when some are missing',
   const next=async()=>{const before=times('snapshot');await page.clock.runFor(3600);await expect.poll(()=>times('snapshot')).toBe(before+1)}
   await expect(work).toContainText('old')
   expect(since()).toBe(0)
-  Object.assign(s.queue.jobs[1],{status:'failed',updated_at:now})
+  // It ended just now for the page, which can be minutes after this file was read.
+  Object.assign(s.queue.jobs[1],{status:'failed',updated_at:s.as_of})
   s.queue.all_counts={running:2,failed:1,verified:1}
   await next()
   expect(since()).toBe(s.as_of-60)

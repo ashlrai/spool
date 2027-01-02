@@ -727,10 +727,23 @@ fn a_loop_says_why_none_of_its_jobs_goes_on() {
         status["stuck"].as_str().map(str::to_owned)
     };
     let run = ["improve", "run", "improve.json", "--interval-seconds", "1"];
-    let started = f.run(&[&run[..], &["--for-seconds", "3"]].concat());
-    let said = String::from_utf8_lossy(&started.stderr);
+    let log = f.root().join("log");
+    let mut alone = f.spool(&[&run[..], &["--for-seconds", "90"]].concat());
+    alone.stdout(Stdio::null());
+    alone.stderr(fs::File::create(&log).unwrap());
+    let mut alone = alone.spawn().unwrap();
     let nobody = "Nobody works on its jobs. `spool queue work --all-in --live` starts a shift.";
-    assert_eq!(said.matches(nobody).count(), 1, "{said}");
+    let said = || fs::read_to_string(&log).unwrap();
+    let end = Instant::now() + Duration::from_secs(60);
+    while !said().contains(nobody) {
+        assert!(Instant::now() < end, "{}", said());
+        sleep(Duration::from_millis(100));
+    }
+    // It says so once, and not in each round.
+    sleep(Duration::from_secs(2));
+    alone.kill().unwrap();
+    alone.wait().unwrap();
+    assert_eq!(said().matches(nobody).count(), 1, "{}", said());
     assert_eq!(stuck().as_deref(), Some(nobody));
 
     // Only the one who wrote it is there, so nobody can read what landed.

@@ -266,7 +266,8 @@ test('a phone pairs from a link, steers a running job and stops the shift',async
   await box.fill('Keep the <b>newline</b>.')
   // What arrives in the meantime does not disturb the typing.
   native.cli('queue','note','first-job','Sent from the computer.')
-  await soon(page,expect=>expect(sheet.locator('.notes li')).toHaveCount(1))
+  // Its try at work stands in such a list too, so a count would not say that the note is there.
+  await soon(page,expect=>expect(sheet.locator('.notes li').last()).toContainText('Sent from the computer.'))
   await expect(box).toBeFocused()
   await expect(box).toHaveValue('Keep the <b>newline</b>.')
   let sent=0
