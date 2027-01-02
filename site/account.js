@@ -4,24 +4,27 @@ const params = new URLSearchParams(location.search)
 /** Somebody comes back from paying, often a moment before Stripe has told the site. Until then nobody is asked to buy. */
 let confirming = params.get('checkout') === 'success'
 
-async function api(path, options = {}) {
-  const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', ...options })
-  const body = await response.json().catch(() => ({}))
-  return { response, body }
+/** No answer within 15 seconds, or half of one, is like an answer that it did not work. */
+async function ask(path, options) {
+  try {
+    const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(15_000), ...options })
+    return { response, body: await response.json() }
+  } catch { return { response: { ok: false }, body: {} } }
 }
 
 function show(id, on) { const node = $(id); if (node) node.hidden = !on }
 
 /** Who is signed in. `signedOut` tells nobody from an account that cannot be read right now. */
 async function loadAccount() {
-  const { response, body } = await api('/api/account')
+  const { response, body } = await ask('/api/account')
   if (response.status === 401) {
     show('account-guest', true); show('account-user', false)
-    if (params.get('error') === 'csrf') status('Sign-in was refused. Try again.')
-    else if (params.get('error')) status('Sign-in did not finish. Try again.')
+    const refused = params.get('error')
+    status(refused === 'csrf' ? 'Sign-in was refused. Try again.' : refused ? 'Sign-in did not finish. Try again.' : '')
     return { signedOut: true }
   }
-  if (!response.ok) { status(body.error || 'Account is unavailable.'); return {} }
+  if (!response.ok) { status(body.error || REFUSED.unavailable); return {} }
+  status('')
   show('account-guest', false); show('account-user', true)
   // A page that only takes a code has no place for the rest.
   if ($('account-user')) {
@@ -49,8 +52,6 @@ function item(list, name, button) {
   list.append(row)
 }
 
-/** Without an answer it did not work either. */
-const ask = (path, options) => api(path, options).catch(() => ({ response: { ok: false }, body: {} }))
 const send = (path, csrf, body) => ask(path, {
   method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
   body: JSON.stringify({ ...body, csrf }),
@@ -204,22 +205,17 @@ function noRoom({ limit, linked, suggestion }, plan, plans) {
 
 async function checkout({ csrf, plans }, plan, interval) {
   status('Opening checkout…')
-  const { response, body } = await api('/api/billing/checkout', {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-    body: JSON.stringify({ plan: plan.id, csrf, interval }),
-  })
+  const { response, body } = await send('/api/billing/checkout', csrf, { plan: plan.id, interval })
   if (response.ok && body.url) location.assign(body.url)
   else if (body.error === 'plan_factory_limit') status(noRoom(body, plan, plans))
   else status(REFUSED[body.error] || body.error || REFUSED['Checkout is unavailable'])
 }
 
 async function portal(csrf) {
-  const { response, body } = await api('/api/billing/portal', {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-    body: JSON.stringify({ csrf }),
-  })
+  status('Opening billing…')
+  const { response, body } = await send('/api/billing/portal', csrf)
   if (response.ok && body.url) location.assign(body.url)
-  else status(body.error || 'Billing is unavailable.')
+  else status(REFUSED[body.error] || body.error || REFUSED['Billing is unavailable'])
 }
 
 async function signOut(csrf, everywhere = false) {
@@ -238,6 +234,7 @@ const REFUSED = {
   'Sign in required': 'You are not signed in any more. Load this page again.',
   'Invalid request': 'That did not work. Load this page again.',
   'Checkout is unavailable': 'Nothing can be bought right now. Try again in a few minutes.',
+  'Billing is unavailable': 'Billing is out of reach right now. Try again in a few minutes.',
   checkout_closed: 'Spool Cloud is a private beta, and you cannot buy a plan yet. Ask for access at spoolsf.com/contact.',
   checkout_request_conflict: 'This purchase is being opened already. Wait a moment, then press the button again.',
   unavailable: 'The accounts are out of reach right now. Try again in a minute.',
@@ -246,14 +243,17 @@ const REFUSED = {
 async function approve(csrf) {
   const code = $('device-code').value.trim()
   const cloud = location.pathname === '/cloud/device'
-  const { response, body } = await api(cloud ? '/api/cloud/device/confirm' : '/api/auth/device/approve', {
+  const { response, body } = await ask(cloud ? '/api/cloud/device/confirm' : '/api/auth/device/approve', {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
     body: JSON.stringify(cloud ? { user_code: code } : { user_code: code.toUpperCase(), csrf }),
   })
-  status(response.ok ? 'The command line can finish signing in.' : (REFUSED[body.error] || body.error || 'That code is not waiting'))
+  status(response.ok ? 'The command line can finish signing in.' : (REFUSED[body.error] || body.error || REFUSED.unavailable))
 }
 
 if (location.origin === 'https://spoolsf.com') {
+  // Without this script the page still has its link to sign in. With it, that waits until nobody is found.
+  show('account-guest', false)
+  status('Looking for your account…')
   if ($('account-page')) loadAccount().then(({ account }) => account && confirming && confirmPayment())
   if ($('device-page')) {
     // The command line shows the code, and a person types it from there.

@@ -287,6 +287,51 @@ test('only whom the site names can buy a plan, and everybody else is shown where
   }
 })
 
+for (const path of ['/account', '/cloud/device', '/account/device']) test(`${path} says that it looks for the account, and asks nobody to sign in before the answer`, async t => {
+  const deadline = new AbortController(), waits = []
+  t.mock.method(AbortSignal, 'timeout', ms => { waits.push(ms); return deadline.signal })
+  const page = await open(path, (to, { signal }) => new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason))))
+  const look = () => ['account-guest', 'account-user', 'device-signin', 'device-form'].filter(id => page.$(id)?.hidden === false)
+  assert.deepEqual([page.$('account-status').textContent, look()], ['Looking for your account…', []])
+  assert.ok(waits.length === 1 && waits[0] <= 20_000, String(waits))
+  deadline.abort()
+  await new Promise(done => setTimeout(done, 20))
+  assert.deepEqual([page.$('account-status').textContent, look()], ['The accounts are out of reach right now. Try again in a minute.', []])
+
+  for (const signedIn of [true, false]) {
+    const page = await open(path, (await world({ signedIn })).call)
+    assert.equal(page.$('account-status').textContent, '')
+  }
+})
+
+test('a press that gets no answer, or half of one, says so', async () => {
+  const { store, call } = await world({ plans: null })
+  let down = false
+  const halved = { ok: true, status: 200, json: async () => { throw new SyntaxError('half an answer') } }
+  const half = async (path, options) => !down ? call(path, options) : down === 'half' ? halved : Promise.reject(new TypeError('Failed to fetch'))
+  const press = async (path, act) => {
+    const said = []
+    for (const how of [true, 'half']) {
+      down = false
+      const page = await open(path, half)
+      down = how
+      await act(page)
+      await new Promise(done => setTimeout(done, 20))
+      said.push(page.$('account-status').textContent)
+      assert.equal(page.at(), null)
+    }
+    assert.equal(said[0], said[1])
+    return said[0]
+  }
+  const button = label => page => page.$('account-upgrade').kids.find(({ textContent }) => textContent === label).on.click()
+  assert.equal(await press('/account', button('Upgrade to Pro')), 'Nothing can be bought right now. Try again in a few minutes.')
+  await store.saveEntitlement({ user_id: 'u1', plan: 'pro', status: 'active', interval: 'month', stripe_customer_id: 'cus_1', stripe_subscription_id: 'sub_1' })
+  assert.equal(await press('/account', button('Manage billing')), 'Billing is out of reach right now. Try again in a few minutes.')
+  for (const path of ['/cloud/device', '/account/device']) {
+    assert.equal(await press(path, page => page.press('a1b2c3d4')), 'The accounts are out of reach right now. Try again in a minute.')
+  }
+})
+
 test('a page that could not sign out a lost computer says so', async () => {
   const { store, call } = await world()
   await store.saveInstallation({ user_id: 'u1', installation_id: 'lost', token_hash: 'h' })
