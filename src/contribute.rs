@@ -905,7 +905,7 @@ fn request(clone: &Path, issue: &Issue, names: &[String], limit: usize) -> Resul
 }
 
 /// What an agent hears about the files, whoever asks for the change.
-const BOUNDS: &str = "Keep to the project's rules in AGENTS.md and CONTRIBUTING, where they are present. You may change the files listed as writable, and you may add a new file in a folder that already holds one of them, unless a check would run that name by itself or the project's .gitignore covers it.";
+const BOUNDS: &str = "Keep to the project's rules in AGENTS.md and CONTRIBUTING, where they are present. You may change the files listed as writable, and you may add a new file in a folder that already holds one of them, unless a check would run that name by itself, Python has a module of that name or the project's .gitignore covers it.";
 
 /// The goal with the files that fit, and those among them that may be changed. Hidden files
 /// and the project's rules steer other programs and agents, so they stay as they are. None
@@ -1028,67 +1028,50 @@ fn begins(file: &str) -> bool {
 }
 
 /// Whether Python loads this file in place of a module that it or a test runner brings,
-/// because the folders of a project come first. Deeper in, it is part of a package and has a
-/// longer name.
-fn shadows(name: &str) -> bool {
-    const THEIRS: &[&str] = &[
-        "_pytest",
-        "argparse",
-        "ast",
-        "asyncio",
-        "bisect",
-        "collections",
-        "configparser",
-        "contextlib",
-        "copy",
-        "coverage",
-        "dataclasses",
-        "datetime",
-        "difflib",
-        "doctest",
-        "enum",
-        "fnmatch",
-        "functools",
-        "glob",
-        "hypothesis",
-        "importlib",
-        "inspect",
-        "io",
-        "itertools",
-        "json",
-        "logging",
-        "math",
-        "operator",
-        "os",
-        "pathlib",
-        "platform",
-        "pluggy",
-        "pprint",
-        "queue",
-        "random",
-        "re",
-        "shutil",
-        "signal",
-        "site",
-        "socket",
-        "string",
-        "subprocess",
-        "sys",
-        "tempfile",
-        "textwrap",
-        "threading",
-        "time",
-        "token",
-        "tokenize",
-        "traceback",
-        "types",
-        "typing",
-        "warnings",
-        "weakref",
-    ];
+/// because the top, `lib`, `src` and each folder that is no package can come first. In a
+/// package it has a longer name.
+fn shadows(name: &str, names: &[String]) -> bool {
+    // Those of Python 3.9 to 3.14, and what pytest loads.
+    const THEIRS: &str = "\
+        __future__ _abc _aix_support _android_support _apple_support _ast _ast_unparse _asyncio \
+        _bisect _blake2 _bootlocale _bootsubprocess _bz2 _codecs _codecs_cn _codecs_hk \
+        _codecs_iso2022 _codecs_jp _codecs_kr _codecs_tw _collections _collections_abc _colorize \
+        _compat_pickle _compression _contextvars _crypt _csv _ctypes _curses _curses_panel \
+        _datetime _dbm _decimal _elementtree _frozen_importlib _frozen_importlib_external \
+        _functools _gdbm _hashlib _heapq _hmac _imp _interpchannels _interpqueues _interpreters \
+        _io _ios_support _json _locale _lsprof _lzma _markupbase _md5 _msi _multibytecodec \
+        _multiprocessing _opcode _opcode_metadata _operator _osx_support _overlapped _peg_parser \
+        _pickle _posixshmem _posixsubprocess _py_abc _py_warnings _pydatetime _pydecimal _pyio \
+        _pylong _pyrepl _pytest _queue _random _remote_debugging _scproxy _sha1 _sha2 _sha256 \
+        _sha3 _sha512 _signal _sitebuiltins _socket _sqlite3 _sre _ssl _stat _statistics _string \
+        _strptime _struct _suggestions _symtable _sysconfig _thread _threading_local _tkinter \
+        _tokenize _tracemalloc _types _typing _uuid _warnings _weakref _weakrefset _winapi _wmi \
+        _xxinterpchannels _xxsubinterpreters _zoneinfo _zstd abc aifc annotationlib antigravity \
+        argparse array ast asynchat asyncio asyncore atexit audioop base64 bdb binascii binhex \
+        bisect builtins bz2 cProfile calendar cgi cgitb chunk cmath cmd code codecs codeop \
+        collections colorsys compileall compression concurrent configparser contextlib \
+        contextvars copy copyreg coverage crypt csv ctypes curses dataclasses datetime dbm \
+        decimal difflib dis distutils doctest email encodings ensurepip enum errno faulthandler \
+        fcntl filecmp fileinput fnmatch formatter fractions ftplib functools gc genericpath \
+        getopt getpass gettext glob graphlib grp gzip hashlib heapq hmac html http hypothesis \
+        idlelib imaplib imghdr imp importlib inspect io ipaddress itertools json keyword lib2to3 \
+        linecache locale logging lzma mailbox mailcap marshal math mimetypes mmap modulefinder \
+        msilib msvcrt multiprocessing netrc nis nntplib nt ntpath nturl2path numbers opcode \
+        operator optparse os ossaudiodev parser pathlib pdb pickle pickletools pipes pkgutil \
+        platform plistlib pluggy poplib posix posixpath pprint profile pstats pty pwd py_compile \
+        pyclbr pydoc pydoc_data pyexpat queue quopri random re readline reprlib resource \
+        rlcompleter runpy sched secrets select selectors shelve shlex shutil signal site smtpd \
+        smtplib sndhdr socket socketserver spwd sqlite3 sre_compile sre_constants sre_parse ssl \
+        stat statistics string stringprep struct subprocess sunau symbol symtable sys sysconfig \
+        syslog tabnanny tarfile telnetlib tempfile termios textwrap this threading time timeit \
+        tkinter token tokenize tomllib trace traceback tracemalloc tty turtle turtledemo types \
+        typing unicodedata unittest urllib uu uuid venv warnings wave weakref webbrowser winreg \
+        winsound wsgiref xdrlib xml xmlrpc zipapp zipfile zipimport zlib zoneinfo";
     let (folder, file) = name.rsplit_once('/').unwrap_or(("", name));
     let module = file.strip_suffix(".py").unwrap_or_default();
-    ["", "lib", "src"].contains(&folder) && THEIRS.contains(&module)
+    let package = format!("{folder}/__init__.py");
+    let first = ["", "lib", "src"].contains(&folder) || !names.contains(&package);
+    first && THEIRS.split_whitespace().any(|own| own == module)
 }
 
 /// Whether a test runner takes this file for one of its own, by its name or its folder. Data
@@ -1153,7 +1136,7 @@ fn allowed(name: &str, names: &[String], writable: &[String]) -> bool {
     writable.iter().any(|held| held == name)
         || open(name)
             && !hook(name)
-            && !shadows(name)
+            && !shadows(name, names)
             && !names.iter().any(|held| is_or_holds(name, held))
             && writable.iter().any(|held| folder(held) == folder(name))
 }
@@ -2230,12 +2213,20 @@ mod tests {
             ("test/c.js", "test/more.mjs", false),
             ("tests/c.rs", "tests/more.json", true),
             ("tests/test_c.py", "tests/helper.py", true),
+            ("tests/test_c.py", "tests/secrets.py", false),
+            ("tests/test_c.py", "tests/_json.py", false),
+            ("c.py", "csv.py", false),
+            ("c.py", "tomllib.py", false),
+            ("json/c.py", "json/__init__.py", false),
             ("src/c.js", "src/latest.js", true),
             ("src/c.js", "src/config.js", true),
             ("src/c.js", "src/inspect.js", true),
         ] {
             assert_eq!(allowed(new, &[there.into()], &[there.into()]), ok, "{new}");
         }
+        // In a package it has a longer name, and takes the place of nothing.
+        let names = ["app/__init__.py".into(), "app/c.py".into()];
+        assert!(allowed("app/secrets.py", &names, &["app/c.py".into()]));
     }
 
     #[test]
