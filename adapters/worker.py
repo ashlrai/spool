@@ -2840,10 +2840,42 @@ def acp_allows(call, *folders):
     return all({*folders} & {path, *path.parents} for path in paths) and (paths or call.get("kind", "other") != "other")
 
 
+# What an agent of the protocol says in an error of its own, and the status that this stands for:
+# Crush, which names the status of its provider in words, Gemini CLI, and Copilot CLI, which ends
+# the turn as if all was well and says it in place of an answer.
+ACP_SAID = (
+    (401, r"Unauthorized: |API key not valid\b|Error: You are not licensed\b"),
+    (429, r"Payment Required: |Too Many Requests: |Error: (?:Copilot received too many requests\b"
+          r"|You['\u2019]ve (?:hit|reached|run out of) (?:the|your)\b.*\b(?:limit|credits)\b)"),
+    (404, r"Not Found: |models/\S+ is not found\b"),
+)
+# Qwen Code, Copilot CLI and Mistral Vibe pass a status on in their words.
+ACP_STATUS = re.compile(r"(?:Error: )?(\d{3}) |Error: .*\(HTTP (\d{3})\)|Client error '(\d{3}) ")
+
+
+def acp_refuses(code, *said):
+    """Raise for an error of an agent of the protocol: that nobody is signed in, that its plan is
+    used up, that it gets no such model, or that something broke."""
+    said = [text for text in said if isinstance(text, str)]
+    # Gemini CLI gives the status of its provider, and Mistral Vibe has a number for a limit.
+    status = {-32000: 401, -31001: 429}.get(code, code)
+    for text in said:
+        given = ACP_STATUS.match(text)
+        status = int(next(filter(None, given.groups()))) if given else status
+        status = next((status for status, words in ACP_SAID if re.match(words, text)), status)
+    if status == 401:
+        raise SignedOut("the agent is not signed in")
+    if status in (402, 429):
+        raise QuotaPaused(None, any("limit for this model" in text for text in said))
+    if status == 404:
+        raise NoModel("the provider does not offer this model to this account")
+    raise Refusal("the agent reported an error")
+
+
 def acp_reply(stdin, lines, task, room, scratch, *, steps=None):
     """One turn. The agent gets no servers, and no methods for files or
     terminals: it has tools of its own, and those run inside the fence."""
-    said, before, calls = "", "", {}
+    said, before, calls, broke = "", "", {}, None
 
     def send(**message):
         with suppress(BrokenPipeError):  # The missing answer tells.
@@ -2851,10 +2883,19 @@ def acp_reply(stdin, lines, task, room, scratch, *, steps=None):
             stdin.flush()
 
     def update(change):
-        nonlocal said, before
+        nonlocal said, before, broke
         kind = change["sessionUpdate"]
+        if kind in ("agent_message_chunk", "agent_thought_chunk", "tool_call"):
+            broke = None
+        if (change.get("_meta") or {}).get("reset"):  # Gemini CLI, after an answer that broke off.
+            said = ""
         if kind == "agent_message_chunk":
-            said += (change.get("content") or {}).get("text") or ""
+            text = (change.get("content") or {}).get("text") or ""
+            if re.match(r"Info: .*\bRetrying\.\.\.$", text):  # Copilot CLI, about a try of its own.
+                return
+            # It says so in one piece. What a model says comes in many.
+            broke = text if re.match(r"Error: \S", text) else None
+            said += text
         elif kind == "tool_call":
             said, before = "", said or before
         if kind in ("tool_call", "tool_call_update"):
@@ -2883,17 +2924,20 @@ def acp_reply(stdin, lines, task, room, scratch, *, steps=None):
             method = message.get("method")
             if method == "session/update":
                 update(message["params"]["update"])
+            elif method == "qwen/notify/session/retry-status":
+                # Qwen Code waits as long as its provider says, and that can be hours.
+                told = message["params"]
+                if told.get("active") and told.get("statusCode") in (402, 429) and told.get("delayMs", 0) > 120_000:
+                    raise QuotaPaused(int(told["retryAt"] / 1000))
             elif method == "session/request_permission":
                 send(id=message["id"], result={"outcome": permit(message["params"])})
             elif method and "id" in message:
                 send(id=message["id"], error={"code": -32601, "message": "Method not found"})
             elif not method and message["id"] == number:
-                error = message.get("error")
-                if error and error["code"] == -32000:
-                    raise SignedOut("the agent is not signed in")
-                if error and error["code"] == 429:  # As Gemini CLI says it.
-                    raise QuotaPaused
-                require(not error, "the agent reported an error")
+                if error := message.get("error"):
+                    data = error.get("data")
+                    more = map(data.get, ("error", "message", "details")) if isinstance(data, dict) else ()
+                    acp_refuses(error["code"], error.get("message"), *more)
                 return message["result"]
 
     offers = {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False, "session": {"tokenUsage": {}}}
@@ -2901,6 +2945,8 @@ def acp_reply(stdin, lines, task, room, scratch, *, steps=None):
     require(about["protocolVersion"] == 1, "the agent speaks another version of the protocol")
     session = ask(1, "session/new", cwd=str(room), mcpServers=[])
     end = ask(2, "session/prompt", sessionId=session["sessionId"], prompt=[{"type": "text", "text": task}])
+    if broke:
+        acp_refuses(None, broke)
     words, why = said if said.strip() else before, end["stopReason"]
     if why in ("refusal", "max_tokens", "max_turn_requests"):
         raise Unfinished("the agent did not finish", {"refusal": "refused", "max_tokens": "reply_size"}.get(why), words)

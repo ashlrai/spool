@@ -452,7 +452,7 @@ fn there(command: &[String]) -> Vec<String> {
 }
 
 /// A command as somebody would type it.
-fn words(command: &[String]) -> String {
+pub(super) fn words(command: &[String]) -> String {
     let plain = |c: char| c.is_alphanumeric() || "_-./=:,@%+".contains(c);
     let word = |w: &String| match !w.is_empty() && w.chars().all(plain) {
         true => w.clone(),

@@ -97,7 +97,7 @@ test('an empty record says how to start',async({page,native})=>{
   await native.load(page)
   await visit(page,'Improve')
   const empty=page.getByRole('main').locator('.empty')
-  await expect(empty).toContainText('improve.json beside the pool')
+  await expect(empty).toContainText('spool improve draft')
   await expect(empty).toContainText('spool improve run improve.json')
   // The app opens no browser, so a link is copied.
   await page.getByRole('button',{name:'Copy link to an example'}).click()
