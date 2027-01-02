@@ -10,7 +10,7 @@ use crate::{Permissions, checks, engine::Engine, init::cd, transport};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod both;
-pub(super) use both::{both_add, both_fit};
+pub(super) use both::{back, both_add, both_fit};
 
 #[derive(clap::Args)]
 pub struct Options {
