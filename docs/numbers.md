@@ -128,6 +128,18 @@ product funnel would require separately reviewed, voluntary event definitions
 and aggregate reporting. Keep local use private by default; no job contents,
 code, credentials or customer identifiers belong in the public numbers.
 
+The [review-only cohort validator](../adapters/adoption_cohort.py) accepts
+synthetic or voluntarily supplied aggregate counts in memory. It does not
+collect, store, fetch or send events. A mature UTC-day cohort names installations
+that opted in before their milestones and first verified outcomes within seven
+days of those same installations (not bundled demos). Unknown fields, duplicate
+milestones, overlapping or immature cohorts and inconsistent counts are refused.
+Missing counts differ from measured zero; small counts are withheld. Any ratio
+is within that cohort, not against downloads, site visits or cloud billing.
+It does not authenticate consent, uniqueness or outcomes. See the
+[offline fixtures](../adapters/test_adoption_cohort.py). This is a contract for
+review, not a product telemetry feature or evidence of adoption.
+
 ## Keep the proof
 
 GitHub [deletes checks after 90
