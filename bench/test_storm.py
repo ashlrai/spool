@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import unittest
 
+import session_storm
 import storm
 
 ONE, TWO = "0000000a", "0000000b"
@@ -58,16 +59,35 @@ class Faults(unittest.TestCase):
         self.assertEqual(self.faults(main={TWO: 1}, rest=rest), [rest])
 
 
+class Sessions(unittest.TestCase):
+    def test_a_second_session_and_an_answer_that_should_not_be_there_are_faults(self):
+        started = [{"job": "job-1", "id": "one"}, {"job": "job-2", "id": "two"}]
+        good = {"name": ONE, "kind": "good", "state": "MERGED"}
+        found = lambda started=started, main=(ONE,), **pull: session_storm.faults(started, {"1001": {**good, **pull}}, main)
+        self.assertEqual(found(), [])
+        self.assertEqual(found(started * 2), ["job-1 started 2 sessions", "job-2 started 2 sessions"])
+        self.assertEqual(found(kind="stray"), ["#1001 was merged, and is stray"])
+        self.assertEqual(found(main=()), [f"g_{ONE} of #1001 was merged and is lost"])
+        self.assertEqual(found(main=(), kind="stray", state="OPEN"), [])
+
+
 @unittest.skipUnless(os.environ.get("SPOOL_BIN"), "set SPOOL_BIN for the real engine")
 class Short(unittest.TestCase):
-    def test_changes_land_while_it_blows_and_all_are_there_afterwards(self):
+    def blow(self, kind, seed):
         out, said = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(said):
-            code = storm.main(["--spool", os.environ["SPOOL_BIN"], "--seconds", "30", "--seed", "5"])
+            code = storm.main(["--spool", os.environ["SPOOL_BIN"], "--seconds", "30", "--seed", str(seed)], kind)
         report = json.loads(out.getvalue())
         self.assertEqual((code, report["faults"]), (0, []), said.getvalue())
         self.assertGreater(report["in_main"], 5, said.getvalue())
         self.assertGreater(report["killed"], 0, said.getvalue())
+        return report
+
+    def test_changes_land_while_it_blows_and_all_are_there_afterwards(self):
+        self.blow(storm.Storm, 5)
+
+    def test_sessions_start_while_it_blows_and_none_twice(self):
+        self.assertGreater(self.blow(session_storm.SessionStorm, 4)["sessions"], 1)
 
 
 if __name__ == "__main__":
