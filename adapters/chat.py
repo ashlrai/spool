@@ -803,12 +803,17 @@ class Email:
         left = TEXT + 1
         stop = (">", "Sent from my ")
         while start < end and left > 0:
-            # A whole quoted thread can be one line. Stop before looking for its end.
-            if text.startswith(stop, start):
+            # A whole quoted thread can be one line. Stop before looking for its end,
+            # unless it stands first. Some put the answer below what they quote.
+            quoted = text.startswith(">", start)
+            if text.startswith(stop, start) and (kept or not quoted):
                 break
             cut = text.find("\n", start)
             if cut < 0:
                 cut = end
+            if quoted:
+                start = cut + 1
+                continue
             if cut - start > left:
                 head = text[start:min(cut, start + 16)]
                 if ("\r" not in head
@@ -821,7 +826,7 @@ class Email:
             line = text[start:cut]
             if "\r" in line:
                 line = line.replace("\r", "")
-                if line.startswith(stop):
+                if line.startswith(stop) and (kept or not line.startswith(">")):
                     break
             # Mail apps wrap a long "On ... wrote:" onto a second line.
             intro, below = line.startswith("On "), cut + 1
@@ -833,7 +838,6 @@ class Email:
                         more = end
                     intro = text[cut + 1:more].replace("\r", "").rstrip().endswith("wrote:")
                     below = more + 1
-            # Some put the answer below what they quote.
             if not kept and (line.startswith(">") or intro and text[below:below + 9].lstrip().startswith(">")):
                 start = below
                 continue
