@@ -355,6 +355,7 @@ pub(crate) fn short() -> bool {
 
 /// Whether nearly none is left, so that the system soon ends programs by itself. A Mac warns long
 /// before: it packs what nobody uses, and a build that takes half of it goes on without harm.
+#[cfg(unix)]
 pub(crate) fn spent() -> bool {
     #[cfg(target_os = "macos")]
     return level().is_some_and(|level| pressed(level).1);
