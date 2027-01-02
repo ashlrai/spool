@@ -369,6 +369,18 @@ fn a_no_to_what_can_cost_money_can_become_a_yes() {
     );
     let (_, doctor) = desk.spool("--pool new/pool.json doctor --all-in");
     assert!(doctor.contains("requires --allow api"), "{doctor}");
+    let job = json!({"version":1,"family":"f","goal":"g","root":desk.0.path().join("repo"),"files":["a"],"writable":["a"],
+        "verify":["true"],"budget":1});
+    fs::write(desk.0.path().join("new/job.json"), job.to_string()).unwrap();
+    fs::write(desk.0.path().join("repo/a"), "1").unwrap();
+    let costs = "It needs your permission, because it can cost money: --allow api";
+    desk.refuses(
+        "--pool new/pool.json plan new/job.json --all-in",
+        &format!(
+            "Nobody can take this job now.\\n  goose: {costs}\\n  pi: {costs}\\n\
+             To allow that for good: spool pool --connect goose,pi --may-cost-money"
+        ),
+    );
 
     let before = desk.text();
     let told = desk.does("pool --connect pi --may-cost-money");

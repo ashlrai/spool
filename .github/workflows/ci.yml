@@ -158,9 +158,10 @@ jobs:
           - {name: Linux 4, os: ubuntu-latest, build: engine, part: 4/6, groups: *linux}
           - {name: Linux 5, os: ubuntu-latest, build: engine, part: 5/6, groups: *linux}
           - {name: Linux 6, os: ubuntu-latest, build: engine, part: 6/6, groups: *linux}
-          - {name: Interface 1, os: ubuntu-latest, build: ui, part: 1/3, groups: &interface --only ui --only screens --only page --only types --only bridge --long screens/design --long page --long ui/phone --long screens/maintenance --long screens/pool --long ui/leader}
-          - {name: Interface 2, os: ubuntu-latest, build: ui, part: 2/3, groups: *interface}
-          - {name: Interface 3, os: ubuntu-latest, build: ui, part: 3/3, groups: *interface}
+          - {name: Interface 1, os: ubuntu-latest, build: ui, part: 1/4, groups: &interface --only ui --only screens --only page --only types --only bridge --long screens/pool --long ui/resources --long screens/access-matrix --long screens/leader-placement --long ui/improve --long ui/inbox --long screens/leader-profile --long screens/team --long screens/look --long ui/phone --long screens/design --long screens/stays --long ui/customize --long screens/maintenance --long page --long ui/leader}
+          - {name: Interface 2, os: ubuntu-latest, build: ui, part: 2/4, groups: *interface}
+          - {name: Interface 3, os: ubuntu-latest, build: ui, part: 3/4, groups: *interface}
+          - {name: Interface 4, os: ubuntu-latest, build: ui, part: 4/4, groups: *interface}
     steps: *steps
 
   # Macs and Windows check what is on `main`: a release needs them green,
@@ -310,6 +311,7 @@ jobs:
 
   # The one check that `main` asks for. If a request is red, one comment says what
   # failed. If `main` is, one issue does, and it is closed when `main` is green again.
+  # The daily run has an issue of its own, since no push tries all that it does.
   verified:
     name: Verified
     needs: [linux, interface, mac, mac_daily, windows, prove]
@@ -325,7 +327,7 @@ jobs:
     env:
       FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
     steps:
-      - if: env.FAILED == 'true' || github.event_name == 'push' || github.event_name == 'merge_group'
+      - if: env.FAILED == 'true' || github.event_name != 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -341,7 +343,7 @@ jobs:
         with:
           pattern: check-report-*
           path: ${{ runner.temp }}/check-reports
-      - if: env.FAILED == 'true' || github.event_name == 'push'
+      - if: env.FAILED == 'true' || github.event_name == 'push' || github.event_name == 'schedule'
         run: python3 -B tests/ci_verified.py "${{ runner.temp }}/check-reports"
         env:
           GITHUB_TOKEN: ${{ github.token }}

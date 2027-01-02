@@ -19,11 +19,33 @@ pub(super) struct Contribution {
     pub expect: Option<String>,
 }
 
+/// Whether the writing of this letter has no space between words, as Chinese, Japanese, Thai,
+/// Lao, Burmese and Khmer. Korean has spaces, but what is said of a word hangs on to it.
+fn runs_on(c: char) -> bool {
+    matches!(c,
+        '\u{e00}'..='\u{eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}'
+        | '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{ac00}'..='\u{d7af}'
+        | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{3ffff}')
+}
+
+/// What a question and a note can have in common: each word, or each two letters in a row where
+/// nobody can see a word. Two of Hiragana are mostly the end of some other word.
 fn tokens(s: &str, most: usize) -> BTreeSet<String> {
-    s.split(|c: char| !c.is_alphanumeric())
+    let ending = |c: &char| ('\u{3040}'..='\u{309f}').contains(c);
+    let words = s.split(|c: char| !c.is_alphanumeric()).flat_map(|word| {
+        let letters: Vec<_> = word.chars().collect();
+        let parts = letters.chunk_by(|a, b| runs_on(*a) == runs_on(*b));
+        let parts = parts.flat_map(|part| {
+            let size = if runs_on(part[0]) { 2 } else { part.len() };
+            part.windows(size.min(part.len()))
+        });
+        let parts = parts.filter(|part| !part.iter().all(ending));
+        parts.map(String::from_iter).collect::<Vec<_>>()
+    });
+    words
         .filter(|s| s.len() >= 3)
         .take(most)
-        .map(|t| t.to_lowercase())
+        .map(|s| s.to_lowercase())
         .collect()
 }
 

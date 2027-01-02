@@ -292,6 +292,13 @@ pub(crate) fn one_edit(state: &Path) -> Result<std::fs::File> {
     crate::store::wait(&state.join("pool.lock"))
 }
 
+/// Whether `allow_cost` lets this worker of the pool work without a permission each time.
+pub(crate) fn may_cost(pool: &Pool, id: &str) -> bool {
+    let bill = |r: &Resource| pool.groups.get(&r.group).map(|g| g.billing.as_str());
+    get(id).is_some_and(|agent| agent.kind.is_some())
+        && pool.resources.get(id).and_then(bill) == Some("api")
+}
+
 /// Let agents that are there already work although that can cost money.
 pub fn allow_cost(path: &Path, state: &Path, ids: &[String]) -> Result<Value> {
     let agents = described(ids);

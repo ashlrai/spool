@@ -753,6 +753,172 @@ fn a_count_of_spool_is_never_taken_for_what_a_plan_holds() {
 }
 
 #[test]
+fn the_limit_of_an_agent_in_the_cloud_is_not_the_one_of_its_account() {
+    let cloud = json!({"group":"devin-cloud","command":["python3","cloud.py","devin"],"units":1,
+        "context_bytes":4096,"probe":true,"target":{"kind":"hosted_session","provider":"devin"}});
+    let mut devin = json!({"billing":"subscription","windows":["devin-week"]});
+    let of = |devin: &Value, desk: &Value, spent: [u64; 2], left: Option<u16>| {
+        let p = pool(json!({
+            "windows":observed(&["devin-week"]),
+            "groups":{"devin":devin,
+                "devin-cloud":{"billing":"credit","limit":3,"windows":["devin-week"]}},
+            "resources":{"devin":desk,"devin-cloud":cloud}
+        }));
+        let mut l = Ledger::default();
+        for (group, n) in ["devin", "devin-cloud"].into_iter().zip(spent) {
+            l.spent.insert(group.into(), n);
+        }
+        if let Some(left) = left {
+            read(&mut l, &p, "devin-week", left, NOW + 4 * DAY, NOW);
+        }
+        one(&accounts(&p, &l, NOW), "Devin").clone()
+    };
+    let named = |account: &Value| {
+        let limits = account["limits"].as_array().unwrap().iter();
+        limits.map(|l| l["name"].clone()).collect::<Vec<_>>()
+    };
+    let desk = worker("devin", "devin");
+    // It has started its three sessions. The one on this computer goes on.
+    let account = of(&devin, &desk, [9, 3], Some(70));
+    assert_eq!(account["state"], "ready", "{account:#}");
+    assert_eq!(named(&account), ["Weekly"]);
+    assert_eq!(limit(&account, "Weekly")["tightest"], true);
+    // Also where nothing says what is left of the plan.
+    assert_eq!(named(&of(&devin, &desk, [9, 3], None)), ["Weekly"]);
+    // With a limit for both, the account has the one that still holds work back.
+    devin["limit"] = json!(10);
+    assert_eq!(named(&of(&devin, &desk, [9, 3], Some(70))), ["Weekly"]);
+    let account = of(&devin, &desk, [9, 3], None);
+    assert_eq!(limit(&account, "Your limit for Spool")["units_left"], 1);
+    // Nothing of it works any more once both are used up, or the other one is off.
+    let mut off = desk.clone();
+    off["disabled"] = json!(true);
+    for (desk, spent) in [(&desk, 10), (&off, 0)] {
+        let account = of(&devin, desk, [spent, 3], Some(70));
+        assert_eq!(account["state"], "used_up", "{account:#}");
+        assert_eq!(limit(&account, "Your limit for Spool")["tightest"], true);
+    }
+}
+
+#[test]
+fn a_cloud_cap_does_not_replace_nested_windows_or_an_independent_account() {
+    let mut fable = worker("claude", "claude");
+    fable["windows"] = json!(["fable"]);
+    let mut config = json!({
+        "windows":observed(&["claude-week","claude-short","fable","claude-2-week"]),
+        "groups":{
+            "claude":{"billing":"subscription","windows":["claude-week","claude-short"]},
+            "claude-cloud":{"billing":"credit","limit":3,"expires_at":NOW,"windows":["claude-week","claude-short"]},
+            "claude-2":{"billing":"subscription","name":"Other Claude","windows":["claude-2-week"]}
+        },
+        "resources":{"claude":worker("claude","claude"),"fable":fable,
+            "cloud":{"group":"claude-cloud","command":["python3","cloud.py","claude"],"units":1,
+                "context_bytes":4096,"probe":true,"target":{"kind":"hosted_session","provider":"claude"}},
+            "other":worker("claude-2","claude")}
+    });
+    let show = |config: &Value, shared: Option<u16>| {
+        let p = pool(config.clone());
+        let mut l = Ledger::default();
+        read(&mut l, &p, "claude-2-week", 62, NOW + 5 * DAY, NOW);
+        if let Some(short) = shared {
+            read(&mut l, &p, "claude-week", 70, NOW + 4 * DAY, NOW);
+            read(&mut l, &p, "claude-short", short, NOW + HOUR, NOW);
+            if p.windows.contains_key("fable") {
+                read(&mut l, &p, "fable", 0, NOW + 3 * DAY, NOW);
+            }
+        }
+        accounts(&p, &l, NOW)
+    };
+    let get = |list: &Value| one(list, "Claude subscription").clone();
+    let other = |list: &Value| one(list, "Other Claude").clone();
+    let known = show(&config, Some(40));
+    let claude = get(&known);
+    assert_eq!(claude["state"], "ready");
+    assert_eq!(limit(&claude, "5 hours")["percent_left"], 40.0);
+    assert_eq!(limit(&claude, "5 hours")["tightest"], true);
+    assert_eq!(limit(&claude, "Weekly")["percent_left"], 70.0);
+    assert_eq!(limit(&claude, "Fable weekly")["only_for"], json!(["fable"]));
+    assert_eq!(limit(&claude, "Fable weekly")["state"], "used_up");
+    assert_eq!(claude["limits"].as_array().unwrap().len(), 3);
+    let separate = other(&known);
+    assert_eq!(limit(&separate, "Weekly")["percent_left"], 62.0);
+    assert_eq!(separate["groups"], json!(["claude-2"]));
+    // A shared exhausted short window still holds back every agent on this account.
+    let exhausted = show(&config, Some(0));
+    assert_eq!(get(&exhausted)["state"], "used_up");
+    assert_eq!(other(&exhausted), separate);
+    // An uncapped route is not a provider reading, and an expired cloud cap is not one either.
+    let unread = get(&show(&config, None));
+    assert_eq!(unread["state"], "unread");
+    assert!(limit(&unread, "Weekly")["percent_left"].is_null());
+    // Known model-only readings stay visible even when all their workers are off.
+    let mut only_cloud = config.clone();
+    only_cloud["resources"]["claude"]["disabled"] = json!(true);
+    only_cloud["resources"]["fable"]["disabled"] = json!(true);
+    let shown = show(&only_cloud, Some(40));
+    let ended = get(&shown);
+    let disabled_model = limit(&ended, "Fable weekly");
+    assert_eq!(limit(&ended, "Your limit for Spool")["tightest"], true);
+    assert_eq!(disabled_model["state"], "used_up");
+    assert_eq!(disabled_model["percent_left"], 0.0);
+    assert_eq!(disabled_model["only_for"], json!(["fable"]));
+    assert!(disabled_model["tightest"].is_null());
+    assert_eq!(limit(&ended, "Weekly")["percent_left"], 70.0);
+    assert_eq!(limit(&ended, "5 hours")["percent_left"], 40.0);
+    assert_eq!(ended["state"], "ended");
+    assert_eq!(ended["workers"], json!(["cloud"]));
+    assert_eq!(other(&shown), separate);
+    // A disabled, uncapped route cannot hide the only active group's expired own allowance.
+    // Separate expiry-only case: no model-specific window participates.
+    config["resources"]["claude"]["disabled"] = json!(true);
+    config["resources"].as_object_mut().unwrap().remove("fable");
+    config["windows"].as_object_mut().unwrap().remove("fable");
+    let ended = get(&show(&config, Some(40)));
+    let own = limit(&ended, "Your limit for Spool");
+    assert_eq!(own["state"], "ended");
+    assert_eq!(own["percent_left"], 0.0);
+    assert_eq!(own["ends_at"], NOW);
+    assert_eq!(own["tightest"], true);
+    assert_eq!(ended["state"], "ended");
+}
+
+#[test]
+fn a_disabled_model_reading_does_not_stand_for_the_active_account() {
+    let mut fable = worker("claude", "claude");
+    fable["windows"] = json!(["fable"]);
+    fable["disabled"] = json!(true);
+    let mut config = json!({
+        "windows":observed(&["fable"]),
+        "groups":{"claude":{"billing":"subscription"}},
+        "resources":{"claude":worker("claude","claude"),"fable":fable}
+    });
+    let show = |config: &Value, known: bool| {
+        let p = pool(config.clone());
+        let mut l = Ledger::default();
+        if known {
+            read(&mut l, &p, "fable", 0, NOW + DAY, NOW);
+        }
+        one(&accounts(&p, &l, NOW), "Claude subscription").clone()
+    };
+    let account = show(&config, true);
+    assert_eq!(account["state"], "no_reading");
+    let scoped = limit(&account, "Fable weekly");
+    assert_eq!(scoped["only_for"], json!(["fable"]));
+    assert_eq!(scoped["state"], "used_up");
+    assert!(scoped["tightest"].is_null());
+    let unknown = show(&config, false);
+    assert_eq!(unknown["state"], "no_reading");
+    assert!(unknown["limits"].as_array().unwrap().is_empty());
+    // A number set by the user is not masked by this unrelated provider reading.
+    config["groups"]["claude"]["limit"] = json!(3);
+    let capped = show(&config, true);
+    let own = limit(&capped, "Your limit for Spool");
+    assert_eq!(own["state"], "current");
+    assert_eq!(own["tightest"], true);
+    assert_eq!(limit(&capped, "Fable weekly")["only_for"], json!(["fable"]));
+}
+
+#[test]
 fn an_account_nobody_can_use_says_why() {
     let mut off = worker("grok", "grok");
     off["disabled"] = json!(true);

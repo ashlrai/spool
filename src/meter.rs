@@ -134,6 +134,9 @@ fn no_number(bytes: &[u8]) -> Option<&'static str> {
 /// Why a worker gets no job, for a person. The ledger names only the limit that nobody could
 /// read, and knows what its source said about that.
 pub(crate) fn plain(pool: &Pool, ledger: &Ledger, why: &str) -> String {
+    if let Some(asks) = asks(why) {
+        return asks;
+    }
     if let Some(window) = why.strip_prefix("missing observation for ") {
         if crate::credit::by_hand(pool, window) {
             return format!(
@@ -152,6 +155,17 @@ pub(crate) fn plain(pool: &Pool, ledger: &Ledger, why: &str) -> String {
     let said = said.map_or(String::new(), |said| format!(". {said}"));
     format!("how much is left of {window} could not be read{said}")
 }
+
+/// That it waits for a permission which a person gives with each command.
+pub(crate) fn asks(why: &str) -> Option<String> {
+    Some(match why.strip_prefix("requires ")? {
+        // On purpose, --all-in does not allow this one.
+        COSTS => format!("It needs your permission, because it can cost money: {COSTS}"),
+        option => format!("It needs your permission: {option}, or --all-in for all"),
+    })
+}
+
+pub(crate) const COSTS: &str = "--allow api";
 
 pub(crate) fn collected_windows(pool: &Pool) -> impl Iterator<Item = &String> {
     pool.collectors.values().flat_map(|c| &c.windows)

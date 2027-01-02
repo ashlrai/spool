@@ -1819,7 +1819,8 @@ impl Round<'_> {
             let areas = self.program.areas.iter().rev();
             let heir = areas.max_by_key(has).filter(|area| has(area) > 0);
             let had = track.strands();
-            if let Some(heir) = heir.filter(|_| !track.ideas.is_empty()) {
+            if let Some(heir) = heir {
+                self.progress.tracker.moves(id, &heir.id);
                 moved.push((heir.id.clone(), std::mem::take(&mut track.ideas)));
             }
             track.lost = heir.is_none();
@@ -1827,6 +1828,7 @@ impl Round<'_> {
                 eprintln!("area {id} is gone. {LOST}");
             }
         }
+        moved.retain(|(_, ideas)| !ideas.is_empty());
         for (heir, ideas) in moved {
             let own = &mut self.progress.areas.entry(heir).or_default().ideas;
             own.splice(0..0, ideas);
@@ -2122,9 +2124,15 @@ impl Round<'_> {
                 }),
                 false => format!("Add a test in {tests} that fails without your change and passes with it."),
             };
+            // Without the change only that module stays of the file.
+            let own = |name: &String| name.ends_with(".rs") && area.files.contains(name);
+            let within = match !heals && area.tests.iter().any(own) {
+                true => " What only tests need, such as an import, a helper or a method, goes into their module below `#[cfg(test)]` and not among the code.",
+                false => "",
+            };
             format!(
                 "{size}\n\
-                 {test}\n\
+                 {test}{within}\n\
                  Start your brief with one plain sentence of at most 70 characters saying what the project does now, such as \"Resume a paused job after the computer restarts\". It becomes the commit title. Then say which input or state went wrong before."
             )
         });
@@ -2960,7 +2968,7 @@ impl Round<'_> {
                 }
                 let size = |files| crate::prove::size(files).0 as i64;
                 let lines = size(&after) - size(&before);
-                (self.tree.change(&before, &after)?, lines)
+                (self.tree.change("HEAD", &before, &after)?, lines)
             };
             said.push_str(&format!("\n\nSpool-Job: {}\n", change.job));
             if let Some(writer) = &change.by {
@@ -3224,8 +3232,12 @@ fn stuck(q: &Queue, progress: &Progress) -> Option<String> {
         } else {
             "No agent can take its jobs now"
         };
-        let why = first.why.as_deref().unwrap_or_default();
-        format!("{what}. {}", line(&why.replace('\n', " "), 600))
+        let each = first.why.as_deref().unwrap_or_default().lines();
+        // The first of them says the same as we do.
+        let each = each.filter(|line| *line != crate::engine::NOBODY);
+        let each = [what].into_iter().chain(each);
+        let each: Vec<_> = each.map(|line| line.trim().trim_end_matches('.')).collect();
+        line(&(each.join(". ") + "."), 900)
     })
 }
 

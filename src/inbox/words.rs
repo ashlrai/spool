@@ -174,6 +174,14 @@ pub(super) const WORDS: &[Words] = &[
         ],
         best: "It comes first because somebody asked where you told Spool to look.",
         nothing: NO_AGENT },
+    Words { of: "gap", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "Open the project", "What people wrote there.", ""),
+            way("go", "I looked", "You are not asked about that time again.", "Spool goes on from there."),
+        ],
+        best: "",
+        nothing: "If you do nothing, no agent hears of what was asked for then." },
     Words { of: "passing", several: "",
         ask: "", why: "",
         answers: &[
@@ -376,6 +384,14 @@ pub(super) const WORDS: &[Words] = &[
         ],
         best: "",
         nothing: "If you do nothing, it stays off." },
+    Words { of: "schedule", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "What it does now, and since when.", ""),
+            NOT_NOW,
+        ],
+        best: "",
+        nothing: "If you do nothing, it adds no job." },
     Words { of: "blind", several: "",
         ask: "", why: "",
         answers: &[

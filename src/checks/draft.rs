@@ -22,10 +22,12 @@ const NET: &str = "HTTPS_PROXY https_proxy NO_PROXY no_proxy SSL_CERT_FILE NODE_
 const JAVA: &str =
     "JAVA_HOME JAVA_TOOL_OPTIONS MAVEN_OPTS GRADLE_OPTS GRADLE_USER_HOME ANDROID_HOME";
 
-/// How a check starts.
-const TOOLS: &str = "cargo test|cargo nextest run|cargo clippy|cargo check|cargo fmt|go test|\
-    go vet|staticcheck|golangci-lint run|pytest|unittest|ruff check|ruff format|black|isort|\
-    flake8|pylint|mypy|pyright|node --test|bun test|eslint|tsc|prettier|vitest run|jest|mocha|\
+/// How a check starts that reads the code and runs no test.
+const READS: &str = "cargo clippy|cargo check|cargo fmt|go vet|staticcheck|golangci-lint run|\
+    ruff check|ruff format|black|isort|flake8|pylint|mypy|pyright|eslint|tsc|prettier";
+/// How one starts that runs the tests.
+const TESTS: &str = "cargo test|cargo nextest run|go test|pytest|unittest|node --test|bun test|\
+    vitest run|jest|mocha|\
     mvn test|mvn -B test|./mvnw test|./mvnw -B test|gradle test|./gradlew test|sbt test|\
     dotnet test|swift test|mix test|php vendor/bin/phpunit|php vendor/bin/pest|\
     bundle exec rspec|bundle exec rake test|rake test|deno test|deno task test|dart test|\
@@ -422,7 +424,7 @@ fn sounds(line: &str) -> bool {
     !one_of(first, "test echo printf if elif for while [")
         && !parsed.iter().any(|w| w == "install")
         && (words.any(|w| one_of(w, VERB))
-            || TOOLS.split('|').any(|tool| line.contains(tool))
+            || known().any(|tool| line.contains(tool))
             || program.is_some_and(other))
 }
 
@@ -473,12 +475,50 @@ fn group(name: &str, run: Vec<String>, fix: Vec<String>) -> Group {
     serde_json::from_value(group).expect("a group")
 }
 
+fn known() -> impl Iterator<Item = &'static str> {
+    TESTS.split('|').chain(READS.split('|'))
+}
+
+/// Whether this command starts tests. A word in what it gets to read says nothing about that.
+fn runs_tests(run: &[String]) -> bool {
+    let script = match run {
+        [sh, flag, script] if sh == "sh" && flag == "-c" => script.clone(),
+        _ => run.join(" "),
+    };
+    script.split(" && ").any(|line| {
+        let mut words = line.split(' ').skip_while(|word| word.contains('='));
+        let line = words.clone().collect::<Vec<_>>().join(" ");
+        let bare = THROUGH.split('|').find_map(|t| line.strip_prefix(t));
+        let bare = bare.unwrap_or(&line);
+        let mut known = TESTS.split('|').chain(["ctest", "meson test"]);
+        if known.any(|tool| starts(bare, tool)) {
+            return true;
+        }
+        if !one_of(words.next().unwrap_or_default(), "npm pnpm yarn bun make") {
+            return false;
+        }
+        // The name of a script or a target.
+        let mut name = None;
+        while let Some(word) = words.next() {
+            if one_of(word, "--prefix --dir --cwd -C") {
+                words.next();
+            } else if !word.starts_with('-') && word != "run" {
+                name = Some(word);
+                break;
+            }
+        }
+        let mut name = name.unwrap_or_default().split([':', '-', '_']);
+        name.find(|word| !one_of(word, "unit integration"))
+            .is_some_and(|word| one_of(word, "test tests unittest"))
+    })
+}
+
 /// What to make of a command that starts a tool by itself.
 fn tool(run: Vec<String>) -> Result<Group, String> {
     let line = run.join(" ");
     let bare = THROUGH.split('|').find_map(|t| line.strip_prefix(t));
     let bare = bare.unwrap_or(&line);
-    let Some(name) = TOOLS.split('|').find(|tool| starts(bare, tool)) else {
+    let Some(name) = known().find(|tool| starts(bare, tool)) else {
         return Err(UNKNOWN.into());
     };
     if let Some(why) = unfit(&line) {
@@ -2208,7 +2248,20 @@ fn try_all(
     Ok(())
 }
 
+/// What runs the tests of a project, if something there says so. Nothing runs for that.
+pub(crate) fn tests(repo: &Path) -> Result<Option<Vec<String>>> {
+    let memory = tempfile::tempdir()?;
+    let (_, found) = draft(repo, memory.path(), 1, true)?;
+    let run = found.into_iter().map(|group| group.run);
+    Ok(run.into_iter().find(|run| runs_tests(run)))
+}
+
 pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Result<Value> {
+    Ok(draft(repo, memory, jobs, list)?.0)
+}
+
+/// What to say, and for a list also the checks that there can be.
+fn draft(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Result<(Value, Vec<Group>)> {
     let began = Instant::now();
     let at = repo.join(FILE);
     let free = fs::symlink_metadata(&at).is_err();
@@ -2272,7 +2325,13 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
         project.unread(&found, false);
         let left = &project.left;
         let out = json!({"version":1,"file":FILE,"status":"listed","checks":rows,"left_out":left});
-        return Ok(if rows.is_empty() { nothing(out) } else { out });
+        let out = if rows.is_empty() { nothing(out) } else { out };
+        // These pass without a test.
+        let none = project.not_yet().into_iter().flatten();
+        let none: Vec<_> = none.filter_map(|(line, _)| usually(&line).ok()).collect();
+        let found = found.into_iter().map(|draft| draft.group);
+        let found = found.filter(|group| none.iter().all(|other| other.run != group.run));
+        return Ok((out, found.collect()));
     }
 
     let (mut works, mut drafts, mut tried) = (vec![], vec![], vec![]);
@@ -2377,7 +2436,7 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
     out["left_out"] = json!(project.left);
     out["seconds"] = json!(began.elapsed().as_secs());
     if drafts.is_empty() {
-        return Ok(nothing(out));
+        return Ok((nothing(out), vec![]));
     }
     // All of it at once, and never over a file that came up meanwhile.
     let mut file = tempfile::NamedTempFile::new_in(repo)?;
@@ -2400,7 +2459,7 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
         out
     };
     out["checks"] = rows.iter().map(row).collect();
-    Ok(out)
+    Ok((out, vec![]))
 }
 
 /// The answer when no check was found, or none that works.
@@ -2416,6 +2475,52 @@ fn nothing(mut out: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_runs_tests_is_told_from_a_check_that_only_reads_them() {
+        for line in [
+            "cargo test --workspace",
+            "python3 -m pytest -q",
+            "python3 -m unittest discover -s tests",
+            "npx --no-install jest",
+            "npm test",
+            "npm --prefix web run test:unit",
+            "pnpm run test",
+            "yarn run unit-tests",
+            "make -C lib test",
+            "node --test test/a.js",
+            "bundle exec rake test",
+            "prove -lr t",
+            "sh -c cmake -S . -B b && cmake --build b && ctest --test-dir b",
+            "sh -c meson setup b && meson test -C b",
+            "sh -c cd lib && PYTHONPATH=src python3 -m unittest discover -s tests",
+        ] {
+            assert!(runs_tests(&usual_words(line)), "{line}");
+        }
+        for line in [
+            "ruff check tests",
+            "python3 -m mypy test",
+            "npx --no-install eslint test",
+            "cargo clippy --tests",
+            "cargo check --test all",
+            "go vet ./test",
+            "npm run lint:tests",
+            "npm --prefix test run lint",
+            "make -C tests lint",
+            "make check-tests",
+            "sh -c cd tests && ruff check test",
+            "sh -c cmake -S tests -B test && cmake --build test",
+        ] {
+            assert!(!runs_tests(&usual_words(line)), "{line}");
+        }
+    }
+
+    fn usual_words(line: &str) -> Vec<String> {
+        match line.strip_prefix(SH) {
+            Some(script) => arguments(["sh", "-c", script]),
+            None => argv(line),
+        }
+    }
 
     #[test]
     fn discovery_batches_fit_the_core_budget_in_order() {

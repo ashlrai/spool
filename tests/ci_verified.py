@@ -17,6 +17,8 @@ import urllib.error
 import urllib.request
 
 MARKER = "<!-- spool-verified -->"
+# The daily run also tries what no push does, so a green push says nothing about it.
+DAILY = "<!-- spool-daily -->"
 MAX_LINES = 15
 MAX_SNIPPET_CHARS = 1500
 MAX_COMMENT_CHARS = 60000
@@ -196,17 +198,58 @@ def upsert_pr_comment(repo: str, pr_number: str, body: str, token: str, opener=u
         return False
 
 
-def tell_main(repo: str, body: str, results: set[str], token: str, opener=urllib.request.urlopen) -> None:
-    """One open issue while `main` is red, for the next agent that looks for a job."""
+def daily_run(repo):
+    # Run numbers are per workflow, and attempts increment on reruns of the same run.
+    if os.environ.get("GITHUB_WORKFLOW_REF") != f"{repo}/.github/workflows/ci.yml@refs/heads/main":
+        return None
+    words = [os.environ.get(name, "") for name in ("GITHUB_RUN_NUMBER", "GITHUB_RUN_ATTEMPT")]
+    if all(re.fullmatch(r"[1-9][0-9]{0,19}", word) for word in words):
+        return tuple(map(int, words))
+    return None
+
+
+def daily_order(body):
+    lines = body.splitlines()
+    if len(lines) < 2:
+        return None
+    match = re.fullmatch(r"<!-- spool-daily-run: ([1-9][0-9]{0,19}) ([1-9][0-9]{0,19}) -->", lines[1])
+    return tuple(map(int, match.groups())) if match else None
+
+
+def tell_main(repo: str, body: str, results: set[str], token: str, daily: tuple[int, int] | None = None, opener=urllib.request.urlopen) -> None:
+    """One open issue while `main` is red, for the next agent that looks for a job. Another one
+    while the daily run is."""
     issues = f"https://api.github.com/repos/{repo}/issues"
     red = "failure" in results
     if not red and results - {"skipped"} != {"success"}:
         return  # Somebody stopped this run, so it says nothing.
     known = _request(f"{issues}?state=open&labels=agent%20ready&per_page=100", token, opener=opener)
-    number = next((i["number"] for i in known if MARKER in (i.get("body") or "")), None)
+    marker = DAILY if daily else MARKER
+    if daily:
+        own = [i for i in known if (i.get("body") or "").splitlines()[:1] == [DAILY]]
+        if len(own) > 1:
+            print("Warning: more than one daily issue; leaving them open.", file=sys.stderr)
+            return
+        if own:
+            prior = daily_order(own[0]["body"])
+            if prior is None:
+                print("Warning: daily issue has no run order; leaving it open for review.", file=sys.stderr)
+                return
+            if daily <= prior:
+                return
+        number = own[0]["number"] if own else None
+    else:
+        number = next((i["number"] for i in known if MARKER in (i.get("body") or "")), None)
     if red:
         ask = "`main` is red. Repair it, or take back the change that broke it. This issue closes by itself."
-        text = {"title": "Repair main", "body": f"{body}\n\n{ask}"}
+        title = "Repair main"
+        if daily:
+            ask = "No push runs all of this. Repair it. This issue closes by itself after a daily run that passes."
+            title = "Repair the daily check of main on a Mac"
+        if daily:
+            marker += f"\n<!-- spool-daily-run: {daily[0]} {daily[1]} -->"
+            body = body.replace(MARKER, marker, 1)
+        text = {"title": title, "body": f"{body}\n\n{ask}"}
         if number:
             where, method = f"{issues}/{number}", "PATCH"
         else:
@@ -277,7 +320,18 @@ def main(argv: list[str] | None = None) -> int:
         upsert_pr_comment(repo, pr_number, body, token)
     elif token:
         try:
-            tell_main(repo, body, set(needs_results.values()), token)
+            daily = None
+            results = set(needs_results.values())
+            if os.environ.get("GITHUB_EVENT_NAME") == "schedule":
+                daily = daily_run(repo)
+                if daily is None:
+                    print("Warning: no daily run order; leaving issues unchanged.", file=sys.stderr)
+                    return 0
+                if "failure" not in results and any(
+                    needs_results.get(name) != "success" for name in ("mac", "mac_daily")
+                ):
+                    return 0
+            tell_main(repo, body, results, token, daily)
         except (urllib.error.URLError, OSError, ValueError) as err:
             print(f"Warning: could not say how main is ({err}).", file=sys.stderr)
     return 0

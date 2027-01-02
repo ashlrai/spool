@@ -153,7 +153,8 @@ fn with_time(command: &[String], seconds: u64) -> Vec<String> {
     args
 }
 
-fn settings() -> Map<String> {
+/// Where settings are and how this computer reaches the internet.
+pub(crate) fn settings() -> Map<String> {
     let folders = ["XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"].map(String::from);
     let names = folders.into_iter().chain(transport::network());
     names
@@ -586,6 +587,23 @@ pub(crate) fn lost(state: &Path) -> Option<(String, bool, PathBuf)> {
     Some((name.clone(), kept.is_queue(), path.to_owned()))
 }
 
+/// Schedules that are kept going and add no job until somebody does something: the command, the
+/// schedule and what is wrong.
+pub(crate) fn stuck_schedules(state: &Path) -> Vec<(String, String, queue::schedule::Stuck)> {
+    let file = |kept: &Kept| {
+        let mut words = kept.order.args.iter().filter(|arg| !arg.starts_with('-'));
+        let ours = words.next()? == "queue" && words.next()? == SCHEDULE;
+        Some(kept.order.folder.join(words.next().filter(|_| ours)?))
+    };
+    let mut all = vec![];
+    for (name, kept) in live(state).wanted() {
+        let stuck = file(kept).map(|file| queue::schedule::stuck(state, &file));
+        let stuck = stuck.into_iter().flatten();
+        all.extend(stuck.map(|(one, stuck)| (name.clone(), one, stuck)));
+    }
+    all
+}
+
 /// What a kept command does not find any more, although whoever asks does: its name, these
 /// programs, and what gives it the `PATH` from here. A version manager puts an agent into another
 /// folder with every version.
@@ -860,6 +878,12 @@ fn status(entry: &Entry, state: &Path, pool: &Path) -> Value {
             "\n{name} does not find {}, and this terminal does. To let it look where this one looks:\n{again}\n",
             lost.join(" and ")
         );
+    }
+    for (name, one, stuck) in stuck_schedules(state) {
+        if let Some(row) = commands.get_mut(&name) {
+            row["stuck"][&one] = json!(stuck.why);
+        }
+        lines += &format!("\n{}\n", crate::show::plain(&stuck.why));
     }
     for (name, proxy, again) in cut_off(state) {
         if let Some(row) = commands.get_mut(&name) {

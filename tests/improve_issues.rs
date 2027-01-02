@@ -2105,6 +2105,62 @@ fn your_own_idea_for_several_areas_lands_part_by_part() {
 
 #[cfg(unix)]
 #[test]
+fn a_part_of_your_idea_goes_on_in_the_area_that_has_its_files_now() {
+    let f = split(
+        &issue(12, "Something else", &["d"]),
+        json!([
+            {"area":"a","what":"Let value return one in a.py."},
+            {"area":"b","what":"Let value return one in b.py.","after":[1]}
+        ]),
+    );
+    f.issues(&[]);
+    f.json(&["improve", "idea", "Let value say one everywhere."]);
+    let mut stands = String::new();
+    for _ in 0..12 {
+        f.turns(1);
+        stands = ideas(&f)[0]["status"].as_str().unwrap().to_owned();
+        if stands.contains("1 of 2") {
+            break;
+        }
+    }
+    assert!(stands.contains("1 of 2"), "{stands}");
+    // Nobody has the file, so it is not in line for anything.
+    let file = f.root().join("improve.json");
+    let program: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let with = |change: &dyn Fn(&mut Vec<Value>)| {
+        let mut program = program.clone();
+        change(program["areas"].as_array_mut().unwrap());
+        fs::write(&file, program.to_string()).unwrap();
+        f.turns(2);
+    };
+    with(&|areas| areas.retain(|area| area["id"] != "b"));
+    let idea = ideas(&f).remove(0);
+    let status = idea["status"].as_str().unwrap();
+    assert!(
+        status.contains("for b, and there is no such area"),
+        "{idea}"
+    );
+    assert_eq!(idea["asks"], true);
+    let asks = |f: &Factory| {
+        let inbox = f.json(&["inbox"]);
+        let all = inbox["entries"].as_array().unwrap();
+        all.iter().filter(|entry| entry["kind"] == "idea").count()
+    };
+    assert_eq!(asks(&f), 1);
+    // Another area has it.
+    with(&|areas| {
+        let area = areas.iter_mut().find(|area| area["id"] == "b");
+        area.unwrap()["id"] = json!("sums");
+    });
+    for _ in 0..6 {
+        f.turns(1);
+    }
+    assert_eq!(ideas(&f), Vec::<Value>::new());
+    assert_eq!(asks(&f), 0);
+}
+
+#[cfg(unix)]
+#[test]
 fn an_idea_that_fits_nowhere_asks_where_it_belongs() {
     let f = with_issues(&[]);
     f.sorts("none");

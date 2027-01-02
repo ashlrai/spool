@@ -1,0 +1,72 @@
+# The improvement loop with agents that fail, people who push and kills at random. No test has all
+# of that at once. What a storm finds comes back only now and then, so an issue says it and stays.
+name: Storm
+on:
+  schedule:
+    - cron: '41 5 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: storm-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  storm:
+    name: Storm
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - run: cargo build --locked
+      # One of the first two finds what is bad on its own computer, and the other only on GitHub.
+      # In the third one sessions in the cloud work, too.
+      - id: storm
+        run: |
+          mkdir "$RUNNER_TEMP/storm"
+          export TMPDIR="$RUNNER_TEMP/storm" seed=$((GITHUB_RUN_NUMBER * 2))
+          python3 -B bench/storm.py --seconds 900 --seed "$seed" > "$RUNNER_TEMP/one.json" & one=$!
+          python3 -B bench/storm.py --seconds 900 --seed "$((seed + 1))" > "$RUNNER_TEMP/two.json" & two=$!
+          end=0
+          python3 -B bench/session_storm.py --seconds 900 --seed "$GITHUB_RUN_NUMBER" > "$RUNNER_TEMP/three.json" || end=1
+          wait "$one" || end=1
+          wait "$two" || end=1
+          cat "$RUNNER_TEMP"/{one,two,three}.json
+          exit "$end"
+      - if: failure() && steps.storm.outcome == 'failure'
+        run: tar -czf "$RUNNER_TEMP/storm.tgz" --exclude='./*/spool' -C "$RUNNER_TEMP/storm" .
+      - if: failure() && steps.storm.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: storm
+          path: ${{ runner.temp }}/storm.tgz
+          retention-days: 14
+      - if: failure() && steps.storm.outcome == 'failure' && github.ref == 'refs/heads/main'
+        run: |
+          title="A storm broke the improvement loop"
+          {
+            echo "[A storm](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/bench/README.md#put-the-improvement-loop-through-a-storm) found what must not be. [Its run]($RUN) keeps the folder of the storm for two weeks."
+            printf '\n```json\n'
+            cat "$RUNNER_TEMP"/{one,two,three}.json
+            printf '```\n\nFind the cause and repair it. A storm that finds nothing later proves nothing, so this issue does not close by itself.\n'
+          } > said.md
+          number=$(gh issue list --state open --label "agent ready" --limit 200 --json number,title --jq "map(select(.title == \"$title\"))[0].number // empty")
+          if [ "$number" ]; then
+            gh issue comment "$number" --body-file said.md
+          else
+            gh issue create --title "$title" --label "agent ready" --body-file said.md
+          fi
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
