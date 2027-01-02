@@ -1253,8 +1253,8 @@ pub fn init(options: Options) -> Result<Value> {
     let unread = !described.is_empty() && described.len() == connect.len();
     ensure!(
         !all_in || unread || !track.is_empty() || !limit.is_empty(),
-        "--all-in needs --track or --limit, which say what each plan has left. For example: \
-         spool init factory --all-in --track claude-cli,codex --connect claude,codex"
+        "--all-in needs --track or --limit <ACCOUNT=CALLS/TIME>, which say what each plan has left. \
+         For example: spool init factory --all-in --track claude-cli,codex --connect claude,codex"
     );
     if let Some(agent) = described.first() {
         ensure!(
