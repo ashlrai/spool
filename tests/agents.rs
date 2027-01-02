@@ -866,6 +866,63 @@ fn a_factory_that_was_moved_says_so_until_its_file_has_the_new_place() {
 }
 
 #[test]
+fn a_mission_is_told_of_a_moved_factory_only_while_that_helps() {
+    let desk = Desk::new(&[], &[]);
+    assert!(desk.spool("init new").0);
+    let root = desk.0.path().canonicalize().unwrap();
+    let read = |name: &str| -> Value {
+        serde_json::from_slice(&fs::read(root.join(name)).unwrap()).unwrap()
+    };
+    let write = |name: &str, value: &Value| fs::write(root.join(name), value.to_string()).unwrap();
+    // One of a person's own with the check of the factory, and one of a project that has a
+    // check of this name itself.
+    let mut mine = read("new/mission.json");
+    mine["goal"] = json!("Fix free_slots.");
+    write("new/mine.json", &mine);
+    fs::create_dir(root.join("proj")).unwrap();
+    fs::write(root.join("proj/check.py"), "").unwrap();
+    let mut own = mine.clone();
+    own.as_object_mut().unwrap().remove("verify_files");
+    own["verify"] = json!(["python3", root.join("proj/check.py")]);
+    write("new/own.json", &own);
+    let (moved, how) = ("This factory was moved from", "`spool pool --moved`");
+    let [new, there] = ["new", "there"].map(|at| format!("--pool {at}/pool.json"));
+
+    // Only the project has another name now.
+    fs::rename(root.join("proj"), root.join("project")).unwrap();
+    let (done, said) = desk.spool(&format!("{new} queue add new/own.json --id first"));
+    assert!(done, "{said}");
+    // Nor does the mission of the factory get another check than its own.
+    write("new/mission.json", &own);
+    let (done, said) = desk.spool(&format!("{new} pool --moved"));
+    assert!(done && said.contains("Nothing was changed"), "{said}");
+    assert_eq!(read("new/mission.json"), own);
+
+    fs::rename(root.join("new"), root.join("there")).unwrap();
+    let why = format!("{moved} {}. {how}", root.join("new").display());
+    desk.refuses(
+        &format!("{there} queue add there/mine.json --id second"),
+        &why,
+    );
+    let (done, said) = desk.spool(&format!("{there} queue add there/own.json --id third"));
+    assert!(done, "{said}");
+    assert!(desk.spool(&format!("{there} pool --moved")).0);
+    assert_eq!(read("there/mission.json"), own);
+    // The pool is right now. What is left to correct stands in that mission.
+    let (done, said) = desk.spool(&format!("{there} queue add there/mine.json --id second"));
+    let gone = format!("cannot find {}", root.join("new/check.py").display());
+    assert!(
+        !done && said.contains(&gone) && !said.contains(how),
+        "{said}"
+    );
+    mine["verify"][3] = json!(root.join("there/check.py"));
+    mine["verify_files"][0] = mine["verify"][3].clone();
+    write("there/mine.json", &mine);
+    let (done, said) = desk.spool(&format!("{there} queue add there/mine.json --id second"));
+    assert!(done, "{said}");
+}
+
+#[test]
 fn a_factory_that_was_moved_asks_for_its_new_place_and_not_to_start_the_agents() {
     let desk = Desk::new(&[], &[]);
     let root = desk.0.path().canonicalize().unwrap();

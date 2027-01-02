@@ -375,6 +375,28 @@ class RecurringTests(unittest.TestCase):
         self.assertNotIn("PRIVATE", json.dumps(event))
         self.assertEqual(error.getvalue(), f"parse {self.mission}: missing field `budget`\n")
 
+    def test_a_mission_that_the_queue_refuses_has_one_precheck(self):
+        good = self.mission.read_text()
+        for refused in ("budget", "offline"):
+            with self.subTest(refused=refused):
+                for name in ("precheck_calls", "calls", "offline", "state.json"):
+                    (self.root / name).unlink(missing_ok=True)
+                self.mission.write_text('{"version":1}' if refused == "budget" else good)
+                if refused == "offline":
+                    (self.root / "offline").write_text("1")
+                self.write_schedules()
+                with contextlib.redirect_stderr(io.StringIO()):
+                    for minute in range(20, 25):
+                        (event,) = self.tick(epoch(hour=9, minute=minute))
+                        self.assertEqual(event["reason"], "submission_failed")
+                self.assertEqual((self.adds(), self.prechecks()), (0, 1))
+        # Once the queue takes it, the precheck says whether there is still something to do.
+        (self.root / "offline").unlink()
+        self.verdict.write_text("1")
+        (event,) = self.tick(epoch(hour=9, minute=25))
+        self.assertEqual(event["reason"], "precheck_failed")
+        self.assertEqual((self.adds(), self.prechecks()), (0, 2))
+
     def test_changed_mission_adds_nothing(self):
         self.write_schedules()
         self.mission.write_text('{"version":1,"goal":"PRIVATE edit","budget":1}')

@@ -111,6 +111,7 @@ const PLAIN: &str = "Only pytest finds this test";
 const UNREAD: &str = "No check here reads its code. Add a command that tests it";
 const EMPTY: &str =
     "It ran no test here yet. The improvement loop can write the first ones: spool improve draft";
+const LATER: &str = "It is tried only if the tests that make starts do not read this folder";
 const FAILS: &str =
     "It fails here already, so the check runs the others. Repair it and take it back in";
 const FULL: &str = "A list has room for 64 checks";
@@ -127,6 +128,23 @@ struct Draft {
     /// What it opened when it got every file.
     seen: BTreeSet<String>,
 }
+
+impl Draft {
+    /// Whether it read code of this language in this folder, where nothing stands for the top.
+    /// Before it ran, and on a disk that notes nothing, its command says what it is about.
+    fn reads(&self, of: Option<&str>, folder: &str, ran: bool) -> bool {
+        if ran && self.note != BLIND {
+            let code = |p: &&String| language(p) == of && !begins(p);
+            return self.seen.iter().filter(code).any(|p| within(p, folder));
+        }
+        let kind = manifest(starter(&self.group.run));
+        let here = || inside(&self.group.run).is_none_or(|at| within(at, folder));
+        kind == "Makefile" || language(kind) == of && here()
+    }
+}
+
+/// What to try for a project below the top: its name, its command and the file that says so.
+type Below = (String, Vec<String>, String);
 
 type Rejection = (String, String);
 
@@ -225,6 +243,8 @@ struct Project<'a> {
     /// Also those in other folders, because one at the top can start them.
     scripts: Vec<Script>,
     found: Vec<Draft>,
+    /// What waits until `make test` showed which folders it reads.
+    later: Vec<Below>,
     /// What did not become a check, and why.
     left: Vec<Value>,
     /// How the project's own workflow gets its packages.
@@ -576,6 +596,11 @@ pub(crate) fn aside(folder: &str) -> bool {
     folder.split('/').any(|part| one_of(part, other))
 }
 
+/// Whether this folder holds it. The top, which has no name, holds everything.
+fn within(path: &str, folder: &str) -> bool {
+    Path::new(path).starts_with(folder)
+}
+
 /// What tells these to work in a folder.
 pub(crate) fn in_folder(program: &str) -> &'static str {
     match program {
@@ -711,6 +736,7 @@ impl<'a> Project<'a> {
             text,
             scripts,
             found: vec![],
+            later: vec![],
             left: vec![],
             install: vec![],
             installed: BTreeMap::new(),
@@ -1279,16 +1305,26 @@ impl<'a> Project<'a> {
                 (format!("unittest {folder}"), run, from)
             }));
         }
-        for (name, run, from) in runs {
-            let folder = inside(&run).map(str::to_owned);
-            if !self.found.iter().any(|d| {
-                manifest(starter(&d.group.run)) == manifest(starter(&run))
-                    && inside(&d.group.run) == folder.as_deref()
+        let make = |d: &Draft| starter(&d.group.run) == "make" && d.group.id.contains("test");
+        let make = self.found.iter().any(make);
+        for below in runs {
+            let run = &below.1;
+            if self.found.iter().any(|d| {
+                manifest(starter(&d.group.run)) == manifest(starter(run))
+                    && inside(&d.group.run) == inside(run)
             }) {
-                let line = run.join(" ");
-                self.take(Ok(group(&name, run, vec![])), &line, &from);
+                continue;
+            } else if make {
+                self.later.push(below);
+            } else {
+                self.take_below(below);
             }
         }
+    }
+
+    fn take_below(&mut self, (name, run, from): Below) {
+        let line = run.join(" ");
+        self.take(Ok(group(&name, run, vec![])), &line, &from);
     }
 
     /// The folders where a file of this name begins a project, without those inside of another.
@@ -1315,7 +1351,8 @@ impl<'a> Project<'a> {
     }
 
     /// After the first tries: what is usual at the top for a language that none of these checks
-    /// read, as when `make test` turned out to run something else.
+    /// read, as when `make test` turned out to run something else. Below the top, what none of
+    /// their tests read in its folder.
     fn fill(&mut self, drafts: &[Draft], tried: &[Vec<String>]) {
         for (line, from) in self.usual().into_iter().flatten() {
             let run = match line.strip_prefix(SH) {
@@ -1323,15 +1360,23 @@ impl<'a> Project<'a> {
                 None => argv(&line),
             };
             let of = language(manifest(starter(&run)));
-            let read = |d: &Draft| d.seen.iter().any(|p| language(p) == of && !begins(p));
             let own = |p: &&String| {
                 language(p) == of && !begins(p) && (of != language("a.py") || code(p))
             };
             if self.files.keys().any(|p| own(&p))
-                && !drafts.iter().any(read)
+                && !drafts.iter().any(|d| d.reads(of, "", true))
                 && !tried.iter().any(|was| was.starts_with(&run))
             {
                 self.take(usually(&line), &line, from);
+            }
+        }
+        for below in std::mem::take(&mut self.later) {
+            // A script begins with `cd`, and only tests in Python are run by one.
+            let of = language(manifest(starter(&below.1))).or_else(|| language("a.py"));
+            let folder = inside(&below.1).unwrap_or_default();
+            let mut tests = drafts.iter().filter(|d| d.group.id.contains("test"));
+            if !tests.any(|d| d.reads(of, folder, true)) {
+                self.take_below(below);
             }
         }
         // It runs the tests of `unittest` too, and can leave out those that fail.
@@ -1353,20 +1398,7 @@ impl<'a> Project<'a> {
         for (name, line) in STARTS {
             let of = language(name).or_else(|| language("a.py"));
             for folder in self.starts(name).collect::<Vec<_>>() {
-                let at = |p: &str| match folder {
-                    "" => true,
-                    _ => p.strip_prefix(folder).is_some_and(|p| p.starts_with('/')),
-                };
-                let read = drafts.iter().any(|d| match ran {
-                    true => d
-                        .seen
-                        .iter()
-                        .any(|p| at(p) && language(p) == of && !begins(p)),
-                    false => {
-                        let kind = manifest(starter(&d.group.run));
-                        kind == "Makefile" || language(kind) == of
-                    }
-                });
+                let read = drafts.iter().any(|d| d.reads(of, folder, ran));
                 let from = match folder {
                     "" => (*name).to_owned(),
                     _ => format!("{folder}/{name}"),
@@ -1382,7 +1414,7 @@ impl<'a> Project<'a> {
                 let code = self
                     .files
                     .keys()
-                    .any(|p| at(p) && language(p) == of && !begins(p));
+                    .any(|p| within(p, folder) && language(p) == of && !begins(p));
                 if code && !read && !self.left.iter().any(said) {
                     self.leave(line, &from, UNREAD, "");
                 }
@@ -2269,6 +2301,9 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
             row
         });
         let rows: Vec<_> = rows.collect();
+        for (_, run, from) in std::mem::take(&mut project.later) {
+            project.leave(&run.join(" "), &from, LATER, "");
+        }
         project.unread(&found, false);
         let left = &project.left;
         let out = json!({"version":1,"file":FILE,"status":"listed","checks":rows,"left_out":left});
@@ -3054,6 +3089,67 @@ mod tests {
             ]),
             [""; 0]
         );
+    }
+
+    #[test]
+    fn what_make_reads_or_may_have_read_is_neither_tried_again_nor_named() {
+        // What is tried after these checks passed, and what is named at the end. `seen` is what
+        // they opened, where the disk notes that.
+        let after = |text: &[(&str, &str)], seen: Option<&str>| {
+            let files = text.iter().map(|(p, _)| ((*p).into(), Default::default()));
+            let files: Files = files.collect();
+            let text = text.iter().map(|(p, t)| (*p, (*t).into())).collect();
+            let mut project = Project::new(&files, text);
+            project.look();
+            let mut drafts = std::mem::take(&mut project.found);
+            for draft in &mut drafts {
+                match seen {
+                    Some(seen) => draft.seen = argv(seen).into_iter().collect(),
+                    None => draft.note = BLIND,
+                }
+            }
+            let runs = |all: &[Draft]| all.iter().map(|d| d.group.run.clone()).collect::<Vec<_>>();
+            let tried = runs(&drafts);
+            project.fill(&drafts, &tried);
+            let more = runs(&project.found).into_iter().map(|run| run.join(" "));
+            let more: Vec<_> = more.collect();
+            project.unread(&drafts, true);
+            let left = project.left.iter();
+            let left: Vec<_> = left
+                .map(|row| row["from"].as_str().unwrap().to_owned())
+                .collect();
+            (more, left)
+        };
+        let none = || (vec![], vec![]);
+        let only = |run: &str| (vec![run.to_owned()], vec![]);
+        let rust = [("Cargo.toml", ""), ("src/lib.rs", "")];
+        assert_eq!(after(&rust, None), none());
+        let unit = [
+            ("Makefile", "test:\n\tpython3 -m unittest\n"),
+            ("tests/test_a.py", "import unittest\n"),
+            ("a.py", ""),
+        ];
+        assert_eq!(after(&unit, None), none());
+        assert_eq!(after(&unit, Some("a.py")), none());
+        let usual = "python3 -m unittest discover -s tests";
+        assert_eq!(after(&unit, Some("b.txt")), only(usual));
+        // The same for a project in a folder of its own.
+        let below = [
+            ("Makefile", "test:\n\tcd back && python3 -m pytest\n"),
+            (
+                "back/pyproject.toml",
+                "[tool.pytest.ini_options]\npythonpath = ['.']\n",
+            ),
+            ("back/tests/test_a.py", "def test_a():\n    pass\n"),
+            ("back/a.py", ""),
+        ];
+        let usual = "python3 -m pytest -c back/pyproject.toml back";
+        assert_eq!(after(&below, None), none());
+        assert_eq!(after(&below, Some("back/a.py")), none());
+        assert_eq!(after(&below, Some("backup/a.py")), only(usual));
+        // No command here is about this, so it is still named.
+        let java = [&rust[..], &[("app/pom.xml", ""), ("app/A.java", "")]].concat();
+        assert_eq!(after(&java, None).1, ["app/pom.xml"]);
     }
 
     #[test]

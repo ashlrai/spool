@@ -140,7 +140,8 @@ project that it does not get, the last line of what it said tells you.
 No disk notes that a check only asked whether a file is there. Most checks that do
 so fail without it, and then get every file. Look out for one that does not mind,
 such as a test that skips itself. Some disks note nothing at all, because they are
-told to with `noatime`. Then every check gets every file, and the result says so.
+told to with `noatime`. Then every check gets every file, and the result says so. To tell
+what a check tests, Spool then goes by its command.
 
 ## How a pass is remembered
 

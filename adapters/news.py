@@ -3611,7 +3611,8 @@ REQUIREMENT = re.compile(r"""[ \t]*(?P<name>[a-zA-Z0-9](?:[\w.-]*[a-zA-Z0-9])?)[
 # The hashes of a requirement, each behind a space or in a line of its own.
 REQUIREMENT_HASHES = re.compile(r"(?:([ \t]*\\\r?\n[ \t]*|[ \t]+)--hash=\S+)(?:(?:[ \t]*\\\r?\n[ \t]*|[ \t]+)--hash=\S+)*")
 REQUIREMENTS_NEED_HASHES = re.compile(r"(?m)^[ \t]*--require-hashes[ \t]*(?=\r?$)")
-PIP_OPTION = re.compile(r"(?:^|\s)(?:--no-index(?!\S)|(?:-[if]|--(?:extra-|default-)?index(?:-url)?|--pypi-url|--find-links)(?:\s*=\s*|\s*)(\S+))")
+# uv's `--index-strategy` names no index. It says how to choose between several.
+PIP_OPTION = re.compile(r"(?:^|\s)(?:--no-index(?!\S)|(?:-[if]|--(?:extra-|default-)?index(?!-strategy\b)(?:-url)?|--pypi-url|--find-links)(?:\s*=\s*|\s*)(\S+))")
 PIP_SETTING = re.compile(r"(?im)^[ \t]*(find[-_]links|(?:extra[-_])?index[-_]url)[ \t]*[=:][ \t]*(.*)$")
 # What the environment tells pip about where packages come from. An address there can hold a key.
 PIP_TOLD = ("PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "PIP_FIND_LINKS", "PIP_CONFIG_FILE", "XDG_CONFIG_HOME")

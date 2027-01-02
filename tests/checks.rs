@@ -3432,6 +3432,43 @@ fn a_first_plan_leaves_out_what_writes_snapshots_again_by_its_short_option() {
 }
 
 #[test]
+fn a_first_plan_runs_no_tests_twice_that_make_starts_in_a_folder() {
+    let with = |makefile: &str| {
+        let repo = Repo::plain(&[
+            ("Makefile", makefile),
+            ("engine/Cargo.toml", ""),
+            ("engine/src/lib.rs", "\n"),
+            ("a", "\n"),
+        ]);
+        let text = "#!/bin/sh\ncase $* in test*) find . -name '*.rs' -exec cat {} + ;; esac\n";
+        repo.program("cargo", text);
+        repo
+    };
+    let usual = "cargo test --manifest-path engine/Cargo.toml";
+    let repo = with("test:\n\tcd engine && cargo test\n");
+    // Nothing ran, so nobody knows yet.
+    let said = repo.check(&["--write", "--list"]).1;
+    assert_eq!(ids(&said), ["make-test"], "{said}");
+    assert!(left(&said, usual).contains("only if"), "{said}");
+    let Some(said) = drafted(&repo) else { return };
+    assert_eq!(ids(&said), ["make-test"], "{said}");
+    assert_eq!(said["left_out"], json!([]));
+    // Where `make test` is about something else or fails, they are still tried. To look at the
+    // code is not to test it.
+    for (makefile, all) in [
+        ("test:\n\tcat a\n", &["make-test", "cargo-test-engine"][..]),
+        ("test:\n\texit 1\n", &["cargo-test-engine"]),
+        (
+            "test:\n\tcat a\nlint:\n\tcat engine/src/lib.rs\n",
+            &["make-test", "make-lint", "cargo-test-engine"],
+        ),
+    ] {
+        let said = drafted(&with(makefile)).unwrap();
+        assert_eq!(ids(&said), all, "{said}");
+    }
+}
+
+#[test]
 fn a_first_plan_keeps_no_build_of_a_check_that_opens_no_code() {
     // Each target may use Cargo, so each has a build.
     let repo = Repo::plain(&[

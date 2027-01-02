@@ -1336,6 +1336,7 @@ class RequirementsRepairTests(unittest.TestCase):
             ("-r base.txt\n", "\ufeff-i https://pip.example.invalid/simple\n"),
             ("#    pip-compile --index-url=https://pip.example.invalid/simple requirements.in\n", ""),
             ("#    uv pip compile requirements.in --index ours=https://pip.example.invalid/simple\n", ""),
+            ("#    uv pip compile requirements.in --index-strategy first-index --index-url https://pip.example.invalid/simple\n", ""),
         ):
             with self.subTest(own=own):
                 self.project(f"{own}direct==1.0.0\n", base=base)
@@ -1347,6 +1348,10 @@ class RequirementsRepairTests(unittest.TestCase):
                     news.advisories(self.root / "requirements.txt")
         self.project("--index-url https://pypi.org/simple\ndirect==1.0.0\n", base="")
         self.assertEqual(self.repairs()[0]["status"], "tested")
+        # How to choose between several is not an address.
+        for how in "--index-strategy unsafe-best-match", "--index-strategy=first-index":
+            self.project(f"#    uv pip compile requirements.in {how} -o requirements.txt\ndirect==1.0.0\n", base="")
+            self.assertEqual(self.repairs()[0]["status"], "tested")
         # What only a comment says is not in force.
         self.project("# --extra-index-url https://pip.example.invalid/simple\ndirect==1.0.0  # or --index-url https://a.example.invalid\n", base="")
         self.assertEqual(self.repairs()[0]["status"], "tested")
