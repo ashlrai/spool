@@ -3153,7 +3153,11 @@ fn what_a_teammate_asks_the_person_is_not_hidden_with_all_in() {
     f.say(&[&["team", "send"][..], &to].concat(), QUESTION);
     f.json(&["queue", "work", "--all-in"]);
     assert_eq!(f.waiting(), ["question"]);
-    f.answer(&f.entry("question"), "quiet");
+    let entry = f.entry("question");
+    // It went to the person at once, so Spool did not try anything.
+    let why = entry["why"].as_str().unwrap();
+    assert!(!why.contains("by itself"), "{why}");
+    f.answer(&entry, "quiet");
     assert_eq!(f.waiting(), [""; 0]);
 }
 
