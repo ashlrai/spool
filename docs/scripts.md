@@ -97,7 +97,8 @@ that you saved as `.eml` files.
 ## Go on with a finished change
 
 Each of these makes a [revision](queue.md) of the job that made the change, with its files,
-its check and its workers. Without `--submit` you only see it.
+its check and its workers. As they stand here you only see it, and below it the whole command
+that hands it in.
 
 | When | Command |
 | --- | --- |

@@ -31,7 +31,8 @@ from the pull request and its head commit, and the state file remembers it.
 If the head commit changed since the checks were read, nothing is handed in.
 The second repair goes on from the first one if that passed its checks.
 At most two repair jobs are made for one pull request; after that it reports
-that the pull request still fails. Without --submit it only prints the draft.
+that the pull request still fails. Without --submit it only prints the draft,
+and below it the command that hands it in.
 """
 
 import argparse
@@ -39,6 +40,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 
@@ -53,6 +55,7 @@ FAIL = frozenset({"failure", "timed_out", "action_required", "startup_failure"})
 
 REFUSALS = {
     "invalid_options": "run pr_check_repairs --help and correct the options",
+    "no_state": "add --state FILE, where it writes down which repairs were made",
     "missing": "restore it or correct its path",
     "unreadable": "make it readable or correct its path",
     "invalid": "correct its JSON or version",
@@ -402,6 +405,16 @@ class Parser(argparse.ArgumentParser):
         raise Refused("invalid_options")
 
 
+def hand_in_with(argv, *more):
+    """Print the same command with what hands it in, for whoever typed it. Spool itself starts this
+    without a file, and hands it in on its own."""
+    if sys.argv[0].endswith(".py"):
+        windows = os.name == "nt"
+        words = ["python" if windows else "python3", sys.argv[0], *argv, *more]
+        line = subprocess.list2cmdline(words) if windows else shlex.join(words)
+        print(f"Nothing was handed in. This does it:\n  {line}", file=sys.stderr)
+
+
 def main(argv):
     cli = Parser(description=__doc__, allow_abbrev=False)
     where = cli.add_mutually_exclusive_group(required=True)
@@ -426,7 +439,7 @@ def main(argv):
     elif app.repo is not None or app.pr is not None:
         raise Refused("invalid_options", "checks")
     if app.submit and app.state is None:
-        raise Refused("invalid_options", "state")
+        raise Refused("no_state", "state")
 
     hints = read_hints(app.hints)
     read_mission(app.mission)
@@ -466,7 +479,9 @@ def main(argv):
                 return 1
         elif any(r["id"] == rid for r in repairs):
             result["recorded"] = True
-    print(json.dumps(result, separators=(",", ":")))
+    print(json.dumps(result, separators=(",", ":")), flush=True)
+    if failing and not app.submit and "recorded" not in result:
+        hand_in_with(argv, *([] if app.state else ["--state", "repairs.json"]), "--submit")
     return 0
 
 
