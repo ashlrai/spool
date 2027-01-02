@@ -10,7 +10,6 @@ import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
-import { inline } from '../desktop/src/markdown.mjs'
 import { persistentReceipts } from './persistent-receipts.mjs'
 import { starSnapshot } from './latest-numbers.mjs'
 import { overnight } from './overnight.mjs'
@@ -161,13 +160,11 @@ const moving = page => page.evaluate(async () => {
 })
 
 describe('site pages', { concurrency: 6 }, () => {
-  for (const [width, colorScheme] of [[320, 'light'], [390, 'dark'], [1280, 'light']]) test(`The README story can play from its still at ${width}px`, async () => {
+  for (const [width, colorScheme] of [[320, 'light'], [390, 'dark'], [1280, 'light']]) test(`The README story moves on load and respects reduced motion at ${width}px`, async () => {
     const intro = readFileSync(at('../README.md'), 'utf8').split('\n# Spool\n')[0]
-    const [picture, action] = intro.slice(intro.lastIndexOf('<picture>')).trim().split('\n\n')
-    const [play] = inline(action ?? '')
-    assert.equal(play?.to, 'https://spoolsf.com/docs/images/story.svg')
-    assert.deepEqual(play.children, ['Play the 21-second story'])
-    const page = await browser.newPage({ viewport: { width, height: 844 }, isMobile: width < 600, hasTouch: width < 600, colorScheme, reducedMotion: 'reduce' })
+    const picture = intro.slice(intro.lastIndexOf('<picture>')).trim()
+    assert.ok(picture.endsWith('</picture>'), 'the embedded story needs no separate play link')
+    const page = await browser.newPage({ viewport: { width, height: 844 }, isMobile: width < 600, hasTouch: width < 600, colorScheme, reducedMotion: 'no-preference' })
     try {
       // Use the README picture and the site's own files. Neither step fetches from a live server.
       await page.route('**/*', route => {
@@ -175,16 +172,15 @@ describe('site pages', { concurrency: 6 }, () => {
         if (origin !== 'https://spoolsf.com' || !/^\/docs\/images\/story(-still)?(-dark)?\.svg$/.test(pathname)) return route.abort()
         return route.fulfill({ path: join(out, pathname), headers: { [policy.key]: policy.value } })
       })
-      await page.setContent(`<meta name="viewport" content="width=device-width"><base href="https://spoolsf.com/">${picture}<p><a href="${play.to}">${play.children[0]}</a></p>`)
+      await page.setContent(`<meta name="viewport" content="width=device-width"><base href="https://spoolsf.com/">${picture}`)
       const image = page.locator('picture img'), theme = colorScheme === 'dark' ? '-dark' : ''
       const selected = () => image.evaluate(img => img.complete && img.naturalWidth > 0 && new URL(img.currentSrc).pathname)
       const frame = async () => createHash('sha256').update(await page.screenshot()).digest('hex')
       const poster = `/docs/images/story-still${theme}.svg`
-      await expect.poll(selected).toBe(poster)
-      // A picture can be complete before it is painted with its own font. So show both once,
-      // and take the still when two looks at it agree.
-      await page.emulateMedia({ reducedMotion: 'no-preference' })
       await expect.poll(selected).toBe(`/docs/images/story${theme}.svg`)
+      await expect.poll(frame).not.toBe(await frame())
+      // A picture can be complete before it is painted with its own font. Take
+      // the still when two looks at it agree.
       await page.emulateMedia({ reducedMotion: 'reduce' })
       await expect.poll(selected).toBe(poster)
       let still = await frame()
@@ -199,10 +195,6 @@ describe('site pages', { concurrency: 6 }, () => {
       await page.emulateMedia({ reducedMotion: 'reduce' })
       await expect.poll(selected).toBe(poster)
       await expect.poll(frame).toBe(still)
-      await page.getByRole('link', { name: 'Play the 21-second story' }).press('Enter')
-      await expect(page).toHaveURL(play.to)
-      await expect(page.locator('svg:root')).toBeVisible()
-      await expect.poll(frame).not.toBe(await frame())
     } finally {
       await page.close()
     }
