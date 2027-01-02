@@ -2860,6 +2860,107 @@ fn drafted(repo: &Repo) -> Option<Value> {
     noted.then_some(said)
 }
 
+/// Here are stand-ins for the tools. Each wants `HOME`, as the real ones do for their packages, and
+/// reads the code.
+#[test]
+fn a_first_plan_has_the_usual_tests_of_each_language() {
+    let java = [
+        ("src/main/java/Mean.java", "\n"),
+        ("src/test/java/MeanTest.java", "\n"),
+    ];
+    let phpunit = r#"{"require-dev":{"phpunit/phpunit":"^11"}}"#;
+    let rake = "require \"rake/testtask\"\nRake::TestTask.new\n";
+    type Row<'a> = (&'a [(&'a str, &'a str)], &'a str, &'a str);
+    let rows: [Row; 10] = [
+        (&[("pom.xml", "\n")], "mvn -B test", ""),
+        (&[("pom.xml", "\n"), ("mvnw", "")], "./mvnw -B test", ""),
+        (&[("build.gradle.kts", "\n")], "gradle test --no-daemon", ""),
+        (
+            &[("settings.gradle", "\n"), ("gradlew", "")],
+            "./gradlew test --no-daemon",
+            "",
+        ),
+        (
+            &[("Sums.sln", "\n"), ("src/Mean.cs", "\n")],
+            "dotnet test",
+            "",
+        ),
+        (
+            &[("Package.swift", "\n"), ("Sources/Mean.swift", "\n")],
+            "swift test",
+            "",
+        ),
+        (
+            &[("mix.exs", "\n"), ("lib/mean.ex", "\n")],
+            "mix test",
+            "mix deps.get",
+        ),
+        (
+            &[("composer.json", phpunit), ("src/Mean.php", "\n")],
+            "php vendor/bin/phpunit",
+            "composer install --no-interaction --no-progress",
+        ),
+        (
+            &[
+                ("Gemfile", "\n"),
+                ("lib/mean.rb", "\n"),
+                ("spec/mean_spec.rb", "\n"),
+            ],
+            "bundle exec rspec",
+            "",
+        ),
+        (
+            &[
+                ("Rakefile", rake),
+                ("lib/mean.rb", "\n"),
+                ("test/mean_test.rb", "\n"),
+            ],
+            "rake test",
+            "",
+        ),
+    ];
+    let tool = "#!/bin/sh\ntest \"$*\" = --version && exit\ntest -n \"$HOME\" || exit 3\n\
+        case $* in *deps.get) mkdir -p deps _build ;; install*) mkdir -p vendor/bin ;;\n\
+        *) find . -type f -exec cat {} + > /dev/null ;; esac\n";
+    for (files, run, first) in rows {
+        let more = if files[0].0.contains(['p', 'g']) && first.is_empty() {
+            &java[..]
+        } else {
+            &[]
+        };
+        let repo = Repo::plain(&[files, more].concat());
+        for (name, text) in files.iter().filter(|(_, text)| text.is_empty()) {
+            assert!(text.is_empty());
+            repo.write(name, tool);
+            let at = repo.root().join(name);
+            fs::set_permissions(at, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        repo.git(&["add", "-A"]);
+        for name in [
+            "mvn", "gradle", "dotnet", "swift", "mix", "php", "composer", "bundle", "rake",
+        ] {
+            repo.program(name, tool);
+        }
+        let (ok, said) = repo.check(&["--write"]);
+        assert!(ok && said["status"] == "written", "{run}: {said}");
+        let plan = fs::read(repo.root().join("checks.json")).unwrap();
+        let plan: Value = serde_json::from_slice(&plan).unwrap();
+        let words = |key: &str| {
+            let words = plan["groups"][0][key].as_array().into_iter().flatten();
+            words
+                .map(|word| word.as_str().unwrap())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert_eq!(
+            (words("run"), words("first")),
+            (run.into(), first.into()),
+            "{said}"
+        );
+        assert_eq!(plan["groups"].as_array().unwrap().len(), 1, "{said}");
+    }
+}
+
 fn ids(said: &Value) -> Vec<&str> {
     let rows = said["checks"].as_array().unwrap().iter();
     rows.map(|r| r["id"].as_str().unwrap()).collect()
