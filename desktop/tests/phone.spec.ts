@@ -1306,18 +1306,28 @@ test('a message that fails while somebody looks elsewhere comes back into the bo
   await paired(page,server.address,native)
   const ask=page.getByLabel('Message the leader'),talk='**/api/leader'
   await tab(page,'Leader')
-  let cut=()=>{}
+  let cut=()=>{},next:(()=>void)|undefined,hold=false
   await page.route(talk,async route=>{
-    if(route.request().method()!=='POST')return route.continue()
-    await new Promise<void>(done=>{cut=done})
-    await route.abort()
+    if(route.request().method()==='POST'){
+      await new Promise<void>(done=>{cut=done})
+      return route.abort()
+    }
+    // The view that is opened again asks first and hears last. Otherwise it takes the message
+    // back before the old one could lose it.
+    if(hold){hold=false;await new Promise<void>(done=>{next=done})}
+    await route.continue()
   })
   await ask.fill('And then?')
   await page.getByRole('button',{name:'Send',exact:true}).click()
   await tab(page,'Home')
+  hold=true
   await tab(page,'Leader')
   await expect(page.locator('.mine')).toHaveText('And then?')
+  await expect.poll(()=>!!next).toBe(true)
+  const old=page.waitForResponse(r=>r.url().endsWith('/api/leader')&&r.request().method()==='GET')
   cut()
+  await (await old).finished()
+  next?.()
   await soon(page,expect=>expect(ask).toHaveValue('And then?'))
   await expect(page.locator('.mine')).toHaveCount(0)
   await close();await server.stop()
