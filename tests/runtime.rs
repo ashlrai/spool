@@ -436,7 +436,10 @@ fn ssh_uses_fixed_arguments_and_json_stdin_only() {
         &ssh,
         r#"#!/usr/bin/env python3
 import sys,json
-assert sys.argv[-6:]==['--','spool-mini','python3','-I','spool-home/worker.py','local']
+path='env "PATH=$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"'
+assert sys.argv[-7:]==['--','spool-mini',path,'python3','-I','spool-home/worker.py','local']
+assert '-oClearAllForwardings=yes' in sys.argv
+assert '-oPermitLocalCommand=no' in sys.argv
 assert '-oStrictHostKeyChecking=yes' in sys.argv
 assert '-oForwardAgent=no' in sys.argv
 assert '-oServerAliveInterval=15' in sys.argv
@@ -466,6 +469,59 @@ fn ssh(p: &Project, script: &str) -> String {
     fs::write(&path, script).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
     format!("{}:{}", p.root().display(), std::env::var("PATH").unwrap())
+}
+
+/// What sshd gives a command has few folders in it. All other calls look in these too.
+#[test]
+fn a_worker_elsewhere_finds_the_python_that_its_setup_found() {
+    let mut p = Project::new();
+    let r = &mut p.pool["resources"]["a"];
+    r["host"] = json!("spool-mini");
+    r["command"] = json!(["python3", "-I", "spool-home/worker.py", "local"]);
+    let bin = p.root().join("there/.local/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let python = bin.join("python3");
+    let reply = json!({"brief":"fixed","edits":{"code":"new"}});
+    let answers = format!("#!/bin/sh\nwhile read -r line; do :; done\necho '{reply}'\n");
+    fs::write(&python, answers).unwrap();
+    fs::set_permissions(&python, fs::Permissions::from_mode(0o700)).unwrap();
+    let there = p.root().join("there");
+    let path = ssh(
+        &p,
+        &format!(
+            "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift 2\n\
+             HOME='{}' PATH=/usr/bin:/bin exec /bin/sh -c \"$*\"\n",
+            there.display()
+        ),
+    );
+    let run = ["run", "m.json", "--id", "far", "--allow", "ssh"];
+    let out = p.command(&run).env("PATH", path).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(parse(&out.stdout)["status"], "verified");
+}
+
+#[test]
+fn a_computer_that_is_slow_to_answer_and_greets_at_length_is_ready() {
+    let mut p = Project::new();
+    let r = &mut p.pool["resources"]["a"];
+    r["host"] = json!("spool-mini");
+    r["probe"] = json!(true);
+    r["command"] = json!(["python3", "-I", "spool-home/worker.py", "local"]);
+    let ready = json!({"version":1,"state":"available","evidence":"worker_ready"});
+    let greeting = "  .8888888888:.  OS: Debian 13 x86_64\n".repeat(200);
+    fs::write(p.root().join("greeting"), greeting).unwrap();
+    let path = ssh(
+        &p,
+        &format!(
+            "#!/bin/sh\ncat '{}'\nsleep 6\necho '{ready}'\n",
+            p.root().join("greeting").display()
+        ),
+    );
+    let live = ["doctor", "--live", "--allow", "ssh"];
+    let out = p.command(&live).env("PATH", path).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let seen = &parse(&out.stdout)["resources"]["a"]["observation"];
+    assert_eq!(seen["state"], "available", "{seen}");
 }
 
 /// As the images of some companies do, and old settings of a tool.
@@ -1266,6 +1322,11 @@ fn an_answer_that_was_cut_or_refused_is_a_used_attempt_and_the_next_one_hears_wh
             "The answer was cut off, because it was longer than --max-tokens allows.",
         ),
         ("refused", "The model refused to answer."),
+        (
+            "context",
+            "The files and the answer together did not fit into the context of this model. \
+             Its server needs a larger one, or the job fewer files.",
+        ),
     ] {
         let mut p = Project::new();
         let receipt = json!({"version":1,"status":"proposal_rejected","stage":stage});
@@ -1321,6 +1382,7 @@ fn a_program_that_is_there_but_cannot_start_is_not_called_missing() {
     let trace = String::from_utf8(p.out(&["trace", "test"], 0).stdout).unwrap();
     let why = r#""why":"could not start command /dev/null"#;
     assert!(trace.contains(why), "{trace}");
+    assert!(trace.contains(r#""stage":"not_started""#), "{trace}");
     assert!(!trace.contains("Check that it is installed"), "{trace}");
 }
 

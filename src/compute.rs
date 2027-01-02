@@ -229,23 +229,25 @@ impl Sample {
 
     /// Quiet enough that a shift would still give it work.
     fn idle(&self) -> bool {
-        self.cpu_busy_bps.is_some_and(|busy| busy <= 5000) && !self.overloaded()
+        self.cpu_busy_bps.is_some_and(|busy| busy <= 5000) && self.overloaded().is_none()
     }
 
-    fn overloaded(&self) -> bool {
-        self.cpu_busy_bps.is_some_and(|busy| busy >= 9000)
-            || self
-                .load_1m
-                .is_some_and(|load| load > f64::from(self.cpu_threads))
-            || matches!(
-                self.memory_pressure,
-                Pressure::Elevated | Pressure::Critical
-            )
-            || self.on_battery == Some(true)
+    /// Why a shift gives its work to other computers first.
+    fn overloaded(&self) -> Option<&'static str> {
+        let waits = |load| load > f64::from(self.cpu_threads);
+        let short = [Pressure::Elevated, Pressure::Critical].contains(&self.memory_pressure);
+        if self.on_battery == Some(true) {
+            Some("it runs on its battery")
+        } else if short {
+            Some("its memory is short")
+        } else {
+            let busy = self.cpu_busy_bps.is_some_and(|busy| busy >= 9000);
+            (busy || self.load_1m.is_some_and(waits)).then_some("it is busy")
+        }
     }
 
     fn crowded(&self, at: u64) -> bool {
-        self.recent(at) && self.overloaded()
+        self.recent(at) && self.overloaded().is_some()
     }
 }
 
@@ -685,7 +687,7 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
 pub(crate) fn here() -> Option<Sample> {
     let argv = [transport::PYTHON, "-I", "-S", "-"].map(str::to_owned);
     let script = transport::with_runtime_bytes(SAMPLE);
-    let (at, env) = (std::env::temp_dir(), ["HOME".to_owned()]);
+    let (at, env) = (crate::storage::temp(), ["HOME".to_owned()]);
     let out = transport::invoke(&argv, &at, &script, 12_000, 1 << 19, &env).ok()?;
     transport::object::<Sample>(&out.stdout).filter(Sample::valid)
 }
@@ -795,8 +797,8 @@ pub(crate) fn local_disk(pool: &Pool) -> Option<Disk> {
         })
 }
 
-/// What Spool does on this computer, and what it could still take.
-fn own() -> Value {
+/// What Spool does on this computer, and what it could still take after `last`.
+fn own(last: Option<&Sample>) -> Value {
     let spool = cores::report();
     let number = |key: &str| spool[key].as_u64().unwrap_or(0);
     let used = number("cores_in_use");
@@ -805,7 +807,12 @@ fn own() -> Value {
         n => format!("checks and builds on {}", many(n, "core")),
     };
     let left = number("cores_allowed").saturating_sub(used);
-    json!({"does":does,"could_take":takes(left, "all it may use are busy")})
+    // Then a shift gives its work to others, whatever Spool itself uses.
+    let could_take = match last.and_then(Sample::overloaded) {
+        Some(why) => format!("nothing, {why}"),
+        None => takes(left, "all it may use are busy"),
+    };
+    json!({"does":does,"could_take":could_take})
 }
 
 fn takes(cores: u64, or: &str) -> String {
@@ -878,7 +885,7 @@ pub fn report(pool: &Pool, state: &Path, hosts: Vec<String>, refresh: bool) -> R
             .map(|(id, _)| id)
             .collect();
         let mut share = match &*host {
-            fleet::LOCAL => own(),
+            fleet::LOCAL => own(m.recent(at)),
             _ => lent(
                 &crate::checks::there(&host),
                 helpers.contains(&host),

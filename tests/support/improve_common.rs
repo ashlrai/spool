@@ -33,6 +33,8 @@ if kind == "verdict" and (root / "reject-verdict").exists():
 # A part of an issue can have an answer of its own.
 part = kind == "change" and "split into" in request["goal"] and (root / "part").exists()
 answer = json.loads((root / ("part" if part else kind)).read_text())
+if kind == "change" and (root / "then").exists():
+    (root / "then").rename(root / "change")
 away = root / "away"
 if kind in ("faults", "verdict", "area") and away.exists():
     gone = set(away.read_text().split())
@@ -309,8 +311,8 @@ fn edit(path: &Path, change: impl Fn(&mut Value)) {
 /// named in `ci` and the open issues in `issues`. It lists those with the label,
 /// one on a page, merges for real and closes what the merged text says it does.
 /// A check can fail while a file has a text (`with`), and can say something
-/// else once it was started again (`then`). What failed on `main` is in `red`,
-/// and `heads` has the commits it checked.
+/// else once it was started again (`then`). What failed on `main` is in `red`, or in
+/// `statuses` if it says so as a status, and `heads` has the commits it checked.
 const GH: &str = r#"#!/usr/bin/env python3
 import json, os, re, subprocess, sys
 from pathlib import Path
@@ -342,6 +344,8 @@ elif argv[0] == "api" and "/check-runs" in verb and "details_url" in argv[-1]:
         print(json.dumps(dict(name=name, conclusion=end, detailsUrl=link)))
 elif argv[0] == "api" and "/check-runs" in verb:
     print("\n".join(lines("red")))
+elif argv[0] == "api" and "/commits/" in verb and "/status" in verb:
+    print("\n".join(lines("statuses")))
 elif argv[0] == "api" and verb.startswith("repos/"):
     runs = root / "runs"
     started = json.loads((root / "ci").read_text()) != []

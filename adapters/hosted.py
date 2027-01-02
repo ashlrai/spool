@@ -127,11 +127,15 @@ def codex_start(args, job):
         path = codex_log(job)
     except ValueError:
         raise Refused("The job identity is not a safe file name.") from None
-    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as failed:
+        raise Refused(f"The Codex log could not be created: {failed.strerror or failed}.") from None
     argv = [getattr(args, "cli", None) or "codex", "exec", "--cloud", "--env", args.environment, "--ignore-user-config",
             "--skip-git-repo-check", "--json", *(["--model", args.model] if args.model else []), "-"]
     try:
-        log = path.open("xb")  # A second session for a job ends here.
+        # A second session for a job ends here. Only the owner of the log may read what Codex says.
+        log = open(path, "xb", opener=lambda name, flags: os.open(name, flags, 0o600))
     except FileExistsError:
         try:
             return started("codex", json.loads(codex_thread(path).read_text()))
@@ -141,6 +145,8 @@ def codex_start(args, job):
             for event in codex_events(old, "thread.started"):
                 return started("codex", codex_note_thread(path, event))
         raise
+    except OSError as failed:
+        raise Refused(f"The Codex log could not be created: {failed.strerror or failed}.") from None
     with log:
         try:
             codex_mark(path).unlink(missing_ok=True)
@@ -166,14 +172,16 @@ def codex_start(args, job):
     over, pending, signed_out, last, delay = False, b"", False, "nothing", 0.2
     with path.open("rb") as log:
         while True:
-            over, got = run.poll() is not None, False
+            over = run.poll() is not None
             while True:
                 chunk = log.read(1 << 16)
                 if not chunk:
-                    over = run.poll() is not None
+                    if not over and run.poll() is not None:
+                        over = True
+                        continue
                     if not (over and pending):
                         break
-                got = True
+                delay = 0.2
                 pending += chunk
                 lines = pending.splitlines(True)
                 pending = b"" if over and not chunk or lines[-1].endswith(b"\n") else lines.pop()
@@ -194,7 +202,6 @@ def codex_start(args, job):
                         break
             if over or time.monotonic() >= end:
                 break
-            delay = 0.2 if got else delay
             time.sleep(min(delay, max(0, end - time.monotonic())))
             delay = min(5.0, delay * 2)
     if over:
@@ -234,20 +241,23 @@ def codex_look(args, job):
     size, more = path.stat().st_size, {}
     if size == seen and not gone:
         return dict(state="working")
-    if seen is None or seen > size or size - at > (1 << 16):
-        at = seen = max(0, size - (1 << 16))
+    if seen is None or seen > size:
+        at = seen = 0
+    at = max(at, size - (1 << 16))
+    seen = max(seen, at)
     fresh = b""
     if seen < size:
         with path.open("rb") as log:
             log.seek(seen)
             fresh = log.read()
-    if fresh and fresh.splitlines() != [fresh]:
+    lines = fresh.splitlines(True)
+    if any(line.endswith((b"\n", b"\r")) for line in lines):
         data = fresh
         if at < seen:
             with path.open("rb") as log:
                 log.seek(at)
                 data = log.read(seen - at) + fresh
-        lines = data.splitlines(True)
+            lines = data.splitlines(True)
         if lines and not lines[-1].endswith((b"\n", b"\r")):
             data = data[:-len(lines.pop())]
         last = next(codex_events(reversed(lines), "turn.completed", "turn.failed"), None)
@@ -294,17 +304,17 @@ def api(host, name, method, path, body=None, headers=None, wait=30):
             "Authorization": "Bearer " + key, "Content-Type": "application/json", "User-Agent": "Spool",
             **(headers or {})})
         reply = line.getresponse()
+        if method == "GET" and reply.status in (404, 410):
+            raise Gone(f"{host} knows nothing of it.")
+        # 409 says that it knows this job, so a session may work on it.
+        if 400 <= reply.status < 500 and reply.status != 409:
+            raise Refused(f"{host} refused with status {reply.status}. Check {name}, the settings there and what the "
+                          "plan has left.")
+        if not 200 <= reply.status < 300:
+            raise OSError(reply.status)
         raw = reply.read(4 << 20)
     finally:
         line.close()
-    if method == "GET" and reply.status in (404, 410):
-        raise Gone(f"{host} knows nothing of it.")
-    # 409 says that it knows this job, so a session may work on it.
-    if 400 <= reply.status < 500 and reply.status != 409:
-        raise Refused(f"{host} refused with status {reply.status}. Check {name}, the settings there and what the "
-                      "plan has left.")
-    if not 200 <= reply.status < 300:
-        raise OSError(reply.status)
     try:
         return json.loads(raw.strip() or b"{}")
     except (ValueError, TypeError):
@@ -473,7 +483,8 @@ def answer(args):
             missing = lacks(args)
             if missing:
                 raise Refused(
-                    f"`{args.maker}` is not installed." if missing == "cli_missing" else
+                    f"`{args.maker}` is not installed or not on PATH. Install it and see docs/hosted.md."
+                    if missing == "cli_missing" else
                     f"Missing or invalid {args.maker} setting: {', '.join(missing_settings(args))}. "
                     "See docs/hosted.md."
                 )
@@ -494,7 +505,9 @@ def answer(args):
             return dict(state="unclear", why=f"{detail}{args.maker} did not say whether it started a session. "
                                              f"Look for one at {PAGES[args.maker]}.")
     if not act:
-        return dict(state="unknown" if args.action == "look" else "by_hand")
+        if args.action == "look":
+            return dict(state="unknown")
+        return dict(state="by_hand", why=f"Spool cannot stop this session. Open {PAGES[args.maker]} and stop it there.")
     try:
         said = act(args, job)
         return said if args.action == "look" else dict(state="stopped")

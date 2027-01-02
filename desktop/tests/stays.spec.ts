@@ -31,6 +31,24 @@ test('what was typed to the agents of a job is still there when its window opens
   await expect(dialog(page)).not.toContainText('Two customers')
 })
 
+test('a note that went out after its window was closed is no draft in the next one',async({page})=>{
+  const says:Record<string,unknown>={...calm}
+  await demo(page,says)
+  await visit(page,working.id)
+  const box=dialog(page).getByLabel('Note to this job’s agents'),text='Two customers read the old column name.'
+  let release=()=>{}
+  const taken={job:working.id,open:true,remaining:4,max_bytes:2000,notes:[{id:1,at:now,text,state:'waiting',recipients:[]}]}
+  says.note=new Promise(done=>{release=()=>done(taken)})
+  await box.fill(text)
+  await box.press('Enter')
+  await page.keyboard.press('Escape')
+  await expect(dialog(page)).toHaveCount(0)
+  await visit(page,working.id)
+  await expect(box).toHaveValue(text)
+  release()
+  await expect(box).toHaveValue('')
+})
+
 test('comments on a patch stay until it is sent back',async({page})=>{
   const says:Record<string,unknown>={...calm}
   await demo(page,says)
@@ -102,6 +120,18 @@ test('what was written to the leader waits in its own factory',async({page})=>{
   await go('website')
   await expect(box).toHaveValue('')
   await go('workshop')
+  await expect(box).toHaveValue('Move the release to Friday.')
+
+  // The engine opens no other factory while the leader answers. The page does not count on that.
+  let refuse=()=>{}
+  says.lead=new Promise((_,no)=>{refuse=()=>no(Error('The engine refused it.'))})
+  await box.press('Enter')
+  await expect(box).toHaveValue('')
+  await go('website')
+  await go('workshop')
+  await expect(box).not.toBeEditable()
+  refuse()
+  await expect(box).toBeEditable()
   await expect(box).toHaveValue('Move the release to Friday.')
 })
 

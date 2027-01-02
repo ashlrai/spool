@@ -143,9 +143,9 @@ mod path {
         io::{IsTerminal, Read},
         path::{Path, PathBuf},
         process::{Command, Stdio},
-        sync::{OnceLock, mpsc},
+        sync::{Mutex, OnceLock, PoisonError, mpsc},
         thread,
-        time::Duration,
+        time::{Duration, Instant},
     };
 
     /// Known places first, then what the app was started with, then what only the shell knows.
@@ -163,15 +163,54 @@ mod path {
     }
 
     /// The folders of this person's login shell, where nvm, volta, bun and others put theirs.
-    /// It is asked once, and only by an app that no terminal started.
+    /// Only an app that no terminal started asks it.
     pub fn of_the_shell() -> &'static [PathBuf] {
-        static FOUND: OnceLock<Vec<PathBuf>> = OnceLock::new();
-        FOUND.get_or_init(|| {
-            let terminal = env::var_os("TERM").is_some() || std::io::stdin().is_terminal();
-            let shell = env::var_os("SHELL").filter(|_| !terminal && !cfg!(test));
-            let found = shell.and_then(|shell| ask(Path::new(&shell), Duration::from_secs(4)));
-            found.unwrap_or_default()
+        static SHELL: Shell = Shell::new();
+        let terminal = env::var_os("TERM").is_some() || std::io::stdin().is_terminal();
+        let shell = env::var_os("SHELL").filter(|_| !terminal && !cfg!(test));
+        shell.map_or(&[], |shell| {
+            SHELL.folders(Path::new(&shell), Duration::from_secs(4))
         })
+    }
+
+    struct Shell {
+        found: OnceLock<Vec<PathBuf>>,
+        /// How often it was asked for nothing, and when it may be asked again.
+        failed: Mutex<(u32, Option<Instant>)>,
+    }
+
+    impl Shell {
+        const fn new() -> Self {
+            Self {
+                found: OnceLock::new(),
+                failed: Mutex::new((0, None)),
+            }
+        }
+
+        /// The first request waits so long for its answer. A shell can be slower right after the
+        /// start of the computer, so it is asked again beside what goes on, a few times.
+        fn folders(&'static self, shell: &Path, limit: Duration) -> &'static [PathBuf] {
+            if let Some(found) = self.found.get() {
+                return found;
+            }
+            let mut failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
+            if self.found.get().is_none() && failed.0 == 0 {
+                match ask(shell, limit) {
+                    Some(found) => drop(self.found.set(found)),
+                    None => *failed = (1, Some(Instant::now())),
+                }
+            }
+            if self.found.get().is_none()
+                && failed.0 < 6
+                && failed.1.is_some_and(|at| at <= Instant::now())
+            {
+                let wait = Duration::from_secs(60) * failed.0;
+                *failed = (failed.0 + 1, Instant::now().checked_add(wait));
+                let (shell, limit) = (shell.to_owned(), limit * 8);
+                thread::spawn(move || ask(&shell, limit).map(|found| self.found.set(found)));
+            }
+            self.found.get().map_or(&[], Vec::as_slice)
+        }
     }
 
     /// Only what stands between the marks is read. A profile can print anything around it.
@@ -230,6 +269,28 @@ mod path {
         }
 
         #[test]
+        fn a_shell_that_was_slow_once_is_asked_again() {
+            let dir = tempfile::tempdir().unwrap();
+            let (shell, warm) = (dir.path().join("zsh"), dir.path().join("warm"));
+            let script = format!(
+                "#!/bin/sh\n[ -e '{0}' ] || {{ touch '{0}'; exec sleep 60; }}\n\
+                 export PATH=\"/me/.nvm/bin:$PATH\"\neval \"$2\"\n",
+                warm.display()
+            );
+            fs::write(&shell, script).unwrap();
+            fs::set_permissions(&shell, PermissionsExt::from_mode(0o755)).unwrap();
+            let all: &'static Shell = Box::leak(Box::new(Shell::new()));
+            let limit = Duration::from_secs(1);
+            assert!(all.folders(&shell, limit).is_empty());
+            let began = Instant::now();
+            while all.folders(&shell, limit).is_empty() && began.elapsed() < limit * 30 {
+                thread::sleep(Duration::from_millis(20));
+            }
+            let found = all.folders(&shell, limit);
+            assert_eq!(found.first(), Some(&PathBuf::from("/me/.nvm/bin")));
+        }
+
+        #[test]
         fn a_shell_is_asked_for_its_path_and_for_nothing_else() {
             let dir = tempfile::tempdir().unwrap();
             let ask = |name: &str, script: &str| {
@@ -267,10 +328,8 @@ impl Engine {
             .parent()
             .context("Missing Spool install folder")?
             .join(format!("spool{}", env::consts::EXE_SUFFIX));
-        ensure!(
-            fs::symlink_metadata(&path)?.is_file(),
-            "Install the bundled Spool engine"
-        );
+        let there = fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file());
+        ensure!(there, "Its engine is missing: {}", path.display());
         Ok(Self(path))
     }
 

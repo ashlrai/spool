@@ -49,7 +49,12 @@ pub(crate) struct Receipt {
     /// Whether only its model is at that limit, and not its account.
     #[serde(default)]
     pub(crate) of: Option<Of>,
+    /// The files as its agent left them, if Spool asked for that.
+    #[serde(default, deserialize_with = "crate::spec::unique_map")]
+    unfinished: Edits,
 }
+
+type Edits = Map<Option<String>>;
 
 #[derive(Clone, Copy, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -225,6 +230,8 @@ fn goal<'a>(mission: &'a Mission, last_time: &str, extra: Extra) -> Cow<'a, str>
 const NO_PROPOSAL: &str = "The worker did not return a usable proposal.";
 const NO_EDITS: &str = "The proposal did not include any edits.";
 const CUT: &str = "The answer was cut off, because it was longer than --max-tokens allows.";
+const FULL: &str = "The files and the answer together did not fit into the context of this model. \
+                    Its server needs a larger one, or the job fewer files.";
 const REFUSED: &str = "The model refused to answer.";
 const GIVEN_UP: &str = "The other computer that shares this queue can be at this job by now, so \
                         the call was ended.";
@@ -265,6 +272,8 @@ impl Outcome {
             Self::Rejected(_, Some(("said", _))) => Some(true),
             // Somebody has to sign in, see `sign_ins`.
             Self::Rejected(..) if self.signed_in() == Some(false) => None,
+            // This computer had no place for it.
+            Self::Rejected("worker_stopped", Some(("not_started", _))) => None,
             Self::Rejected("worker_stopped", _) | Self::Unknown(..) => Some(false),
             _ => None,
         }
@@ -273,6 +282,7 @@ impl Outcome {
     /// Whether it stopped and nobody knows why, or its answer could not be read.
     fn unexplained(&self) -> bool {
         match self {
+            Self::Rejected("worker_stopped", Some(("not_started", _))) => false,
             Self::Rejected("worker_stopped", Some(("stage", stage))) => !matches!(
                 stage.as_str(),
                 "deadline"
@@ -308,11 +318,13 @@ fn accepts_decline(worker: &Resource, account: &Group) -> bool {
 }
 
 pub(crate) fn receipt(raw: &[u8], status: &str) -> Option<Receipt> {
-    let said: Receipt = crate::transport::object(raw).filter(|_| raw.len() <= 256)?;
+    let said: Receipt = crate::transport::object(raw)?;
+    let ended = matches!(status, "quota_paused" | "worker_stopped");
+    let short = raw.len() <= 256 || ended && !said.unfinished.is_empty();
     let known = said.stage.as_deref().is_none_or(valid_stage);
     let paused = status == "quota_paused";
     let known = known && (paused || said.resets_at.is_none() && said.of.is_none());
-    (said.version == 1 && said.status == status && known).then_some(said)
+    (said.version == 1 && said.status == status && known && short).then_some(said)
 }
 
 /// What the check of a mission said about some files.
@@ -611,7 +623,11 @@ fn nobody(
         on = excluded;
     }
     let mut text = "Nobody can take this job now.".to_owned();
-    if let Some(note) = size_note(&on, sizes) {
+    // A worker that is not among those that the job names says nothing about its size.
+    let named = |key: &String| m.allow_resources.is_empty() || m.allow_resources.contains(key);
+    let mut asked = on.clone();
+    asked.retain(|id, _| workers(&pool.actions[id]).all(named));
+    if let Some(note) = size_note(&asked, sizes) {
         text.push('\n');
         text.push_str(&note);
         if let Ok(Some(reason)) = InputSizes::too_large(pool, m, files) {
@@ -746,12 +762,18 @@ impl Engine<'_> {
         }
         let told = request(&self.mission.last_time)?;
         // Good to know, but never worth an agent that has no room for it.
-        let fits = |r: &Resource| r.input_limit() < plain.len() || told.len() <= r.input_limit();
+        let text = InputSizes::text(&self.files);
+        let fits = |r: &Resource| r.room(text) < plain.len() || told.len() <= r.room(text);
         Ok(if self.pool.resources.values().all(fits) {
             told
         } else {
             plain
         })
+    }
+
+    /// How large a request may be that this worker gets.
+    fn takes(&self, id: &str) -> usize {
+        self.pool.resources[id].room(InputSizes::text(&self.files))
     }
 
     fn writer_request(
@@ -761,9 +783,16 @@ impl Engine<'_> {
         feedback: &feedback::Feedback,
         extra: Extra,
     ) -> Result<Vec<u8>> {
-        let limit = self.pool.resources[writer].input_limit();
+        let limit = self.takes(writer);
         let most = self.most(&[writer]);
-        let mut request = self.request("writer", briefs, &feedback.writer, most, extra)?;
+        // It gets the attempts themselves, so its words need not show them.
+        let own = self.pool.resources[writer].opens_files() && !feedback.attempts.is_empty();
+        let told = if own {
+            &feedback.reader
+        } else {
+            &feedback.writer
+        };
+        let mut request = self.request("writer", briefs, told, most, extra)?;
         // A retry can drop previous edits while retaining every approved hint.
         // Never cut a JSON string to meet a byte ceiling.
         if request.len() > limit && feedback.writer != feedback.reader {
@@ -771,6 +800,80 @@ impl Engine<'_> {
         }
         ensure!(request.len() <= limit, "handoff exceeds {writer} context");
         Ok(request)
+    }
+
+    /// Whoever opens the files itself also gets all that the attempts before changed, and what
+    /// was done when one was broken off, which takes no room in its context. The oldest stay out
+    /// if it is more than both sides can send.
+    fn with_attempts(
+        &self,
+        writer: &str,
+        mut request: Vec<u8>,
+        attempts: &[Edits],
+        unfinished: &[Edits],
+    ) -> Result<Vec<u8>> {
+        if !self.pool.resources[writer].opens_files() {
+            return Ok(request);
+        }
+        let mut room = MAX.saturating_sub(request.len() + 32);
+        let mut newest = |all: &[Edits]| -> Result<Vec<String>> {
+            let mut those = vec![];
+            for edits in all.iter().rev() {
+                let edits = serde_json::to_string(edits)?;
+                if edits.len() >= room {
+                    break;
+                }
+                room -= edits.len() + 1;
+                those.insert(0, edits);
+            }
+            Ok(those)
+        };
+        let unfinished = newest(unfinished)?;
+        let attempts = newest(attempts)?;
+        // They are more fields of the object that `Request` made.
+        let mut tell = |field: &str, all: Vec<String>| {
+            let more = format!(",\"{field}\":[{}]}}", all.join(","));
+            if request.len() + more.len() <= MAX + 1 && request.pop() == Some(b'}') {
+                request.extend(more.bytes());
+            }
+        };
+        if !attempts.is_empty() {
+            tell("attempts", attempts);
+        }
+        // Even an empty one says that Spool takes what the worker has done when it has to stop.
+        // A leader's words are of no use to another before they are complete.
+        if !self.leads() {
+            tell("unfinished", unfinished);
+        }
+        Ok(request)
+    }
+
+    /// What a writer had done when its plan or its time ran out. That is no answer, so whatever
+    /// is wrong with it, it only goes missing.
+    fn unfinished(&self, id: &str, role: &str, out: &crate::transport::Output) -> Option<Edits> {
+        let r = &self.pool.resources[id];
+        if role != "writer" || !r.opens_files() || self.leads() {
+            return None;
+        }
+        let status = match out.code? {
+            75 => "quota_paused",
+            68 => "worker_stopped",
+            _ => return None,
+        };
+        let mut work = Reply {
+            brief: String::new(),
+            edits: receipt(&out.stdout, status)?.unfinished,
+            tokens: None,
+        };
+        let had = |path: &str, key: &str| self.files.get(path).is_some_and(|old| old.contains(key));
+        let fits = !work.edits.is_empty()
+            && work
+                .edits
+                .keys()
+                .all(|path| self.mission.writable.contains(path))
+            && crate::patch::room(&with_edits(&self.files, &work.edits))
+            && work.keep_keys(r, had).is_none();
+        fits.then_some(work.edits)
     }
 
     fn eligible(
@@ -790,12 +893,13 @@ impl Engine<'_> {
             for key in keys {
                 let r = &self.pool.resources[key];
                 self.allowed(key)?;
-                if r.input_limit() < bytes {
+                let (bytes, limit) = sizes.told(r, bytes);
+                if limit < bytes {
                     return Err(InputTooLarge {
                         worker: key.clone(),
                         role,
                         bytes,
-                        limit: r.input_limit(),
+                        limit,
                     }
                     .into());
                 }
@@ -1382,7 +1486,7 @@ impl Engine<'_> {
             let input = serde_json::to_vec(
                 &json!({"family":self.mission.family,"goal":self.mission.goal}),
             )?;
-            let wd = tempfile::tempdir()?;
+            let wd = tempfile::tempdir_in(crate::storage::temp())?;
             let out = invoke(&pool.planner, wd.path(), &input, 30_000, 4096, &[])?;
             ensure!(out.success, "external planner failed");
             #[derive(serde::Deserialize)]
@@ -1508,7 +1612,7 @@ impl Engine<'_> {
         request: (&[u8], u64),
         role: &str,
         ear: crate::trace::Ear,
-    ) -> Outcome {
+    ) -> (Outcome, Option<Edits>) {
         let mut r = self.pool.resources[id].clone();
         let ledger = Ledger::load(self.state).ok();
         if let Some(old) = ledger.and_then(|all| crate::rehearsal::fits(&all, self.pool, id)) {
@@ -1523,14 +1627,19 @@ impl Engine<'_> {
         let own = |code: i32| matches!(code, 0 | 2..=127);
         let over = r.computer() == Some(crate::fleet::LOCAL)
             || matches!(&out, Ok(out) if out.code.is_some_and(own));
-        match out.and_then(|out| self.outcome(id, role, &out)) {
+        let left = (out.as_ref().ok()).and_then(|out| self.unfinished(id, role, out));
+        let ended = match out.and_then(|out| self.outcome(id, role, &out)) {
             Ok(outcome) => outcome,
             Err(why) if why.is::<crate::transport::Silent>() => {
                 Outcome::Rejected("worker_stopped", Some(("stage", "silent".into())))
             }
+            Err(why) if over && why.is::<crate::transport::NotStarted>() => {
+                Outcome::Rejected("worker_stopped", Some(("not_started", format!("{why:#}"))))
+            }
             Err(why) if over => Outcome::Rejected("worker_stopped", Some(("why", why.to_string()))),
             Err(why) => Outcome::Unknown(why, None),
-        }
+        };
+        (ended, left)
     }
 
     /// Keep what a worker says about its model, for its call and for the next look
@@ -1587,6 +1696,7 @@ impl Engine<'_> {
             let how = said.stage.map(|stage| match (kind, stage.as_str()) {
                 // The next attempt hears it too, see `proposal_rejections`.
                 ("proposal_rejected", "reply_size") => ("why", CUT.to_owned()),
+                ("proposal_rejected", "context") => ("why", FULL.to_owned()),
                 ("proposal_rejected", "refused") => ("why", REFUSED.to_owned()),
                 _ => ("stage", stage),
             });
@@ -1641,10 +1751,12 @@ impl Engine<'_> {
             return unusable("The proposal edits a file that is not writable.");
         } else {
             // Nobody could ever take it, however well it does in the check.
-            let mut files = self.files.clone();
-            files.extend(reply.edits.clone());
-            if !crate::patch::room(&files) {
+            if !crate::patch::room(&with_edits(&self.files, &reply.edits)) {
                 return unusable("The files would be larger than 2 MiB together.");
+            }
+            let gone = reply.edits.iter().find(|(_, text)| text.is_none());
+            if let Some(((name, _), why)) = gone.zip(self.needs_all()) {
+                return unusable(&format!("It deleted {name}. {why}"));
             }
         }
         Ok(Outcome::Reply(reply, question))
@@ -1712,10 +1824,10 @@ impl Engine<'_> {
         for key in keys {
             self.may_get(key)?;
             let r = &self.pool.resources[key];
-            ensure!(
-                input.len() <= r.input_limit(),
-                "handoff exceeds {key} context"
-            );
+            // What a writer is told was measured before the other attempts were put beside it.
+            let own = role == "writer" && r.opens_files();
+            let most = if own { MAX } else { self.takes(key) };
+            ensure!(input.len() <= most, "handoff exceeds {key} context");
             units += u64::from(r.units);
         }
         ensure!(
@@ -1890,7 +2002,7 @@ impl Engine<'_> {
                 .iter()
                 .map(|key| {
                     let news = news.clone();
-                    scope.spawn(move || {
+                    crate::transport::beside(scope, move || {
                         // Time each call separately, including parallel readers.
                         let started = Instant::now();
                         let said = Arc::default();
@@ -1941,7 +2053,9 @@ impl Engine<'_> {
         let (mut told, mut unexplained, mut costs) = (vec![], vec![], vec![]);
         let mut heard = vec![];
         let ledger = Ledger::load(self.state)?;
-        for ((id, key), (result, elapsed_ms, said, first)) in ids.iter().zip(keys).zip(results) {
+        for ((id, key), ((result, left), elapsed_ms, said, first)) in
+            ids.iter().zip(keys).zip(results)
+        {
             told.extend(result.signed_in().map(|works| (key, works)));
             let cut = given_up && result.answered() == Some(false);
             if !dropped && !cut {
@@ -1956,6 +2070,11 @@ impl Engine<'_> {
             };
             // What one took that still works stays taken.
             let over = !matches!(result, Outcome::Unknown(..));
+            // The next event saves it.
+            if let Some(left) = left {
+                rec.unfinished.retain(|older| *older != left);
+                rec.unfinished.push(left);
+            }
             match result {
                 // As after a crash: it says nothing about the worker, and the job goes on.
                 Outcome::Rejected(..) if cut => {
@@ -1994,6 +2113,10 @@ impl Engine<'_> {
                     // Keep the local attempt charge without pausing an account.
                     let mut detail = json!({"worker":key,"step":step,"role":role});
                     if let Some((name, text)) = how {
+                        if name == "not_started" {
+                            detail["stage"] = json!(name);
+                        }
+                        let name = if name == "not_started" { "why" } else { name };
                         detail[name] = json!(text);
                     }
                     if kind == "proposal_rejected" && detail["why"].is_null() {
@@ -2033,6 +2156,9 @@ impl Engine<'_> {
                     }
                     let detail = json!({"worker":key,"step":step,"role":role,"tokens":reply.tokens,"elapsed_ms":elapsed_ms,"brief_bytes":reply.brief.len(),"reply_sha256":hash(&reply)?});
                     rec.replies.insert(id.clone(), reply);
+                    if role == "writer" {
+                        rec.unfinished.clear();
+                    }
                     rec.event(dir, "reply", used(detail))?;
                 }
                 Outcome::Unknown(why, stage) => {
@@ -2221,10 +2347,31 @@ impl Engine<'_> {
         Ok(verdict)
     }
 
+    /// What the check says before anybody is asked. What the last piece of a split job begins with
+    /// was written by agents, so that can be why its check says nothing. `came` is what was there
+    /// before they wrote it.
+    pub(crate) fn look(
+        &self,
+        files: &Map<String>,
+        came: impl FnOnce() -> Option<Map<String>>,
+    ) -> Result<Verdict> {
+        let said = self.assess(files);
+        let Err(why) = &said else { return said };
+        match came() {
+            Some(came) => self.judge(files, Some(&format!("{why:#}")), &came),
+            None => said,
+        }
+    }
+
     /// What the check says about an answer, also when the answer is why it says nothing.
     /// Otherwise the same answer would be checked again each time somebody tries again.
     /// `broke` is what broke this check before that. The computer can be the reason once.
-    fn judge(&self, files: &Map<String>, broke: Option<&str>) -> Result<Verdict> {
+    fn judge(
+        &self,
+        files: &Map<String>,
+        broke: Option<&str>,
+        came: &Map<String>,
+    ) -> Result<Verdict> {
         // Nobody has to repair anything before these are tried again.
         let endless = |said: &Result<Verdict>| {
             let why = said.as_ref().err()?.root_cause().to_string();
@@ -2248,9 +2395,9 @@ impl Engine<'_> {
         };
         // It is not the answer if a check does not work without it either. No guard has
         // run before there was an answer.
-        self.assess(&self.files)?;
+        self.assess(came)?;
         for guard in &self.mission.guards {
-            self.test_command(&self.files, &guard.verify, guard.timeout_ms, &|| Ok(()))?;
+            self.test_command(came, &guard.verify, guard.timeout_ms, &|| Ok(()))?;
         }
         Ok(Verdict::new(false, Some(how)))
     }
@@ -2262,6 +2409,35 @@ impl Engine<'_> {
         let proof = command.get(1).is_some_and(|name| name == "prove");
         let project = command.iter().any(|arg| arg == "--project");
         (own, own && proof && (!project || *files != self.files))
+    }
+
+    /// Why no file of this job can go, or nothing.
+    fn needs_all(&self) -> Option<&'static str> {
+        let guards = self.mission.guards.iter().map(|guard| &guard.verify);
+        let mut all = std::iter::once(&self.mission.verify).chain(guards);
+        let own = |command: &&Vec<String>| crate::upkeep::ours(&command[0]);
+        let proof = |command: &Vec<String>| command.get(1).is_some_and(|name| name == "prove");
+        if all.clone().filter(own).any(|command| !proof(command)) {
+            return Some("The check reads all files of this job, so each has to stay.");
+        }
+        self.pool.check_inside.as_ref()?;
+        // The Spool in there can be an older one, and would take the file for one that stays.
+        let asks = |command: &Vec<String>| {
+            let ask = [&*command[0], "prove", "--gone=it", "--help"].map(str::to_owned);
+            let dir = crate::storage::Folder::new()?;
+            sandbox::run(self.pool, &ask, dir.path(), 30_000, &[])
+        };
+        let old = |command| !asks(command).is_ok_and(|out| out.success);
+        all.find(own).filter(|command| old(command)).map(|_| {
+            "The check runs in a sandbox with an older Spool, which cannot tell that a file is \
+             gone. So leave it in its place."
+        })
+    }
+
+    /// The files of this job that are not there any more.
+    fn gone<'a>(&'a self, files: &'a Map<String>) -> impl Iterator<Item = &'a String> {
+        let all = self.files.keys().chain(&self.mission.gone);
+        all.filter(|name| !files.contains_key(*name))
     }
 
     /// Room for a check on this computer. Those of Spool only read the answer,
@@ -2281,8 +2457,9 @@ impl Engine<'_> {
         command: &[String],
     ) -> Result<Option<cores::Turn>, (String, crate::checks::Said)> {
         let hosts = crate::fleet::checkers(self.pool);
-        let alone = hosts.is_empty() || self.pool.check_inside.is_some();
-        if alone || !self.proves(files, command).1 {
+        let whole = self.gone(files).next().is_none();
+        let alone = hosts.is_empty() || self.pool.check_inside.is_some() || !whole;
+        if alone || self.mission.began.is_some() || !self.proves(files, command).1 {
             return Ok(self.turn(files, command));
         }
         crate::checks::elsewhere(hosts, command, files).map(Some)
@@ -2327,6 +2504,19 @@ impl Engine<'_> {
         if proves && self.pool.check_inside.is_none() {
             own.insert(2, format!("--within={}", timeout_ms / 1000));
         }
+        // Without it, what an earlier job made would count as proof of this one.
+        let began = self.mission.began.as_ref().filter(|_| proves);
+        let began = began.map(|files| {
+            let dir = crate::storage::Folder::new()?;
+            self.mission.place(dir.path(), files)?;
+            Ok::<_, anyhow::Error>(dir)
+        });
+        let began = began.transpose()?;
+        if let Some(dir) = &began {
+            own.insert(2, "--began".into());
+            let dir = dir.path().to_str().context("expected a UTF-8 path")?;
+            own.insert(3, dir.into());
+        }
         if proves
             && !own
                 .iter()
@@ -2334,11 +2524,22 @@ impl Engine<'_> {
         {
             own.insert(2, "--part".into());
         }
+        // The project has these still, and the folder alone does not say that they were here.
+        if proves {
+            for name in self.gone(files) {
+                own.insert(2, format!("--gone={name}"));
+            }
+        }
+        // What the project's checks get, its tests need here too.
+        let project = crate::prove::project(command).filter(|_| proves);
+        let env = project.map_or_else(Vec::new, |project| {
+            crate::checks::variables(&project, &self.mission.writable)
+        });
         let once = || {
             let dir = crate::storage::Folder::new()?;
             self.mission.place(dir.path(), files)?;
             admitted()?;
-            let out = sandbox::run(self.pool, &own, dir.path(), timeout_ms)?;
+            let out = sandbox::run(self.pool, &own, dir.path(), timeout_ms, &env)?;
             Ok::<_, anyhow::Error>((dir, out))
         };
         let (mut dir, mut out) = once()?;
@@ -2427,6 +2628,7 @@ impl Engine<'_> {
             replies: Map::new(),
             hint_ids: Default::default(),
             looked: Default::default(),
+            unfinished: vec![],
         };
         let mut plan = json!({
             "action":record.action, "why":c.why, "learning":c.learning,
@@ -2626,7 +2828,7 @@ impl Engine<'_> {
                 hints,
                 crash,
                 ..
-            } = self.assess(&self.files)?;
+            } = self.look(&self.files, || queue?.came(&rec.id))?;
             let mut detail = json!({"passed":passed,"snapshot_sha256":hash(&self.files)?,
                 "hint_count":hints.len(),"sandboxed":sandboxed});
             if let Some(how) = crash {
@@ -2680,8 +2882,7 @@ impl Engine<'_> {
                 crate::lead::look(self, &mut rec, attempt, &asked)?;
                 continue;
             }
-            let mut files = self.files.clone();
-            files.extend(reply.edits);
+            let files = with_edits(&self.files, &reply.edits);
             let sha = hash(&files)?;
             // The change that was sent back passes the checks. It is still not
             // what the operator asked for, whichever agent makes it again.
@@ -2694,7 +2895,10 @@ impl Engine<'_> {
                 .rev()
                 .find(|e| e["event"] == "check_broke" && e["detail"]["step"] == step);
             let broke = broke.and_then(|e| e["detail"]["why"].as_str());
-            let check = || self.judge(&files, broke);
+            let check = || {
+                let came = queue.and_then(|queue| queue.came(&rec.id));
+                self.judge(&files, broke, came.as_ref().unwrap_or(&self.files))
+            };
             // While a disk is full, a check that fails says nothing about the answer. That
             // stays, and is judged once there is room. After three such waits a failure counts,
             // since the check may fill the disk by itself.
@@ -2966,6 +3170,40 @@ mod tests {
     }
 
     #[test]
+    fn only_a_receipt_with_unfinished_work_is_long() {
+        let long = "x".repeat(1000);
+        let said = |status: &str, more: &str| {
+            let raw = format!(r#"{{"version":1,"status":"{status}",{more}}}"#);
+            receipt(raw.as_bytes(), status).map(|said| said.unfinished)
+        };
+        let work = format!(r#""unfinished":{{"a":"{long}","b":null}}"#);
+        for status in ["quota_paused", "worker_stopped"] {
+            let edits = said(status, &work).unwrap();
+            assert_eq!(edits["a"].as_ref(), Some(&long));
+            assert_eq!(edits["b"], None);
+        }
+        for (status, more) in [
+            ("edit_rejected", work.as_str()),
+            ("uncertain", &work),
+            (
+                "quota_paused",
+                &format!(r#""unfinished":{{}}{}"#, " ".repeat(300)),
+            ),
+            (
+                "quota_paused",
+                &format!(r#""unfinished":{{"a":"{long}","a":"x"}}"#),
+            ),
+            (
+                "quota_paused",
+                &format!(r#""unfinished":{{"a":1,"b":"{long}"}}"#),
+            ),
+            ("worker_stopped", &format!(r#"{work},"edits":{{}}"#)),
+        ] {
+            assert!(said(status, more).is_none(), "{status} {more}");
+        }
+    }
+
+    #[test]
     fn a_stage_is_taken_only_from_a_short_exact_receipt() {
         let told = |raw: &[u8]| receipt(raw, "uncertain").and_then(|said| said.stage);
         for stage in [
@@ -2984,6 +3222,7 @@ mod tests {
             "proposal_json",
             "proposal_shape",
             "reply_size",
+            "context",
             "refused",
         ] {
             let raw = serde_json::to_vec(&json!({"version":1,"status":"uncertain","stage":stage}))

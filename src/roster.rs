@@ -135,6 +135,10 @@ pub(crate) fn doctor(seen: &Value) -> String {
             None => why,
         };
         let why = match why.strip_prefix("requires ") {
+            // On purpose, --all-in does not allow this one.
+            Some(option @ "--allow api") => {
+                format!("It needs your permission, because it can cost money: {option}")
+            }
             Some(option) => format!("It needs your permission: {option}, or --all-in for all"),
             None => why,
         };
@@ -312,7 +316,7 @@ Ready
   codex
 
 Not now
-  key    It needs your permission: --allow api, or --all-in for all
+  key    It needs your permission, because it can cost money: --allow api
   mini   probe unavailable (server_unreachable). Start its server.
   opus   switched off
          The leader can still ask it

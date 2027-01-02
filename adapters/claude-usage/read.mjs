@@ -15,6 +15,7 @@ const UNKNOWN =
   "Claude Code did not answer as this version of Spool expects. Update both: run claude update, " +
   "and the install line on https://spoolsf.com again.";
 const AGAIN = "Start over in a new folder";
+const IN_ENV = "and include it in env for this collector in pool.json.";
 // Signed out, too old, or signed in with something that shows no limits. Its
 // answer is the same.
 const NO_PLAN =
@@ -30,18 +31,26 @@ function check(value) {
   if (!value) throw new Error("No reliable Claude usage observation");
 }
 
+// How this computer reaches the internet, where that is only through a proxy or with certificates
+// of its own. Spool passes on these, see `network` in src/transport.rs.
+const NETWORK = Object.fromEntries(
+  [
+    ...["HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "all_proxy", "no_proxy"],
+    ...["SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS"],
+  ].flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : [])),
+);
+
 const empty = (v) => v && typeof v === "object" && !Array.isArray(v) && !Object.keys(v).length;
 const none = (v) => Array.isArray(v) && !v.length;
 
 function remainingBps(percent) {
   check(Number.isFinite(percent) && percent >= 0 && percent <= 100);
-  // The SDK supplies a Number. Use its shortest round-trip decimal and
-  // floor only after exact subtraction, even for a tiny exponent like 1e-15.
-  const [coefficient, exponent = "0"] = String(percent).split("e");
-  const [whole, fraction = ""] = coefficient.split(".");
-  const scale = 10n ** BigInt(fraction.length - Number(exponent));
-  const used = BigInt(whole + fraction);
-  return Number(((100n * scale - used) * 100n) / scale);
+  // Dividing whole basis points by 100 gives the same Number as the
+  // corresponding decimal percent. Compare there to round use up, since
+  // multiplying by 100 can hide a tiny excess.
+  let used = Math.round(percent * 100);
+  if (percent > used / 100) used++;
+  return 10000 - used;
 }
 
 function reading(row, now) {
@@ -50,7 +59,7 @@ function reading(row, now) {
   // reset until then. Count this reading for its five minutes, or Spool could
   // never send that message.
   if (percent === 0 && resets_at === null) {
-    return { remaining_bps: 10000, reset_at: now + 300 };
+    return { remaining_bps: 10000, reset_at: now + 300, unbegun: true };
   }
   // Date.parse accepts 24:00 as tomorrow. Require an actual clock time.
   check(
@@ -77,28 +86,31 @@ export function observation(report, options, now) {
   );
   if (rates === null) throw told(NO_PLAN);
   check(rates);
-  if (rates.extra_usage?.is_enabled === true) {
+  const extra = rates.extra_usage?.is_enabled;
+  if (extra === true) {
     throw told(
       "Paid extra usage is switched on, so a call could cost money. Switch it off for your " +
-        "Claude account, then try again.",
+        "Claude account. In the folder of your pool, run spool usage --refresh --collector claude.",
     );
   }
-  check(rates.extra_usage?.is_enabled === false);
+  check(extra === false);
   // Null while Claude Code cannot fetch them, as when it asked too often.
-  if (rates.limits === null) {
+  const { limits } = rates;
+  if (limits === null) {
     throw late("Claude Code could not fetch your limits just now. " + RETRY);
   }
-  check(Array.isArray(rates.limits) && rates.limits.length <= 32);
+  check(Array.isArray(limits) && limits.length <= 32);
+  if (!limits.length) throw told(NO_PLAN);
   const windows = {};
-  for (const row of rates.limits) {
-    const scope = row.scope;
+  for (const row of limits) {
+    const { scope, kind } = row;
     let id;
-    if (row.kind === "weekly_all" && scope == null) {
+    if (kind === "weekly_all" && scope == null) {
       id = "claude-week";
-    } else if (row.kind === "session" && scope == null) {
+    } else if (kind === "session" && scope == null) {
       id = "claude-short";
     } else if (
-      row.kind === "weekly_scoped" &&
+      kind === "weekly_scoped" &&
       scope?.model?.display_name === "Fable" &&
       scope.surface == null
     ) {
@@ -136,9 +148,12 @@ function efforts(row) {
   const levels = row?.supportedEffortLevels;
   if (levels === undefined) return levels;
   check(Array.isArray(levels) && levels.length <= EFFORTS.length);
-  const copy = [...levels];
-  check(copy.every((level) => EFFORTS.includes(level)));
-  return copy;
+  const seen = new Set();
+  for (const level of levels) {
+    check(EFFORTS.includes(level) && !seen.has(level));
+    seen.add(level);
+  }
+  return [...seen];
 }
 
 function inventory(rows) {
@@ -151,13 +166,18 @@ function inventory(rows) {
     const { value } = row;
     check(typeof value === "string");
     const key = value.replace(/\[1m\]$/, "");
-    if (!order.includes(key) && !exact.test(key)) continue;
-    const id = (row.resolvedModel ?? key).replace(/\[1m\]$/, "");
-    const match = id.length <= 128 && exact.exec(id);
+    // Without a target a name is its own target, so the match of its one scan
+    // is kept, and it is not scanned or rewritten again.
+    const alias = order.includes(key);
+    const own = alias ? null : exact.exec(key);
+    if (!alias && !own) continue;
+    const target = row.resolvedModel;
+    check(target == null || typeof target === "string");
+    const id = target == null ? key : target.replace(/\[1m\]$/, "");
+    const match = id.length <= 128 && (id === key ? own : exact.exec(id));
     if (!match) continue;
     check(key === "default" || key === id || key === match[1]);
     const prev = seen.get(key);
-    if (prev === id) continue;
     check(!prev);
     let group = groups.get(id);
     if (!group) {
@@ -181,7 +201,7 @@ function inventory(rows) {
 // The limits count without it.
 async function aliases(stream) {
   try {
-    return inventory(await stream.supportedModels());
+    return await stream.supportedModels();
   } catch {
     return undefined;
   }
@@ -210,18 +230,15 @@ const CHECKED_EVENTS = new Set([
   "stream_event",
 ]);
 
-function showsOnly({ type, subtype }) {
-  if (type === "system") {
-    return typeof subtype === "string" && subtype.length > 0 && !SYSTEM_EVENTS.has(subtype);
-  }
-  return typeof type === "string" && type.length > 0 && !CHECKED_EVENTS.has(type);
+function showsOnly(event) {
+  const type = event.type;
+  const system = type === "system";
+  const kind = system ? event.subtype : type;
+  const known = system ? SYSTEM_EVENTS : CHECKED_EVENTS;
+  return typeof kind === "string" && kind.length > 0 && !known.has(kind);
 }
 
 const USAGE_NAME = /^\s*\/*[Uu][Ss][Aa][Gg][Ee]\s*$/;
-const namesUsage = (value) => {
-  check(typeof value === "string");
-  return USAGE_NAME.test(value);
-};
 
 export async function collect(query, options, config) {
   let approve;
@@ -251,22 +268,29 @@ export async function collect(query, options, config) {
     },
   });
   let timer;
+  let answered;
   const run = async () => {
     const commands = await stream.supportedCommands();
     check(Array.isArray(commands));
-    let usage;
+    // A name or alias that names two commands leaves unclear which one runs.
+    const seen = new Set();
     for (const item of commands) {
       const name = item.name;
-      const list = item.aliases ?? [];
+      check(typeof name === "string" && name.length && !seen.has(name));
+      seen.add(name);
+      const isUsage = USAGE_NAME.test(name);
+      if (isUsage) check(name === "usage" && item.builtin === true);
+      const list = item.aliases;
+      if (list == null) continue;
       check(Array.isArray(list));
-      if (!namesUsage(name)) {
-        for (const alias of list) check(!namesUsage(alias));
-        continue;
+      for (let i = 0; i < list.length; i++) {
+        const alias = list[i];
+        check(typeof alias === "string" && alias.length && !seen.has(alias));
+        if (!isUsage) check(!USAGE_NAME.test(alias));
+        seen.add(alias);
       }
-      check(!usage && name === "usage" && item.builtin === true);
-      usage = true;
     }
-    if (!usage) throw told(NO_PLAN);
+    if (!seen.has("usage")) throw told(NO_PLAN);
     const names = options.names ? aliases(stream) : undefined;
     approve(true);
     const allowed = new Set([
@@ -279,29 +303,39 @@ export async function collect(query, options, config) {
       "cc-plugin-verbs",
     ]);
     let session;
-    let answered;
+    let displaySession;
     let report;
     let observed;
     let skipped = 0;
     for await (const event of stream) {
       if (showsOnly(event)) {
         check(++skipped <= 256);
+        check(event.usage_report === undefined);
+        const id = event.session_id;
+        if (id !== undefined) {
+          check(typeof id === "string" && id.length);
+          const expected = session ?? (displaySession ??= id);
+          check(id === expected);
+        }
         continue;
       }
       if (!session) {
+        const id = event.session_id;
+        const { plugins } = event;
         check(
-          typeof event.session_id === "string" &&
-            event.session_id.length &&
+          typeof id === "string" &&
+            id.length &&
+            (!displaySession || id === displaySession) &&
             event.type === "system" &&
             event.subtype === "init" &&
             none(event.tools) &&
             none(event.mcp_servers) &&
-            Array.isArray(event.plugins) &&
-            event.plugins.every(
-              (p) => allowed.delete(p.name) && p.source === p.name + "@builtin",
+            Array.isArray(plugins) &&
+            plugins.every(
+              ({ name, source }) => allowed.delete(name) && source === name + "@builtin",
             ),
         );
-        session = event.session_id;
+        session = id;
         continue;
       }
       check(event.session_id === session);
@@ -321,36 +355,50 @@ export async function collect(query, options, config) {
           event.is_error === false &&
           event.num_turns === 0 &&
           event.total_cost_usd === 0 &&
-          event.duration_api_ms === 0 &&
-          event.usage?.input_tokens === 0 &&
-          event.usage?.output_tokens === 0 &&
-          (event.usage?.cache_creation_input_tokens ?? 0) === 0 &&
-          (event.usage?.cache_read_input_tokens ?? 0) === 0 &&
+          event.duration_api_ms === 0,
+      );
+      const { usage } = event;
+      check(
+        usage?.input_tokens === 0 &&
+          usage.output_tokens === 0 &&
+          (usage.cache_creation_input_tokens ?? 0) === 0 &&
+          (usage.cache_read_input_tokens ?? 0) === 0 &&
           empty(event.modelUsage) &&
           none(event.permission_denials),
       );
-      if (!report) throw told(NO_PLAN);
+      if (report == null) throw told(NO_PLAN);
+      check(typeof report === "object" && !Array.isArray(report));
       const sample = observation(report, options, observed);
-      const models = names && (await Promise.race([names, undefined]));
-      return models ? { ...sample, models: { claude: models } } : sample;
+      // Only scan a list that is ready to go with a good reading.
+      const rows = names && (await Promise.race([names, undefined]));
+      if (!rows) return sample;
+      try {
+        return { ...sample, models: { claude: inventory(rows) } };
+      } catch {
+        return sample;
+      }
     }
-    if (!answered) {
-      throw late("Claude Code closed the connection before it answered /usage. " + RETRY);
-    }
-    throw late("Claude Code closed the connection before it finished /usage. " + RETRY);
+    const step = answered ? "finished" : "answered";
+    throw late(`Claude Code closed the connection before it ${step} /usage. ` + RETRY);
   };
   try {
     const timeout = new Promise((_, reject) => {
-      const why =
-        "Claude Code did not answer in 30 seconds. The computer or the network may be busy. " + RETRY;
-      timer = setTimeout(() => reject(late(why)), 30000);
+      // An answer can hang before its result. Say which of the two is missing.
+      timer = setTimeout(() => {
+        const step = answered ? "finish /usage" : "answer";
+        const why =
+          `Claude Code did not ${step} in 30 seconds. The computer or the network may be busy. ` +
+          RETRY;
+        reject(late(why));
+      }, 30000);
     });
     return await Promise.race([run(), timeout]);
   } finally {
     clearTimeout(timer);
     approve(false);
     try {
-      stream.close();
+      // A slow close must not hold up the reading.
+      Promise.resolve(stream.close()).catch(() => {});
     } catch {
       // A client can already be closed. That says nothing about the reading,
       // and must not hide why there is none.
@@ -378,6 +426,40 @@ export function executable(directories, windows) {
   }
 }
 
+function windowsShim(directories) {
+  for (const dir of directories) {
+    for (const name of ["claude.cmd", "claude.bat", "claude.exe"]) {
+      try {
+        const path = realpathSync.native(join(dir, name));
+        if ((name !== "claude.exe" || !path.toLowerCase().endsWith(".exe")) && statSync(path).isFile()) {
+          return true;
+        }
+      } catch {
+        // Continue to the next candidate.
+      }
+    }
+  }
+  return false;
+}
+
+function blockedBinary(directories) {
+  for (const dir of directories) {
+    const candidate = join(dir, "claude");
+    try {
+      if (!statSync(candidate).isFile()) continue;
+    } catch {
+      // Continue to the next directory.
+      continue;
+    }
+    try {
+      accessSync(candidate, constants.X_OK);
+    } catch (error) {
+      if (error.code === "EACCES") return true;
+    }
+  }
+  return false;
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const known = args.every((a) => a === "--dual" || a === "--fable");
@@ -393,8 +475,7 @@ async function main() {
   const name = windows ? "HOME or USERPROFILE" : "HOME";
   if (!HOME || !isAbsolute(HOME)) {
     throw told(
-      `Claude Code needs a full path in ${name} to find your sign-in. Set ${name}, ` +
-        "and include it in env for this collector in pool.json.",
+      `Claude Code needs a full path in ${name} to find your sign-in. Set ${name}, ${IN_ENV}`,
     );
   }
   try {
@@ -402,20 +483,43 @@ async function main() {
   } catch {
     throw told(
       `Claude Code cannot find your sign-in because ${name} does not name an existing folder. ` +
-        `Set ${name} to a full path of an existing folder, ` +
-        "and include it in env for this collector in pool.json.",
+        `Set ${name} to a full path of an existing folder, ${IN_ENV}`,
     );
   }
-  const directories = PATH ? [...new Set(PATH.split(delimiter).filter(isAbsolute))] : [];
+  // Windows lets PATH wrap a folder in double quotes, often when its name has a space.
+  const unquote = (dir) =>
+    windows && dir.startsWith("\"") && dir.indexOf("\"", 1) === dir.length - 1
+      ? dir.slice(1, -1)
+      : dir;
+  const directories = PATH ? [...new Set(PATH.split(delimiter).map(unquote).filter(isAbsolute))] : [];
   const binary = executable(directories, windows);
   if (!binary) {
+    if (windows && windowsShim(directories)) {
+      throw told(
+        "Could not start claude because PATH has only a .cmd or .bat shim or a link to a " +
+          "non-.exe file, which Spool will not run on Windows. Install native claude.exe for " +
+          "Windows and put a full path to its folder in PATH.",
+      );
+    }
+    if (!windows && blockedBinary(directories)) {
+      throw told(
+        "Could not start claude because the file on PATH is not executable. Give it execute " +
+          "permission with chmod +x, or reinstall claude.",
+      );
+    }
     throw told(
       "Could not start claude. Check that it is installed and that a full path to its folder is in " +
         "PATH. If it is on PATH in your terminal, include PATH in env for this collector in " +
         "pool.json.",
     );
   }
-  const env = { HOME, PATH: directories.join(delimiter), USER: userInfo().username };
+  // A user with no entry in the password file, as in a container, has no name.
+  // Then Claude Code gets no USER, and the reading goes on.
+  let USER;
+  try {
+    USER = userInfo().username;
+  } catch {}
+  const env = { HOME, PATH: directories.join(delimiter), ...NETWORK, ...(USER && { USER }) };
   // The settings folder of a second account. It is here only if the pool names it.
   if (process.env.CLAUDE_CONFIG_DIR) env.CLAUDE_CONFIG_DIR = process.env.CLAUDE_CONFIG_DIR;
   if (windows) {
@@ -427,7 +531,12 @@ async function main() {
     }
     Object.assign(env, { SYSTEMROOT, USERPROFILE: HOME });
   }
-  const { query } = await import("@anthropic-ai/claude-agent-sdk").catch(() => {
+  const { query } = await import("@anthropic-ai/claude-agent-sdk").catch((error) => {
+    if (error?.code !== "ERR_MODULE_NOT_FOUND") {
+      throw told(
+        "What reads Claude's usage is installed but could not be loaded. " + UNKNOWN,
+      );
+    }
     throw told(
       "What reads Claude's usage is not installed. Run this in the folder of your pool: " +
         "npm ci --prefix ./claude-usage --omit=optional --ignore-scripts --no-audit --no-fund",
@@ -441,8 +550,7 @@ async function main() {
   } catch {
     const name = windows ? "TEMP or TMP" : "TMPDIR";
     throw told(
-      `Claude Code needs a temporary folder it can write in. Set ${name} to one, ` +
-        "and include it in env for this collector in pool.json.",
+      `Claude Code needs a temporary folder it can write in. Set ${name} to one, ${IN_ENV}`,
     );
   }
   try {

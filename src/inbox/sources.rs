@@ -2,7 +2,7 @@
 //! contacts nobody.
 use super::*;
 use crate::{
-    access,
+    access, agents,
     contribute::{receive, turned_away, waiting},
     engine,
     fleet::LOCAL,
@@ -23,6 +23,19 @@ use std::{cell::OnceCell, collections::BTreeMap, time::UNIX_EPOCH};
 /// Whether Spool itself reads Claude's usage page here. Elsewhere Chrome's extension does.
 pub(super) fn has_page(pool: &Pool) -> bool {
     cfg!(target_os = "macos") && offers::tracks_duet(pool)
+}
+
+/// Why none of the agents may do a job.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Bar<'a> {
+    /// No agent of this pool can.
+    Nobody,
+    /// Somebody can, once the agents start again.
+    Start,
+    /// Those who can are switched off.
+    Off(Vec<&'a str>),
+    /// Those who can are paid for each call, as far as Spool knows. No start allows that by itself.
+    Costs(Vec<&'a str>),
 }
 
 struct See<'a> {
@@ -130,6 +143,17 @@ fn on(host: &str) -> String {
     }
 }
 
+/// That this one may work although it can cost money. Nobody says that from a phone.
+fn may_cost(agent: &agents::Agent) -> Answer {
+    let run = ["pool", "--connect", &agent.id, "--may-cost-money"];
+    let label = format!("Let {} work", agent.name);
+    let answer = Answer {
+        id: agent.id.clone(),
+        ..Answer::new("", &label, &run)
+    };
+    answer.here()
+}
+
 /// A person signs in in a terminal, which Spool opens where it can. A second account of a tool
 /// has a name of its own.
 fn sign_in(tool: &str, host: &str, done: String) -> Answer {
@@ -140,7 +164,7 @@ fn sign_in(tool: &str, host: &str, done: String) -> Answer {
             &["access", "--refresh", "--host", host],
         );
     }
-    let run = ["access", "--sign-in", sign_ins::word(tool), "--host", host];
+    let run = ["access", "--sign-in", tool, "--host", host];
     let doing = "Sign in in the window that opened. Spool goes on when you are done.";
     let press = Answer::new(SIGN_IN, "Sign in", &run).slow(doing, done);
     if sign_ins::by_code(tool) {
@@ -529,8 +553,18 @@ impl<'a> See<'a> {
         let (mut waiting, mut ended, mut case) = (0, false, "question.elsewhere");
         let mut kept = false;
         let why = if let Some(job) = &q.job {
-            let path = self.state.join("queue/jobs").join(job);
-            let row: Value = read(&path.join("receipt.json")).ok()?;
+            let receipt = |job: &str| {
+                let path = self.state.join("queue/jobs").join(job);
+                read::<Value>(&path.join("receipt.json")).ok()
+            };
+            let mut row = receipt(job)?;
+            // A piece that has ended hears nothing any more, and only the whole can go back.
+            if matches!(said(&row, "status"), "verified" | "failed")
+                && let Some(whole) = row["piece"]["of"].as_str()
+            {
+                row = receipt(whole)?;
+            }
+            let job = said(&row, "id");
             let (status, reason) = (said(&row, "status"), said(&row, "reason"));
             if let Some((id, area)) = improve::origin(&self.loops, job) {
                 case = "question.loop";
@@ -730,17 +764,29 @@ impl<'a> See<'a> {
     }
 
     /// Jobs that nobody may take as things are, by those who could if they were on.
-    fn barred(&self) -> BTreeMap<Option<Vec<&str>>, Vec<&'a Value>> {
+    fn barred(&self) -> BTreeMap<Bar<'a>, Vec<&'a Value>> {
         let mut out = BTreeMap::<_, Vec<_>>::new();
         let off = |id: &&str| self.data["workers"][*id]["off"] == true;
+        let costs = |id: &&str| {
+            let group = &self.pool.resources[*id].group;
+            self.pool.groups[group].billing == "api"
+        };
         for (row, mission) in self.stuck() {
             if row["reason"] == "no_agent_allowed" {
                 let able = self.pool.resources.iter();
                 let able = able.filter(|(id, r)| !r.disabled && mission.permits(id, r));
                 let able: Vec<_> = able.map(|(id, _)| id.as_str()).collect();
-                let some = !able.is_empty();
-                let ids = some.then(|| able.into_iter().filter(off).collect());
-                out.entry(ids).or_default().push(*row);
+                let ids: Vec<_> = able.iter().copied().filter(off).collect();
+                let bar = if able.is_empty() {
+                    Bar::Nobody
+                } else if !ids.is_empty() {
+                    Bar::Off(ids)
+                } else if able.iter().all(costs) {
+                    Bar::Costs(able)
+                } else {
+                    Bar::Start
+                };
+                out.entry(bar).or_default().push(*row);
             }
         }
         out
@@ -779,7 +825,7 @@ impl<'a> See<'a> {
         let barred = if working {
             None
         } else {
-            self.barred().remove(&Some(vec![]))
+            self.barred().remove(&Bar::Start)
         };
         let added: Vec<_> = added.chain(barred.into_iter().flatten()).collect();
         let plans = q["ready_plans"].as_u64().unwrap_or(0) as usize;
@@ -880,6 +926,25 @@ impl<'a> See<'a> {
                 )
             });
         }
+        for (name, lost, again) in service::blind(self.state, self.pool) {
+            let what = if name == "queue" { "the queue" } else { &name };
+            out.push(Entry {
+                waiting,
+                answers: vec![
+                    Answer::open("See what runs", "queue", &["service", "status"]),
+                    Answer::go("Not now"),
+                ],
+                ..Entry::new(
+                    "blind",
+                    &format!("{name}-{}", lost.join("-")),
+                    format!("Tell {what} where {} is now.", lost.join(" and ")),
+                    format!(
+                        "It looks where your terminal looked when you began it. This terminal \
+                         finds that in another folder. To let it look there too, type: {again}"
+                    ),
+                )
+            });
+        }
         let damaged = q["unreadable"].as_u64().unwrap_or(0);
         if damaged > 0 {
             out.push(Entry {
@@ -894,7 +959,7 @@ impl<'a> See<'a> {
                         1 => "Look at a job that nobody can read.".into(),
                         n => format!("Look at {n} jobs that nobody can read."),
                     },
-                    "Its files are damaged, so no agent takes it.",
+                    "Its files are damaged or its folder is closed, so no agent takes it.",
                 )
             });
         }
@@ -1437,8 +1502,8 @@ impl<'a> See<'a> {
     /// One entry for all jobs that the same would help.
     fn agents(&self) -> Vec<Entry> {
         let mut out = vec![];
-        for (ids, mut rows) in self.barred() {
-            let Some(ids) = ids else {
+        for (bar, mut rows) in self.barred() {
+            if bar == Bar::Nobody {
                 out.extend(rows.into_iter().map(|row| Entry {
                     job: Some(said(row, "id").into()),
                     waiting: 1,
@@ -1450,32 +1515,51 @@ impl<'a> See<'a> {
                     ..Entry::new("nobody", said(row, "id"), "", "")
                 }));
                 continue;
-            };
-            if ids.is_empty() && !self.working() {
+            }
+            if bar == Bar::Start && !self.working() {
                 continue;
             }
             rows.sort_by_key(|row| row["submitted_ns"].as_u64());
             // Not now means these jobs, and not the next ones.
+            let ids = match &bar {
+                Bar::Off(ids) | Bar::Costs(ids) => &ids[..],
+                _ => &[],
+            };
             let key = digest(format!("{ids:?}{}", said(rows[0], "id")).as_bytes());
             let turn_on = |id: &&str| Answer {
                 id: (*id).into(),
                 ..Answer::new("", &format!("Turn on {id}"), &["pool", "--on", id])
             };
             let run = ["queue", "work", "--all-in", "--live"];
-            let (kind, ask, why, mut answers) = if ids.is_empty() {
-                (
-                    "allow",
-                    "Allow an agent for what waits?",
-                    "Those who could do it were not allowed when the agents started.",
-                    vec![Answer::open("Choose who may work", "work", &run)],
-                )
-            } else {
-                (
+            let choose = |run: &[&str]| Answer::open("Choose who may work", "work", run);
+            let (kind, ask, why, mut answers) = match bar {
+                Bar::Off(_) => (
                     "off",
                     "Turn an agent on again?",
                     "Those who could do what waits are off.",
                     ids.iter().map(turn_on).collect(),
-                )
+                ),
+                Bar::Costs(_) => {
+                    // Nobody sees who pays for these, and a person can say that they may.
+                    let own = ids.iter().filter_map(|id| agents::get(id));
+                    let own = own.filter(|agent| agent.kind.is_some());
+                    let mut answers: Vec<_> = own.map(may_cost).collect();
+                    let run = ["queue", "work", "--all-in", "--allow", "api", "--live"];
+                    answers.push(choose(&run));
+                    (
+                        "allow",
+                        "Let an agent work that can cost money?",
+                        "Nobody else may do what waits. These are paid for each call, or Spool \
+                         cannot see who pays, so they only work if you say so.",
+                        answers,
+                    )
+                }
+                _ => (
+                    "allow",
+                    "Allow an agent for what waits?",
+                    "Those who could do it were not allowed when the agents started.",
+                    vec![choose(&run)],
+                ),
             };
             answers.push(Answer::go("Not now"));
             out.push(Entry {
@@ -1808,7 +1892,9 @@ impl<'a> See<'a> {
                 let checks = checks.or_else(|| listed(&d["red"]["ids"], ", "));
                 let checks = checks.unwrap_or_else(|| "A check".into());
                 let mut why = format!(
-                    "{checks} failed on GitHub. The loop {name} merges nothing before that is repaired."
+                    "Last recorded GitHub failures on this request: {checks}. \
+                     This does not establish the current state of its target branch. \
+                     The loop {name} merges nothing before that is repaired."
                 );
                 if let Some(ids) = listed(&row["repeats"], ",") {
                     write!(why, " Repeat it here with `spool check --only {ids}`.")
@@ -1825,7 +1911,7 @@ impl<'a> See<'a> {
                     ..Entry::new(
                         "red",
                         &format!("{name}-{since}"),
-                        format!("Look at why {request} fails."),
+                        format!("Review the recorded failure on {request}."),
                         why,
                     )
                 });

@@ -65,25 +65,68 @@ mod native {
         } else {
             ("xdg-open", None)
         };
-        let shown = Command::new(program).args(first).arg(url).status();
-        shown.is_ok_and(|status| status.success())
+        let shown = Command::new(program).args(first).arg(url).spawn();
+        shown.is_ok_and(super::worked)
+    }
+
+    /// For what nobody would see otherwise, as no window is open yet.
+    pub fn tell(title: &str, detail: &str) {
+        MessageDialog::new()
+            .set_title(title)
+            .set_description(detail)
+            .set_level(MessageLevel::Error)
+            .show();
     }
 }
 #[cfg(feature = "window")]
-pub use native::{any_file, confirm, file, folder, page, privacy, save};
+pub use native::{any_file, confirm, file, folder, page, privacy, save, tell};
+
+/// Whether it did what it was started for. Some of these programs become the browser
+/// themselves, and then they end with that, so one that still runs did it too.
+#[cfg(any(feature = "window", test))]
+fn worked(mut child: std::process::Child) -> bool {
+    for _ in 0..20 {
+        match child.try_wait() {
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)),
+            ended => return ended.is_ok_and(|status| status.is_some_and(|s| s.success())),
+        }
+    }
+    std::thread::spawn(move || child.wait());
+    true
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::{
+        process::Command,
+        time::{Duration, Instant},
+    };
+
+    #[test]
+    fn a_browser_that_stays_open_holds_nobody_up() {
+        let worked = |script: &str| {
+            let child = Command::new("/bin/sh").args(["-c", script]).spawn();
+            super::worked(child.unwrap())
+        };
+        let began = Instant::now();
+        assert!(worked("exit 0") && !worked("exit 3"));
+        assert!(worked("exec sleep 30"));
+        assert!(began.elapsed() < Duration::from_secs(15));
+    }
+}
 
 #[cfg(not(feature = "window"))]
 pub fn file(_: &str, _: &str) -> Option<PathBuf> {
     None
 }
-/// A test names the file that a person would choose.
+/// A test names the file or folder that a person would choose.
 #[cfg(not(feature = "window"))]
 pub fn any_file(_: &str) -> Option<PathBuf> {
     std::env::var_os("SPOOL_TEST_FILE").map(PathBuf::from)
 }
 #[cfg(not(feature = "window"))]
 pub fn folder(_: &str) -> Option<PathBuf> {
-    None
+    std::env::var_os("SPOOL_TEST_FOLDER").map(PathBuf::from)
 }
 #[cfg(not(feature = "window"))]
 pub fn save(_: &str, _: &str) -> Option<PathBuf> {

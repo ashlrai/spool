@@ -125,3 +125,36 @@ test('of two computers that ask for one epoch, only one gets the lease', async (
   assert.equal(asked.length, 2)
   assert.match(asked[0].query, /WHERE leases\.epoch < EXCLUDED\.epoch RETURNING/)
 })
+
+test('the Neon HTTP transport replaces the complete endpoint label, preserving its region and cell', async () => {
+  for (const [host, expected] of [
+    ['ep-fixture.eu-central-1.aws.neon.tech', 'https://api.eu-central-1.aws.neon.tech/sql'],
+    ['ep-fixture-pooler.us-east-2.aws.neon.tech', 'https://api.us-east-2.aws.neon.tech/sql'],
+    ['ep-fixture-pooler.c-2.us-east-2.aws.neon.tech', 'https://api.c-2.us-east-2.aws.neon.tech/sql'],
+    ['api.eu-central-1.aws.neon.tech', 'https://api.eu-central-1.aws.neon.tech/sql'],
+    ['ep-fixture.eastus2.azure.neon.tech', 'https://api.eastus2.azure.neon.tech/sql'],
+  ]) {
+    const env = {DATABASE_URL: 'postgresql://synthetic@' + host + '/fixture?sslmode=require'}
+    const asked = []
+    const store = openStore({env, fetcher: async (url, options) => {
+      asked.push(url)
+      assert.equal(url, expected)
+      assert.equal(options.method, 'POST')
+      assert.equal(options.headers['Neon-Connection-String'], env.DATABASE_URL)
+      assert.equal(options.redirect, 'error')
+      assert.deepEqual(JSON.parse(options.body), {query: 'SELECT * FROM users WHERE user_id = $1', params: ['synthetic']})
+      return Response.json({rows: [{user_id: 'synthetic'}]})
+    }})
+    assert.deepEqual(await store.userById('synthetic'), {user_id: 'synthetic'})
+    assert.deepEqual(asked, [expected])
+  }
+})
+
+test('unrecognised or malformed Neon configuration never constructs an HTTP destination', () => {
+  for (const host of ['example.neon.tech', 'ep-fixture..eu-central-1.aws.neon.tech',
+    'ep-fixture.unknown.aws.neon.tech', 'console.neon.tech', 'ep-fixture.eu-central-1.aws.neon.tech.']) {
+    const env = {DATABASE_URL: 'postgresql://synthetic@' + host + '/fixture'}
+    assert.equal(openStore({env, fetcher: () => assert.fail('no external requests')}), null)
+  }
+  assert.equal(openStore({env: {DATABASE_URL: 'postgresql://'}, fetcher: () => assert.fail('no external requests')}), null)
+})

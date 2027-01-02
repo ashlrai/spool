@@ -38,7 +38,8 @@ spool queue patch empty-mean > empty-mean.patch
 
 `verify` has the last word. It has to fail before anyone starts and pass at the
 end. A `status` of `verified` means exactly that. Read the patch, then apply it with
-`git -C ../my-project apply ../spool-home/empty-mean.patch`.
+`git -C ../my-project apply ../spool-home/empty-mean.patch`. If the project is a folder of a
+larger repository, the names in the patch begin at the top of that one, as Git wants it.
 
 If the project keeps `.spool-workspace.json`, `--workspace DIR` only shows the working
 copy it describes. The same command with the hash that it printed makes that copy, on a
@@ -148,12 +149,16 @@ finish first, and if they pass, the job is done after all.
 
 A job that was too large for every worker can have been split into smaller ones, such as
 `ID-s1`. They are cancelled and put back together with it, and a note for it and
-`spool queue first` reach them too. `spool queue status ID` lists them as `parts`, with what
-each has used. In the list of all jobs that stands with them alone, so that nothing counts
-twice. Your check runs before the split, and if it passes, the job ends as `already_passing` and
-nobody is asked. Each agent hears that it does one part, and which files others change. A part
-that needs no change is no failure. If your check fails with all parts done, they go on one after
-the other. Each starts from what is there by then and hears
+`spool queue first` reach them too. If an agent had begun one of them, a new one such as
+`ID-s1-again` gets what is left of its share of the budget. If that pays for no call, the whole
+job fails before anybody is asked, and `spool queue revise` begins it anew.
+`spool queue status ID` lists them as `parts`, with what each has used. In the list of all
+jobs that stands with them alone, so that nothing counts twice. Your check runs before the
+split, and if it passes, the job ends as `already_passing` and nobody is asked. Each agent hears
+that it does one part, and which files others change. A part
+that needs no change is no failure. If your check fails with all parts done, or breaks on what
+they made and not on the files as they came, they go on one after the other. Each starts from
+what is there by then and hears
 [your hint](protocol.md#tell-the-next-attempt-what-failed) and what the others said they did.
 That ends when the check passes, the budget is used or nobody finds more to change.
 Together they stay within the budget of the job: each may spend an equal share at first, and then
@@ -216,8 +221,11 @@ The first line ends one command, the second all of them. What runs is finished f
 Nothing starts again after that, also not after a restart. `spool queue stop`, your phone
 and the app stop for good too. They end every kept `queue` and `improve`.
 
-- **Keys.** What the system starts does not know what you set in your terminal. Of all that,
-  Spool keeps only `PATH`. Put keys for workers in [the vault](vault.md#one-vault-for-everything).
+- **Your terminal.** What the system starts does not know what you set there. Of all that,
+  Spool keeps `PATH`, where your settings are, as in `XDG_CONFIG_HOME`, and [how this computer
+  reaches the internet](providers.md#behind-a-web-proxy). If a version manager puts your agents
+  into another folder later, `spool service status` in a terminal that finds them names the
+  command that tells it. Put keys for workers in [the vault](vault.md#one-vault-for-everything).
 - **Sleep.** A queue that never ends [keeps computers awake](#keep-computers-awake) day and
   night. If they may sleep, begin with `spool service start --allow-sleep queue work`.
 - **Mac.** If your files are on the Desktop, in Documents or in Downloads, macOS asks whether
@@ -273,6 +281,7 @@ second [keeps it running](#keep-it-running) beside your shift and looks every mi
 - **The precheck** is a program of yours that starts in the folder of `schedules.json`. Of
   your terminal it sees only `PATH` and `HOME`. Only if it ends with exit code 0 is there
   something to do. It may take 60 seconds, or up to an hour with `precheck_timeout_seconds`.
+  Ctrl-C and `spool queue stop` end it, and then nothing is added.
 - **Never too many.** A schedule has at most one job at a time and adds up to `daily_limit` a
   day. If the computer slept at that time or the queue did not answer, the job is added
   late, but no later than an hour, or as long as `grace_seconds` says. After midnight it
@@ -312,21 +321,25 @@ Here two agents work on `stock` and `orders` at once as soon as `new` has passed
 last. A job can wait for up to 32 others, which are in the queue already or have ended. It starts
 from the files as they were when you added it, with the changes of all jobs before it, also of
 those that they waited for. Its folder has to be theirs, or one inside or around it. Nothing is
-written into your project.
+written into your project. If its check is `spool prove`, what it began with is no part of its
+change, so it has to bring a test of its own. In a [sandbox](sandbox.md) that cannot be told apart,
+and such a job is refused.
 
 If two of the changes meet in one file, both stay as long as they change other lines, or only add
 some at the same place. If they do not go together, no agent is asked, and `spool queue status
 old` names the two. Send one of them back.
 
 If a job fails, those behind it wait. Once [another try](#send-a-patch-back) of it has passed, they
-start from that, without a word from you. One that was cancelled goes on after
-`spool queue retry`. [Your inbox](inbox.md) says how many wait behind a job that failed.
-`spool queue cancel` names those that still wait for the job, as `behind`, and leaves them in the
-queue. `spool queue first old` brings all that it waits for along.
+start from that, without a word from you. If you send back one that passed, all that have not begun
+wait for the new one too. One that was cancelled goes on after `spool queue retry`.
+[Your inbox](inbox.md) says how many wait behind a job that failed. `spool queue cancel` names those
+that still wait for the job, as `behind`, and leaves them in the queue. `spool queue first old`
+brings all that it waits for along.
 
 `spool queue land old` takes the jobs before it along, each as a commit of its own, since its
-patch alone would not fit. A shift of an older Spool leaves a job that waits alone, so let the
-queue run with this one.
+patch alone would not fit. If one of those is left out, `old` lands only if its own check passes
+without it. A shift of an older Spool leaves a job that waits alone, so let the queue run with this
+one.
 
 To add many such jobs at once, or let an agent write them, put them into one file. Read [a big
 task as jobs that depend on each other](advance.md#a-big-task-as-jobs-that-depend-on-each-other).
@@ -412,7 +425,7 @@ it. If you want that one, merge the branch and land it after that.
 | --- | --- | --- |
 | **Landed** | It is a commit on the branch | Read it, then merge the branch |
 | **Already there** | It landed before, or the same change came another way | Nothing |
-| **Left out by checks** | These checks fail with it and did not before. **With** names the job whose own check it was, or that its own check does not go with | See why with `spool check --commit TRIED` in your project |
+| **Left out by checks** | These checks fail with it and did not before. **With** names the job whose own check it was, or that its own check does not go with or needs | See why with `spool check --commit TRIED` in your project |
 | **Left out by conflict** | It does not fit after the job under **With**, or after your own commits if there is none | Try another order on another `--branch`, or merge first and add it again with a new ID |
 | **Left out** | It could not be tried, or your newest commits pushed it out | Read the reason |
 | **Failing** | These checks failed before and still do | Land a job that repairs them |

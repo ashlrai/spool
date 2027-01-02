@@ -9,6 +9,7 @@ A session in that cloud is started by hosted.py.
 
 import argparse
 import concurrent.futures
+import errno
 import http.client
 import os
 from pathlib import Path
@@ -31,6 +32,7 @@ KEY = "GROK_BUILD_API_KEY"
 LIMIT = 1024 * 1024
 WINDOWS = os.name == "nt"
 MODEL = r"(?:grok|composer)-[1-9][0-9]{0,2}(?:\.[0-9]{1,3}){0,2}"
+MAX_MODEL_LENGTH = len("composer-nnn.nnn.nnn")
 INDENT_END = re.compile(rb"[^ \t]").search
 TOKEN_END = re.compile(rb"[^A-Za-z0-9_]").search
 TOKEN_START = re.compile(rb"[A-Za-z0-9_\n]").search
@@ -97,6 +99,8 @@ class UsageScan:
             return
         pos = 0
         fast = isinstance(chunk, bytes)
+        if fast and b"\r" in chunk:
+            chunk = chunk.replace(b"\r", b"\n")
         while pos < len(chunk):
             if fast and self.state == 0:
                 match = self.LINE(chunk, pos)
@@ -163,17 +167,12 @@ class UsageScan:
                 continue
             if self.state == 0:
                 self.state = 1 if byte in b" \t" else 5
-            elif self.state == 1:
-                if byte == self.WORD[0]:
-                    self.state = 2
-                    self.at = 1
-                elif byte not in b" \t":
-                    self.state = 5
-            elif self.state == 2:
+            elif self.state in (1, 2):
+                if self.state == 1 and byte in b" \t":
+                    continue
                 if byte == self.WORD[self.at]:
                     self.at += 1
-                    if self.at == len(self.WORD):
-                        self.state = 3
+                    self.state = 3 if self.at == len(self.WORD) else 2
                 else:
                     self.state = 5
             elif self.state == 3:
@@ -214,8 +213,12 @@ def local_process(binary, args, cwd, env, deadline, consume):
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
         )
-    except (FileNotFoundError, PermissionError):
+    except (FileNotFoundError, IsADirectoryError, NotADirectoryError, PermissionError):
         raise Problem("missing") from None
+    except OSError as exc:
+        if exc.errno == errno.ENOEXEC:
+            raise Problem("unsupported") from None
+        raise
 
     def read():
         with child.stdout:
@@ -234,7 +237,7 @@ def local_command(binary, args, cwd, env, deadline):
     def consume(child):
         raw = child.stdout.read(128 * 1024 + 1)
         require(len(raw) <= 128 * 1024, "oversized")
-        require(child.wait(timeout=1) == 0)
+        require(child.wait(timeout=max(0, deadline - time.monotonic())) == 0)
         return raw
 
     return local_process(binary, args, cwd, env, deadline, consume)
@@ -253,8 +256,11 @@ def local_scan(binary, args, cwd, env, deadline, scan):
             if scan.done():
                 # The matched line is the evidence. Stop the CLI there.
                 return True
-        require(child.wait(timeout=1) == 0)
-        return scan.end()
+        # EOF can supply the final word boundary for "plan".
+        if scan.end():
+            return True
+        require(child.wait(timeout=max(0, deadline - time.monotonic())) == 0)
+        return False
 
     return local_process(binary, args, cwd, env, deadline, consume)
 
@@ -286,11 +292,14 @@ def inventory(usage):
 
     try:
         # A slash at the end changes nothing. Any other spelling can lead elsewhere through a link.
-        entries = [
-            os.path.normpath(entry)
-            for entry in dict.fromkeys(os.environ.get("PATH", "").split(os.pathsep))
-            if os.path.isabs(entry) and os.path.normpath(entry) in (entry, entry.rstrip(os.sep))
-        ]
+        entries = list(
+            dict.fromkeys(
+                normal
+                for entry in os.environ.get("PATH", "").split(os.pathsep)
+                if os.path.isabs(entry)
+                if (normal := os.path.normpath(entry)) in (entry, entry.rstrip(os.sep))
+            )
+        )
         name = "grok.exe" if WINDOWS else "grok"
         candidates = (shutil.which(os.path.join(entry, name)) for entry in entries)
         binary = next(filter(None, candidates), None)
@@ -311,14 +320,26 @@ def inventory(usage):
             def run(*args):
                 return local_command(binary, args, cwd, env, deadline)
 
+            try:
+                raw = run("--version")
+            except Problem as exc:
+                if str(exc) == "invalid_response":
+                    return unavailable("unsupported")
+                raise
             version = re.fullmatch(
                 rb"grok ([0-9]{1,6}(?:\.[0-9]{1,6}){2})(?: \([a-f0-9]{7,40}\))?(?: \[[a-z]+\])?",
-                run("--version").strip(),
+                raw.strip(),
             )
             if not version:
                 return unavailable("unsupported")
             info.update(cli="ok", cli_version=version[1].decode("ascii"))
             if not usage:
+                return info
+            homes = (os.environ.get("USERPROFILE") if WINDOWS else None, os.environ.get("HOME"))
+            absolute = (path for path in homes if path and os.path.isabs(path))
+            home = next(filter(os.path.isdir, absolute), None)
+            if not home:
+                info["usage"] = "missing_home"
                 return info
             # Never pass a session/turn id or treat generic token statistics
             # as the user's subscription balance.
@@ -329,12 +350,6 @@ def inventory(usage):
                 if not local_scan(binary, args, cwd, env, deadline, scan()):
                     info["usage"] = "unsupported"
                     return info
-            homes = (os.environ.get("USERPROFILE") if WINDOWS else None, os.environ.get("HOME"))
-            absolute = (path for path in homes if path and os.path.isabs(path))
-            home = next(filter(os.path.isdir, absolute), None)
-            if not home:
-                info["usage"] = "missing_home"
-                return info
             env["HOME"] = home
             if WINDOWS:
                 env["USERPROFILE"] = home
@@ -348,17 +363,13 @@ def inventory(usage):
                 return info
             info["usage"] = "unrecognized"
     except Problem as exc:
-        if str(exc) == "missing":
-            return unavailable("missing")
-        if str(exc) == "timeout":
-            if info["cli"] == "ok":
-                info["usage"] = "timeout"
-            else:
-                return unavailable("timeout")
-        if str(exc) == "oversized" and info["cli"] != "ok":
+        reason = str(exc)
+        if info["cli"] == "ok" and reason in ("timeout", "invalid_response", "oversized"):
+            info["usage"] = "invalid_response" if reason == "oversized" else reason
+        elif reason in ("missing", "timeout", "unsupported"):
+            return unavailable(reason)
+        elif reason == "oversized":
             return unavailable("unsupported")
-        if str(exc) in ("invalid_response", "oversized") and info["cli"] == "ok":
-            info["usage"] = "invalid_response"
     except Exception:
         pass
     return info
@@ -375,21 +386,55 @@ def exchange(path):
         "Authorization": "Bearer " + key,
     }
 
+    connections = []
+    expired = False
+
+    def close(conn):
+        sock = conn.sock
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        conn.close()
+
     def send():
         conn = http.client.HTTPSConnection(BUILD, timeout=12, context=trust())
+        connections.append(conn)
         try:
+            require(not expired, "timeout")
             conn.request("GET", path, headers=headers)
             response = conn.getresponse()
             if response.status != 200:
-                codes = {401: "unauthorized", 403: "forbidden", 429: "rate_limited"}
+                codes = {
+                    401: "unauthorized",
+                    403: "forbidden",
+                    408: "timeout",
+                    429: "rate_limited",
+                    504: "timeout",
+                }
                 raise Problem(codes.get(response.status, "failed"))
-            content_encoding = response.getheader("Content-Encoding", "identity")
+            header = response.getheader
+            transfer_encoding = header("Transfer-Encoding", None)
+            chunked = (transfer_encoding or "").strip().lower() == "chunked"
+            require(transfer_encoding is None or chunked)
+            if chunked and not response.chunked:
+                response.chunked = True
+                response.chunk_left = None
+                response.length = None
+            content_encoding = header("Content-Encoding", "identity")
             require(content_encoding.strip().lower() == "identity")
-            content_type = response.getheader("Content-Type", "")
+            content_type = header("Content-Type", "")
             require("," not in content_type)
             require(content_type.split(";")[0].strip().lower() == "application/json")
             size = response.length
-            require(size is None or 0 < size <= LIMIT)
+            if size is None:
+                # http.client also leaves length unset for a malformed Content-Length.
+                require(header("Content-Length", None) is None)
+            else:
+                length = header("Content-Length", "").rstrip(" \t")
+                require(re.fullmatch(r"[0-9]+", length))
+                require(0 < size <= LIMIT)
             raw = response.read(size + 1 if size is not None else LIMIT + 1)
             require(size is None or size == len(raw))
             try:
@@ -402,6 +447,9 @@ def exchange(path):
     try:
         return bounded(send, 14)
     except (concurrent.futures.TimeoutError, TimeoutError, socket.timeout):
+        expired = True
+        for conn in connections:
+            close(conn)
         raise Problem("timeout") from None
     except OSError:
         raise Problem("offline") from None
@@ -425,11 +473,15 @@ def cloud():
             require(isinstance(row, dict))
             model = row.get("id")
             require(isinstance(model, str))
-            if model not in seen:
-                seen.add(model)
-                if re.fullmatch(MODEL, model):
-                    found.add(model)
-                    require(len(found) <= 128)
+            if len(model) > MAX_MODEL_LENGTH or model in seen:
+                continue
+            seen.add(model)
+            if not model.startswith(("grok-", "composer-")):
+                continue
+            version = model.partition("-")[2][:1]
+            if "1" <= version <= "9" and re.fullmatch(MODEL, model):
+                found.add(model)
+                require(len(found) <= 128)
         info.update(state="ok", models=sorted(found))
     except Problem as exc:
         if str(exc) in ("unauthorized", "forbidden", "rate_limited", "invalid_response", "offline", "timeout"):
@@ -448,9 +500,23 @@ class Arguments(argparse.ArgumentParser):
 def parse(args):
     parser = Arguments(prog="grok.py", allow_abbrev=False)
     commands = parser.add_subparsers(dest="operation", required=True)
-    local = commands.add_parser("inventory", allow_abbrev=False, help="Read local CLI metadata")
-    local.add_argument("--usage", action="store_true", help="Ask the CLI for its plan-level JSON")
-    commands.add_parser("cloud", allow_abbrev=False, help="Read Grok Build's cloud model list")
+    local_help = (
+        "Read local CLI metadata. "
+        "If cli reports 'missing', install grok (or grok.exe on Windows) "
+        "in an absolute PATH directory."
+    )
+    local = commands.add_parser("inventory", allow_abbrev=False, help=local_help, description=local_help)
+    usage_help = (
+        "Ask the CLI for its plan-level JSON. "
+        "If usage reports 'missing_home', set HOME (or USERPROFILE on Windows) "
+        "to a home directory."
+    )
+    local.add_argument("--usage", action="store_true", help=usage_help)
+    cloud_help = (
+        "Read Grok Build's cloud model list. "
+        f"If cloud reports 'missing', set {KEY} in your environment."
+    )
+    commands.add_parser("cloud", allow_abbrev=False, help=cloud_help, description=cloud_help)
     return parser.parse_args(args)
 
 

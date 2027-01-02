@@ -126,7 +126,10 @@ impl Group {
         let child = command
             .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
             .spawn()
-            .context("could not start command")?;
+            .map_err(|e| {
+                let what = super::NotStarted("could not start command".into());
+                anyhow::Error::new(e).context(what)
+            })?;
         let mut group = Self { child, job: None };
         // SAFETY: both handles are live. A suspended leader cannot spawn a
         // descendant before job assignment. Fail closed if nesting is denied.
@@ -159,6 +162,11 @@ pub(crate) fn ended(note: &Path) -> bool {
 /// The job is already gone with the Spool that made it.
 pub(crate) fn end(note: &Path) -> bool {
     ended(note)
+}
+
+/// So nothing goes on beyond its time.
+pub(crate) fn overdue(_: &Path) -> bool {
+    true
 }
 
 fn read_output(mut stdout: impl Read, limit: usize) -> Result<Vec<u8>> {

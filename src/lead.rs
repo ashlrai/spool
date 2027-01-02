@@ -6,7 +6,7 @@ mod history;
 use crate::{
     Permissions,
     engine::{self, Attempt, Choice, Engine, NoEligibleAction},
-    health,
+    health, holdings,
     inbox::{self, Question},
     integrations, map, meter,
     models::{
@@ -294,7 +294,7 @@ fn answer(bytes: &[u8]) -> Option<Answer> {
 
 /// What a leader asks the map instead of answering.
 pub(crate) fn asks(reply: &Reply) -> Option<Vec<String>> {
-    let said: Answer = object(reply.edits.get("answer.json")?.as_bytes())?;
+    let said: Answer = object(reply.edits.get("answer.json")?.as_ref()?.as_bytes())?;
     let mut ask = said.ask?;
     ask.truncate(QUESTIONS);
     let fits = |q: &String| q.len() <= 300 && !q.chars().any(char::is_control);
@@ -478,8 +478,11 @@ pub fn check() -> Result<Value> {
 }
 
 /// How the operator pays for what runs on an account. Nothing works for nothing.
-fn paid(kind: &str, billing: &Value) -> &'static str {
+fn paid(kind: &str, billing: &Value, about: &Value) -> &'static str {
     match kind {
+        _ if about == holdings::UNSEEN => {
+            "nobody here can see who pays: its own settings decide, so a job can be part of a plan or cost money"
+        }
         "Subscription" => {
             "a paid plan at a fixed price: a job adds nothing to the bill, and what is left when a limit starts over is lost"
         }
@@ -517,7 +520,7 @@ fn fleet(data: &Value) -> Value {
         let group = a["groups"][0].as_str().unwrap_or_default();
         let billing = &data["groups"][group]["billing"];
         accounts.push(json!({
-            "id":a["id"], "name":(!own).then_some(&a["name"]), "kind":kind, "paid":paid(kind, billing),
+            "id":a["id"], "name":(!own).then_some(&a["name"]), "kind":kind, "paid":paid(kind, billing, &a["about"]),
             "about":a["about"], "cost":a["cost"]["says"], "state":a["state"],
             "limits":limits.collect::<Vec<_>>(),
         }));
@@ -977,6 +980,8 @@ impl Snapshot {
             allow_resources: self.resources.clone(),
             public: false,
             piece_of: None,
+            began: None,
+            gone: vec![],
             last_time: String::new(),
             limits: Map::new(),
             revision: None,
@@ -1102,7 +1107,7 @@ fn receipt(record: &Record, dir: &Path, mut files: Map<String>) -> Result<Value>
         let key = format!("{step}-writer-{}", writer.context("leader reply missing")?);
         let reply = record.replies.get(&key).context("missing private reply")?;
         ensure!(
-            reply.edits.len() == 1 && reply.edits.get("answer.json") == Some(&body),
+            reply.edits.len() == 1 && reply.edits.get("answer.json") == Some(&Some(body.clone())),
             "leader reply changed"
         );
         files.insert("answer.json".into(), body);
@@ -1371,6 +1376,8 @@ pub(crate) fn repeats(pool: &Pool, state: &Path, facts: &Facts, job: &Mission) -
         allow_resources: resources,
         public: false,
         piece_of: None,
+        began: None,
+        gone: vec![],
         last_time: String::new(),
         limits: Map::new(),
         revision: None,
@@ -1618,6 +1625,8 @@ fn ask((pool, state, path): Place<'_>, open: Vec<(String, inbox::Question)>) -> 
         allow_resources: resources,
         public: false,
         piece_of: None,
+        began: None,
+        gone: vec![],
         last_time: String::new(),
         limits: Map::new(),
         revision: None,

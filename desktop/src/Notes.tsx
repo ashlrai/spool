@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowUp, Check, Clock3, MessageSquareText, X } from 'lucide-react'
 import { useDraft } from './lasting'
 import { absolute, elapsed, formatNum, jobTitle, revisionId } from './model'
-import { Empty, IconButton, Spin, WorkerLabel } from './ui'
+import { Empty, IconButton, sends, Spin, WorkerLabel } from './ui'
 import { placeName, samePlace, type Place } from './Diff'
 import './notes.css'
 import type { App } from './useSpool'
@@ -79,7 +79,7 @@ export function Composer({app,label,placeholder,action,caption,most=MAX,draft,fu
       {/* Older system web views lack field-sizing, so rows follow typed lines there. */}
       <textarea ref={box} rows={Math.min(6,text.split('\n').length)} aria-label={label} placeholder={placeholder} value={text}
         disabled={full} onChange={e=>{const {value}=e.target;setText(()=>value)}} onKeyDown={e=>{
-          if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();submit()}
+          if(sends(e)){e.preventDefault();submit()}
         }}/>
       <button className="send" aria-label={action} onClick={submit} disabled={!ready}><ArrowUp size={17}/></button>
     </div>

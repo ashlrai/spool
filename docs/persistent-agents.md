@@ -66,9 +66,10 @@ whose list allows the app:
 `chat` is the name of its chat as it stands in the app. Take one that no other chat there has,
 and not the name of the app itself. Spool writes and listens there only
 while the title of the window, a heading or the selected row says that name. Large and small
-letters and digits do not matter. While another chat is open, Spool writes nothing, keeps
-nothing of what it says, and asks you in [your inbox](#when-it-needs-you) to open the right
-one. The same goes for an entry without `chat`, such as one from before Spool asked for it.
+letters do not matter, nor does a count in brackets beside it, as in `Spool (3)`. While another
+chat is open, Spool writes nothing, keeps nothing of what it says, and asks you in
+[your inbox](#when-it-needs-you) to open the right one. The same goes for an entry without
+`chat`, such as one from before Spool asked for it.
 
 `spool teammates --go-on` then hands over, thanks and asks through that app, and
 opens the app in the background when it has no window.

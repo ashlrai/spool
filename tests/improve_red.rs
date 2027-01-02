@@ -190,6 +190,15 @@ fn a_request_that_fails_like_main_is_repaired_after_ten_minutes() {
     assert!(fails_for(&f, 700));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_check_can_say_as_a_status_that_main_fails_it_too() {
+    let f = failing_delivery();
+    fs::write(f.root().join("statuses"), "Linux\n").unwrap();
+    assert!(!fails_for(&f, 500));
+    assert!(fails_for(&f, 700));
+}
+
 /// A worker proposes this patch for the whole request, and nothing else is asked for.
 #[cfg(unix)]
 fn repairs_with(f: &Factory, file: &str, lines: &str) {
@@ -571,6 +580,78 @@ fn a_repair_that_nobody_can_begin_waits_for_a_day_at_most() {
     let all = f.json(&["inbox"])["entries"].to_string();
     assert!(all.contains("Look at why main fails."), "{all}");
     assert!(f.repairs().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repair_waits_for_a_day_at_most_whatever_keeps_agents_from_it() {
+    for (what, said, since) in [
+        ("too dear", "private writer within budget.", "waits_since"),
+        ("too small", "-byte context limit.", "waits_since"),
+        ("in line", "gets a job to repair it", "in_line_since"),
+    ] {
+        let f = broken_outside();
+        f.theirs();
+        edit(&f.root().join("pool.json"), |pool| {
+            for resource in pool["resources"].as_object_mut().unwrap().values_mut() {
+                match what {
+                    "too dear" => resource["units"] = json!(3),
+                    "too small" => resource["context_bytes"] = json!(1),
+                    _ => {}
+                }
+            }
+        });
+        f.json(&["improve", "continue"]);
+        f.theirs_after(700);
+        let granted = f.pass()["granted_units"].as_u64().unwrap();
+        assert!(f.theirs().ends_with(said), "{what}: {}", f.theirs());
+        // The reason is the same after a pause, and the day begins again.
+        f.json(&["improve", "pause"]);
+        f.pass();
+        f.json(&["improve", "continue"]);
+        f.pass();
+        f.remember(|old| {
+            let since = &mut old["delivery"]["theirs"]["repair"][since];
+            let from = since.as_u64().unwrap_or_else(|| panic!("{what}: no time"));
+            *since = json!(from - 86_400);
+        });
+        f.theirs();
+        let told = f.theirs();
+        assert!(
+            told.contains("nobody could begin it for a day"),
+            "{what}: {told}"
+        );
+        let all = f.json(&["inbox"])["entries"].to_string();
+        assert!(all.contains("Look at why main fails."), "{what}: {all}");
+        if what == "in line" {
+            assert_eq!(f.repairs(), [json!("cancelled")]);
+            assert_eq!(f.pass()["granted_units"], json!(granted - 2));
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_repair_of_the_request_that_nobody_begins_for_a_day_holds_nothing_up() {
+    let (f, job) = waiting_delivery_repair(|_| ());
+    f.json(&["improve", "continue"]);
+    f.pass();
+    f.recall_red(|red| {
+        let since = &mut red["repair"]["in_line_since"];
+        *since = json!(since.as_u64().unwrap() - 86_400);
+    });
+    f.json(&["improve", "continue"]);
+    f.pass();
+    f.recall_red(|red| {
+        let why = red["repair"]["why"].as_str().unwrap();
+        assert!(why.contains("nobody could begin it for a day"), "{why}");
+    });
+    assert_eq!(f.json(&["queue", "status", &job])["status"], "cancelled");
+    let sent = f.git(&["rev-parse", "origin/spool/improve"]);
+    f.lands("note.txt");
+    f.pass();
+    f.git(&["fetch", "-q"]);
+    assert_ne!(f.git(&["rev-parse", "origin/spool/improve"]), sent);
 }
 
 #[cfg(unix)]

@@ -3,7 +3,7 @@ import { Check, Copy } from 'lucide-react'
 import { useDraft } from './lasting'
 import { absolute, elapsed } from './model'
 import { Composer } from './Notes'
-import { speaker, stays, went } from './talkWords'
+import { pendingReply, speaker, stays, went } from './talkWords'
 import { Empty, Modal, Spin } from './ui'
 import type { Account, TalkLine } from './types'
 import type { App } from './useSpool'
@@ -51,9 +51,7 @@ function Talk({app,a,name}:{app:App;a:Account;name:string}){
   const box=useRef<HTMLDivElement>(null),follows=useRef(true),[copied,setCopied]=useState(false),url=a.teammate!.url
   // The newest line is in sight, unless somebody reads further up.
   useLayoutEffect(()=>{if(follows.current)box.current!.scrollTop=box.current!.scrollHeight},[lines])
-  // What went out while this was closed is no draft any more.
-  const busy=app.pendingOp
-  useEffect(()=>{if(!busy)setText(was=>was)},[busy,setText])
+  const pending=!failure&&lines?pendingReply(lines,name,app.now):undefined
   async function send(text:string){
     follows.current=true
     try{await app.call({op:'talkWrite',name,text})}
@@ -67,11 +65,16 @@ function Talk({app,a,name}:{app:App;a:Account;name:string}){
   }
   return <Modal app={app} own title={a.name}>
     {failure&&<div className="errorBox" role="alert">{failure}</div>}
+    {!failure&&(pending||a.teammate?.closed===true)&&<div className="secondary" role="status" aria-label="Recorded talk status" style={{padding:'0 16px'}}>
+      {pending&&<p>Last confirmed send <time title={absolute(pending.sent)}>{elapsed(pending.sent,app.now)}</time>.
+        {pending.reply?<> Last recorded reply <time title={absolute(pending.reply)}>{elapsed(pending.reply,app.now)}</time>. No later reply is shown in this talk.</>:' No reply is recorded yet.'}</p>}
+      {a.teammate?.closed===true&&<p>The last Messages read was blocked. Current reply status is unknown.</p>}
+    </div>}
     <div className="body" ref={box} role="region" aria-label={'Talk with '+a.name} tabIndex={0}
       onScroll={e=>{const {scrollHeight,scrollTop,clientHeight}=e.currentTarget;follows.current=scrollHeight-scrollTop-clientHeight<24}}>
       {!lines?!failure&&<Spin text="Reading the talk…"/>:!lines.length?
         <Empty title="Nothing was said yet" body="Write the first line below. What Spool writes to it stands here too."/>:
-        <Lines lines={lines} agent={a.name} now={app.now} sending={busy}/>}
+        <Lines lines={lines} agent={a.name} now={app.now} sending={app.pendingOp}/>}
     </div>
     <Composer app={app} label={'Message to '+a.name} placeholder={'Write to '+a.name+'…'} action="Send message" most={LONG} draft={draft}
       caption="It goes out once, just as you write it, from your own account." send={send}/>

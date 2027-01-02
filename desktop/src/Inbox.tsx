@@ -8,7 +8,7 @@ import { draftsOf, late } from './lasting'
 import { absolute, count, duration, elapsed, named, workerName, workName, workOf } from './model'
 import { Slide } from './motion'
 import { isSignIn, nameOf, services } from './names'
-import { CheckRow, JobName, Kbd, Mark, Modal, useMore, WorkerMark } from './ui'
+import { CheckRow, JobName, Kbd, Mark, Modal, sends, useMore, WorkerMark } from './ui'
 import type { Decided as Decision, Entry, Told } from './types'
 import type { App } from './useSpool'
 import './inbox.css'
@@ -112,7 +112,7 @@ function Ask({app,entry,same,tried,give,small,draft,each}:{app:App;entry:Entry;s
     {duetRead&&<p>{typeof duetAt==='number'&&Number.isSafeInteger(duetAt)&&duetAt>0&&s&&duetAt<=s.as_of?<span title={absolute(duetAt)}>Last recorded Duet weekly reading: {elapsed(duetAt,app.now)}. This is not a new reading.</span>:'No recorded Duet weekly reading is available in this ledger.'}</p>}
     {doing?<p className="ibDoing" role="status"><LoaderCircle size={16} className="spin"/>{doing}</p>:<>
       {words&&<textarea aria-label={words.label} placeholder={words.label} rows={small?2:3} value={text} autoFocus={typing==='now'} disabled={busy}
-        onChange={x=>{setText(x.target.value);draft[e.id]=x.target.value}} onKeyDown={x=>{if(x.key==='Enter'&&!x.shiftKey&&!x.nativeEvent.isComposing){x.preventDefault();send()}}}/>}
+        onChange={x=>{setText(x.target.value);draft[e.id]=x.target.value}} onKeyDown={x=>{if(sends(x)){x.preventDefault();send()}}}/>}
       <div className="ibAnswers">
         {words&&<Way then={words.then}><button className={best} disabled={busy||!text.trim()} onClick={send}>Send</button></Way>}
         {e.answers.map((a,i)=><Way key={a.id} then={[a.then,!i&&e.best].filter(Boolean).join(' ')}><button className={!i&&!words?best:a.id==='cancel'?'btn apart':'btn'} disabled={busy}

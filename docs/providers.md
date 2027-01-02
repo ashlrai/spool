@@ -119,7 +119,8 @@ You can also write `CODEX_HOME`, `CLAUDE_CONFIG_DIR` or `GROK_HOME` into the `en
 set it where Spool runs. Where it is not set, that worker gets no job, since the tool would
 take your first plan. Each plan has its own limits, its own models and its own sign-in.
 `spool access --sign-in codex-2` opens the sign-in of the second one. In the app it has a row
-of its own in **Connections**, under **Sign-ins**. On Windows only the way
+of its own in **Connections**, under **Sign-ins**. The name of a tool opens the first one of
+that computer, also if the worker of another account is called like it. On Windows only the way
 with `env` in the pool works. If you give an account or a worker another name in the file,
 choose again how much Spool may use of it. The inbox reminds you.
 
@@ -134,6 +135,16 @@ Spool also asks by itself. It does so when a call ended and nobody knows why, an
 then while `queue work` runs. Where nobody is signed in, no more calls go until somebody
 has signed in, and the jobs that wait for it say so. A key that its provider refuses
 gets one more call after a minute, and then one each hour.
+
+## Behind a web proxy
+
+Where a computer reaches the internet only through a proxy, or with certificates of a
+company, your terminal says so in variables. Spool passes these on to the agents on this
+computer, to what reads their usage, and to `git` and `gh`: `HTTPS_PROXY`, `ALL_PROXY`,
+`NO_PROXY`, `SSL_CERT_FILE`, `SSL_CERT_DIR` and `NODE_EXTRA_CA_CERTS`. `HTTP_PROXY` is not
+among them, because a model on this computer would be asked through it too. An agent that
+needs it gets it when `env` of its worker in `pool.json` names it. What Spool asks by itself,
+such as OpenAI's and Anthropic's APIs or a page of news, does not go through a proxy.
 
 ## When a tool updates itself
 
@@ -449,11 +460,18 @@ fix what breaks and try again. `--project` lets them:
 It works with `claude`, `codex`, `grok` and [any other agent](#use-any-other-agent) on
 macOS and Linux. For each job the worker makes a private copy of that commit, puts the
 job's files on top and starts the agent inside it. What the agent leaves in the writable
-files comes back as an ordinary proposal, which Spool checks and judges as always. If the
-agent changed other files too, its summary names them.
+files comes back as an ordinary proposal, which Spool checks and judges as always. One that
+it deleted is gone in the change too. If the agent changed other files, its summary names
+them.
 
 - The copy shares the original's history but cannot change it, has no remote and
   is deleted afterwards.
+- When the checks turn its work down, the next attempt gets a new copy with the original files.
+  What each attempt before it changed is there on a branch, such as `attempt-1`, whoever
+  wrote it. So the agent can take over what was right.
+- When its plan or its time runs out in the middle of the work, Spool keeps what it had changed
+  by then. Whoever goes on with the job, another agent or the same one after the reset, finds it
+  on the branch `unfinished-1`.
 - The agent's own sandbox keeps its writes inside the copy and `/tmp`. It can still
   **read** what your account can read, and its provider sees what it reads. Use an
   account or a computer that holds only what it may see.
@@ -554,8 +572,8 @@ command for each.
 | --- | --- | --- |
 | [Muse Code](https://dev.meta.ai/docs/muse-code) | `muse` |  |
 | [Cursor](https://docs.grok.com/build) | `cursor` | Yes, 2026.12.15 |
-| [GitHub Copilot](https://docs.github.com/en/copilot/how-tos/copilot-cli) | `copilot` |  |
-| [Gemini CLI](https://geminicli.com/docs/) | `gemini` |  |
+| [GitHub Copilot](https://docs.github.com/en/copilot/how-tos/copilot-cli) | `copilot` | Yes, 1.0.129 |
+| [Gemini CLI](https://geminicli.com/docs/) | `gemini` | Yes, 0.74.1 |
 | [OpenCode](https://opencode.ai/docs/cli) | `opencode` | Yes, 1.19.6 |
 | [Goose](https://goose-docs.ai/docs/quickstart) | `goose` | Yes, 1.64.0 |
 | [Aider](https://aider.chat/docs/install.html) | `aider` | Yes, 0.86.2 |
@@ -563,9 +581,9 @@ command for each.
 | [Cline](https://docs.cline.bot/usage/cli-overview) | `cline` |  |
 | [Kilo Code](https://kilo.ai/docs/code-with-ai/platforms/cli) | `kilo` | Yes, 7.11.2 |
 | [Kiro](https://kiro.dev/docs/cli) | `kiro` |  |
-| [Kimi Code](https://moonshotai.github.io/kimi-code/) | `kimi` |  |
+| [Kimi Code](https://moonshotai.github.io/kimi-code/) | `kimi` | Yes, 2.12.0 |
 | [Qwen Code](https://qwenlm.github.io/qwen-code-docs/) | `qwen-code` | Yes, 0.31.0 |
-| [Mistral Vibe](https://docs.mistral.ai/vibe/code/overview) | `vibe` |  |
+| [Mistral Vibe](https://docs.mistral.ai/vibe/code/overview) | `vibe` | Yes, 3.2.10 |
 | [Droid](https://docs.factory.ai/cli/getting-started/quickstart) | `droid` |  |
 | [Auggie](https://docs.augmentcode.com/cli/overview) | `auggie` |  |
 | [Junie](https://junie.jetbrains.com/docs/junie-cli.html) | `junie` |  |
@@ -575,8 +593,8 @@ command for each.
 | [GitLab Duo](https://docs.gitlab.com/user/gitlab_duo_cli/) | `duo` |  |
 | [Continue](https://docs.continue.dev/cli/headless-mode) | `continue` | Yes, 1.5.47 |
 | [Warp](https://docs.warp.dev/reference/cli/) | `warp` |  |
-| [OpenClaw](https://docs.openclaw.ai/cli/agent) | `openclaw` |  |
-| [Crush](https://github.com/charmbracelet/crush) | `crush` |  |
+| [OpenClaw](https://docs.openclaw.ai/cli/agent) | `openclaw` | Yes, 2026.12.27 |
+| [Crush](https://github.com/charmbracelet/crush) | `crush` | Yes, 1.2.1 |
 | [Qoder](https://docs.qoder.com/cli/acp) | `qoder` |  |
 | [CodeBuddy](https://www.workbuddy.ai/docs/cli/acp) | `codebuddy` |  |
 | [IBM Bob](https://bob.ibm.com/docs/shell/features/acp) | `ibm-bob` |  |
@@ -601,7 +619,17 @@ use. So a terminal asks you once whether Spool may give it work although that ca
 - **Yes**, or `--may-cost-money`: it works like a plan, until its provider refuses it. Say
   this also if you know that its plan stops by itself.
 - **No**, or nobody there to ask: it only works where you [allow](all-in.md#what-you-allow)
-  `api`. Its `billing` in `pool.json` says so, and `subscription` there means yes.
+  `api`, for example with `spool queue work --all-in --allow api --live`. `--all-in` alone
+  leaves it out.
+
+A "no" can become a "yes" later. The inbox asks once work waits that nobody else may do, and
+this says it at any time:
+
+```sh
+spool pool --connect opencode --may-cost-money
+```
+
+For a "no" again, write `api` as the `billing` of its group in `pool.json`.
 
 Spool sets no number of calls. Would you like one? Write a `limit` for its group.
 
@@ -650,11 +678,12 @@ itself, write `subscription`. The `limit` allows 20 calls in all, and you can le
 An agent without the protocol works too, if it takes a task and does it in the current
 folder. Write `command` in place of `acp`. It gets the task on standard input, or where one
 of its arguments says `{prompt}`. The worker's `--model` and `--effort` go where they say
-`{model}` and `{effort}`. Without them, the argument before goes too. Spool reads the answer, the model and the tokens from the
-events of Claude Code, Codex, OpenCode, Pi and Muse Code. From any other it takes the last
-lines as its answer. An agent with the protocol tells its tokens while it works or when it is
-done, as Gemini CLI and Qwen Code do. Not each of them does. A line among the events or messages that is none, such as a notice,
-changes nothing.
+`{model}` and `{effort}`. Without them, the argument before goes too. Spool reads the answer,
+the model and the tokens from the events of Claude Code, Codex, OpenCode, Pi and Muse Code, and
+from what OpenClaw prints with `--json`. From any other it takes the last lines as its answer.
+An agent with the protocol tells its tokens while it works or when it is done, as Gemini CLI and
+Qwen Code do. Not each of them does. A line among the events or messages that is none, such as
+a notice, changes nothing.
 
 If the trace of its first job says that it stopped before it was done, start what follows `--`
 yourself in the project. Spool does not keep what the agent wrote about its error, because
@@ -688,8 +717,18 @@ Spool puts [a fence](../adapters/fence.py) of its own around them:
 `spool init` writes `worker.py` and `fence.py`, and `spool peer` does so on another
 computer. An update [renews them](releases.md#what-an-update-brings-to-your-pool).
 
-Gemini CLI 0.74.1 started here but did no work, because Google turned down the personal account
-it was signed in to.
+Copilot CLI 1.0.129, Gemini CLI 0.74.1, Crush 1.2.1, Mistral Vibe 3.2.10, Qwen Code 0.36.0,
+Kimi Code 2.12.0 and OpenClaw 2026.12.27 did a small job here with a stand-in for their models.
+Each of them tells Spool when its plan is used up, when nobody is signed in and when there is no
+such model. Nobody has tried them here with an account of their makers yet. Three things to know:
+
+- Gemini CLI reads a key in `~/.gemini/.env` only in a folder that you trust, and Spool works in a
+  new copy each time. A key in `~/.env` works, and so does its own sign-in.
+- Cline works this way only with an account of Cline or ChatGPT. It says that nobody is signed in
+  if you gave it a key of another provider.
+- Kimi Code and OpenClaw need Node 24. If v0.1.62 or an older Spool wrote your OpenClaw worker,
+  add `--json` after `exec` in `pool.json`. Without it, Spool sees neither its model and tokens nor
+  that its plan is used up.
 
 ### Tools outside the catalog
 
@@ -766,7 +805,11 @@ app's settings works as well. The [guide to apps for many agents](apps-many-agen
 ## Give a worker more room
 
 A new worker takes 32 KB of input. For larger files, raise its `context_bytes` in
-`pool.json`. How long an answer may take is up to the job, in its
+`pool.json`. An agent with [`--project`](#let-an-agent-use-its-own-tools) opens the files
+itself, so for it only the goal, the notes of others and what the checks said count.
+A local model also needs a context with room for them and for the answer. Spool
+tells Ollama how much. Any other server has an option for it, such as `-c` of llama-server.
+When it is too little, `spool trace` says so. How long an answer may take is up to the job, in its
 [`timeout_ms`](protocol.md#the-mission). An agent that fails or takes longer is ended.
 With `--all-in` the job passes on to another worker, and otherwise its next attempt
 begins, or the job fails if that was its last one. These go into the worker's `command`:

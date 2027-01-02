@@ -93,6 +93,14 @@ class PublishTests(unittest.TestCase):
         page = (self.root / "docs/releases.md").read_text(encoding="utf-8")
         self.assertEqual(set(re.findall(r"\bv\d+\.\d+\.\d+", page)), {"v9.8.7"})
 
+    def test_a_malformed_version_in_cargo_toml_is_named(self):
+        path = self.root / "Cargo.toml"
+        original = path.read_text(encoding="utf-8")
+        for bad in ("", original.replace(f'version = "{self.now}"', 'version = "1.2"', 1)):
+            path.write_text(bad, encoding="utf-8")
+            with self.assertRaisesRegex(publish.ReleaseError, "no version of the form X.Y.Z"):
+                publish.version(self.root)
+
     def draft(self, tag, draft=True):
         packages = [name for target in publish.PLATFORMS for name in publish.asset_names(tag, target)]
         return dict(tag_name=tag, draft=draft, prerelease=False, body="Built.", published_at="2026-12-22T10:55:21Z",
@@ -130,6 +138,10 @@ class PublishTests(unittest.TestCase):
                 for tag in self.local_tags.keys() & self.tags.keys():
                     if self.local_tags[tag] != self.tags[tag]:
                         raise publish.ReleaseError(f"fetch rejected {tag} (would clobber existing tag)")
+            if argv[1] == "fetch" and argv[-1].startswith("+refs/tags/"):
+                tag = argv[-1].removeprefix("+refs/tags/").split(":", 1)[0]
+                if tag in self.tags:
+                    self.local_tags[tag] = self.tags[tag]
             if argv[1] == "commit" and self.stop:
                 raise self.stop
             if argv[1] == "push" and self.refused:
@@ -141,20 +153,19 @@ class PublishTests(unittest.TestCase):
                 self.head = argv[-1]
             if argv[1] == "commit":
                 self.head = NEXT
-            if argv[1] == "log" and "--format=%cI" in argv:
-                return "2026-12-01T00:00:00+00:00"
-            if argv[1:3] == ("log", "--format=%H"):
+            if argv[1:3] == ("log", "--format=%H %cI"):
                 self.assertNotIn("None", argv[3])
-                return "\n".join(self.landed)
+                return "\n".join(f"{sha} 2026-12-01T00:00:00+00:00" for sha in self.landed)
             if argv[1:4] == ("log", "-1", "--format=%s"):
                 return f"Spool v{self.now}" if argv[4] in (NEW, NEXT) else "Merge pull request #7"
             if argv[1] == "log":
+                self.log_args = argv[1:]
                 return self.unread
             if argv[1] == "diff":
                 return "" if self.tags.get(argv[3]) == self.head else self.since
             if argv[1] == "ls-remote":
-                tag = argv[3].rsplit("/", 1)[1]
-                return f"{self.tags[tag]}\trefs/tags/{tag}" if tag in self.tags else ""
+                return "\n".join(f"{sha}\trefs/tags/{tag}" for tag, sha in self.tags.items()
+                                 if Path(f"refs/tags/{tag}").match(argv[3]))
             if argv[:3] == ("gh", "workflow", "run"):
                 tag, sha = (arg.split("=")[1] for arg in argv[-3::2])
                 self.assertEqual(sha, self.head)
@@ -260,6 +271,26 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(git("log", "--format=%s", "--name-only", "-1").strip(), "Spool v1.2.3")
         self.assertEqual(git("status", "--short").strip(), "A  new")
 
+    def test_own_commits_on_main_are_named_before_the_merge_runs(self):
+        calls = []
+
+        def run(*argv, timeout=60):
+            calls.append(argv)
+            if argv[1] == "merge":
+                raise publish.ReleaseError("Not possible to fast-forward")
+            if argv[1] == "merge-base":
+                return NEW
+            if argv[1] == "rev-parse" and argv[-1] == "origin/main":
+                return NEW
+            if argv[1] == "rev-parse":
+                return OLD
+            return ""
+
+        with patch.object(publish, "run", run):
+            with self.assertRaisesRegex(publish.ReleaseError, "Push your own commits first"):
+                publish.newest_main()
+        self.assertFalse([argv for argv in calls if argv[1] == "merge"])
+
     def test_what_no_judge_has_read_yet_is_not_released(self):
         self.unread = "abc1234"
         with patch.dict(publish.os.environ, SPOOL_COMMIT=OLD):
@@ -271,6 +302,29 @@ class PublishTests(unittest.TestCase):
         self.did, self.rows, self.tags = [], [], {}
         # Whoever starts it by hand decides that alone.
         self.assertEqual(self.run_all()[3], f"v{self.now}")
+
+    def test_git_returns_only_the_newest_unread_loop_commit(self):
+        repo = self.root / "repo"
+        repo.mkdir()
+        git(repo, "init", "--quiet", "-b", "main")
+
+        def commit(message):
+            git(repo, "commit", "--quiet", "--allow-empty", "-m", message)
+
+        commit("Read")
+        seen = git(repo, "rev-parse", "HEAD").strip()
+        for number in range(20):
+            commit(f"Change {number}\n\nSpool-Job: {number}")
+        commit("By hand")
+        self.head = git(repo, "rev-parse", "HEAD").strip()
+        self.unread = git(repo, "rev-parse", "--short", "HEAD^").strip()
+        with patch.dict(publish.os.environ, SPOOL_COMMIT=seen):
+            self.assertIsNone(self.run_all())
+        # Run the recorded query once run_all has restored subprocess.run.
+        rows = git(repo, *self.log_args).splitlines()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0], self.unread)
+        self.assertEqual(self.runs, [])
 
     def test_a_malformed_loop_commit_cannot_reach_git_as_an_option(self):
         with patch.dict(publish.os.environ, SPOOL_COMMIT="--output=/tmp/outside"):
@@ -340,6 +394,18 @@ class PublishTests(unittest.TestCase):
             self.assertIsNone(self.run_all())
         self.assertFalse([d for d in self.did if "commit" in d or "workflow" in d])
 
+    def test_what_no_judge_has_read_landing_while_an_agent_writes_waits_too(self):
+        last, late = f"v{self.now}", "d" * 40
+        self.rows, self.tags = [self.draft(last, False)], {last: OLD}
+        self.merges = [NEW, late]
+
+        def write(*_):
+            self.unread = "abc1234"
+            return "New."
+        with patch.dict(publish.os.environ, SPOOL_COMMIT=OLD), patch.object(publish, "entry", write):
+            self.assertIsNone(self.run_all())
+        self.assertFalse([d for d in self.did if "commit" in d or "workflow" in d])
+
     def test_the_page_names_who_sent_something_and_not_their_words(self):
         last = f"v{self.now}"
         self.rows, self.tags = [self.draft(last, False)], {last: OLD}
@@ -396,11 +462,62 @@ class PublishTests(unittest.TestCase):
         with patch.object(publish, "ROOT", self.root):
             self.assertEqual(publish.unlisted(), {"PREVIOUS": worker})
 
+    def test_the_worker_list_is_read_once_when_it_changes(self):
+        self.work("print(2)")
+        reads = 0
+        real = Path.read_text
+
+        def read(path, *args, **kwargs):
+            nonlocal reads
+            if path == self.root / publish.WORKERS:
+                reads += 1
+            return real(path, *args, **kwargs)
+
+        with patch.multiple(publish, ROOT=self.root, bump=lambda *_: None):
+            with patch.object(Path, "read_text", read):
+                publish.state(f"v{self.now}", "")
+        self.assertEqual(reads, 1)
+        self.assertIn(hashlib.sha256(b"print(2)  # PREVIOUS").hexdigest(), self.workers()[0])
+
+    def test_a_single_line_worker_list_is_rejected_when_updating(self):
+        self.work("print(2)")
+        fence = hashlib.sha256(b"print(1)  # PREVIOUS_FENCES").hexdigest()
+        (self.root / publish.WORKERS).write_text(
+            'const PREVIOUS: &[&str] = &[];\n'
+            '/* const PREVIOUS: &[&str] = &[\n'
+            '    "old", // v0.0.1\n'
+            ']; */\n'
+            'const PREVIOUS_FENCES: &[&str] = &[\n'
+            f'    "{fence}", // v0.0.1\n'
+            '];\n', encoding="utf-8")
+        with patch.multiple(publish, ROOT=self.root, bump=lambda *_: None):
+            with self.assertRaisesRegex(publish.ReleaseError, "has no list PREVIOUS"):
+                publish.state(f"v{self.now}", "")
+
     def test_a_version_that_is_taken_moves_on(self):
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
         done = self.run_all()
         self.assertEqual(done[3], f"v{publish.successor(self.now)}")
         self.assertTrue(any(d.startswith("git push --quiet origin HEAD:main") for d in self.did))
+
+    def test_a_version_behind_the_last_public_release_moves_past_it(self):
+        last = publish.successor(self.now)
+        self.rows, self.tags = [self.draft(f"v{last}", False)], {f"v{last}": OLD}
+        self.assertEqual(self.run_all()[3], f"v{publish.successor(last)}")
+
+    def test_many_tags_without_listed_releases_are_looked_up_together(self):
+        last = f"v{self.now}"
+        self.tags = {last: OLD}
+        new = self.now
+        for _ in range(100):
+            new = publish.successor(new)
+            self.tags[f"v{new}"] = OLD
+        taken = publish.successor(new)
+        free = publish.successor(taken)
+        self.rows = [self.draft(f"v{taken}"), self.draft(last, False)]
+        self.tags[f"v{publish.successor(free)}"] = OLD
+        self.assertEqual(self.run_all(given="New.")[3], f"v{free}")
+        self.assertLessEqual(sum(d.startswith("git ls-remote ") for d in self.did), 5)
 
     def test_a_draft_without_a_tag_is_not_used_for_the_next_version(self):
         tag = f"v{self.now}"
@@ -440,10 +557,50 @@ class PublishTests(unittest.TestCase):
         self.assertFalse([d for d in self.did if "push" in d or "workflow" in d])
         self.rows, self.tags = [], {}
         for conclusion in ("failure", "timed_out"):
-            with self.assertRaisesRegex(publish.ReleaseError, "main is red: u"):
+            with self.assertRaises(publish.ReleaseError) as stopped:
                 self.run_all(conclusion)
+            self.assertEqual(str(stopped.exception),
+                             "main is red: u. Open the link, repair the cause, then run this again.")
         self.assertIsNone(self.run_all("failure", every=24))
         self.assertFalse([d for d in self.did if "git tag" in d])
+
+    def test_main_needs_only_five_checks_unless_all_five_were_cancelled(self):
+        stopped = dict(conclusion="cancelled")
+        failed = dict(conclusion="failure", html_url="u")
+        rows = [stopped, dict(conclusion="success")] + [failed] * 48
+        read = []
+
+        def api(route):
+            runs = rows[:int(route.rsplit("=", 1)[1])]
+            read.append(len(runs))
+            return dict(workflow_runs=runs)
+
+        with patch.object(publish, "api", api):
+            self.assertIsNone(publish.red())
+            self.assertEqual(read, [5])
+            rows = [stopped] * 49 + [failed]
+            self.assertEqual(publish.red(), "u")
+            rows.insert(0, stopped)
+            self.assertIsNone(publish.red())
+
+    def test_newest_build_reads_only_five_runs_unless_it_is_older(self):
+        other = dict(id=1, display_title="Build v0.1.0", head_sha=OLD)
+        wanted = dict(id=2, display_title="Build v0.1.1", head_sha=NEW)
+        rows = [other, wanted] + [other] * 98
+        read = []
+
+        def api(route):
+            runs = rows[:int(route.rsplit("=", 1)[1])]
+            read.append(len(runs))
+            return dict(workflow_runs=runs)
+
+        with patch.object(publish, "api", api):
+            self.assertEqual(publish.newest_build("v0.1.1"), wanted)
+            self.assertEqual(read, [5])
+            rows = [other] * 99 + [wanted]
+            self.assertEqual(publish.newest_build("v0.1.1"), wanted)
+            rows.insert(0, other)
+            self.assertIsNone(publish.newest_build("v0.1.1"))
 
     def test_checks_that_need_action_or_could_not_start_make_main_red(self):
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
@@ -524,12 +681,52 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(self.run_all()[3], f"v{self.now}")
         self.assertFalse([d for d in self.did if "workflow" in d or "git tag" in d])
 
+    def test_a_finished_draft_reads_its_changelog_entry_once(self):
+        tag = f"v{self.now}"
+        self.rows, self.tags = [self.draft(tag)], {tag: NEW}
+        with patch.object(publish, "entry_for", wraps=publish.entry_for) as read:
+            self.run_all()
+        self.assertEqual(read.call_count, 1)
+        self.assertIn("into one team. New.", self.page)
+
+    def test_a_tagged_draft_is_not_published_if_its_build_fails(self):
+        tag = f"v{self.now}"
+        self.head, self.tags = OLD, {tag: OLD}
+        self.rows = [self.draft(tag)]
+        self.building = dict(status="in_progress", conclusion=None)
+
+        def finish(_):
+            self.building.update(status="completed", conclusion="failure")
+
+        with patch.object(publish.time, "sleep", side_effect=finish):
+            with self.assertRaisesRegex(publish.ReleaseError, "ended with failure"):
+                self.run_all()
+        self.assertEqual(self.out, [])
+        self.run_all(every=24)
+        self.assertEqual(self.out, [f"v{publish.successor(self.now)}"])
+
     def test_a_tagged_draft_on_an_older_commit_is_published_without_a_build_record(self):
         tag, after = f"v{self.now}", f"v{publish.successor(self.now)}"
         self.rows, self.tags = [self.draft(tag)], {tag: OLD}
         self.run_all()
         self.assertEqual(self.out, [tag, after])
         self.assertEqual(self.tags[tag], OLD)
+
+    def test_a_link_cannot_redirect_a_release_write(self):
+        tag = f"v{self.now}"
+        self.rows, self.tags = [self.draft(tag, False)], {tag: NEW}
+        site = self.root / publish.SITE
+        site.write_bytes(b"mine")
+        with tempfile.TemporaryDirectory() as room:
+            for path in (site, site.parent):
+                other = path.rename(Path(room) / path.name)
+                path.symlink_to(other, target_is_directory=other.is_dir())
+                with self.assertRaisesRegex(publish.ReleaseError, "symbolic link"):
+                    self.run_all()
+                self.assertEqual(site.read_bytes(), b"mine")
+                path.unlink()
+                other.rename(path)
+        self.assertFalse(any(d.startswith("git commit") for d in self.did))
 
     def test_a_stop_before_the_commit_puts_every_version_back(self):
         original = {name: (self.root / name).read_bytes() for name in (*publish.VERSIONED, publish.CHANGELOG)}
@@ -565,6 +762,25 @@ class PublishTests(unittest.TestCase):
                 self.run_all()
         self.assertEqual(self.out, [f"v{self.now}"])
 
+    def test_a_release_still_listed_as_a_draft_keeps_the_old_downloads(self):
+        new = publish.successor(self.now)
+        tag = f"v{new}"
+        publish.bump(self.root, new)
+        self.rows, self.tags = [self.draft(tag)], {tag: NEW}
+        stale = dict(self.rows[0], published_at=None)
+        with patch.object(publish, "drafted", return_value=stale):
+            with self.assertRaises(publish.ReleaseError) as stopped:
+                self.run_all()
+        self.assertEqual(str(stopped.exception),
+                         f"GitHub still lists {tag} as a draft. Run this again once it is public.")
+        self.assertEqual(self.site()["version"], self.now)
+        self.assertIn(f"v{self.now}", self.brew())
+        self.since = ""
+        self.assertIsNone(self.run_all())
+        self.assertEqual(self.out, [tag])
+        self.assertEqual(self.site()["version"], new)
+        self.assertIn(tag, self.brew())
+
     def test_the_website_leads_to_a_release_as_soon_as_it_is_public(self):
         self.rows, self.tags = [self.draft(f"v{self.now}", False)], {f"v{self.now}": OLD}
         new = publish.successor(self.now)
@@ -576,8 +792,8 @@ class PublishTests(unittest.TestCase):
                          {target: f"https://example.com/v{new}/{publish.app_name(f'v{new}', target)}"
                           for target in publish.PLATFORMS})
         # Last of all, on the newest main, and under a name that the list of changes leaves out.
-        self.assertEqual([d for d in self.did if d.startswith(("git fetch --quiet --tags", "git commit", "git push"))][-5:],
-                         ["git fetch --quiet --tags origin main",
+        self.assertEqual([d for d in self.did if d.startswith(("git fetch --quiet --no-tags", "git commit", "git push"))][-5:],
+                         ["git fetch --quiet --no-tags origin main",
                           f"git commit --quiet -m Spool v{new} on the website -- {publish.SITE}",
                           "git push --quiet origin HEAD:main",
                           f"git commit --quiet -m Spool v{new} in Homebrew -- {publish.FORMULA}",
@@ -666,6 +882,13 @@ class PublishTests(unittest.TestCase):
             self.run_all()
         self.assertIn("Apple notarized its Mac apps", self.page)
         self.assertFalse(self.site()["notarized"])
+
+    def test_a_stale_local_copy_of_a_public_tag_is_corrected_by_the_fetch(self):
+        last = f"v{self.now}"
+        self.rows, self.tags = [self.draft(last, False)], {last: OLD}
+        self.local_tags[last] = NEW
+        self.assertEqual(self.run_all()[3], f"v{publish.successor(self.now)}")
+        self.assertEqual(self.local_tags[last], OLD)
 
     def test_a_local_tag_left_by_an_old_publisher_does_not_block_publication(self):
         self.local_tags[f"v{self.now}"] = NEW
@@ -773,6 +996,46 @@ class PublishTests(unittest.TestCase):
             publish.entry("v0.1.1", "v0.1.0")
         self.assertEqual([change["title"] for change in asked.call_args[0][1]], ["Late"])
 
+    def test_the_cutoff_search_stops_at_the_last_release(self):
+        repo = self.root / "repo"
+        repo.mkdir()
+        git(repo, "init", "--quiet", "-b", "main")
+        for number in range(40):
+            git(repo, "commit", "--quiet", "--allow-empty", "-m", f"Before {number}")
+        (repo / publish.CHANGELOG).write_text("# Changelog\n\n## v0.1.0 (2026-01-01)\n\nOld.\n", encoding="utf-8")
+        git(repo, "add", ".")
+        git(repo, "commit", "--quiet", "-m", "Spool v0.1.0")
+        git(repo, "tag", "v0.1.0")
+        git(repo, "commit", "--quiet", "--allow-empty", "-m", "After")
+        git(repo, "commit", "--quiet", "--allow-empty", "-m", "Later")
+        searches = []
+
+        def run(*argv, **_):
+            if argv[0] == "gh":
+                return "[]"
+            if "-S" in argv:
+                searches.append(argv)
+            return git(repo, *argv[1:]).strip()
+
+        with patch.object(publish, "run", run), patch.object(publish, "written", return_value=None):
+            publish.entry("v0.1.1", "v0.1.0")
+        self.assertEqual(len(searches), 1)
+        span = next(arg for arg in searches[0] if arg.endswith("..HEAD"))
+        self.assertEqual(span, "v0.1.0^..HEAD")
+        scanned = int(git(repo, "rev-list", "--count", span))
+        whole = int(git(repo, "rev-list", "--count", "HEAD"))
+        self.assertEqual((scanned, whole), (3, 43))
+        self.assertLessEqual(scanned * 10, whole)
+
+    def test_release_notes_keep_other_titles_starting_with_spool_v(self):
+        for title, keep in (("Spool verifies downloads", True), ("Spool v0.1.1 fixes a crash", True),
+                            ("Spool v0.1.1", False), ("Spool v0.1.1 on the website", False),
+                            ("Spool v0.1.1 in Homebrew", False)):
+            fields = "\0".join((NEW, OLD, "a", title, "", "2026-01-01T00:00:00+00:00"))
+            with self.subTest(title=title), patch.object(publish, "run", side_effect=[fields, "[]"]):
+                sent, own = publish.merged("v0.1.0")
+                self.assertEqual([change["title"] for change in sent + own], [title] if keep else [])
+
     def test_a_pull_request_is_one_change_and_each_of_the_loop_too(self):
         repo, pulls = self.root / "repo", []
         repo.mkdir()
@@ -835,6 +1098,10 @@ class PublishTests(unittest.TestCase):
         with patch.object(publish, "run", return_value=answer):
             self.assertIsNone(publish.written("v0.1.0", []))
 
+    def test_a_spool_call_that_times_out_does_not_stop_the_release_notes(self):
+        with patch.object(publish, "run", side_effect=subprocess.TimeoutExpired("spool", 60)):
+            self.assertIsNone(publish.written("v0.1.0", []))
+
     def test_the_docs_are_not_read_whole_for_their_titles(self):
         root = self.root / "notes"
         (root / "docs").mkdir(parents=True)
@@ -846,6 +1113,7 @@ class PublishTests(unittest.TestCase):
             text = f"# Page {number}\n" + ("x" * 99 + "\n") * 30
             whole += len(text)
             (root / "docs" / f"page{number}.md").write_text(text, encoding="utf-8")
+        (root / "docs" / "linked.md").symlink_to(self.root / "docs/releases.md")
         consumed, captured = {"docs": 0, "changelog": 0}, {}
         real_open = Path.open
 
@@ -932,8 +1200,17 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(written({}, "verified", changes=[{"commit": "1" * 8, "title": "One", "text": "a" * 1500}] * 3000), "Better.")
         self.assertTrue(80_000 < len(self.files["changes.json"]) < 120_000, len(self.files["changes.json"]))
         long_titles = [{"commit": "1" * 8, "title": "T" * 200, "text": ""}] * 800
-        self.assertEqual(written({}, "verified", changes=long_titles), "Better.")
+        with patch.object(publish.json, "dumps", wraps=json.dumps) as dump:
+            self.assertEqual(written({}, "verified", changes=long_titles), "Better.")
+        sizes = [len(call.args[0]) for call in dump.call_args_list if isinstance(call.args[0], list)]
+        self.assertEqual(sizes, [800, 400])
+        self.assertEqual(json.loads(self.files["changes.json"]), long_titles[:400])
         self.assertLessEqual(len(self.files["changes.json"].encode("utf-8")), 110_000)
+        huge = [{"commit": "1" * 8, "title": "T" * 200_000, "text": ""}]
+        self.assertEqual(written({}, "verified", changes=huge), "Better.")
+        self.assertLessEqual(len(self.files["changes.json"].encode("utf-8")), 110_000)
+        self.assertEqual(len(json.loads(self.files["changes.json"])), 1)
+        self.assertLess(len(json.loads(self.files["changes.json"])[0]["title"]), 200_000)
         for states_ in ({}, "failed"), ({}, "running", "held"), ({}, "blocked"):
             self.assertIsNone(written(*states_))
             self.assertFalse([argv for argv in asked if "cancel" in argv])
@@ -948,6 +1225,8 @@ class PublishTests(unittest.TestCase):
         self.assertEqual({argv[2] for argv in asked[1:]}, {f"{around}/pool.json"})
         here = str(publish.ROOT)
         self.assertEqual(written({}, "verified", factories=[(name, "working") for name in ("/one", here, "/two")]), "Better.")
+        self.assertEqual({argv[2] for argv in asked[1:]}, {f"{here}/pool.json"})
+        self.assertEqual(written({}, "verified", factories=[(around, "working"), (here, "working")]), "Better.")
         self.assertEqual({argv[2] for argv in asked[1:]}, {f"{here}/pool.json"})
 
     def test_a_lost_answer_does_not_end_the_wait_but_many_in_a_row_do(self):
@@ -974,20 +1253,21 @@ class PublishTests(unittest.TestCase):
     def test_a_write_that_stops_puts_every_version_back(self):
         original = {name: (self.root / name).read_text(encoding="utf-8") for name in publish.VERSIONED}
         real = Path.write_text
-        calls = {"n": 0}
+        for error in (OSError("disk full"), KeyboardInterrupt()):
+            calls = {"n": 0}
 
-        def write(self, text, *args, **kwargs):
-            calls["n"] += 1
-            if calls["n"] == 2:
-                real(self, "", *args, **kwargs)
-                raise OSError("disk full")
-            return real(self, text, *args, **kwargs)
+            def write(self, text, *args, **kwargs):
+                calls["n"] += 1
+                if calls["n"] == 2:
+                    real(self, "", *args, **kwargs)
+                    raise error
+                return real(self, text, *args, **kwargs)
 
-        with patch.object(Path, "write_text", write):
-            with self.assertRaises(OSError):
-                publish.bump(self.root, "9.8.7")
-        for name, text in original.items():
-            self.assertEqual((self.root / name).read_text(encoding="utf-8"), text, name)
+            with patch.object(Path, "write_text", write):
+                with self.assertRaises(type(error)):
+                    publish.bump(self.root, "9.8.7")
+            for name, text in original.items():
+                self.assertEqual((self.root / name).read_text(encoding="utf-8"), text, name)
 
     def test_a_missing_notes_file_is_named_when_a_release_stops(self):
         missing = self.root / "notes-that-are-not-there.md"
@@ -1061,6 +1341,28 @@ class PublishTests(unittest.TestCase):
             self.run_all()
         self.assertEqual(self.out, [])
 
+    def test_a_draft_with_an_empty_file_is_not_published(self):
+        tag = f"v{self.now}"
+        self.rows, self.tags = [self.draft(tag)], {tag: NEW}
+        asset = self.rows[0]["assets"][0]
+        asset["size"] = 0
+        with self.assertRaises(publish.ReleaseError) as stopped:
+            self.run_all()
+        self.assertEqual(str(stopped.exception),
+                         f"{asset['name']} is empty in {tag}. Delete the draft and run this again.")
+        self.assertEqual(self.out, [])
+
+    def test_an_extra_file_does_not_make_a_draft_complete(self):
+        tag = f"v{self.now}"
+        for name in (publish.names(tag, "x86_64-pc-windows-msvc")[0], "SHA256SUMS"):
+            with self.subTest(name=name):
+                draft = self.draft(tag)
+                next(asset for asset in draft["assets"] if asset["name"] == name)["name"] = "extra"
+                self.rows, self.tags = [draft], {tag: NEW}
+                with self.assertRaisesRegex(publish.ReleaseError, re.escape(name)):
+                    self.run_all()
+                self.assertEqual(self.out, [])
+
     def test_a_draft_targeting_the_wrong_commit_says_to_delete_it_and_run_again(self):
         tag = f"v{self.now}"
         self.runs = [dict(id=1, html_url="u", head_sha=NEW, display_title=f"Build {tag}",
@@ -1068,6 +1370,13 @@ class PublishTests(unittest.TestCase):
         with patch.object(publish, "drafted", return_value=dict(self.draft(tag), target_commitish=OLD)):
             with self.assertRaisesRegex(publish.ReleaseError,
                                         f"targets {OLD} instead of {NEW}. Delete the draft and run this again"):
+                self.run_all()
+        self.assertEqual(self.out, [])
+
+    def test_a_build_without_a_listed_draft_says_to_run_again(self):
+        with patch.object(publish, "drafted", return_value=None):
+            with self.assertRaisesRegex(publish.ReleaseError,
+                                        f"no draft of v{self.now} after its build. Run this again"):
                 self.run_all()
         self.assertEqual(self.out, [])
 
@@ -1084,6 +1393,65 @@ class PublishTests(unittest.TestCase):
         with self.assertRaisesRegex(publish.ReleaseError, "Unexpected release tag"):
             self.run_all()
         self.assertFalse([d for d in self.did if d.startswith("git diff")])
+
+    def test_an_outside_merge_before_a_pinned_release_commit_is_still_found(self):
+        merged = "2026-12-10T10:00:00+00:00"
+
+        def row(number, when, sha=OLD, home=publish.REPO):
+            return dict(number=number, title="Mine", merged_at=when, updated_at=when,
+                        merge_commit_sha=sha, user=dict(login="stranger"),
+                        head=dict(repo=dict(full_name=home)))
+
+        pages = [[row(number, "2026-12-10T10:02:00+00:00") for number in range(100)],
+                 [row(number, "2026-12-10T10:00:30+00:00") for number in range(100, 200)],
+                 [row(200, merged, sha=NEW, home="stranger/spool")]]
+
+        calls = []
+
+        def run(*argv, **_):
+            calls.append(argv)
+            if argv[1:3] == ("log", "--format=%H %cI"):
+                return f"{NEW} {merged}"
+            raise AssertionError(argv)
+
+        def api(route):
+            page = int(route.rsplit("=", 1)[1])
+            return pages[page - 1] if page <= len(pages) else []
+
+        with patch.object(publish, "run", run), patch.object(publish, "api", api):
+            found = publish.outside("v0.1.0", NEW)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual([one["number"] for one in found], [200])
+
+    def test_an_outside_merge_on_the_side_of_a_merge_is_found(self):
+        side = "d" * 40
+        when = "2026-12-10T10:00:00+00:00"
+
+        def run(*argv, **_):
+            if argv[1:4] == ("log", "--first-parent", "--format=%H %cI"):
+                return f"{NEW} {when}"
+            if argv[1:3] == ("log", "--format=%H %cI"):
+                return f"{NEW} {when}\n{side} {when}"
+            raise AssertionError(argv)
+
+        def api(route):
+            return [self.pull(7, 7, sha=side)]
+
+        with patch.object(publish, "run", run), patch.object(publish, "api", api):
+            found = publish.outside("v0.1.0", NEW)
+        self.assertEqual([one["number"] for one in found], [7])
+
+    def test_a_malformed_revision_cannot_reach_git_from_outside(self):
+        with patch.object(publish, "run", side_effect=AssertionError("ran git")):
+            for before, head in (("--output=/tmp/outside", NEW), ("v0.1.0", "--output=/tmp/outside")):
+                with self.assertRaisesRegex(publish.ReleaseError, "Unexpected revision"):
+                    publish.outside(before, head)
+
+    def test_a_malformed_commit_cannot_reach_github_from_newest_build(self):
+        with patch.object(publish, "api", side_effect=AssertionError("called api")):
+            for bad in ("", "main", f"{NEW}&branch=other"):
+                with self.assertRaisesRegex(publish.ReleaseError, "Unexpected commit"):
+                    publish.newest_build("v0.1.1", bad)
 
     def test_a_malformed_cutoff_trailer_cannot_reach_git_as_an_option(self):
         repo, git_calls = self.root / "repo", []
@@ -1117,6 +1485,14 @@ class PublishTests(unittest.TestCase):
             with patch.object(publish, "run", side_effect=AssertionError("ran gh")):
                 with self.assertRaisesRegex(publish.ReleaseError, "Unexpected release tag"):
                     publish.checksums(bad)
+
+    def test_a_malformed_checksum_cannot_reach_the_homebrew_formula(self):
+        tag = "v1.0.0"
+        sums = self.sums(tag)
+        first = publish.names(tag, publish.BREW[0][2])[0]
+        for bad in ('"#{system("id")}"', "a" * 64 + "\n  system 'id'", "not-a-sha256"):
+            with self.assertRaisesRegex(publish.ReleaseError, "invalid checksum"):
+                publish.formula_text(tag, {**sums, first: bad})
 
     def test_malformed_pull_request_output_does_not_stop_the_release_notes(self):
         repo = self.root / "repo"
@@ -1312,6 +1688,20 @@ class PublishTests(unittest.TestCase):
 
         with patch.multiple(publish, ROOT=root, run=run), patch.object(publish.time, "sleep"):
             self.assertEqual(publish.written("v0.1.0", []), "Better.")
+
+    def test_the_first_release_without_a_changelog_entry_has_no_none_compare_link(self):
+        with patch.object(publish, "ROOT", self.root):
+            page = publish.notes("v9.9.9", None, self.draft("v9.9.9"))
+        self.assertNotIn("compare/None...", page)
+        self.assertIn("into one team. The first release.", page)
+
+    def test_inline_heading_markers_are_kept_on_the_release_page(self):
+        text = ("It is better.\n\n### New\n\n- **More.**\n\n"
+                "A note can mention ### inline.\n")
+        with patch.object(publish, "entry_for", return_value=text):
+            page = publish.notes("v9.9.9", "v9.9.8", self.draft("v9.9.9"))
+        self.assertIn("\n\n## New\n\n- **More.**\n", page)
+        self.assertIn("mention ### inline", page)
 
 
 if __name__ == "__main__":

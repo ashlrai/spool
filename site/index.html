@@ -206,7 +206,7 @@
             <tr data-state="broke"><td>Keep observed readings valid when max_age_seconds changes</td><td><span data-lane="agy" data-tool="antigravity">Antigravity <time datetime="2026-12-22T02:37:41-05:00">2:37</time> to <time datetime="2026-12-22T02:38:37-05:00">2:38</time></span></td><td><span data-lane="grok" data-tool="grok">Grok <time datetime="2026-12-22T02:39:01-05:00">2:39</time> to <time datetime="2026-12-22T02:40:12-05:00">2:40</time></span></td><td>Broke a check</td></tr>
             <!-- /night -->
             </tbody>
-          </table></div>
+          </table></div><a href="#change">Later: {{night verified}} checked commits.</a>
         </details>
       </section>
 
@@ -249,15 +249,15 @@
     <section class="change" id="change">
       <div class="beside">
         <h2><span>{{night verified}}</span> verified changes overnight</h2>
-        <p class="lede">From 7 PM on December 22 to 7 AM on December 23, 2026 (EST), {{night landed}} changes reached Spool’s main branch.</p>
+        <p class="lede">Dec 22 to 23, 2026, 7 PM to 7 AM EST: {{night landed}} changes landed.</p>
         <figure>
-          <img src="/images/overnight.svg" alt="Verified changes by hour from 7 PM EST, {{night hours}}. With Spool’s marker, {{night marked hours}}." width="720" height="304" loading="lazy">
-          <figcaption>Each dot is a verified commit. The {{night marked}} in white carry <a href="/docs/numbers#the-other-numbers">Spool’s job marker</a>.</figcaption>
+          <img src="/images/overnight.svg" alt="7 PM EST, hourly verified commits: {{night hours}}; marked: {{night marked hours}}; PRs: {{night pr hours}}." width="720" height="665" loading="lazy">
+          <figcaption>Dots: commits. Bars: {{night prs}} checked PRs. {{night marked}} white dots: <a href="/docs/numbers#the-other-numbers">Spool’s job marker</a>.</figcaption>
         </figure>
         <details>
           <summary>How we counted</summary>
-          <p>Each change is a non-merge commit. The verified ones came through 300 pull requests whose <a href="{{night receipt}}/verified.tsv?plain=1#L49-L349">checks passed before merge</a>. The other 72 commits lack that record.</p>
-          <p>The <a href="{{night receipt}}/numbers.json#L353-L430">hourly counts</a> use Git landing times. Several commits can share a <code>Spool-Job</code> marker. Of the verified commits, 71 name no known agent. <a href="/numbers">See the project totals</a>.</p>
+          <p><a href="{{night receipt}}/verified.tsv?plain=1#L49-L348">{{night prs}} pull requests</a> passed checks before merge. Their non-merge commits count; 72 commits lack proof.</p>
+          <p><a href="{{night receipt}}/numbers.json#L353-L430">Hours</a> use Git landing times. Of verified commits, 71 name no known agent. A job marker may span commits. <a href="/numbers">See the project totals</a>.</p>
         </details>
       </div>
       <div class="phone">
@@ -362,7 +362,7 @@
           </fieldset>
           <div data-system="Mac">
             <p class="files"><a class="button" href="{{aarch64-apple-darwin}}" data-chip="arm"><b>Download for macOS</b> <span>Apple silicon</span></a> <a href="{{x86_64-apple-darwin}}" data-chip="x86"><b>Download for macOS</b> <span>Intel chips</span></a></p>
-            <p class="small">{{macos first}}</p>
+            <p class="small">{{macos first}} Needs macOS 12.3+.</p>
           </div>
           <div data-system="Windows">
             <p class="files"><a class="button" href="{{x86_64-pc-windows-msvc}}" data-chip="x86"><b>Download for Windows</b> <span>Intel and AMD</span></a> <a href="{{aarch64-pc-windows-msvc}}" data-chip="arm"><b>Download for Windows</b> <span>Arm</span></a></p>
@@ -370,7 +370,7 @@
           </div>
           <div data-system="Linux">
             <p class="files"><a class="button" href="{{x86_64-unknown-linux-gnu}}" data-chip="x86"><b>Download for Linux</b> <span>.deb for Intel and AMD</span></a> <a href="{{aarch64-unknown-linux-gnu}}" data-chip="arm"><b>Download for Linux</b> <span>.deb for Arm</span></a></p>
-            <p class="small">For Debian and Ubuntu. Open the file with your package installer, or <a href="/docs/releases#open-the-app-for-the-first-time">install it with apt</a>.</p>
+            <p class="small">Ubuntu 22.04+, Debian 12+. <a href="/docs/releases#open-the-app-for-the-first-time">How to install</a>.</p>
           </div>
           <p class="small"><a href="/changelog">Version {{version}}</a>, {{day}}, {{sizes}}. <a href="/docs/releases#check-a-download-before-you-run-it">Checksums and build records</a>.</p>
         </div>

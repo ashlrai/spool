@@ -12,7 +12,7 @@ import os
 import re
 import shutil
 import subprocess
-from functools import cached_property
+from functools import cached_property, lru_cache
 from pathlib import Path
 import sys
 import threading
@@ -119,12 +119,16 @@ def mac_available(path):
     url = lib.CFURLCreateFromFileSystemRepresentation(None, raw, len(raw), True)
     if not url:
         return None
-    key = ref.in_dll(lib, "kCFURLVolumeAvailableCapacityForImportantUsageKey")
     number, value = ref(), c.c_int64()
-    if lib.CFURLCopyResourcePropertyForKey(url, key, c.byref(number), None) and number:
-        lib.CFNumberGetValue(number, 4, c.byref(value))  # kCFNumberSInt64Type
-        lib.CFRelease(number)
-    lib.CFRelease(url)
+    try:
+        key = ref.in_dll(lib, "kCFURLVolumeAvailableCapacityForImportantUsageKey")
+        if lib.CFURLCopyResourcePropertyForKey(url, key, c.byref(number), None) and number:
+            if not lib.CFNumberGetValue(number, 4, c.byref(value)):  # kCFNumberSInt64Type
+                return None
+    finally:
+        if number:
+            lib.CFRelease(number)
+        lib.CFRelease(url)
     return value.value
 
 
@@ -140,12 +144,17 @@ def mac_idle():
     iokit.IORegistryEntryCreateCFProperty.restype = ref
     iokit.IORegistryEntryCreateCFProperty.argtypes = [UINT, ref, ref, UINT]
     iokit.IOObjectRelease.argtypes = [UINT]
-    key = cf.CFStringCreateWithCString(None, b"HIDIdleTime", 0x08000100)
-    service = iokit.IOServiceGetMatchingService(0, iokit.IOServiceMatching(b"IOHIDSystem"))
-    number = None
+    key = service = number = None
     value = c.c_int64()
     try:
-        if not key or not service:
+        key = cf.CFStringCreateWithCString(None, b"HIDIdleTime", 0x08000100)
+        if not key:
+            raise ValueError
+        matching = iokit.IOServiceMatching(b"IOHIDSystem")
+        if not matching:
+            raise ValueError
+        service = iokit.IOServiceGetMatchingService(0, matching)
+        if not service:
             raise ValueError
         number = iokit.IORegistryEntryCreateCFProperty(service, key, None, 0)
         if not number or not cf.CFNumberGetValue(number, 4, c.byref(value)) or value.value < 0:
@@ -180,7 +189,7 @@ PRIVATE = re.compile(
     r"[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|"
     r"\S+@(?:[\w-]+\.)+[a-z]{2,}|[/\\](?:home|users)[/\\]|"
     r"serial|\bs/n\b|uuid|udid|(?:asset|service).?tag|"
-    r"(?:\b|_)(?:user|owner|api[ _-]?key|password|passwd)\s*[:=]|"
+    r"(?:\b|_)(?:user|owner|host|api[ _-]?key|password|passwd|token|secret)\s*[:=]|"
     r"user.?name|host.?name|computer.?name|(?:device|machine).?name|registered.?owner|log[io]n|account.?name",
     re.I)
 BLANK = re.compile(
@@ -296,14 +305,16 @@ def pressure(memory, cpu, load, threads):
 def model_servers(programs):
     # Only names from the list above leave this computer, never a command. One
     # that holds little is not worth a word.
+    @lru_cache(maxsize=64)
+    def server_match(command):
+        return SERVER.match(command)
+
     found = {}
-    match = None
     for memory, seconds, command in programs:
-        if match is None or command != match.string:
-            match = SERVER.match(command)
-            if not match:
-                continue
-            row = found.setdefault(SERVERS[match[match.lastindex].lower()], [0, 0])
+        match = server_match(command)
+        if not match:
+            continue
+        row = found.setdefault(SERVERS[match[match.lastindex].lower()], [0, 0])
         row[0] += memory
         row[1] += seconds * 1000
     return [dict(name=name, memory_bytes=memory, cpu_ms=round(ms))
@@ -316,8 +327,22 @@ def running():
     command = ["ps", "-A", "-ww", "-o", "rss=", "-o", "time=", "-o", "args="]
     # Every command line of the computer can be long. Never hold them all.
     timer = None
-    previous, seconds = None, 0
     last_command = match = None
+
+    @lru_cache(maxsize=64)
+    def cpu_seconds(clock):
+        days, sep, rest = clock.rpartition("-")
+        value = 0
+        for part in rest.split(":"):
+            value = value * 60 + float(part)
+        if sep:
+            value += int(days) * 86400
+        return value
+
+    @lru_cache(maxsize=64)
+    def server_match(command):
+        return SERVER.match(command)
+
     try:
         with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, env=PROBE_ENV) as ps:
@@ -329,19 +354,12 @@ def running():
                 text = line.decode("utf-8", "replace").rstrip("\r\n")
                 memory, clock, command = (text.split(None, 2) + ["", ""])[:3]
                 if command != last_command:
-                    last_command, match = command, SERVER.match(command)
+                    last_command, match = command, server_match(command)
                 if not match:
                     continue
                 try:
                     memory_bytes = int(memory) * 1024
-                    if clock != previous:
-                        days, sep, rest = clock.rpartition("-")
-                        value = 0
-                        for part in rest.split(":"):
-                            value = value * 60 + float(part)
-                        if sep:
-                            value += int(days) * 86400
-                        previous, seconds = clock, value
+                    seconds = cpu_seconds(clock)
                 except (ValueError, OverflowError):
                     continue
                 if memory_bytes < 0 or not math.isfinite(seconds) or seconds < 0:
@@ -755,7 +773,7 @@ def crowded(folder):
     # A disk that was made for a fixed number of files takes no other once they are used up,
     # whatever room it has. Some kinds have no such number and say 0.
     disk = os.statvfs(folder)
-    return disk.f_favail < min(disk.f_files // 100, 10_000)
+    return disk.f_favail < min(disk.f_files / 100, 10_000)
 
 
 def disk_fields(machine):
@@ -830,6 +848,12 @@ def sample(machine):
     host = pressure(memory["memory_pressure"], cpu, load, machine.threads)
     # Windows has no ps.
     programs = getattr(machine, "running", running)
+    servers = optional(lambda: model_servers(programs()))
+    if servers is None:
+        explain("Compute sampling could not inspect running processes. "
+                "Model servers are missing from the report. "
+                "Check that the system process list is readable and try again.")
+        servers = []
     return {
         "version": 1, "platform": machine.platform, "observed_at": int(time.time()),
         "sample_ms": round(elapsed * 1000), "cpu_threads": machine.threads, "cpu_busy_bps": cpu,
@@ -839,7 +863,7 @@ def sample(machine):
         "swap_out_bytes_per_sec": rate(before[2], after[2], elapsed) if timely else None,
         **disk,
         "pressure": strongest(host, storage) if storage in ("critical", "elevated") else host,
-        "model_servers": optional(lambda: model_servers(programs())) or [],
+        "model_servers": servers,
         "on_battery": optional(lambda: machine.on_battery()),
         "idle_seconds": optional(lambda: machine.idle()),
         "model": None, "processor": None,
@@ -871,7 +895,14 @@ def collect(disk_only=False):
 
 def spool():
     # What Spool's own updater wrote down about the command line here.
-    with (home() / ".local/share/spool/updates/auto.json").open("rb") as file:
+    path = home() / ".local/share/spool/updates/auto.json"
+    if path.is_symlink():
+        raise ValueError
+
+    def opener(name, flags):
+        return os.open(name, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+
+    with open(path, "rb", opener=opener) as file:
         raw = file.read(64 * 1024 + 1)
     if len(raw) > 64 * 1024:
         raise ValueError
@@ -890,7 +921,8 @@ def main(argv=()):
         explain("Compute sampling has no standard output. "
                 "Redirect stdout to a writable file or pipe and try again.")
         return 1
-    if getattr(sys.stdout, "closed", False) or optional(lambda: sys.stdout.writable()) is False:
+    if (optional(getattr, sys.stdout, "closed", False) is not False
+            or optional(lambda: sys.stdout.writable()) is False):
         explain("Compute sampling could not write its report because the output is not writable. "
                 "Redirect stdout to a writable file or pipe and try again.")
         return 1
@@ -916,15 +948,15 @@ def main(argv=()):
         print(payload, flush=True)
     except (OSError, ValueError) as error:
         if isinstance(error, BrokenPipeError):
-            reason = ("the reader closed the pipe. "
-                      "Redirect stdout to a writable file and try again")
+            reason, target = "the reader closed the pipe", "a writable file"
         elif getattr(error, "errno", None) == errno.ENOSPC:
-            reason = ("the output device is full. "
-                      "Redirect stdout to a volume with free space and try again")
+            reason, target = "the output device is full", "a volume with free space"
+        elif hasattr(errno, "EDQUOT") and getattr(error, "errno", None) == errno.EDQUOT:
+            reason, target = "the disk quota is exhausted", "another volume or a pipe"
         else:
-            reason = ("the output is not writable. "
-                      "Redirect stdout to a writable file or pipe and try again")
-        explain(f"Compute sampling could not write its report because {reason}.")
+            reason, target = "the output is not writable", "a writable file or pipe"
+        explain(f"Compute sampling could not write its report because {reason}. "
+                f"Redirect stdout to {target} and try again.")
         optional(lambda: sys.stdout.close())
         return 1
     return status

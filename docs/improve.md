@@ -38,6 +38,14 @@ names another test, the loop uses the one that the command names, or the usual t
 beside the remaining source.
 An area left with no files is left out, and `missing` names the first that it lacks.
 
+An area whose tests are not there yet, and never were, gets them first. That job brings only
+tests. They have to pass on the code as it is, and then Spool puts small faults into the code,
+one at a time, such as a comparison turned round or a number that is one off. Tests that miss
+more than half of them are refused. So is any change to the code. Once they have landed, the
+area goes on like any other. Until the first such job has landed, no second one starts, and
+after three in a row that came to nothing there is none for a day. Where the code has nothing
+that a fault could be put into, the area waits. What you ask for there brings the first test.
+
 Before a writer is asked, the area's test command runs on the base. If it fails, no change
 can prove itself there, so the area waits and `failing` in `spool improve status` says so,
 with the last line that it printed. It runs in a copy of the project without the packages in
@@ -51,8 +59,9 @@ you change the command. Three things do not wait:
 - An issue called "Repair main".
 - An idea of yours that names the failing test.
 
-Such a repair needs no new test, because one fails without it already. Whoever judges it
-looks for a test that says less than before. One at a time begins even when as many jobs are
+The repair of the loop and of such an issue needs no new test, because one fails without it
+already. Whoever judges it looks for a test that says less than before. What your own idea
+asks for brings a test, like any other change. One at a time begins even when as many jobs are
 out as may be, or when another job has that part.
 
 With [`ship`](#give-it-full-authority), parts whose files somebody else changes on a pushed
@@ -68,8 +77,25 @@ runs agents itself, set `"all_runs": true` to list all recent work.
 
 Your project needs [checks](#checks) and a [pool](../README.md#connect-what-you-have)
 with workers on at least two accounts. Commit the project, `checks.json` included,
-because only committed files count. Describe what to improve in `improve.json`,
-beside your `pool.json`, and run the commands there:
+because only committed files count. Then let Spool write `improve.json` beside your
+`pool.json`:
+
+```sh
+spool improve draft ../my-project --aim "A small library for exact sums. Correct first, then fast."
+```
+
+In the app, the Improve page does this and the rest for you: choose the project there, look
+at what it says, and press **Start improving**.
+
+Each source with a test of its own name becomes an area, such as `src/mean.py` with
+`tests/test_mean.py`, or `mean.ts` with `mean.test.ts`. So does a source in Rust that holds
+its own tests. In C and C++ the header of a source goes with it, also from another folder.
+What runs just these tests comes from `checks.json`. A source without a test becomes an area
+too, and the loop writes its first tests. They go where the sources around it have theirs,
+and in Rust into the source itself. That is not so in C, or where the code has nothing that a
+fault could be put into. The answer names these sources. In a project with more than 256 areas, those with a
+test come first, and of them those that changed last. No agent starts, no test runs, and a
+file that is there stays as it is. Correct by hand what the names cannot say:
 
 ```json
 {
@@ -88,6 +114,10 @@ beside your `pool.json`, and run the commands there:
 }
 ```
 
+With `"find_areas": true` the loop looks for areas in the same way by itself, when it begins
+and whenever the project has a new commit. So a source that is new, or gets its first test,
+becomes one too. What `areas` lists stays as it is, and the list can be left out.
+
 ```sh
 spool improve run improve.json --plan
 spool queue work --all-in --live --for-seconds 21600 &
@@ -95,6 +125,9 @@ spool improve run improve.json --for-seconds 21600
 ```
 
 Both end after six hours. Spool can also [keep them running](queue.md#keep-it-running).
+What you commit meanwhile to the branch that was checked out when the loop began, it takes
+in by itself. If such a commit fails the project's own checks, the loop says so and goes on
+without it until the next one. With [`ship`](#give-it-full-authority), all that comes from GitHub instead.
 
 `budget` counts units, one for each call unless the pool says more. A change sets
 aside one for each of its `attempts`, usually two, and a call that judges sets aside
@@ -431,7 +464,9 @@ on this computer is left to GitHub.
    and says why there. A log can also name what is innocent. So before the rest goes out,
    what failed runs here on it. If it fails as before, what the log pointed at comes back,
    and Spool tries the changes in halves until it has the one with which that check begins
-   to fail. Among a thousand changes that takes about eleven runs of that one check.
+   to fail. Among a thousand changes that takes about eleven runs of that one check. If
+   several have to go for one check, each of them comes back once more on its own, and stays
+   if the check passes with it: a later change can have mended what it broke.
 6. If no log points at a change, what failed runs once more, unless it fails on the commit
    that the request began from too. Meanwhile Spool looks for the cause. If the log comes
    from `spool check`, Spool runs the checks that failed on this computer, with only some of
@@ -663,5 +698,10 @@ Spool runs what `fix` says for the checks that read its files, and keeps only
 what that did to them. So no good change is lost to its format. A `fix` of a check with
 `keep`, such as a linter that has to build the project, waits until that check fails on
 GitHub.
+
+The tests of an area have no variables but `PATH` and those that
+[`env`](checks.md#what-the-file-says) names for the checks that read its files, in a job and when Spool
+tries them on the project before it. Go, for example, needs `HOME`. If one is missing, the
+area waits and says what its tests say, and no agent starts.
 
 `spool schema checks` and `spool schema improvement` describe every field.

@@ -76,11 +76,9 @@ pub(super) fn check_feed(of: &Teammate, name: &str) -> Result<()> {
         );
     }
     ensure!(
-        of.chat.as_deref().is_none_or(|chat| {
-            // Digits do not count when Spool looks for it.
-            let named = chat.contains(char::is_alphabetic) && line(chat, 100) == chat;
-            named && of.app.is_some()
-        }),
+        of.chat
+            .as_deref()
+            .is_none_or(|chat| { !chat.is_empty() && line(chat, 100) == chat && of.app.is_some() }),
         "`chat` of teammate {name} is one line of at most 100 letters, and needs `app`"
     );
     ensure!(
