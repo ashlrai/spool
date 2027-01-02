@@ -27,17 +27,18 @@ function follow(e:PointerEvent<HTMLElement>,slide:(m:globalThis.PointerEvent)=>v
 /** What makes it larger at the bottom, by its edge, and over the page, by its corner. */
 export function Corner({state}:{state:LayoutState}){
   const [moving,setMoving]=useState(false)
-  const {side,leader,low}=state.layout,flat=side==='bottom',[least,most]=flat?lowRange:leaderRange
+  const {side,leader,low,tall}=state.layout,flat=side==='bottom',[least,most]=flat?lowRange:leaderRange
   const help=flat?'Up and down arrow keys resize.':'Arrow keys resize. Shift and arrow keys move.'
   const larger=(from:DOMRect,x:number,y:number):Partial<Layout>=>flat?{low:within(from.height-y,lowRange,innerHeight*.6)}:
-    {leader:within(from.width+x,leaderRange,innerWidth*.9),tall:within(from.height+y,tallRange,innerHeight*.9)}
+    // A small viewport can clamp the other dimension without the person resizing it.
+    {leader:x?within(from.width+x,leaderRange,innerWidth*.9):leader,tall:y?within(from.height+y,tallRange,innerHeight*.9):tall}
   function drag(e:PointerEvent<HTMLElement>){
     if(e.button!==0)return
     e.preventDefault()
     const from=box().getBoundingClientRect(),to=shell(),{clientX:x,clientY:y}=e
     let now:Partial<Layout>={}
     setMoving(true)
-    follow(e,m=>{now=larger(from,m.clientX-x,m.clientY-y);for(const [name,n] of Object.entries(now))to.style.setProperty('--'+name,n+'px')},
+    follow(e,m=>{now=larger(from,m.clientX-x,m.clientY-y);for(const [name,n] of Object.entries(now))n===null?to.style.removeProperty('--'+name):to.style.setProperty('--'+name,n+'px')},
       // Saved before anything else can happen, such as closing the window.
       ()=>flushSync(()=>{setMoving(false);state.change(now)}))
   }

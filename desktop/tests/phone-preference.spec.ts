@@ -106,3 +106,75 @@ for(const loss of ['exhausted','rotated','expired','paired'] as const)test('pair
     expect(pairs).toBe(2)
   }
 })
+
+for(const failure of ['status unavailable','connect delayed','pairing confirmed late'] as const)test('a pairing code expires locally even when '+failure,async({page})=>{
+  const at=1_790_000_000,expires=at+8
+  let pairs=0,reads=0,connecting=0,confirmed=false
+  let finishConnect:(value:import('../src/types').PhoneLink)=>void=()=>{}
+  const delayed=new Promise<import('../src/types').PhoneLink>(resolve=>{finishConnect=resolve})
+  const status={running:true,policy:{start:true,leaders:['opus']},devices:[],address:'https://fixture.invalid',error:null,pairing_expires_at:expires}
+  await page.clock.install({time:at*1000})
+  await page.exposeFunction('expiryFixture',({request:r}:{request:import('../src/types').Operation})=>{
+    if(r.op==='phone'){
+      reads++
+      if(confirmed)return {...status,pairing_expires_at:null,devices:[{id:'synthetic-phone',name:'Fixture phone',login:null,chat:false,paired_at:expires-1,seen_at:expires}]}
+      if(reads>1)throw Error('Synthetic status unavailable')
+      return status
+    }
+    if(r.op==='phonePair'){
+      pairs++
+      return {link:'https://fixture.invalid/pair',address:'https://fixture.invalid',code:`synthetic-${pairs}`,expires_at:expires+(pairs-1)*600,qr:['01','10'],reachable:failure!=='connect delayed'||pairs>1,connect:null}
+    }
+    if(r.op==='phoneConnect'){connecting++;return delayed}
+    return null
+  })
+  await demo(page,{phone:null,phonePair:null,phoneConnect:null},at)
+  // Unlike the frozen clock in demo(), advance real Date and timers together.
+  await page.clock.setSystemTime(at*1000)
+  await page.clock.pauseAt((at+1)*1000)
+  await page.evaluate(()=>{
+    const shell=window as unknown as {demoFactory:(frame:unknown)=>Promise<unknown>;expiryFixture:(frame:unknown)=>Promise<unknown>}
+    const old=shell.demoFactory
+    shell.demoFactory=(frame:unknown)=>['phone','phonePair','phoneConnect'].includes((frame as {request:{op:string}}).request.op)?shell.expiryFixture(frame):old(frame)
+  })
+  await visit(page,'Phone access')
+  const sheet=page.getByRole('dialog',{name:'Phone access'}),code=sheet.getByLabel('Pairing code'),qr=sheet.getByRole('img',{name:'QR code that opens the pairing page'}),copy=sheet.getByRole('button',{name:'Copy link'}),fresh=sheet.getByRole('button',{name:'Make a new code'})
+  if(failure==='connect delayed'){
+    await sheet.getByRole('button',{name:'Connect',exact:true}).click()
+    await expect.poll(()=>connecting).toBe(1)
+    await expect(sheet.getByText('Connecting',{exact:true})).toBeVisible()
+  }else{
+    await expect(code).toHaveText('synthetic-1');await expect(qr).toBeVisible();await expect(copy).toBeVisible()
+  }
+  await page.clock.runFor(6999)
+  expect(await page.evaluate(()=>Date.now())).toBe(expires*1000-1)
+  await expect(fresh).toHaveCount(0)
+  if(failure!=='connect delayed'){
+    await expect.poll(()=>reads).toBeGreaterThan(1)
+    await expect(code).toHaveText('synthetic-1');await expect(qr).toBeVisible();await expect(copy).toBeVisible()
+  }
+  await page.clock.runFor(1)
+  expect(await page.evaluate(()=>Date.now())).toBe(expires*1000)
+  await expect(sheet.getByRole('heading',{name:'That code has expired'})).toBeVisible({timeout:1500})
+  await expect(code).toHaveCount(0);await expect(qr).toHaveCount(0);await expect(copy).toHaveCount(0)
+  expect(pairs).toBe(1)
+  if(failure==='pairing confirmed late'){
+    // A later authoritative read still wins over the local expired display.
+    confirmed=true;await page.clock.runFor(2500)
+    await expect(sheet.getByRole('heading',{name:'Fixture phone is paired'})).toBeVisible()
+    await expect(sheet.getByRole('button',{name:'Pair another phone'})).toBeVisible()
+    await expect(fresh).toHaveCount(0);await expect(code).toHaveCount(0);await expect(qr).toHaveCount(0)
+    expect(pairs).toBe(1)
+    return
+  }
+  if(failure==='connect delayed'){
+    await expect(fresh).toBeDisabled()
+    finishConnect({address:'https://fixture.invalid',connected:true,approve:null})
+    await expect(fresh).toBeEnabled()
+    await expect(code).toHaveCount(0);await expect(qr).toHaveCount(0);await expect(copy).toHaveCount(0)
+  }
+  await expect(fresh).toBeEnabled()
+  await fresh.focus();await expect(fresh).toBeFocused();await fresh.press('Enter')
+  await expect(code).toHaveText('synthetic-2');await expect(qr).toBeVisible();await expect(copy).toBeVisible()
+  expect(pairs).toBe(2)
+})

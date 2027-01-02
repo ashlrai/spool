@@ -199,6 +199,18 @@ class JobMachineTests(unittest.TestCase):
         self.refused("job_ended", "ask", "create")
         self.assertEqual(self.do("ended"), ended)
 
+    def test_a_machine_that_nobody_ended_can_be_ended_by_what_comes_next(self):
+        self.ready()
+        self.do("ask", "destroy", "--lose-result")
+        doubt = self.do("answer", "unknown")
+        for _ in range(2):
+            self.assertEqual((doubt["next"]["action"], doubt["allowed"]), ("destroy", ["destroy"]))
+            self.do("ask", doubt["next"]["action"])
+            doubt = self.do("answer", "unknown")
+        self.do("ask", "destroy")
+        ended = self.do("answer", "done")
+        self.assertEqual((ended["lost"], ended["next"]), (True, None))
+
     def test_an_unknown_answer_about_a_known_machine_can_be_asked_again(self):
         self.ready()
         self.do("ask", "suspend")

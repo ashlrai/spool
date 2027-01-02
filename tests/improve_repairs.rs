@@ -356,10 +356,9 @@ fn what_fails_there_is_found_although_another_change_no_longer_fits() {
     }
 }
 
+/// The next one that is asked adds something to `b`.
 #[cfg(unix)]
-#[test]
-fn other_changes_land_while_it_looks_for_what_failed() {
-    let f = red_and_in_the_way("import time\ntime.sleep(2)\n");
+fn one_more(f: &Factory) {
     let more = json!({"b.py":"def value():\n    return 1\n\n\nANY = 1\n",
         "check_b.py":"from b import value\nassert value() in (0, 1)\n\
             assert value() == 1, 'case_of_b'\nfrom b import ANY\nassert ANY == 1\n"});
@@ -367,6 +366,13 @@ fn other_changes_land_while_it_looks_for_what_failed() {
     let change = json!({"brief":brief,"edits":more});
     fs::write(f.root().join("change"), change.to_string()).unwrap();
     f.json(&["improve", "continue"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn other_changes_land_while_it_looks_for_what_failed() {
+    let f = red_and_in_the_way("import time\ntime.sleep(2)\n");
+    one_more(&f);
     let run = |args: &[&str]| f.spool(args).stdout(Stdio::null()).spawn().unwrap();
     let time = ["--for-seconds", "60"];
     let mut both = [
@@ -433,4 +439,35 @@ fn what_a_search_sent_is_never_taken_for_the_work_of_somebody_else() {
         let there = f.git(&["show", &format!("origin/main:{file}.py")]);
         assert!(there.contains(&format!("return {value}")), "{file}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_request_only_gets_smaller_until_it_is_merged() {
+    let f = four_wait("import a, b, c, d");
+    f.ships();
+    let link = "https://github.com/acme/app/actions/runs/1/job/22";
+    f.checks(json!([{"name":"Windows","with":["c.py","return 1"],"detailsUrl":link}]));
+    fs::write(f.root().join("said"), "KeyError: 'nt'").unwrap();
+    assert_eq!(f.pass()["landed"], 4);
+    one_more(&f);
+    for _ in 0..4 {
+        f.turns(1);
+        if f.pass()["landed"] == 5 {
+            break;
+        }
+    }
+    let there = |file: &str| {
+        f.git(&["fetch", "-q", "origin", "main"]);
+        f.git(&["show", &format!("origin/main:{file}.py")])
+    };
+    let done = f.until("merged", json!(1));
+    assert_eq!((&done["landed"], &done["broke"]), (&json!(4), &json!(1)));
+    for (file, value) in [("a", 1), ("b", 1), ("c", 0), ("d", 1)] {
+        assert!(there(file).contains(&format!("return {value}")), "{file}");
+    }
+    // What landed since is with the next one.
+    assert!(!there("b").contains("ANY"));
+    f.until("merged", json!(2));
+    assert!(there("b").contains("ANY"));
 }

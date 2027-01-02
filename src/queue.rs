@@ -10,7 +10,7 @@ mod forecast;
 pub(crate) mod improve;
 mod land;
 mod receipt;
-mod schedule;
+pub(crate) mod schedule;
 mod split;
 mod tree;
 pub(crate) use forecast::forecast;
@@ -1425,6 +1425,13 @@ impl Queue<'_> {
     }
     fn duplicate(&self, id: &str, identity: &Identity, priority: u8) -> Result<Value> {
         let existing = self.get(id)?;
+        let (known, new) = (existing.identity.as_added(), identity.as_added());
+        ensure!(
+            existing.priority != priority
+                || known.definition_sha256 != new.definition_sha256
+                || known.input_sha256 == new.input_sha256,
+            "the files of {id} changed since it was added. Use a new ID for work on them as they are now"
+        );
         ensure!(
             existing.matches_submission(identity, priority),
             "ID belongs to a different submission, with another mission or priority. \
@@ -1653,7 +1660,7 @@ impl Queue<'_> {
 
     fn stored_snapshot(&self, entry: &Entry) -> Result<Snapshot> {
         let base = self.path(&entry.id);
-        let path = base.join("mission.json");
+        let path = base.join(after::mission(entry, &base));
         ensure!(path.symlink_metadata()?.is_file(), "invalid frozen mission");
         let mut mission: Mission = read(&path)?;
         let source = after::source(entry, &base);

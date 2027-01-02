@@ -842,7 +842,7 @@ fn refuses(clone: &Path, names: &[String]) -> bool {
 }
 
 struct Check {
-    label: &'static str,
+    label: String,
     argv: Vec<String>,
 }
 
@@ -854,7 +854,7 @@ fn npm_has_test(clone: &Path) -> bool {
     })
 }
 
-fn make_has_test(clone: &Path) -> bool {
+fn make_has(clone: &Path, name: &str) -> bool {
     fs::read_to_string(clone.join("Makefile")).is_ok_and(|makefile| {
         makefile.lines().any(|line| {
             if line.starts_with('\t') {
@@ -866,7 +866,7 @@ fn make_has_test(clone: &Path) -> bool {
                     && !rest.trim_start_matches(':').starts_with('=')
                     && targets
                         .split_ascii_whitespace()
-                        .any(|target| target == "test")
+                        .any(|target| target == name)
             })
         })
     })
@@ -887,15 +887,15 @@ fn pytest_in_pyproject(clone: &Path) -> bool {
 }
 
 fn check(options: &Options, repo: &str, clone: &Path) -> Result<Check> {
-    let new = |label, argv: &[&str]| Check {
-        label,
+    let new = |label: &str, argv: &[&str]| Check {
+        label: label.to_owned(),
         argv: argv.iter().map(|&arg| arg.to_owned()).collect(),
     };
     let pytest = || new("python3 -m pytest", &["python3", "-m", "pytest"]);
     let has = |name| clone.join(name).is_file();
     Ok(if !options.check.is_empty() {
         Check {
-            label: "a command of their own",
+            label: "a command of their own".into(),
             argv: options.check.clone(),
         }
     } else if repo.eq_ignore_ascii_case(SPOOL) {
@@ -913,10 +913,25 @@ fn check(options: &Options, repo: &str, clone: &Path) -> Result<Check> {
         new("npm test", &["npm", "test"])
     } else if has("pytest.ini") || pytest_in_pyproject(clone) {
         pytest()
-    } else if make_has_test(clone) {
+    } else if make_has(clone, "test") {
         new("make test", &["make", "test"])
     } else if has("pyproject.toml") {
         pytest()
+    } else if let Some(argv) = crate::checks::tests(clone)? {
+        let line = argv.join(" ");
+        let simple = |c: char| c.is_ascii_alphanumeric() || " ./:=_-".contains(c);
+        let simple = line.len() <= 60 && line.chars().all(simple);
+        Check {
+            label: if simple {
+                &*line
+            } else {
+                "the tests of the project"
+            }
+            .to_owned(),
+            argv,
+        }
+    } else if make_has(clone, "check") {
+        new("make check", &["make", "check"])
     } else {
         bail!("nothing here says how this project is checked. Name the command after `--`")
     })
@@ -1803,7 +1818,7 @@ impl Job<'_> {
         if !again(&SOON, still)? {
             return Ok(Err(Miss::but(CHANGED)));
         }
-        let label = site.check.label;
+        let label = &site.check.label;
         let mut body = format!(
             "{MARK}\nCloses #{}.\n\nAn agent wrote this through [`spool contribute`]({PAGE}), and nobody has read it yet. \
              The check, {label}, passed before the change and with it.",

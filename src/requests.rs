@@ -7,12 +7,12 @@ use crate::{
     contribute, inbox, queue,
     queue::improve::Hub,
     spec::{Mission, digest, find, read},
-    store::{lock, save},
+    store::{lock, now, save},
     team::bus::slack_next,
     transport, vault,
 };
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -72,7 +72,7 @@ enum Place {
     /// Open issues of one Jira project that have a label.
     Jira {
         /// Such as example.atlassian.net.
-        #[arg(long)]
+        #[arg(long, value_parser = host)]
         site: String,
         /// Key of the project, such as APP.
         #[arg(long)]
@@ -101,6 +101,15 @@ enum Place {
         #[arg(long, value_name = "FOLDER")]
         missions: PathBuf,
     },
+}
+
+/// The host of an address, as somebody copies it from a browser.
+fn host(address: &str) -> Result<String> {
+    let address = address.trim().to_lowercase();
+    let host = address
+        .split_once("://")
+        .map_or(&*address, |(_, rest)| rest);
+    Ok(host.split('/').next().unwrap_or_default().into())
 }
 
 #[derive(clap::Args)]
@@ -136,6 +145,27 @@ struct Ask {
     settings: Option<(PathBuf, Value)>,
 }
 
+/// An older Spool had one file for each project on GitHub, whatever a reader looked for there. One
+/// that looks for the same goes on where that one was.
+fn carry(old: &Path, file: &Path, settings: &Value) {
+    let cursor = |file: &Path| file.with_extension("json.cursor");
+    let looks_for = |settings: &Value| {
+        let words = [&settings["repository"], &settings["name"]].map(|word| {
+            let word = word.as_str().unwrap_or_default();
+            word.to_lowercase()
+        });
+        let kinds = settings["templates"].as_object();
+        (
+            words,
+            kinds.map(|kinds| kinds.keys().cloned().collect::<Vec<_>>()),
+        )
+    };
+    let same = || read(old).is_ok_and(|old: Value| looks_for(&old) == looks_for(settings));
+    if !cursor(file).exists() && same() {
+        let _ = crate::store::rename(&cursor(old), &cursor(file));
+    }
+}
+
 pub fn run(options: &Options, state: &Path) -> Result<Value> {
     let folder = state.join(FOLDER);
     fs::create_dir_all(&folder)?;
@@ -146,12 +176,25 @@ pub fn run(options: &Options, state: &Path) -> Result<Value> {
     options.from.usable()?;
     let _alone = lock(&folder.join(format!(".{}.lock", ask.name)))?;
     if let Some((file, settings)) = &ask.settings {
+        if let Place::Github { repo, .. } = &options.from {
+            let old = format!(".github-{}.json", repo.to_lowercase().replace('/', "-"));
+            carry(&folder.join(old), file, settings);
+        }
         save(file, settings)?;
     }
     let mut good = false;
     loop {
         let began = Instant::now();
-        let out = ask.once(state);
+        let out = ask.once(state).map_err(|error| options.from.refused(error));
+        if let (Ok(report), Place::Github { repo, .. }) = (&out, &options.from)
+            && let Some(why) = cut(report)
+        {
+            let (repo, at) = (repo.clone(), now());
+            save(
+                &folder.join(format!(".{}.gap", ask.name)),
+                &Gap { repo, why, at },
+            )?;
+        }
         let over = || Instant::now() >= end || queue::ENDED.load(Ordering::Acquire) > 0;
         if over() {
             return out;
@@ -225,6 +268,52 @@ impl Place {
         }
     }
 
+    /// What the number of a refusal means here and what to do. Spool never repeats the words of
+    /// the other side, since the key can be in them.
+    fn refused(&self, error: anyhow::Error) -> anyhow::Error {
+        let (who, host, key, jira) = match self {
+            Self::Linear { key, .. } => ("Linear", "api.linear.app", key, None),
+            Self::Jira {
+                site, project, key, ..
+            } => ("Jira", &**site, key, Some(project)),
+            _ => return error,
+        };
+        let said = error.to_string();
+        let number = said.strip_prefix("fetch failed with HTTP ");
+        let new = format!("Make a new one and keep it with: spool vault set {key} --for {host}");
+        let why = match (number.and_then(|number| number.parse().ok()), jira) {
+            (None, _) if said == "fetch failed" => format!(
+                "{host} gives no answer. Look at the connection, and in a company at HTTPS_PROXY"
+            ),
+            (None, _) => return error,
+            (Some(400), Some(project)) => format!(
+                "Jira knows no project {project} that this account can see (HTTP 400). Look at \
+                 --project and --email. The key {key} can have ended, too. {new}"
+            ),
+            (Some(404), Some(_)) => format!(
+                "there is no Jira at {host} that Spool can read (HTTP 404). It reads Jira in the \
+                 cloud of Atlassian, at an address such as example.atlassian.net"
+            ),
+            (Some(number @ (400 | 401)), _) => format!(
+                "{who} does not accept the key {key} (HTTP {number}). It can have ended. {new}"
+            ),
+            (Some(403), _) => format!(
+                "{who} does not let the key {key} read this (HTTP 403). Give its account the \
+                 right to, or take the key of another one"
+            ),
+            (Some(429), _) => {
+                format!("{who} asks for a pause (HTTP 429). Look again in some minutes")
+            }
+            (Some(number @ 500..), _) => {
+                format!("{who} itself has trouble (HTTP {number}). Look again later")
+            }
+            (Some(number), _) => {
+                format!("{who} gave an answer that Spool does not know (HTTP {number})")
+            }
+        };
+        anyhow::anyhow!(why)
+    }
+
     fn ask(&self, folder: &Path) -> Result<Ask> {
         let out = folder.to_str().context("expected a UTF-8 path")?;
         let jobs = folder.with_file_name("queue").join("jobs");
@@ -265,13 +354,17 @@ impl Place {
                 pull_request,
                 name,
             } => {
-                let place = format!("github-{}", repo.to_lowercase().replace('/', "-"));
-                let mut missions = json!({});
+                // Several can go on side by side for one project, and each has its own place in
+                // the list of events.
+                let (mut missions, mut place) = (json!({}), format!("{repo} {name}"));
                 for (kind, path) in [("mention", mention), ("pull_request", pull_request)] {
                     if let Some(path) = path {
                         missions[kind] = absolute(path)?.into();
+                        place += &format!(" {kind}");
                     }
                 }
+                let place = digest(place.to_lowercase().as_bytes());
+                let place = format!("github-{}", &place[..12]);
                 let file = folder.join(format!(".{place}.json"));
                 let settings = json!({"repository":repo,"name":name,"limit":AT_ONCE,
                     "templates":missions,"drafts":out});
@@ -339,7 +432,7 @@ impl Ask {
         // Those without an answer follow the mission that they were made from.
         let gone = inbox::gone(state);
         let mut open = waiting(state);
-        open.retain(|draft| !gone.contains(&format!("request-{}", draft.id)));
+        open.retain(|draft| !draft.declined(gone.iter()));
         let open: Vec<_> = open.iter().filter_map(|d| d.mission.file_name()).collect();
         let open = open.iter().map(|name| name.to_string_lossy());
         let open = json!(open.collect::<Vec<_>>()).to_string();
@@ -375,6 +468,36 @@ impl Ask {
     }
 }
 
+/// A time in a project on GitHub that no look has seen. It stays for the inbox, since nobody reads
+/// what a kept reader says.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Gap {
+    pub(crate) repo: String,
+    pub(crate) why: String,
+    pub(crate) at: u64,
+}
+
+pub(crate) fn gaps(state: &Path) -> Vec<Gap> {
+    let files = fs::read_dir(state.join(FOLDER)).into_iter().flatten();
+    let paths = files.flatten().map(|file| file.path());
+    let paths = paths.filter(|path| path.extension().is_some_and(|end| end == "gap"));
+    let gaps = paths.filter_map(|path| read(&path).ok());
+    gaps.filter(|gap: &Gap| gap.at + inbox::WEEK > now())
+        .collect()
+}
+
+fn cut(report: &Value) -> Option<String> {
+    let [from, to] = report["cut"].as_array()?.as_slice() else {
+        return None;
+    };
+    Some(format!(
+        "More happened than GitHub lists, which is the newest 300 events. Spool has not seen what \
+         people asked for between {} and {}.",
+        from.as_str()?,
+        to.as_str()?
+    ))
+}
+
 /// Messages that asked for something and cannot become a job.
 fn missed(report: &Value) -> Vec<String> {
     let rows = |key: &str| report[key].as_array().into_iter().flatten();
@@ -389,6 +512,7 @@ fn missed(report: &Value) -> Vec<String> {
         };
         format!("A message {why}.")
     }));
+    lines.extend(cut(report));
     lines
 }
 
@@ -464,6 +588,33 @@ pub(crate) struct Draft {
     pub more: usize,
     /// What the job gets of a pull request.
     pub note: String,
+    /// Its issue said something else when somebody was asked first.
+    edited: bool,
+    draft_sha256: String,
+}
+
+impl Draft {
+    /// What its question is called. A yes to one is none to other words.
+    pub(crate) fn key(&self) -> String {
+        match self.draft_sha256.get(..8).filter(|_| self.edited) {
+            Some(words) => format!("{}-{words}", self.id),
+            None => self.id.clone(),
+        }
+    }
+
+    /// Whether somebody said no to it, also in other words.
+    pub(crate) fn declined<'a>(&self, mut gone: impl Iterator<Item = &'a String>) -> bool {
+        let asked = format!("request-{}", self.id);
+        gone.any(|id| *id == asked || reworded(&asked, id))
+    }
+}
+
+/// Whether this is the question of that request with other words.
+pub(crate) fn reworded(asked: &str, id: &str) -> bool {
+    let rest = id
+        .strip_prefix(asked)
+        .and_then(|rest| rest.strip_prefix('-'));
+    rest.is_some_and(|rest| rest.len() == 8 && rest.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 pub(crate) fn waiting(state: &Path) -> Vec<Draft> {

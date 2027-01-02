@@ -302,15 +302,19 @@ fn a_mission_for_a_public_project_finds_out_that_it_is_public() {
     git(&["remote", "add", "origin", "https://github.com/made/up.git"]);
     let bin = root.join("bin");
     fs::create_dir(&bin).unwrap();
-    // It knows only whoever is signed in, and that is in the home folder.
-    let gh = "#!/bin/sh\ntest -f \"$HOME/signed-in\" && echo PUBLIC\n";
+    // It knows only whoever is signed in, and that is in the home folder or where settings are. In
+    // a company only a proxy leads there.
+    let gh = "#!/bin/sh\ntest -f \"$HOME/signed-in\" \\
+              && test \"$HTTPS_PROXY\" && test \"$XDG_CONFIG_HOME\" && echo PUBLIC\n";
     fs::write(bin.join("gh"), gh).unwrap();
     fs::set_permissions(bin.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(root.join("signed-in"), "").unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let look = || {
         let mut command = example.command(&["schedule", "nightly.json"]);
-        let out = command.env("PATH", &path).env("HOME", &root).output();
+        command.env("PATH", &path).env("HOME", &root);
+        command.env("HTTPS_PROXY", "http://127.0.0.1:9");
+        let out = command.env("XDG_CONFIG_HOME", &root).output();
         serde_json::from_slice::<Value>(&out.unwrap().stdout).unwrap()
     };
     let sha = look()["schedules"]["tidy"]["mission_sha256"].take();

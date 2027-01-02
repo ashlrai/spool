@@ -1179,7 +1179,8 @@ class WatchTests(unittest.TestCase):
             return real(*args, **kwargs)
 
         path = os.pathsep.join(("relative", str(self.root), ""))
-        given = {"PATH": path, "HOME": str(self.root), "WATCH_SECRET": "PRIVATE"}
+        kept = {"HOME": str(self.root), "https_proxy": "http://proxy.invalid", "XDG_CONFIG_HOME": "/settings"}
+        given = {"PATH": path, "WATCH_SECRET": "PRIVATE", **kept}
         output = io.StringIO()
         with patch.object(sys, "argv", self.command("--once")), contextlib.redirect_stdout(output):
             with patch.dict(watch.os.environ, given, clear=True), patch.object(
@@ -1188,7 +1189,7 @@ class WatchTests(unittest.TestCase):
                 self.assertEqual(watch.main(), 0)
         self.assertTrue(said)
         for env in said:
-            self.assertEqual(env, {"PATH": str(self.root), "HOME": str(self.root)})
+            self.assertEqual(env, {"PATH": str(self.root), **kept})
 
     def test_closed_output_exits_cleanly_and_keeps_the_job(self):
         reader, writer = os.pipe()
@@ -2261,13 +2262,77 @@ class WatchTests(unittest.TestCase):
         return [code, *(json.loads(line)["event"] for line in output.getvalue().splitlines())]
 
     def test_program_that_gets_another_name_while_it_is_read_is_still_the_same(self):
-        # Each shift of the queue gives the program a name of its own, and takes it away at its end.
+        # Each shift gives the program another name. A finite change can settle.
+        other = self.root / "older"
+
+        def rename():
+            if not other.exists():
+                os.link(self.controller, other)
+
+        self.assertEqual(self.while_read(rename), [0, "queued"])
+
+    def test_controller_link_removal_during_recheck_can_settle(self):
+        other = self.root / "older"
+        os.link(self.controller, other)
+        pins = watch.Pins()
+        pins.pin(self.controller, "spool")
+        info = self.controller.stat()
+        os.utime(self.controller, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000))
+        real_stamp, visits = watch.stamp, 0
+
+        def stamp(path):
+            nonlocal visits
+            mark = real_stamp(path)
+            if path == self.controller:
+                visits += 1
+                if visits == 2:
+                    other.unlink()
+            return mark
+
+        with patch.object(watch, "stamp", stamp):
+            pins.check()
+        self.assertFalse(other.exists())
+        self.assertEqual(pins.files[self.controller][1], watch.stamp(self.controller))
+
+    def test_program_whose_names_keep_changing_cannot_confirm_a_stable_read(self):
         other = self.root / "older"
 
         def rename():
             other.unlink() if other.exists() else os.link(self.controller, other)
 
-        self.assertEqual(self.while_read(rename), [0, "queued"])
+        refused = self.while_read(rename)
+        self.assertIsInstance(refused, dict)
+        self.assertEqual((refused["reason"], refused["component"]), ("trusted_input_changed", "spool"))
+        self.assertFalse(self.calls.exists())
+
+    def test_non_controller_pins_require_a_stable_stamp(self):
+        for kind, path in (("pool", self.pool), ("mission", self.mission), ("verify_file", self.guard)):
+            for recheck in (False, True):
+                with self.subTest(kind=kind, recheck=recheck):
+                    pins, other = watch.Pins(), self.root / "another"
+                    if recheck:
+                        pins.pin(path, kind)
+                        os.utime(path, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns + 1_000_000))
+                    real_stamp, visits = watch.stamp, 0
+
+                    def stamp(file):
+                        nonlocal visits
+                        mark = real_stamp(file)
+                        if file == path:
+                            visits += 1
+                            if visits == (2 if recheck else 1):
+                                os.link(path, other)
+                        return mark
+
+                    try:
+                        with patch.object(watch, "stamp", stamp), self.assertRaises(watch.Refused) as raised:
+                            pins.check() if recheck else pins.pin(path, kind)
+                        self.assertEqual(
+                            (raised.exception.fields["reason"], raised.exception.fields["component"]),
+                            ("trusted_input_changed", kind),
+                        )
+                    finally:
+                        other.unlink(missing_ok=True)
 
     def test_program_that_changes_while_it_is_read_is_refused_although_its_date_is_old(self):
         before, turns = self.controller.stat(), iter(range(1000))

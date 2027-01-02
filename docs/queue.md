@@ -271,6 +271,8 @@ spool service start queue schedule schedules.json
 
 The first line looks once. It says for each schedule what it did, or why it added nothing. The
 second [keeps it running](#keep-it-running) beside your shift and looks every minute.
+If a schedule that is kept running can add no job, for example since its mission changed, [your
+inbox](inbox.md) and `spool service status` say why until it can again.
 
 - **You approve each mission.** `mission_sha256` is the SHA-256 of its file. With another one
   nothing is added, and the answer names the right one. Read the mission, then put that in.
@@ -280,13 +282,19 @@ second [keeps it running](#keep-it-running) beside your shift and looks every mi
   with a `weekday` and `at`. `offset` is how far your clock is from UTC, also for the
   `minute` of an hour. It does not follow summer time.
 - **The precheck** is a program of yours that starts in the folder of `schedules.json`. Of
-  your terminal it sees only `PATH` and `HOME`. Only if it ends with exit code 0 is there
+  your terminal it sees only `PATH`, `HOME`, where settings are (`XDG_CONFIG_HOME`) and how it
+  reaches the internet, such as `HTTPS_PROXY`. Only if it ends with exit code 0 is there
   something to do. It may take 60 seconds, or up to an hour with `precheck_timeout_seconds`.
   Ctrl-C and `spool queue stop` end it, and then nothing is added.
 - **Never too many.** A schedule has at most one job at a time and adds up to `daily_limit` a
   day. If the computer slept at that time or the queue did not answer, the job is added
   late, but no later than an hour, or as long as `grace_seconds` says. After midnight it
   still counts for the day before.
+- **Nothing twice.** If the last job passed and its files are still the ones that it began with,
+  its change is not in the project yet. Then nothing is added, and the answer names that job. Land
+  its change, or change the mission.
+- **The name of a job** is that of the schedule with the day and the time at which it was due there,
+  as in `tidy-2027-01-02-0230`. If two files have a schedule of one name, a few letters follow.
 
 `spool queue stop` ends this for good too, like every kept `queue`.
 
@@ -329,6 +337,9 @@ and such a job is refused.
 If two of the changes meet in one file, both stay as long as they change other lines, or only add
 [what can stand together](#land-finished-changes-together) at the same place. If they do not go
 together, no agent is asked, and `spool queue status old` names the two. Send one of them back.
+
+If one of the jobs before it deletes a file that `old` only reads, `old` goes on without that file.
+If it may change that file, no agent is asked either, and its status says what to do.
 
 If a job fails, those behind it wait. Once [another try](#send-a-patch-back) of it has passed, they
 start from that, without a word from you. If you send back one that passed, all that have not begun
@@ -423,7 +434,8 @@ them changes a line that was there, it is a conflict. So it is where both would 
 - They add steps inside a function, or one of them goes on with what stands above.
 - The own check of the later job passes without it, since the other one did the same work.
 
-At the end, the own check of a job runs once more if another one changed a file that it needs.
+At the end, the own check of a job runs once more if another one changed or deleted a file that
+it needs.
 If the two do not go together, the later one is left out, as long as all else passes without
 it. If you want that one, merge the branch and land it after that.
 

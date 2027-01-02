@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronRight, Clipboard, Copy, Download, FileDiff, GitFork, Layers3, ListOrdered, ListTodo, MessageSquareText, Play, Plus, RefreshCw, Search, Settings2, Smartphone, type LucideIcon } from 'lucide-react'
 import { Brand } from './brands'
-import { inventory, isCredit, kinds, linksOf, nodeStates, ownLimit, readAt, ties, why } from './inventory'
+import { inventory, isCredit, kinds, linksOf, nodeStates, ownLimit, readAt, ties, timesLeft, why } from './inventory'
 import { numbered, placeOf, places } from './layout'
 import { absolute, allWork, assignmentWhy, count, currentJobs, duration, elapsed, endOf, formatNum, jobSays, jobsOf, jobTitle, lastUsed, meterName, modelName, otherCapabilities, outdated, percent, pretty, readingValid, recent, runName, running, shortId, staleQueue, targetLabel, targetReady, tones, until, views, waits, workerName, workerState, workName } from './model'
 import { hostIn, hostName, isSignIn, loginOf, ownLogin } from './names'
@@ -136,7 +136,7 @@ function AgentDetail({app,id,report}:{app:App;id:string;report?:TopologyReport|n
         <Detail label="Configured group slots">{show(g?.slots)}</Detail>
         <Detail label="Reserved group places">{stale?'Unknown':show(g?.active)}</Detail>
         <Detail label="Effective group places">{!stale&&known(free)&&known(places)&&free<=places?show(free)+' of '+show(places)+' free':'Unknown'}</Detail>
-        <Detail label="Estimated funded calls">{stale?'Unknown':show(w.funding?.funded)}</Detail>
+        <Detail label="Estimated funded calls">{!stale&&known(w.funding?.funded)?timesLeft(w.funding.funded):'Unknown'}</Detail>
         {stale&&<p className="caption warn" role="status">Last reading only. Current places and funding unknown.</p>}
         <p className="caption">Group places include Spool's reservations, not observed provider sessions. Funding is a pool estimate, not a provider concurrency entitlement.</p>
         {g&&<Detail label="Used so far">{formatNum(g.used)} {g.used===1?'unit':'units'}</Detail>}

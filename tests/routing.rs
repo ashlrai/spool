@@ -472,7 +472,7 @@ fn if_nobody_can_take_a_job_those_who_are_on_say_why() {
         said["error"].as_str().unwrap().to_owned()
     };
     off("template");
-    let ask = "requires --allow subscription";
+    let ask = "It needs your permission: --allow subscription, or --all-in for all";
     assert_eq!(
         refused(&[]),
         format!("Nobody can take this job now.\n  a: {ask}\n  b: {ask}")

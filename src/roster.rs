@@ -136,14 +136,7 @@ pub(crate) fn doctor(seen: &Value) -> String {
             Some(what) => format!("nobody has entered yet {what}"),
             None => why,
         };
-        let why = match why.strip_prefix("requires ") {
-            // On purpose, --all-in does not allow this one.
-            Some(option @ "--allow api") => {
-                format!("It needs your permission, because it can cost money: {option}")
-            }
-            Some(option) => format!("It needs your permission: {option}, or --all-in for all"),
-            None => why,
-        };
+        let why = crate::meter::asks(&why).unwrap_or(why);
         held += &format!("  {id:wide$}  {why}\n");
         if agent["leader_blocked"].is_null() {
             held += &format!("  {:wide$}  The leader can still ask it\n", "");

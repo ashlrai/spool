@@ -576,11 +576,14 @@ fn size_note(on: &Map<String>, sizes: &Map<InputTooLarge>) -> Option<String> {
     (!parts.is_empty()).then(|| input_note(&parts))
 }
 
+/// How the reasons of a job begin that waits for an agent.
+pub(crate) const NOBODY: &str = "Nobody can take this job now.";
+
 /// A compact status row exposes only the fixed diagnostic and numbers from
 /// the existing receipt, never arbitrary worker names or other error text.
 pub(crate) fn compact_input_size(why: &str) -> Option<String> {
     let mut lines = why.lines();
-    if lines.next()? != "Nobody can take this job now." {
+    if lines.next()? != NOBODY {
         return None;
     }
     let line = lines
@@ -623,7 +626,7 @@ fn nobody(
     if on.is_empty() {
         on = excluded;
     }
-    let mut text = "Nobody can take this job now.".to_owned();
+    let mut text = NOBODY.to_owned();
     // A worker that is not among those that the job names says nothing about its size.
     let named = |key: &String| m.allow_resources.is_empty() || m.allow_resources.contains(key);
     let mut asked = on.clone();
@@ -636,8 +639,11 @@ fn nobody(
             text.push_str(&reason);
         }
     }
-    let mut unread = false;
+    let (mut unread, mut paid) = (false, std::collections::BTreeSet::new());
     for (id, why) in &on {
+        if crate::meter::asks(why).is_some_and(|asks| asks.ends_with(crate::meter::COSTS)) {
+            paid.extend(workers(&pool.actions[id]).filter(|id| crate::agents::may_cost(pool, id)));
+        }
         // The app knows them by these names.
         let why = crate::meter::plain(pool, ledger, why);
         unread |= (why.contains("nobody has read yet") || why.ends_with("could not be read"))
@@ -646,6 +652,13 @@ fn nobody(
     }
     if text.contains("resource disabled") {
         text += &format!("\n{switch}");
+    }
+    if !paid.is_empty() {
+        let paid: Vec<_> = paid.into_iter().map(String::as_str).collect();
+        text += &format!(
+            "\nTo allow that for good: spool pool --connect {} --may-cost-money",
+            paid.join(",")
+        );
     }
     // A reason that is known follows right behind.
     if unread
@@ -1575,6 +1588,8 @@ impl Engine<'_> {
         };
         ensure!(pool.actions.contains_key(&name), "unknown proposed action");
         if let Some(reason) = excluded.get(&name) {
+            let asks = crate::meter::asks(reason);
+            let reason = asks.as_ref().unwrap_or(reason);
             ensure!(pin.is_none(), "{name} cannot take this job now: {reason}");
             bail!(NoEligibleAction(nobody(
                 pool,

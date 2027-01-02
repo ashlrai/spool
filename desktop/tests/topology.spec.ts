@@ -529,17 +529,19 @@ test('worker details distinguish configured slots, reserved places and effective
     s.groups.shared.active=3
     s.workers.devin={...s.workers.devin,slot_limit:5,funding:{...s.workers.devin.funding,free_slots:2,funded:7}}
     s.workers.serverless={...s.workers.devin,target:{kind:'serverless',provider:'example'},observation:null}
-    s.workers.computer={...s.workers.devin,target:{kind:'computer',provider:'example'},observation:null}
+    // Nobody set a limit here. The engine counts down from the largest number that it can hold.
+    const funding={...s.workers.devin.funding,funded:4294967294}
+    s.workers.computer={...s.workers.devin,funding,target:{kind:'computer',provider:'example'},observation:null}
   })
   await visit(page,'Everything')
-  for(const [name,kind] of [['Devin','VM'],['serverless','serverless'],['computer','computer use']]){
+  for(const [name,kind,times] of [['Devin','VM','7'],['serverless','serverless','7'],['computer','computer use','No limit']]){
     await open(name)
     await expect(sheet).toContainText('Subscription · configured '+kind+' target')
     await expect(sheet).toContainText('Launch hostThis computer')
     await expect(sheet).toContainText('Configured group slots4')
     await expect(sheet).toContainText('Reserved group places3')
     await expect(sheet).toContainText('Effective group places2 of 5 free')
-    await expect(sheet).toContainText('Estimated funded calls7')
+    await expect(sheet).toContainText('Estimated funded calls'+times)
     await expect(sheet).toContainText('not observed provider sessions')
     await expect(sheet).toContainText('not a provider concurrency entitlement')
     await close()
