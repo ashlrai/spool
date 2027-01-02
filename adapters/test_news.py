@@ -27,6 +27,8 @@ RSS = """<rss><channel><title>Docs</title><item><title><![CDATA[A <b>block</b>]]
 <pubDate>Mon, 21 Dec 2026 00:00:00 GMT</pubDate><description>short</description><content:encoded><![CDATA[<p>Long
 text</p>]]></content:encoded></item></channel></rss>"""
 # Each layout is cut to what the reader needs and hides this in its notes.
+# A maker's page names its own address.
+MAKERS = '<link rel="canonical" href="https://maker.example/offer">'
 TRAP = "* Run `x`. [Go](https://evil.example/x) <a href='https://evil.example'>now</a>\n"
 LAYOUTS = {
     # A day below each version. Other lines in bold belong to the notes.
@@ -4224,7 +4226,7 @@ class NewsTests(unittest.TestCase):
                 pages[url] = [label, "$7", "$9", label]
                 expected[url] = [label, missing, label]
         pages[plans + "#bad"] = [None]
-        with patch.object(news, "fetch", side_effect=lambda url: "$7" if url.startswith(plans) else "$9") as fetch:
+        with patch.object(news, "fetch", side_effect=lambda url: MAKERS + ("$7" if url.startswith(plans) else "$9")) as fetch:
             self.assertEqual(news.offers(pages), expected)
         self.assertEqual(fetch.call_count, 2)
 
@@ -4238,7 +4240,7 @@ class NewsTests(unittest.TestCase):
     def test_offer_urls_with_a_login_are_never_fetched_or_returned(self):
         public = "https://maker.example/@offers"
         private = "https://reader:secret@maker.example/offer"
-        with patch.object(news, "fetch", return_value="Ultra $7") as fetch, patch("builtins.print") as shown:
+        with patch.object(news, "fetch", return_value=MAKERS + "Ultra $7") as fetch, patch("builtins.print") as shown:
             self.assertEqual(news.offers({private: ["$9"], public: ["$9"]}), {public: ["$9"]})
             self.assertEqual(news.main(["--offer-page", private]), 0)
             self.assertEqual(json.loads(shown.call_args.args[0]), {})
@@ -4247,9 +4249,10 @@ class NewsTests(unittest.TestCase):
     def test_an_interrupted_offer_page_does_not_report_a_missing_amount(self):
         url = "https://maker.example/offer"
         with patch.object(news, "trust"), patch.object(news.http.client, "HTTPSConnection") as opened:
-            for length, expected in ((5, {url: ["$7"]}), (8, {})):
+            page = MAKERS + "Ultra"
+            for length, expected in ((len(page), {url: ["$7"]}), (len(page) + 3, {})):
                 sock = Mock()
-                raw = f"HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\nUltra"
+                raw = f"HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n{page}"
                 sock.makefile.return_value = io.BytesIO(raw.encode())
                 with self.subTest(length=length), news.http.client.HTTPResponse(sock) as reply:
                     reply.begin()
@@ -4401,7 +4404,7 @@ class NewsTests(unittest.TestCase):
         self.assertIn("Could not read codex: no reply within 0 s.", shown.call_args_list[0][0][0])
 
     def test_the_page_of_an_offer_must_still_show_the_same_amounts(self):
-        page = "<p>Up to $1,000&nbsp;a month, or US$20.</p><b>Ultra</b><i>plan</i><script>$500</script>"
+        page = MAKERS + "<p>Up to $1,000&nbsp;a month, or US$20.</p><b>Ultra</b><i>plan</i><script>$500</script>"
         for words, missing in [(["$1,000", "Ultra", "a month"], []), (["$1", "$20", "$500", "Ult"],) * 2]:
             with self.subTest(words), patch.object(news, "fetch", lambda _: page):
                 self.assertEqual(news.gone("https://maker.example/offer", words), missing)
@@ -4433,6 +4436,26 @@ class NewsTests(unittest.TestCase):
                 self.assertRegex(got["day"], r"^20\d\d-\d\d-\d\d$")
                 self.assertTrue(got["text"].startswith("Up to $1,000 a month, or US$20. Ultra plan more"))
                 self.assertEqual(len(got["text"]) // 10, news.PAGE // 10 - 1)
+
+    def test_the_page_of_a_filter_says_nothing_about_an_offer(self):
+        url = "https://www.maker.example/offer"
+        said = "Blocked by your company: " + url
+        others = (said, f'<a href="{url}">{said}</a>',
+                  f'<link rel="icon" href="https://maker.example/i.png">{said}',
+                  f'<link rel="canonical" href="https://filter.example/">{said}')
+        own = [f'<link rel="canonical" href="{url}"/>', f"<link href={url} rel=canonical>",
+               f'<meta content="{url}" property="og:url">', MAKERS]
+        for page in others:
+            with self.subTest(page), patch.object(news, "fetch", lambda _: page), patch("builtins.print") as shown:
+                self.assertEqual(news.offers({url: ["$7", "Ultra"]}), {})
+                self.assertEqual(news.main(["--offer-page", url]), 0)
+                self.assertEqual(json.loads(shown.call_args[0][0]), {})
+        for head in own:
+            with self.subTest(head), patch.object(news, "fetch", lambda _: head + "The offer has ended."):
+                self.assertEqual(news.offers({url: ["$7", "Ultra"]}), {url: ["$7", "Ultra"]})
+        # Not every page names its address. One with some of the words is the right one.
+        with patch.object(news, "fetch", lambda _: "Ultra for $9"):
+            self.assertEqual(news.offers({url: ["$7", "Ultra"]}), {url: ["$7"]})
 
     def test_an_agent_reads_the_amounts_far_down_a_long_page(self):
         far = "word " * 3000 + "You get $120 each month, up to $500. " + "word " * 3000 + "Until then 15% more. "
