@@ -657,7 +657,7 @@ fn from_one_yes_to_two_pull_requests_and_no_more() {
         "operator",
         "at most 2",
         "private_worker: 1 of here, on this computer",
-        "loads the packages",
+        "packages that the project's check needs with Cargo, Go or npm",
         "from a fork",
         "Nobody reads the change",
         "the tokens",
@@ -1078,6 +1078,57 @@ sys.exit(1)
             lab.round(json!({"issues":[1],"manifests":["package.json","package-lock.json"]}));
         assert_eq!(lab.records("detected"), [format!("{tool} test")], "{round}");
         assert_eq!(round["opened"], json!([]));
+    }
+}
+
+#[test]
+fn the_packages_of_npm_have_a_yes_of_their_own_and_fit_the_change() {
+    let lock = |version: &str| {
+        json!({"packages":{"":{},"node_modules/left":{"version":version,
+            "resolved":format!("https://registry.npmjs.org/left/-/left-{version}.tgz")}}})
+        .to_string()
+    };
+    let round = |loads: Value, change: Value| {
+        let lab = Lab::new();
+        let source = lab.dir().join("source");
+        fs::create_dir_all(source.join("libs/a")).unwrap();
+        for (name, text) in [
+            ("libs/a/package.json", r#"{"name":"a"}"#),
+            ("package.json", r#"{"scripts":{"test":"node --test"}}"#),
+            ("package-lock.json", &lock("1.0.0")),
+        ] {
+            fs::write(source.join(name), text).unwrap();
+        }
+        lab.rules("Run the tests.\n");
+        let npm = lab.dir().join("npm");
+        fs::write(&npm, PACKAGES).unwrap();
+        fs::set_permissions(npm, fs::Permissions::from_mode(0o700)).unwrap();
+        lab.yes(&["owner/project"]);
+        let yes = lab.dir().join(".spool/leftovers.json");
+        let mut said: Value = serde_json::from_slice(&fs::read(&yes).unwrap()).unwrap();
+        (said["check"], said["packages"], said["loads"]) = (json!([]), json!(true), loads);
+        fs::write(&yes, said.to_string()).unwrap();
+        let names = ["libs/a/package.json", "package-lock.json", "package.json"];
+        let out = lab.round(json!({"issues":[1],"manifests":names,"change":change}));
+        (lab.records("detected"), lab.published().len(), out)
+    };
+    let code = || json!({"code":"new\n"});
+    let (ci, test) = ("npm ci --ignore-scripts --no-audit --no-fund", "npm test");
+    // A yes to Cargo and Go is none to npm.
+    for loads in [json!([]), json!(["cargo", "go", "pip"])] {
+        let (ran, opened, out) = round(loads, code());
+        assert_eq!((ran, opened), (vec![test.to_owned()], 0), "{out}");
+    }
+    let all = [ci, test, test].map(str::to_owned).to_vec();
+    let (ran, opened, out) = round(json!(["npm"]), code());
+    assert_eq!((&ran, opened), (&all, 1), "{out}");
+    // What was loaded for the old files says nothing about the new ones.
+    for change in [
+        json!({"package-lock.json":lock("2.0.0")}),
+        json!({"libs/a/package.json":r#"{"name":"a","dependencies":{"left":"2"}}"#}),
+    ] {
+        let (ran, opened, out) = round(json!(["npm"]), change);
+        assert_eq!((&ran, opened), (&all, 0), "{out}");
     }
 }
 

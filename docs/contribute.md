@@ -154,8 +154,9 @@ What Cargo, Go and npm need for it is loaded before, into a folder of its own th
 afterwards. It comes only from crates.io, the registry of npm or through the usual proxy of Go.
 That happens away from the settings of the project, and starts nothing of it or of a package. A
 project that takes something straight from a repository, or a project in Node without the lock
-file of npm, gets none of this. Whoever said yes to `--weekly` before
-Spool could do it says so again to allow it.
+file of npm, gets none of this. Neither does a change to a `package.json` or that lock file,
+because what was loaded belongs to the old ones. A yes to `--weekly` covers only the tools that
+Spool named then. Say it again to allow the others.
 
 A check says less if the change also changed what it runs. So the pull request names each file
 in which it did that, such as `package.json` or `pytest.ini`, and each test that was there and

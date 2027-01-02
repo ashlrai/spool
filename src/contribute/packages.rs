@@ -17,8 +17,17 @@ const CRATES: [&str; 2] = [
     "sparse+https://index.crates.io/",
 ];
 
+/// The tools beside Cargo and Go whose packages Spool can load. A yes names each of them, and
+/// one from before Spool knew a tool does not cover it.
+pub(super) const MORE: [&str; 1] = ["npm"];
+/// What says which packages npm loads. Cargo and Go read theirs again in the check, and end if
+/// one is not there. Node takes what lies there.
+const NPM: [&str; 3] = ["package.json", "package-lock.json", "npm-shrinkwrap.json"];
+
 pub(super) struct Packages {
     dir: tempfile::TempDir,
+    /// The files that they were loaded for, by their names alone.
+    of: &'static [&'static str],
     /// What tells its tool where they are, in the words of a shell.
     env: &'static str,
 }
@@ -28,18 +37,34 @@ const OVER: &str = "over";
 
 impl Packages {
     /// What this check needs, if it needs something and all of it could be loaded.
-    pub(super) fn get(clone: &Path, names: &[String], check: &[String]) -> Result<Option<Self>> {
-        if names.iter().any(|name| Path::new(name).starts_with(FOLDER)) {
+    pub(super) fn get(
+        clone: &Path,
+        names: &[String],
+        check: &[String],
+        never: &[&str],
+    ) -> Result<Option<Self>> {
+        let tool = match check.first().map_or("", String::as_str) {
+            "npx" | "node" => "npm",
+            tool => tool,
+        };
+        let here = names.iter().any(|name| Path::new(name).starts_with(FOLDER));
+        if here || never.contains(&tool) {
             return Ok(None);
         }
         let dir = tempfile::tempdir()?;
-        let env = match check.first().map(String::as_str) {
-            Some("cargo") => cargo(dir.path(), clone, names)?,
-            Some("go") => go(dir.path(), clone, names)?,
-            Some("npm" | "npx" | "node") => npm(dir.path(), clone, names)?,
-            _ => None,
+        let (of, env) = match tool {
+            "cargo" => (&[][..], cargo(dir.path(), clone, names)?),
+            "go" => (&[][..], go(dir.path(), clone, names)?),
+            "npm" => (&NPM[..], npm(dir.path(), clone, names)?),
+            _ => return Ok(None),
         };
-        Ok(env.map(|env| Self { dir, env }))
+        Ok(env.map(|env| Self { dir, of, env }))
+    }
+
+    /// Whether they are also the ones of the project with this change.
+    pub(super) fn fit(&self, edits: &Map<Option<String>>) -> bool {
+        let file = |name: &String| name.rsplit('/').next().unwrap_or(name).to_owned();
+        !edits.keys().any(|name| self.of.contains(&&*file(name)))
     }
 
     /// Put them into a copy of the project. Returns the command that has the check use them.
@@ -52,6 +77,14 @@ impl Packages {
 }
 
 type Found = Option<&'static str>;
+
+/// The tools that a yes leaves out.
+pub(super) fn never(cargo_and_go: bool, loads: &[String]) -> Vec<&'static str> {
+    let more = MORE.into_iter();
+    let more = more.filter(|tool| !loads.iter().any(|one| one == tool));
+    let first = ["cargo", "go"].into_iter().filter(|_| !cargo_and_go);
+    first.chain(more).collect()
+}
 
 /// Each file of the project with such a name, and what is in it.
 fn texts(clone: &Path, names: &[String], file: &str) -> Result<Vec<String>> {

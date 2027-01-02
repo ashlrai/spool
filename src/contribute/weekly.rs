@@ -3,7 +3,7 @@
 //! `spool service` starts a pass again and again, so one that finds nothing to do ends.
 use super::{
     AWAY, DAY, GitHub, Helpers, NO_COMMENT, NO_ROOM, OPEN_PR_LIMIT, Options, SPOOL, STOPPED,
-    answer, consent, helpers, keep_tried, person, tried, tried_text, turn, visit,
+    answer, consent, helpers, keep_tried, packages, person, tried, tried_text, turn, visit,
 };
 use crate::{
     holdings::{self, called},
@@ -70,9 +70,12 @@ pub(super) struct Yes {
     /// before Spool could do that has not said yes to it.
     #[serde(default)]
     pub answers: bool,
-    /// That it loads the packages that a check needs. The same holds for this.
+    /// That it loads the packages that a check needs with Cargo or Go. The same holds for this.
     #[serde(default)]
     pub packages: bool,
+    /// The other tools for which it does that.
+    #[serde(default)]
+    pub loads: Vec<String>,
 }
 
 /// One job that an agent did for a project, or tried to.
@@ -562,6 +565,7 @@ pub(super) fn start(
         since: now(),
         answers: true,
         packages: true,
+        loads: packages::MORE.map(String::from).to_vec(),
     };
     fs::create_dir_all(state)?;
     save(&state.join(YES), &yes)?;
@@ -721,7 +725,7 @@ fn allowed(pool: &Pool, state: &Path, projects: &[String]) -> Result<Result<Opti
         no_numbers: yes.no_numbers,
         check: yes.check,
         standing: true,
-        no_packages: !yes.packages,
+        never: packages::never(yes.packages, &yes.loads),
         ..Options::default()
     }))
 }
