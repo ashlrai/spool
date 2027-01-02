@@ -2180,14 +2180,13 @@ impl Round<'_> {
             Ok(made) => made,
             Err(error) => return self.spoiled(index, &error),
         };
-        let writer = entry.writer.clone().context("missing writer")?;
         let repairs = self.progress.log[index].repairs.clone();
         let removed = look::removed(&self.tree, &before, &after);
         let held = look::held(&self.tree, &removed, &brief, repairs.as_deref());
         let mut undoes = look::undone_jobs(&self.tree, &removed);
         let change = &mut self.progress.log[index];
         change.title = Some(title(&brief));
-        change.by = Some(writer);
+        change.by.clone_from(&entry.writer);
         change
             .old_tests_that_fail
             .clone_from(&entry.old_tests_that_fail);
@@ -3636,7 +3635,7 @@ pub(crate) fn closed(state: &Path) -> Vec<(bool, Vec<String>)> {
 
 pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let id = match &action {
-        Action::Draft(opts) => return draft::write(opts),
+        Action::Draft(_) => unreachable!(),
         Action::Repairs { program } => return repairs::run(program),
         Action::Run(Run { id, .. })
         | Action::Status { id, .. }
@@ -3666,6 +3665,10 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             }
             if let Some(newest) = newest::view(state) {
                 out["newest"] = newest;
+            }
+            // Whoever looks here from the app has no other place to see what it is for.
+            if let Some(known) = state.parent().and_then(|at| draft::known(at, pool)) {
+                out["program"] = known;
             }
             return Ok(out);
         }

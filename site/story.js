@@ -26,6 +26,14 @@ function story(canvas) {
   Object.assign(caption.style,{padding:'0 20px 12px',background:'var(--paper)'})
   Object.assign(title.style,{fontSize:'clamp(26px,7.1vw,36px)',lineHeight:'1.08',marginBottom:'8px'})
   Object.assign(copy.style,{fontSize:'clamp(16px,4.25vw,19px)',lineHeight:'1.4'})
+  const wash=document.createElement('div'), leaving=document.createElement('div')
+  const oldTitle=title.cloneNode(false), oldCopy=copy.cloneNode(false)
+  wash.className='caption-wash';leaving.className='caption-flight';leaving.setAttribute('aria-hidden','true')
+  Object.assign(wash.style,{position:'absolute',inset:'0',borderRadius:'inherit',background:'var(--wash)',pointerEvents:'none'})
+  Object.assign(leaving.style,{position:'absolute',inset:'18px 14px',display:'none',alignContent:'center',pointerEvents:'none'})
+  for(const line of [title,copy])line.style.position='relative'
+  leaving.append(oldTitle,oldCopy);caption.prepend(wash);caption.append(leaving)
+  let flightKey='', incoming=[], outgoing=[]
   const words=steps.map(step=>[one('h1,h2',step),one('p',step)])
   const mapDetails=one('details',steps[1]), nightDetails=one('details',steps[2])
   const evidence=[...all(':scope > p',steps[2]).slice(1),one('.key',steps[2])]
@@ -55,18 +63,62 @@ function story(canvas) {
     compactExtra=active?before-root.getBoundingClientRect().height:0
   }
 
-  function captionWords(heading,body) {
-    for (const [line,original] of [[title,heading],[copy,body]]) {
-      line.replaceChildren()
-      for (const token of original.textContent.match(/\S+|\s+/g)??[]) {
-        if (/^\s+$/.test(token)) line.append(token)
-        else {
-          const word=document.createElement('span')
-          word.style.display='inline-block'
-          word.textContent=token
-          line.append(word)
-        }
+  function writeWords(line,original) {
+    line.replaceChildren()
+    for (const token of original.textContent.match(/\S+|\s+/g)??[]) {
+      if (/^\s+$/.test(token)) line.append(token)
+      else {
+        const word=document.createElement('span')
+        word.style.display='inline-block'
+        word.textContent=token
+        line.append(word)
       }
+    }
+  }
+  function captionWords(heading,body) {
+    writeWords(title,heading);writeWords(copy,body)
+  }
+  function flightGeometry(lines) {
+    const card=caption.getBoundingClientRect()
+    return lines.flatMap((line,i)=>[...line.children].map((word,j,all)=>{
+      const r=word.getBoundingClientRect()
+      return {word,top:r.top-card.top,bottom:r.bottom-card.top,delay:(i ? .045 : 0)+.11*j/max(1,all.length-1)}
+    }))
+  }
+  function flyCaption(s) {
+    const whole=floor(s), fraction=s-whole, flying=whole<3&&fraction>.22&&fraction<.82
+    const chapter=flying?whole+1:Math.round(s), key=flying?`flight-${whole}`:`still-${chapter}`
+    if(flightKey!==key) {
+      captionWords(...words[chapter])
+      leaving.style.display=flying?'grid':'none'
+      if(flying) {
+        writeWords(oldTitle,words[whole][0]);writeWords(oldCopy,words[whole][1])
+        incoming=flightGeometry([title,copy]);outgoing=flightGeometry([oldTitle,oldCopy])
+      }
+      flightKey=key
+    }
+    if(!flying) {wash.style.opacity=1;return}
+    // Two visual-only layers, never a second spoken caption. The old words
+    // fly into the diagram, then new words rise into their place. The
+    // separation check dissolves a trailing word before it can lap a new one.
+    const p=clamp((fraction-.22)/.60), box=caption.getBoundingClientRect()
+    const stageBottom=stage.getBoundingClientRect().bottom, headerBottom=header.getBoundingClientRect().bottom
+    const rise=min(135,scene.clientHeight*.48)
+    wash.style.opacity=1-.85*sin(PI*p)
+    let first=Infinity
+    for(const item of incoming) {
+      const q=ease(clamp((p-.45-item.delay)/.395))
+      const down=min(40,max(0,stageBottom-box.top-item.bottom-4))*(1-q)
+      item.word.style.opacity=q
+      item.word.style.transform=`translateY(${down}px)`
+      if(q>.06)first=min(first,item.top+down)
+    }
+    for(const item of outgoing) {
+      const q=clamp((p-item.delay)/.68), lift=ease(q)
+      const up=min(rise,max(0,box.top+item.top-headerBottom-8))*lift
+      const fade=1-ease(clamp((q-.35)/.65)), apart=clamp((first-item.bottom+up-4)/12)
+      item.word.style.opacity=fade*apart
+      item.word.style.transform=`translateY(${-up}px)`
     }
   }
 
@@ -154,9 +206,10 @@ function story(canvas) {
     compactChapters(continuous)
     if (continuous) track.style.height=`calc(246svh + ${42+compactExtra}px)`
     Object.assign(stage.style,{top:continuous?`${top}px`:'',height:continuous?`calc(${view} - ${top}px)`:'',display:continuous?'flex':'',flexDirection:continuous?'column':'',justifyContent:continuous?'center':'',background:continuous?'var(--paper)':'',overflow:continuous?'visible':''})
-    Object.assign(scene.style,{display:continuous?'block':'contents',position:continuous?'relative':'',overflow:continuous?'hidden':'',width:continuous?'100%':'',height:''})
+    Object.assign(scene.style,{display:continuous?'block':'contents',position:continuous?'relative':'',overflow:continuous?'hidden':'',width:continuous?'100%':'',height:'',zIndex:continuous?'1':''})
     Object.assign(canvas.style,{position:continuous?'absolute':'',top:continuous?'0':'',height:continuous?`min(54svh,calc(${view} - ${top+150}px))`:'',flexShrink:continuous?'0':''})
-    Object.assign(caption.style,{textAlign:continuous?'center':'',background:continuous?'var(--wash)':'var(--paper)',margin:continuous?'0 12px 8px':'',padding:continuous?'18px 14px':'0 20px 12px',borderRadius:continuous?'22px':'',minHeight:'',display:continuous?'grid':'',alignContent:continuous?'center':'',overflow:continuous?'hidden':''})
+    Object.assign(caption.style,{textAlign:continuous?'center':'',position:continuous?'relative':'',zIndex:continuous?'0':'',background:continuous?'transparent':'var(--paper)',margin:continuous?'0 12px 8px':'',padding:continuous?'18px 14px':'0 20px 12px',borderRadius:continuous?'22px':'',minHeight:'',display:continuous?'grid':'',alignContent:continuous?'center':'',overflow:continuous?'visible':''})
+    flightKey='';leaving.style.display='none';wash.style.opacity=1
     if (continuous) {
       // Reserve the tallest chapter once, so a text change cannot move the
       // picture under the reader's eyes at the crossing.
@@ -175,7 +228,8 @@ function story(canvas) {
       const box = {x:16,y:8,w:W-32,h:H-16}
       tell(box)
       films = [{el:canvas,W,H,tools,shapes:[tangle(box),map(box),night(box),loop(box)]}]
-      closeTheLoop(phoneWhere()??3)
+      const phase=phoneWhere()??3
+      closeTheLoop(phase);flyCaption(phase)
       if (marksReady) {
         const hole=holes[0]
         size(hole)
@@ -510,24 +564,9 @@ function story(canvas) {
       if (position === null) return
       const s = calm ? max(1, Math.round(position)) : position
       if (continuous && films[0].at!==s) {
-        const chapter=Math.round(s), [heading,body]=words[chapter], offset=s-chapter
         caption.hidden=false
-        if (title.textContent!==heading.textContent) {
-          captionWords(heading,body)
-        }
-        // A single masked card with individually staggered words. Earlier
-        // words settle before later ones; old words rise first in reverse
-        // order. All words remain readable even at the exact crossing.
-        const reach=.5-Math.abs(offset)
-        for (const [line,delay,spread] of [[title,0,.1],[copy,.06,.14]]) {
-          const children=[...line.children], last=max(1,children.length-1)
-          for (const [i,word] of children.entries()) {
-            const settled=ease(clamp((reach-delay-spread*i/last)/.30))
-            word.style.opacity=.68+.32*settled
-            word.style.transform=`translateY(${-Math.sign(offset)*(1-settled)*8}px)`
-          }
-        }
         closeTheLoop(s)
+        flyCaption(s)
       }
       const film=films[0]
       if (!continuous || film.at!==s || seen.has(canvas)) {
