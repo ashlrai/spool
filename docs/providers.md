@@ -564,8 +564,8 @@ command for each.
 | --- | --- | --- |
 | [Muse Code](https://dev.meta.ai/docs/muse-code) | `muse` |  |
 | [Cursor](https://docs.grok.com/build) | `cursor` | Yes, 2026.12.15 |
-| [GitHub Copilot](https://docs.github.com/en/copilot/how-tos/copilot-cli) | `copilot` |  |
-| [Gemini CLI](https://geminicli.com/docs/) | `gemini` |  |
+| [GitHub Copilot](https://docs.github.com/en/copilot/how-tos/copilot-cli) | `copilot` | Yes, 1.0.129 |
+| [Gemini CLI](https://geminicli.com/docs/) | `gemini` | Yes, 0.74.1 |
 | [OpenCode](https://opencode.ai/docs/cli) | `opencode` | Yes, 1.19.6 |
 | [Goose](https://goose-docs.ai/docs/quickstart) | `goose` | Yes, 1.64.0 |
 | [Aider](https://aider.chat/docs/install.html) | `aider` | Yes, 0.86.2 |
@@ -575,7 +575,7 @@ command for each.
 | [Kiro](https://kiro.dev/docs/cli) | `kiro` |  |
 | [Kimi Code](https://moonshotai.github.io/kimi-code/) | `kimi` |  |
 | [Qwen Code](https://qwenlm.github.io/qwen-code-docs/) | `qwen-code` | Yes, 0.31.0 |
-| [Mistral Vibe](https://docs.mistral.ai/vibe/code/overview) | `vibe` |  |
+| [Mistral Vibe](https://docs.mistral.ai/vibe/code/overview) | `vibe` | Yes, 3.2.10 |
 | [Droid](https://docs.factory.ai/cli/getting-started/quickstart) | `droid` |  |
 | [Auggie](https://docs.augmentcode.com/cli/overview) | `auggie` |  |
 | [Junie](https://junie.jetbrains.com/docs/junie-cli.html) | `junie` |  |
@@ -586,7 +586,7 @@ command for each.
 | [Continue](https://docs.continue.dev/cli/headless-mode) | `continue` | Yes, 1.5.47 |
 | [Warp](https://docs.warp.dev/reference/cli/) | `warp` |  |
 | [OpenClaw](https://docs.openclaw.ai/cli/agent) | `openclaw` |  |
-| [Crush](https://github.com/charmbracelet/crush) | `crush` |  |
+| [Crush](https://github.com/charmbracelet/crush) | `crush` | Yes, 1.2.1 |
 | [Qoder](https://docs.qoder.com/cli/acp) | `qoder` |  |
 | [CodeBuddy](https://www.workbuddy.ai/docs/cli/acp) | `codebuddy` |  |
 | [IBM Bob](https://bob.ibm.com/docs/shell/features/acp) | `ibm-bob` |  |
