@@ -679,19 +679,21 @@ impl View {
     }
 
     /// Whether a chat with this name is open: a heading, the title of a window or the row that is
-    /// selected says so. A count of what is new can stand beside the name.
+    /// selected says so. A count of what is new can stand beside the name there, in brackets. Any
+    /// other number tells two chats apart.
     pub fn in_chat(&self, name: &str) -> bool {
-        let bare = |text: &str| {
-            let text = text.replace(char::is_numeric, "").to_lowercase();
+        let plain = |text: &str| {
             let words: Vec<_> = text.split_whitespace().collect();
-            let mark = |c: char| !c.is_alphanumeric();
-            words.join(" ").trim_matches(mark).to_owned()
+            words.join(" ").to_lowercase()
         };
+        let bare = |text: &str| text.trim_matches(|c: char| !c.is_alphanumeric()).to_owned();
         let titles = self.lines.iter().map(|l| &l.part);
         let titles = titles.filter(|p| matches!(p.role.as_str(), "Window" | "Heading"));
-        let mut titles = titles.map(|p| &p.name).chain(&self.chosen);
-        let name = bare(name);
-        !name.is_empty() && titles.any(|title| bare(title) == name)
+        let titles = titles.map(|p| &p.name).chain(&self.chosen);
+        let mut titles = titles.map(|title| plain(title)).filter(|t| !t.is_empty());
+        let name = plain(name);
+        let short = bare(&name);
+        titles.any(|t| t == name || !short.is_empty() && bare(uncounted(&t)) == short)
     }
 
     /// The first window, and whether another process draws something in it or
@@ -1033,6 +1035,21 @@ impl View {
             text += CUT;
         }
         text
+    }
+}
+
+/// A title without the count of what is new in brackets, as in "(3) Family" or "Family [99+]".
+fn uncounted(title: &str) -> &str {
+    let count = |text: &str| {
+        text.starts_with(char::is_numeric) && text.chars().all(|c| c.is_numeric() || c == '+')
+    };
+    let first = title.strip_prefix(['(', '[']);
+    let first = first.and_then(|rest| rest.split_once([')', ']']));
+    let last = title.strip_suffix([')', ']']);
+    let last = last.and_then(|rest| rest.rsplit_once(['(', '[']));
+    match (first, last) {
+        (Some((new, name)), _) | (_, Some((name, new))) if count(new) => name,
+        _ => title,
     }
 }
 

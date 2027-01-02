@@ -2440,7 +2440,7 @@ fn a_chat_has_a_name_and_an_app() {
     for (chat, app, good) in [
         ("Claude Duet", true, true),
         ("Claude Duet", false, false),
-        ("12", true, false),
+        ("+1 555 0100", true, true),
         ("Claude\nDuet", true, false),
         ("", true, false),
     ] {

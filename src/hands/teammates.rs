@@ -981,6 +981,28 @@ mod tests {
         assert_eq!(went, Some(Some(true)));
     }
 
+    /// Only a count of what is new can stand beside its name.
+    #[test]
+    fn a_number_in_the_name_of_a_chat_tells_it_from_the_others() {
+        for (chat, title, open) in [
+            ("Agent 2", "Agent 3", false),
+            ("Agent 2", "Agent", false),
+            ("Agent", "Agent 2", false),
+            ("+1 555 0100", "+1 555 0101", false),
+            ("+1 555 0100", "+1 555 0100", true),
+            ("Agent 2", "agent  2", true),
+            ("Agent 2", "(3) Agent 2", true),
+            ("Agent 2", "Agent 2 [99+]", true),
+        ] {
+            let mut room = Room::new(Room::chat());
+            room.hands.chat = Some(("Chat".into(), chat.into()));
+            let heading = part("Heading", title, &[]);
+            room.change(|app| app.windows[0].kids.push(heading));
+            let seen = room.hands.look(Read::Full, 200);
+            assert_eq!(seen.is_ok(), open, "{chat}, while {title} is open");
+        }
+    }
+
     /// Send was pressed, and the words still stand in their field.
     #[test]
     fn what_the_app_did_not_take_was_not_sent() {
