@@ -1641,6 +1641,26 @@ fn an_update_that_never_began_is_tried_again() {
 
 #[cfg(unix)]
 #[test]
+fn an_update_that_a_person_took_back_is_done_again_when_they_ask() {
+    let p = Pool::new();
+    let mut done = software(p.now);
+    let row = &mut done["tools"]["codex"];
+    (row["state"], row["current"]) = (json!("updated"), json!("1.1.0"));
+    p.stub("ssh", &done);
+    let args = "upkeep apply --tool codex --expect-current 1.0.0 --expect-available 1.1.0";
+    let args: Vec<_> = args.split(' ').chain(["--host", PEER]).collect();
+    assert_eq!(p.ok(&args)["status"], "updated");
+    // The person went back to 1.0.0. Nothing undoes that by itself.
+    let left = p.ok(&args);
+    assert_eq!(left["status"], "already_attempted");
+    assert!(left["next"].as_str().unwrap().contains("--now"), "{left}");
+    assert_eq!(p.ok(&[&args[..], &["--now"]].concat())["status"], "updated");
+    let calls = fs::read_to_string(p.root().join("calls")).unwrap();
+    assert_eq!(calls.matches("--apply").count(), 2, "{calls}");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_tool_that_is_held_back_keeps_no_other_from_its_update() {
     let p = Pool::new();
     let ready = &software(p.now)["tools"]["codex"];

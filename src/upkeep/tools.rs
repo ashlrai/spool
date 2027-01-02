@@ -616,9 +616,14 @@ pub fn apply(
         if matches!(last.status.as_str(), "updated" | "observed")
             && last.from == current
             && last.to == target
+            && !asked
         {
+            let next = format!(
+                "Spool updated {tool} to {target} before. Whoever went back to {current} keeps \
+                 that until the next version. Add --now to update it again."
+            );
             return Ok(
-                json!({"status":"already_attempted","host":host,"tool":tool,"attempt":last}),
+                json!({"status":"already_attempted","host":host,"tool":tool,"attempt":last,"next":next}),
             );
         }
     }
