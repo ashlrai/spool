@@ -11,6 +11,8 @@
 //! looks up on GitHub what people ask for.
 mod areas;
 mod cloud;
+pub(crate) mod draft;
+mod follow;
 mod issues;
 mod longest;
 mod look;
@@ -27,7 +29,13 @@ use super::{
     tree::{Glance, Tree, Trial},
     *,
 };
-use crate::{checks, cores, engine::billing, flow, pace, transport};
+use crate::{
+    checks, cores,
+    engine::billing,
+    flow, pace,
+    prove::{INSIDE, planted},
+    transport,
+};
 pub(crate) use issues::{RIGHTS, seen, unlinked};
 pub(crate) use issues::{ready, ready_issues};
 #[cfg(test)]
@@ -35,7 +43,7 @@ pub(crate) use offer::TAKING;
 pub(crate) use offer::code;
 pub(super) use ship::shorten;
 pub(crate) use ship::verify as check_delivery;
-pub(crate) use ship::{Hub, called_test, check_lines};
+pub(crate) use ship::{Hub, called_test, check_lines, complete};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -94,6 +102,8 @@ const ANGLES: &[(&str, &str)] = &[
     ),
 ];
 const SIMPLIFY: &str = "simplify";
+/// What an area gets first that has no test yet.
+const FIRST_TESTS: &str = "first_tests";
 const TENFOLD: &str = "tenfold";
 const VERDICT: &str = "verdict.json";
 const FORM: &str = "verdict.json needs exactly verdict (land or refuse), reason (40 to 600 characters), quote (one exact line from change.diff) and optionally next, with public (true or false).";
@@ -131,6 +141,8 @@ const ERRORS: usize = 2;
 /// Why the ideas for an area that the program does not have any more go nowhere.
 const LOST: &str = "No area of the program has its files now, so its ideas wait. Name them in the program and start the loop again.";
 const LOG: usize = 400;
+/// The parts of a program, listed and found.
+const MOST_AREAS: usize = 256;
 /// Changes at once, if the program does not say.
 const FEW: usize = 3;
 /// How long to wait when the checks fail without any new change.
@@ -138,6 +150,8 @@ const RETRY: Duration = Duration::from_secs(300);
 
 #[derive(clap::Subcommand)]
 pub enum Action {
+    /// Write a first improve.json here, from the files and the checks.json of a project.
+    Draft(draft::Options),
     /// Queue, land and review improvements until the time is up or nothing is left to do.
     Run(Run),
     /// Prepare independent branches for opt-in tested dependency repairs.
@@ -229,8 +243,14 @@ pub struct Program {
     #[serde(default)]
     #[schemars(length(max = 4096))]
     aim: String,
-    #[schemars(length(min = 1, max = 256))]
+    /// The parts that agents may change. Only with `find_areas` can there be none.
+    #[serde(default)]
+    #[schemars(length(max = 256))]
     areas: Vec<Area>,
+    /// Also take every other source with a test of its own name, as `spool improve draft` finds
+    /// them, and the ones that the project gets later. What runs its test comes from checks.json.
+    #[serde(default)]
+    find_areas: bool,
     /// Branch on origin to open a pull request against for each tested repair of a vulnerable
     /// package, in every project of the repository. The keys below do that for a single area.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -372,7 +392,8 @@ struct Area {
     /// Files a change may edit.
     #[schemars(length(min = 1))]
     files: Vec<String>,
-    /// Test files. Every change must add to one of them.
+    /// Test files. Every change must add to one of them. A source with its tests inside,
+    /// as in Rust, can stand here and in `files`.
     #[schemars(length(min = 1))]
     tests: Vec<String>,
     /// Files to read for context.
@@ -402,6 +423,14 @@ struct Area {
     judge: Option<Judge>,
 }
 
+impl Area {
+    /// What a change here may edit. Tests can stand in the source that they are for.
+    fn own(&self) -> impl Iterator<Item = &String> {
+        let apart = self.tests.iter().filter(|name| !self.files.contains(name));
+        self.files.iter().chain(apart)
+    }
+}
+
 impl Program {
     fn project(path: &Path) -> Result<(Self, PathBuf)> {
         let path = find(path)?;
@@ -423,7 +452,7 @@ impl Program {
         let (p, repo) = Self::project(path)?;
         let command = |c: &Vec<String>| crate::spec::command_ok(c);
         ensure!(
-            (1..=256).contains(&p.areas.len())
+            (usize::from(!p.find_areas)..=MOST_AREAS).contains(&p.areas.len())
                 && p.backlog.is_none_or(|n| (1..=32).contains(&n))
                 && p.at_once
                     .is_none_or(|n| n.count().is_none_or(|n| (1..=64).contains(&n)))
@@ -468,7 +497,7 @@ impl Program {
                 "area {} needs 1 to {PROOF_MOST} seconds for each parallel proof run",
                 a.id
             );
-            let all: Vec<_> = a.files.iter().chain(&a.tests).chain(&a.read).collect();
+            let all: Vec<_> = a.own().chain(&a.read).collect();
             ensure!(
                 all.iter().all(|f| **f != checks::FILE),
                 "area {} names {}. That says what every change has to pass, so no area may have it",
@@ -578,7 +607,7 @@ pub(super) fn fit_history(
             !r.disabled
                 && !off.is_some_and(|off| off.contains(id))
                 && m.permits(id, r)
-                && size - saved + feedback <= r.input_limit()
+                && size - saved + feedback <= r.room(sizes.text)
                 && (!pool.groups[&r.group].shared || m.shareable())
         };
         pool.actions.values().any(|a| {
@@ -714,6 +743,9 @@ struct Track {
     /// And the one they last passed on, with the command that they had.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     passed_on: Option<(String, Vec<String>)>,
+    /// Their time was up the last time, so nobody knows yet whether they are broken.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    unfinished: bool,
     /// What it could edit when the program last had it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     files: Vec<String>,
@@ -724,12 +756,13 @@ struct Track {
 
 impl Track {
     /// Put what repairs broken tests before all else. One job is enough for the loop's own look
-    /// at them and an issue that says the same.
+    /// at them and an issue that says the same. Anything else that is urgent stays in line.
     fn mend(&mut self, mut idea: Idea) {
+        let same = |a: &Idea, b: &Idea| a.broke && !b.broke && b.issue.is_some();
         let other = self
             .ideas
             .iter()
-            .position(|i| i.heals() && !i.judge && i.broke != idea.broke);
+            .position(|i| i.heals() && !i.judge && (same(i, &idea) || same(&idea, i)));
         if let Some(at) = other {
             let mut other = self.ideas.remove(at);
             // The loop knows what came in since.
@@ -1097,16 +1130,26 @@ pub(crate) fn line(text: &str, max: usize) -> String {
 
 /// The first sentence, as a commit title.
 pub(super) fn title(brief: &str) -> String {
-    let first = brief
-        .split_inclusive(['.', '\n'])
-        .scan(String::new(), |all, part| {
-            all.push_str(part);
-            Some(all.clone())
-        })
-        // "e.g." and "v1.2" are not the end of a sentence.
-        .find(|s| s.ends_with('\n') || s.trim_end().chars().count() > 24)
-        .unwrap_or_else(|| brief.to_owned());
+    // "e.g.", "v1.2" and "code.py" are not the end of a sentence.
+    let ends = |(at, mark): &(usize, &str)| {
+        let over = brief[at + 1..]
+            .chars()
+            .next()
+            .is_none_or(char::is_whitespace);
+        *mark == "\n" || over && brief[..*at].chars().count() > 23
+    };
+    let end = brief.match_indices(['.', '\n']).find(ends);
+    let first = end.map_or(brief, |(at, _)| &brief[..at]);
     line(first.trim().trim_end_matches('.'), 72)
+}
+
+/// What it says in one line beyond the title that was made from it, if anything.
+pub(super) fn below(title: &str, brief: &str) -> String {
+    let all = line(brief, 1200);
+    let rest = all.strip_prefix(title);
+    let rest = rest.filter(|rest| rest.is_empty() || rest.starts_with(['.', ' ']));
+    rest.map_or(all.as_str(), |rest| rest.trim_start_matches(['.', ' ']))
+        .to_owned()
 }
 
 /// Accepted changes while their checks run. That takes minutes, and everything
@@ -1137,6 +1180,17 @@ struct Round<'a> {
     /// The repair of the whole request is not tried again before.
     mends: Option<Instant>,
     others: others::Others,
+    quiet: Quiet,
+}
+
+/// Up to which commit nobody but the loop changed the files of an area. So after a landing one
+/// call of Git tells it of all areas, and not one call for each.
+#[derive(Default)]
+struct Quiet {
+    /// For each area the commit that its tests passed on, and the last one that was looked at.
+    areas: BTreeMap<String, (String, String)>,
+    /// What others changed between two commits.
+    last: (String, String, BTreeSet<String>),
 }
 
 impl Round<'_> {
@@ -1163,7 +1217,9 @@ impl Round<'_> {
     /// agent could get it.
     fn source(&self, area: &Area) -> Result<std::result::Result<String, String>> {
         let mut files = Map::new();
-        let own = area.files.iter().chain(&area.tests);
+        // A job can make the first tests.
+        let bare = self.bare(area);
+        let own = area.own().filter(|name| !bare || area.files.contains(name));
         // A request goes without what it could read there, if that is gone.
         let read = area.read.iter().map(|name| (name, false));
         for (name, needed) in own.map(|name| (name, true)).chain(read) {
@@ -1183,33 +1239,92 @@ impl Round<'_> {
         hash(&files).map(Ok)
     }
 
+    /// Whether nobody has written a test for this area yet, and a job can: one that somebody
+    /// has an idea for, or one where Spool can tell whether the tests are good.
+    fn bare(&self, area: &Area) -> bool {
+        let at = |name: &String| self.tree.dir.join(name);
+        let text = |name| Some((String::as_str(name), fs::read_to_string(at(name)).ok()?));
+        // In Rust they can stand in the source.
+        let own = |name: &String| name.ends_with(".rs") && area.files.contains(name);
+        let none = |name| {
+            text(name).is_none_or(|(_, text)| !text.contains(INSIDE) && !text.contains("#[test]"))
+        };
+        if area
+            .tests
+            .iter()
+            .any(|name| at(name).exists() && !(own(name) && none(name)))
+        {
+            return false;
+        }
+        let track = self.progress.areas.get(&area.id);
+        if track.is_some_and(|track| !track.ideas.is_empty()) {
+            return true;
+        }
+        let texts: Vec<_> = area.files.iter().filter_map(text).collect();
+        planted::fits(texts.iter().map(|(name, text)| (*name, &**text)))
+    }
+
+    /// Whether one more area may get its first tests. Where none can run, for example because
+    /// a program is missing, no such job comes to anything. So the first one goes alone, and
+    /// after three in a row that failed there is none for a day.
+    fn may_test(&self) -> bool {
+        let log = self.progress.log.iter().rev();
+        let all = || log.clone().filter(|c| c.angle == FIRST_TESTS);
+        if !all().any(|c| c.state == State::Landed) && all().any(|c| c.state.open()) {
+            return false;
+        }
+        let failed = |c: &&Change| c.state == State::Nothing && c.at + 86_400 > now();
+        all().take(3).filter(failed).count() < 3
+    }
+
     /// How much an agent that changes this area has to read.
     fn reads(&self, area: &Area) -> usize {
-        let files = area.files.iter().chain(&area.tests).chain(&area.read);
+        let files = area.own().chain(&area.read);
         let texts = files.filter_map(|name| fs::read_to_string(self.tree.dir.join(name)).ok());
         texts.map(|text| wire(&text)).sum()
     }
 
     /// What is known about the area's tests on the base without running them.
-    fn known(&self, area: &Area, source: &str) -> Result<Option<bool>> {
+    fn known(&self, area: &Area, source: &str, head: &str) -> Result<Option<bool>> {
         let own = hash(&(source, &area.test))?;
         let track = self.progress.areas.get(&area.id);
         Ok(match track.filter(|track| track.checked == own) {
             Some(track) if track.failing.is_none() => Some(true),
-            Some(track) if track.failed_on == self.tree.head()? => Some(false),
+            Some(track) if track.failed_on == head => Some(false),
             _ => None,
         })
     }
 
     /// Whether its tests passed, and then somebody else changed what belongs to it.
-    fn touched(&self, area: &Area) -> bool {
+    fn touched(&mut self, index: usize, head: &str) -> bool {
+        let area = &self.program.areas[index];
         let track = self.progress.areas.get(&area.id);
         // One that is broken already waits for whoever repairs it.
         let track = track.filter(|track| track.failing.is_none());
-        let files = Vec::from_iter(area.files.iter().chain(&area.tests));
-        track
-            .and_then(|track| track.passed_on.as_ref())
-            .is_some_and(|(commit, _)| self.tree.touched(commit, &files))
+        let Some((passed, _)) = track.and_then(|track| track.passed_on.as_ref()) else {
+            return false;
+        };
+        let seen = self.quiet.areas.get(&area.id);
+        let touched = match seen.filter(|(from, _)| from == passed) {
+            Some((_, seen)) if seen == head => false,
+            Some((_, seen)) => {
+                let last = &mut self.quiet.last;
+                if (&*last.0, &*last.1) != (&**seen, head) {
+                    // Without an answer, its turn comes as before.
+                    let Ok(names) = self.tree.by_others(seen) else {
+                        return false;
+                    };
+                    *last = (seen.clone(), head.into(), names);
+                }
+                area.own().any(|file| last.2.contains(file))
+            }
+            None => self.tree.touched(passed, &Vec::from_iter(area.own())),
+        };
+        if !touched {
+            let seen = (passed.clone(), head.to_owned());
+            self.quiet.areas.insert(area.id.clone(), seen);
+        }
+        touched
     }
 
     /// Whether the area's tests pass on the base. Without that no change can prove itself.
@@ -1229,14 +1344,17 @@ impl Round<'_> {
             return Ok(false);
         }
         let most = self.program.timeout_ms;
-        let base = crate::prove::on_base(&area.test, &self.tree.dir, most, !known)?;
+        // As in the check of a job. A sandbox can have variables of its own.
+        let env = crate::checks::variables(&self.tree.dir, area.own());
+        let env = self.pool.check_inside.is_none().then_some(&*env);
+        let base = crate::prove::on_base(&area.test, &self.tree.dir, env, most, !known)?;
         let ok = base.passed == Some(true);
         *look &= ok || !known;
         let said = line(&crate::still::plain(&crate::show::plain(&base.said)), 400);
         // Whoever repaired it, nobody has to any more.
         track.ideas.retain(|idea| !(ok && idea.broke));
         // What they print can differ from one time to the next.
-        if !ok && track.failing.is_none() {
+        if !ok && (track.failing.is_none() || track.unfinished && base.passed.is_some()) {
             let id = &area.id;
             // One try for each time they break. After that they wait for a person or an issue.
             // Another command never passed, and a computer that was slow for once broke nothing.
@@ -1245,7 +1363,7 @@ impl Round<'_> {
                 before.filter(|(_, test)| base.passed == Some(false) && *test == area.test);
             if let Some((commit, _)) = before {
                 eprintln!("area {id}: its tests fail without a change, so that is repaired first");
-                let files = Vec::from_iter(area.files.iter().chain(&area.tests));
+                let files = Vec::from_iter(area.own());
                 let idea = Idea {
                     text: self.tree.since(commit, &head, &files),
                     at: Some(crate::store::now()),
@@ -1259,6 +1377,7 @@ impl Round<'_> {
             }
         }
         track.failing = (!ok).then(|| format!("The test command fails without a change: {said}"));
+        track.unfinished = base.passed.is_none();
         track.checked = own;
         track.failed_on = if ok { String::new() } else { head.clone() };
         if ok {
@@ -1401,6 +1520,17 @@ impl Round<'_> {
             return Ok(());
         }
         self.program.areas = areas::fit(&self.listed, &self.tree)?;
+        if self.program.find_areas {
+            let open = self.progress.log.iter().filter(|c| c.state.open());
+            let ideas = self
+                .progress
+                .areas
+                .iter()
+                .filter(|(_, t)| !t.ideas.is_empty());
+            let busy = open.map(|c| &c.area).chain(ideas.map(|(id, _)| id));
+            let more = draft::more(&self.tree.dir, &self.listed, &busy.collect())?;
+            self.program.areas.extend(more);
+        }
         self.fitted = head;
         self.lacks()
     }
@@ -1474,7 +1604,7 @@ impl Round<'_> {
         let areas = open.map(|c| &c.area);
         let areas = areas.chain(self.progress.tracker.offers.areas());
         let areas = areas.filter_map(|id| self.program.area(id));
-        files.extend(areas.flat_map(|a| a.files.iter().chain(&a.tests).cloned()));
+        files.extend(areas.flat_map(|a| a.own().cloned()));
         files
     }
 
@@ -1594,15 +1724,17 @@ impl Round<'_> {
         // Nobody here could take a job either that needs as much as one that waits for that. So
         // the loop asks for no more of them, unless a person wants to know.
         let stuck = if others { vec![] } else { self.stuck_with() };
+        let head = self.tree.head()?;
+        let may_test = !others && self.may_test();
         let (mut open, mut broken) = (BTreeMap::new(), None);
         for index in 0..self.program.areas.len() {
             let area = &self.program.areas[index];
-            let mut files = area.files.iter().chain(&area.tests);
-            let taken = files.any(|file| busy.contains(file));
+            let taken = area.own().any(|file| busy.contains(file));
             // A break in a file that two parts have is one break.
             let shares = |other: &Area| {
-                let mut has = other.files.iter().chain(&other.tests);
-                has.any(|file| area.files.contains(file) || area.tests.contains(file))
+                other
+                    .own()
+                    .any(|file| area.files.contains(file) || area.tests.contains(file))
             };
             let same = |id: &str| id == area.id || self.program.area(id).is_some_and(shares);
             let mended = |c: &Change| c.heals && c.state.open() && same(&c.area);
@@ -1610,6 +1742,7 @@ impl Round<'_> {
                 continue;
             }
             let source = self.source(area)?;
+            let bare = self.bare(area);
             let track = self.progress.areas.entry(area.id.clone()).or_default();
             let missing = source.as_ref().err().cloned();
             if let Some(name) = missing.as_ref().filter(|_| track.missing != missing) {
@@ -1620,6 +1753,9 @@ impl Round<'_> {
             let Ok(source) = source else {
                 continue;
             };
+            if bare && (others || track.ideas.is_empty() && !may_test) {
+                continue;
+            }
             if !stuck.is_empty() && !track.ideas.first().is_some_and(Idea::once) {
                 let size = self.reads(area);
                 let same = |(requires, least): &(Vec<String>, usize)| {
@@ -1629,21 +1765,21 @@ impl Round<'_> {
                     continue;
                 }
             }
-            let ok = self.known(area, &source)?;
+            // There is no test that could fail.
+            let ok = match bare {
+                true => Some(true),
+                false => self.known(area, &source, &head)?,
+            };
             // An older Spool did not write down when.
-            if ok == Some(true) {
-                let (head, test) = (self.tree.head()?, area.test.clone());
+            if ok == Some(true) && !bare {
                 let track = self.progress.areas.entry(area.id.clone()).or_default();
-                track.passed_on.get_or_insert((head, test));
+                let now = || (head.clone(), area.test.clone());
+                track.passed_on.get_or_insert_with(now);
             }
             let only = taken || want == Want::Repair;
             // What came back is still due, also when something else landed since.
             let due = only && self.heals_first(index);
-            if ok.is_none()
-                && !others
-                && broken.is_none()
-                && (due || self.touched(&self.program.areas[index]))
-            {
+            if ok.is_none() && !others && broken.is_none() && (due || self.touched(index, &head)) {
                 broken = Some((index, source.clone(), only));
             }
             if only && !(ok == Some(false) && due) {
@@ -1680,16 +1816,28 @@ impl Round<'_> {
                 open.insert(turn, (source, false));
             }
         };
+        let area = &self.program.areas[index];
+        let bare = self.bare(area);
         let track = self
             .progress
             .areas
-            .get_mut(&self.program.areas[index].id)
+            .get_mut(&area.id)
             .context("missing area")?;
         if !track.ideas.is_empty() {
             return Ok(Some(Next {
                 index,
                 idea: Some(track.ideas.remove(0)),
                 angle: "idea",
+                text: "",
+            }));
+        }
+        if bare {
+            // Nothing else can be proven before, and once for each version of the code is enough.
+            track.tried = ANGLES.len();
+            return Ok(Some(Next {
+                index,
+                idea: None,
+                angle: FIRST_TESTS,
                 text: "",
             }));
         }
@@ -1771,7 +1919,8 @@ impl Round<'_> {
         if !area.aim.trim().is_empty() {
             goal.push_str(&format!("About this part: {}\n\n", area.aim.trim()));
         }
-        goal.push_str(ONE);
+        let first = next.angle == FIRST_TESTS;
+        goal.push_str(if first { NO_TEST } else { ONE });
         match &next.idea {
             Some(i) if i.repairs.is_some() => goal.push_str(&look::repair(self, i)),
             Some(i) if i.judge => goal.push_str(&format!(
@@ -1806,18 +1955,36 @@ impl Round<'_> {
             goal.push_str("\n\nThe tests of this part fail as the project is now, without any change. They have to pass with yours.");
         }
         let tests = area.tests.join(" or ");
-        goal.push_str(STYLE);
-        goal.push_str(" and with the helpers it already has. ");
-        // What a person asked for can be a rename, an option or another library.
-        let asked = next.idea.as_ref().is_some_and(Idea::asked);
-        goal.push_str(match asked {
-            true => "No dependency, option, rename or reformatting that this does not need. ",
-            false => "No new dependencies, options, renames or reformatting. ",
-        });
-        goal.push_str(&if next.angle == SIMPLIFY {
+        if first {
+            let place = match area.tests.iter().any(|name| area.files.contains(name)) {
+                true => "into a module of their own below `#[cfg(test)]` at its end.",
+                false => "which is empty now.",
+            };
+            let like = match &*area.read {
+                [] => "the other tests of this project".into(),
+                read => read.join(" and "),
+            };
+            goal.push_str(&format!(
+                "They go into {tests}, {place} Change nothing else. \
+                 Write them like {like}, with what this project already uses.\n\
+                 Test what somebody who calls this code can see: what it gives back for an ordinary input, on both sides of each limit, for an empty one and for one that is wrong. No test may depend on the time, on the network or on another test.\n\
+                 Spool runs them on the code as it is, and there they have to pass. Then it puts small faults into the code, one at a time, such as a comparison turned round or a number that is one off. At least half of these have to make your tests fail.\n\
+                 If the code does something wrong, leave that out of the tests and say it in your brief.\n\
+                 Start your brief with one plain sentence of at most 70 characters saying what is tested now, such as \"Test how a row with an empty cell is read\". It becomes the commit title. Then say what your tests leave out."
+            ));
+        } else {
+            goal.push_str(STYLE);
+            goal.push_str(" and with the helpers it already has. ");
+            // What a person asked for can be a rename, an option or another library.
+            let asked = next.idea.as_ref().is_some_and(Idea::asked);
+            goal.push_str(match asked {
+                true => "No dependency, option, rename or reformatting that this does not need. ",
+                false => "No new dependencies, options, renames or reformatting. ",
+            });
+            goal.push_str(&if next.angle == SIMPLIFY {
             format!(
                 "Prefer one real simplification over many small ones.\n\
-                 Leave {tests} as it is. It has to pass with your change.\n\
+                 Leave the tests in {tests} as they are. They have to pass with your change.\n\
                  Start your brief with one plain sentence of at most 70 characters saying what is simpler now, such as \"Read every setting in one place\". It becomes the commit title. Then say why nothing behaves differently."
             )
         } else {
@@ -1836,7 +2003,8 @@ impl Round<'_> {
                  Start your brief with one plain sentence of at most 70 characters saying what the project does now, such as \"Resume a paused job after the computer restarts\". It becomes the commit title. Then say which input or state went wrong before."
             )
         });
-        let names: Vec<String> = area.files.iter().chain(&area.tests).cloned().collect();
+        }
+        let names: Vec<String> = area.own().cloned().collect();
         goal.push_str(&look::recent(&self.tree, &names));
         let required = goal.len();
         let mut lot = None;
@@ -1903,8 +2071,8 @@ impl Round<'_> {
             }
             tell(part, text);
         }
-        let files = area.files.iter().chain(&area.tests);
-        let files = files
+        let files = area
+            .own()
             .filter_map(|n| Some((n.clone(), fs::read_to_string(self.tree.dir.join(n)).ok()?)));
         let mut measured = crate::trace::evidence(self.q.state, &files.collect(), area.all_runs);
         if !measured.is_empty() {
@@ -1940,8 +2108,12 @@ impl Round<'_> {
             family: kind(area),
             goal,
             root: self.tree.dir.clone(),
-            files: [&area.files[..], &area.tests, &read].concat(),
-            writable: [&area.files[..], &tests].concat(),
+            files: area.own().chain(&read).cloned().collect(),
+            writable: match tests.is_empty() {
+                true => area.files.clone(),
+                false if next.angle == FIRST_TESTS => area.tests.clone(),
+                false => area.own().cloned().collect(),
+            },
             verify: area.test.clone(),
             verify_files: vec![],
             guards: vec![],
@@ -1954,6 +2126,8 @@ impl Round<'_> {
             allow_resources: vec![],
             public: self.public(),
             piece_of: None,
+            began: None,
+            gone: vec![],
             last_time: String::new(),
             limits: Map::new(),
             revision: None,
@@ -1972,6 +2146,11 @@ impl Round<'_> {
         let job = self.id("improve", &area);
         let (goal, lot, history) = self.goal(&next, Some(&job));
         let (mission, tests) = self.mission(&next, goal);
+        let shows = match next.angle {
+            FIRST_TESTS => Shows::Faults,
+            _ if heals && !tests.is_empty() => Shows::Failing,
+            _ => Shows::New,
+        };
         let path = self.dir.join("mission.json");
         save(&path, &mission)?;
         // Recorded before it is queued, so no crash can lose track of a job.
@@ -2013,7 +2192,7 @@ impl Round<'_> {
             &job,
             self.pool,
             &path,
-            (&tests, heals && !tests.is_empty()),
+            (&tests, shows),
             &history,
             Some((project, lot, parallel)),
         )?;
@@ -2136,14 +2315,13 @@ impl Round<'_> {
             Ok(made) => made,
             Err(error) => return self.spoiled(index, &error),
         };
-        let writer = entry.writer.clone().context("missing writer")?;
         let repairs = self.progress.log[index].repairs.clone();
         let removed = look::removed(&self.tree, &before, &after);
         let held = look::held(&self.tree, &removed, &brief, repairs.as_deref());
         let mut undoes = look::undone_jobs(&self.tree, &removed);
         let change = &mut self.progress.log[index];
         change.title = Some(title(&brief));
-        change.by = Some(writer);
+        change.by.clone_from(&entry.writer);
         change
             .old_tests_that_fail
             .clone_from(&entry.old_tests_that_fail);
@@ -2193,6 +2371,11 @@ impl Round<'_> {
             (
                 "It is meant to do exactly the same in less code. The tests pass, and none that Spool found was changed, neither in a file of its own nor beside the code.",
                 "Land it only if all of this is true: every input and state you can think of still ends the same way, including errors, limits and order; it is easier to read, not just denser; no comment or message that helps is lost; and a careful maintainer would be glad to have fewer lines this way. Name the riskiest input you compared. Refuse it if anything behaves differently, or if you are not sure.",
+            )
+        } else if change.angle == FIRST_TESTS {
+            (
+                "It only brings tests, the first ones of this part. They pass on the code as it is, and fail for at least half of the small faults that Spool put into it.",
+                "Land it only if all of this is true: each test says what the code should do, and not only what it does now; none holds on to something that is wrong; none depends on the time, the network or another test; they read like the other tests of the project; and a careful maintainer would be glad to have them. Refuse it if a test would have to change with every change of the code, or if you are not sure.",
             )
         } else if change.heals {
             (
@@ -2288,6 +2471,8 @@ impl Round<'_> {
             allow_resources: workers,
             public: self.public(),
             piece_of: None,
+            began: None,
+            gone: vec![],
             last_time: String::new(),
             limits: Map::new(),
             revision: None,
@@ -2354,6 +2539,8 @@ impl Round<'_> {
             let track = self.progress.areas.entry(change.area).or_default();
             if let Some(idea) = change.idea {
                 track.ideas.insert(0, idea);
+            } else if change.angle == FIRST_TESTS {
+                track.tried = 0;
             } else if let Some(at) = ANGLES.iter().position(|(id, _)| *id == change.angle) {
                 track.next = at;
                 track.tried = track.tried.saturating_sub(1);
@@ -2600,7 +2787,10 @@ impl Round<'_> {
                         continue;
                     }
                 };
-                said.push_str(&format!("\n\n{}", unlinked(&line(&brief, 1200))));
+                let more = below(title.unwrap_or_default(), &brief);
+                if !more.is_empty() {
+                    said.push_str(&format!("\n\n{}", unlinked(&more)));
+                }
                 if !change.old_tests_that_fail.is_empty() {
                     let old = crate::prove::old::sentence(&change.old_tests_that_fail);
                     said.push_str(&format!("\n\n{}", unlinked(&old)));
@@ -2864,12 +3054,16 @@ fn ended(q: &Queue, job: &str, held: Option<String>) -> (Option<String>, Option<
         .iter()
         .filter_map(|id| known.get(id).cloned())
         .collect();
+    // Who looked last and says why nothing needs a change had the last word.
+    let left = entry.reason.is_none() && rec.as_ref().and_then(unchanged).is_some();
     let why = if let Some(reason) = held {
         // What its last answer lacked did not end it.
         match reason.as_str() {
             "requires_original_mode" => OPTIONS.into(),
             _ => STOPPED.into(),
         }
+    } else if left {
+        UNCHANGED.into()
     } else if !told.is_empty() {
         told.join(" ")
     } else if let Some(reason) = entry.reason.as_deref() {
@@ -2881,8 +3075,6 @@ fn ended(q: &Queue, job: &str, held: Option<String>) -> (Option<String>, Option<
             "requires_original_mode" => OPTIONS.into(),
             other => other.into(),
         }
-    } else if rec.as_ref().and_then(unchanged).is_some() {
-        UNCHANGED.into()
     } else {
         match entry.status {
             Status::Abandoned => "Its agent stopped.".into(),
@@ -2924,6 +3116,7 @@ fn keep_reasons(progress: &mut Progress, q: &Queue) {
 }
 
 const STYLE: &str = "\n\nWrite in the style of the file";
+const NO_TEST: &str = "This part of the project has no test of its own yet. Write its first ones. ";
 const ONE: &str = "Make one improvement to this part of the project. ";
 
 /// An older Spool did not keep the words of a person beside the job that it made of them. Its
@@ -3588,6 +3781,7 @@ pub(crate) fn closed(state: &Path) -> Vec<(bool, Vec<String>)> {
 
 pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let id = match &action {
+        Action::Draft(_) => unreachable!(),
         Action::Repairs { program } => return repairs::run(program),
         Action::Run(Run { id, .. })
         | Action::Status { id, .. }
@@ -3602,7 +3796,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let dir = state.join("improve").join(id);
     let name = format!("improve-{id}");
     let opts = match action {
-        Action::Repairs { .. } => unreachable!(),
+        Action::Draft(_) | Action::Repairs { .. } => unreachable!(),
         Action::Status { all, .. } => {
             let mut progress = load(&dir)?;
             keep_reasons(&mut progress, &Queue::new(state));
@@ -3617,6 +3811,10 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             }
             if let Some(newest) = newest::view(state) {
                 out["newest"] = newest;
+            }
+            // Whoever looks here from the app has no other place to see what it is for.
+            if let Some(known) = state.parent().and_then(|at| draft::known(at, pool)) {
+                out["program"] = known;
             }
             return Ok(out);
         }
@@ -3728,11 +3926,18 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     keep_reasons(&mut progress, &queue);
     remember_ideas(&mut progress, &queue);
     progress.repairs.begin(&program);
+    ship::complete(&repo, "HEAD")?;
     let mut tree = Tree::open(dir.join("tree"), &repo, &program.branch, "HEAD", true)?;
     tree.elsewhere = ship::checked(&program, &progress);
     tree.hosts = crate::fleet::checkers(pool);
+    let mut follow = match program.ship {
+        Some(_) => None,
+        None => follow::Follow::new(&repo)?,
+    };
+    let remote = program.ship.as_ref().map(|ship| &*ship.remote);
+    ship::goes_to(&tree.dir, remote.unwrap_or("origin"))?;
     tree.follow(&repo)?;
-    look::missing(&tree, &mut progress.log)?;
+    look::missing(&tree, &mut progress.log, program.ship.is_none())?;
     let listed = program.areas.clone();
     if !opts.plan {
         // From here on it hears an idea for any of them, also while it is paused.
@@ -3753,8 +3958,14 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         grounded: None,
         mends: None,
         others: Default::default(),
+        quiet: Quiet::default(),
     };
     p.fit()?;
+    if !opts.plan {
+        for area in &p.program.areas {
+            p.progress.areas.entry(area.id.clone()).or_default();
+        }
+    }
     p.recall()?;
     p.save()?;
     p.progress.trials.follow(p.program.trial);
@@ -3775,7 +3986,8 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             let id = p.program.areas[one.index].id.clone();
             let goal = p.goal(&one, None).0;
             let mut row = json!({"area":id,"angle":one.angle,"goal":goal});
-            let mission = p.mission(&one, goal).0;
+            let mut mission = p.mission(&one, goal).0;
+            let _room = room_for_new(&mut mission)?;
             let files = mission.snapshot(&p.dir)?;
             if let Some(why) = InputSizes::too_large(pool, &mission, &files)? {
                 row["too_large"] = json!(why);
@@ -3919,6 +4131,10 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         p.keep_ideas()?;
         // A pause finishes what is already out and asks for nothing new.
         let held = p.paused()?;
+        // What is tried just now would come on top of a branch that moved.
+        if let Some(follow) = follow.as_mut().filter(|_| !held && p.flight.is_none()) {
+            moved |= follow.step(&mut p, &repo)?;
+        }
         let repair_active = !stopped && !held && next_repair.is_some() && !queue.paused()?;
         let start = Instant::now();
         if repair_active
@@ -4182,6 +4398,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_broken_test_takes_only_the_place_of_the_issue_that_says_the_same() {
+        let urgent = |text: &str| Idea {
+            text: text.into(),
+            urgent: true,
+            ..Idea::default()
+        };
+        let broke = || Idea {
+            broke: true,
+            ..urgent("What came in since.")
+        };
+        let issue = || Idea {
+            issue: Some(14),
+            ..urgent("Repair main")
+        };
+        let found = urgent("A rehearsal found this.");
+        let texts = |track: &Track| {
+            let ideas = track.ideas.iter();
+            ideas.map(|i| (i.text.clone(), i.issue)).collect::<Vec<_>>()
+        };
+        for both in [[broke(), issue()], [issue(), broke()]] {
+            let mut track = Track::default();
+            track.ideas.push(found.clone());
+            for idea in both {
+                track.mend(idea);
+            }
+            assert_eq!(
+                texts(&track),
+                [
+                    ("What came in since.".to_owned(), Some(14)),
+                    (found.text.clone(), None)
+                ]
+            );
+        }
+    }
+
+    #[test]
     fn what_a_repair_was_for_and_all_its_repairs_stay_or_go_together() {
         let change = |job: &str, repairs: Option<&str>| Change {
             job: job.into(),
@@ -4358,7 +4610,20 @@ mod tests {
             title("Keep v1.2 queues after a restart. Before, a paused job was lost."),
             "Keep v1.2 queues after a restart"
         );
+        assert_eq!(
+            title("Explain the use of access.py on Python 3.9. Nobody could find it."),
+            "Explain the use of access.py on Python 3.9"
+        );
         assert_eq!(title("Retry\n\nSpool-Job: forged"), "Retry");
+        // Below it stands what it leaves out.
+        let below = |brief: &str| below(&title(brief), brief);
+        for end in [". ", "\n\n", ".\n"] {
+            let said = format!("Keep v1.2 queues after a restart{end}Before, a job\nwas lost.");
+            assert_eq!(below(&said), "Before, a job was lost.");
+        }
+        assert_eq!(below("Keep the queue after a restart."), "");
+        let long = format!("{}end. More.", "word ".repeat(60));
+        assert_eq!(below(&long), long);
         let long = title(&"word ".repeat(60));
         assert!(long.chars().count() <= 73 && long.ends_with('…'));
         assert_eq!(line("a\u{1b}[31m b\r\nc", 40), "a[31m b c");

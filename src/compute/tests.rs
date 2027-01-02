@@ -125,6 +125,28 @@ fn a_filling_disk_says_how_fast_and_when_it_is_full() {
 }
 
 #[test]
+fn this_computer_takes_nothing_while_a_shift_gives_its_work_to_others() {
+    let take = |sample: Option<&Sample>| own(sample)["could_take"].clone();
+    let mut sample = reading(200, 8999);
+    for quiet in [None, Some(&sample)] {
+        let could = take(quiet);
+        // Another test can use the cores of this computer.
+        let all = [" cores", " core", "all it may use are busy"];
+        let plain = |end: &&str| could.as_str().unwrap().ends_with(end);
+        assert!(all.iter().any(plain), "{could}");
+    }
+    sample.cpu_busy_bps = Some(9000);
+    assert_eq!(take(Some(&sample)), "nothing, it is busy");
+    sample.cpu_busy_bps = Some(0);
+    sample.load_1m = Some(8.1);
+    assert_eq!(take(Some(&sample)), "nothing, it is busy");
+    sample.memory_pressure = Pressure::Elevated;
+    assert_eq!(take(Some(&sample)), "nothing, its memory is short");
+    sample.on_battery = Some(true);
+    assert_eq!(take(Some(&sample)), "nothing, it runs on its battery");
+}
+
+#[test]
 fn a_computer_without_room_is_known_from_a_recent_sample() {
     let h = |cpu, memory| {
         let mut busy = reading(200, cpu);

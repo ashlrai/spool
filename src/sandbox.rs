@@ -209,10 +209,16 @@ const HARMLESS: &[&[&str]] = &[
 ];
 
 /// Run one check in its fresh folder, inside the sandbox if the pool names one.
-pub(crate) fn run(pool: &Pool, check: &[String], dir: &Path, timeout_ms: u64) -> Result<Output> {
+pub(crate) fn run(
+    pool: &Pool,
+    check: &[String],
+    dir: &Path,
+    timeout_ms: u64,
+    env: &[String],
+) -> Result<Output> {
     let check = &*crate::upkeep::renewed(check);
     let Some(inside) = &pool.check_inside else {
-        return ends_with_spool(|| checked(check, dir, timeout_ms));
+        return ends_with_spool(|| checked(check, dir, timeout_ms, env));
     };
     // The sandbox would take it for an option of its own, and could open up. The
     // env at the end of one would take it for a variable, and could run nothing.
@@ -236,11 +242,11 @@ pub(crate) fn run(pool: &Pool, check: &[String], dir: &Path, timeout_ms: u64) ->
         .map(|arg| arg.replace("{seconds}", &seconds).replace("{dir}", folder))
         .chain(check.iter().cloned())
         .collect();
-    ends_with_spool(|| checked(&command, dir, timeout_ms))
+    ends_with_spool(|| checked(&command, dir, timeout_ms, env))
 }
 
-fn checked(argv: &[String], dir: &Path, timeout_ms: u64) -> Result<Output> {
-    let mut command = transport::command(argv, dir, &[])?;
+fn checked(argv: &[String], dir: &Path, timeout_ms: u64, env: &[String]) -> Result<Output> {
+    let mut command = transport::command(argv, dir, env)?;
     command.envs(transport::own_python(dir));
     transport::run(command, &[], timeout_ms, MAX)
 }
@@ -271,7 +277,7 @@ pub(crate) fn prove(pool: &Pool) -> Result<()> {
         let program: Vec<_> = program.iter().map(|&s| s.to_owned()).collect();
         let dir = tempfile::tempdir()?;
         std::fs::write(dir.path().join("probe"), "")?;
-        ended = match run(pool, &program, dir.path(), START_MS) {
+        ended = match run(pool, &program, dir.path(), START_MS, &[]) {
             Ok(out) if out.code == Some(7) => {
                 *proved = Some((inside.clone(), Proof::Works(Instant::now())));
                 return Ok(());

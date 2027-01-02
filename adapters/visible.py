@@ -2,8 +2,8 @@
 """Read one visible balance when no supported usage feed is available.
 
 macOS only. Use a trusted account and a freshly loaded, focused usage page.
-The exact URL and label are case-sensitive. Keep that tab frontmost during
-the check. Browser automation and JavaScript from Apple Events must already
+The exact URL and label are case-sensitive. Keep the browser window
+frontmost with that tab focused during the check. Browser automation and JavaScript from Apple Events must already
 be authorized by the user. This program never grants permissions, opens a
 page or signs in. It cannot check the selected account or freshness of the UI.
 
@@ -52,6 +52,8 @@ _PREAMBLE = r"""
     const concealed = new Map(), invisible = new Set();
     const hidden = el => {
         if (invisible.has(el)) return true;
+        // Text under a parent already known to be faded needs no style of its own.
+        if (concealed.get(el.parentElement)) { concealed.set(el, true); return true; }
         let result = false;
         const path = [];
         for (let p = el; p; p = p.parentElement) {
@@ -59,13 +61,13 @@ _PREAMBLE = r"""
             path.push(p);
             const style = getComputedStyle(p);
             const mask = style.webkitTextSecurity;
-            if (style.visibility !== 'visible' || (mask && mask !== 'none')) invisible.add(p);
+            const fill = style.webkitTextFillColor || style.color;
+            if (style.visibility !== 'visible' || (mask && mask !== 'none') ||
+                (fill && (fill === 'transparent' || /^rgba\(.*,\s*0(?:\.0+)?%?\s*\)$/.test(fill) ||
+                /\/\s*0(?:\.0+)?%?\s*\)$/.test(fill)))) invisible.add(p);
             if (p === el && invisible.has(p)) return true;
             if (Number(style.opacity) === 0 || EXTRA_HIDDEN ||
-                /(?:^|\s)opacity\(0%?\)(?:\s|$)/.test(style.filter)) { result = true; break; }
-            const fill = style.webkitTextFillColor || style.color;
-            if (fill && ((fill.startsWith('rgba(') && fill.endsWith(', 0)')) ||
-                fill.endsWith(' / 0)'))) invisible.add(p);
+                /(?:^|\s)opacity\(0(?:\.0+)?%?\)(?:\s|$)/.test(style.filter)) { result = true; break; }
         }
         for (const p of path) concealed.set(p, result);
         return result || invisible.has(el);
@@ -92,7 +94,7 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
         const line = node.data.trim();
         if (!line) continue;
         const match = /^(?:(.+?)(?:\s*:\s*|\s+))?(\$[0-9,.]+|[0-9.]+%(?: (?:used|remaining))?)$/.exec(line);
-        let name = match ? match[1] : line.replace(/\s*:$/, '');
+        let name = match ? match[1] : (line.endsWith(':') ? line.replace(/\s*:$/, '') : line);
         const usable = (!match || match[2].length <= 40) &&
             (name === undefined ? !!previous : namePattern.test(name));
         const skip = !usable || line.length > 160 || isExcluded(el);
@@ -117,12 +119,15 @@ _CAPTURE = _PREAMBLE.replace("EXTRA_HIDDEN", "false") + r"""    // The address i
             previous = {text:name, el:el, rect:r};
             continue;
         }
+        if (!name) {
+            // On a lower line, an amount outside the label's column belongs to another label.
+            const aligned = r.top >= prior.rect.top - 4 && r.top <= prior.rect.bottom + 32 &&
+                (r.top + r.height/2 < prior.rect.bottom ||
+                 (r.left < prior.rect.right && r.right > prior.rect.left));
+            if (!aligned) continue;
+        }
         if (hit(r) !== el) continue;
-        // On a lower line, an amount outside the label's column belongs to another label.
-        if (!name && r.top >= prior.rect.top - 4 && r.top <= prior.rect.bottom + 32 &&
-            (r.top + r.height/2 < prior.rect.bottom ||
-             (r.left < prior.rect.right && r.right > prior.rect.left)) &&
-            hit(prior.rect) === prior.el) name = prior.text;
+        if (!name && hit(prior.rect) === prior.el) name = prior.text;
         if (name) rows.push([name, match[2]]);
         if (rows.length > 32) return '';
     }
@@ -139,7 +144,7 @@ _PROFILES = {
     "claude": ("https://claude.ai/new https://claude.ai/new#settings/usage"
                " https://claude.ai/settings/usage", 3),
 }
-_DOLLARS = r"\$(?:[0-9]{1,12}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,3})(?:\.[0-9]{2})?"
+_DOLLARS = r"\$(?:0|[1-9][0-9]{0,12}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,4})(?:\.[0-9]{2})?"
 _LABELS = ("This week", "Claude Duet credit", "24-hour limit", "Fable", "Claude Fable")
 _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r"""    function visible(el) {
         if (!el || el.closest('[hidden],[inert],[aria-hidden="true"],[contenteditable]') || hidden(el)) return false;
@@ -152,10 +157,15 @@ _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r""
     }
     const clean = s => (s || '').trim().replace(/\s+/g, ' ');
     const text = el => {
-        if (el.querySelectorAll)
-            for (const child of el.querySelectorAll('*'))
+        const value = clean(el.innerText);
+        if (el.querySelectorAll && (value || clean(el.textContent))) {
+            const descendants = el.querySelectorAll('*');
+            for (let i = descendants.length - 1; i >= 0; i--) {
+                const child = descendants[i];
                 if (clean(child.innerText || '') && !visible(child)) return null;
-        return clean(el.innerText);
+            }
+        }
+        return value;
     };
     const rows = [];
     let accounts = [];
@@ -168,11 +178,16 @@ _DASHBOARD = _PREAMBLE.replace("EXTRA_HIDDEN", "style.display === 'none'") + r""
 
 _TABLE = r"""
     const expected = HEADERS;
-    const inColumn = (el, column) => {
-        const index = el.getAttribute('aria-colindex');
-        return index === null || index === String(column);
+    const matchesIfPresent = (el, attr, value) => {
+        const actual = el.getAttribute(attr);
+        return actual === null || actual === String(value);
     };
-    const plain = (c, i) => c.colSpan === 1 && c.rowSpan === 1 && inColumn(c, i + 1) && visible(c);
+    const positioned = (el, row, column) =>
+        matchesIfPresent(el, 'aria-rowindex', row) &&
+        matchesIfPresent(el, 'aria-colindex', column);
+    const plain = row => (c, i) => c.colSpan === 1 && c.rowSpan === 1 &&
+        matchesIfPresent(c, 'aria-colspan', 1) && matchesIfPresent(c, 'aria-rowspan', 1) &&
+        positioned(c, row, i + 1) && visible(c);
     const matches = table => {
         const head = table.tHead, headerRows = head && head.rows;
         if (!headerRows || headerRows.length !== 1) return false;
@@ -180,7 +195,7 @@ _TABLE = r"""
         return headers.length === expected.length && headers.every((cell, i) =>
             (expected[i] === null ? /^Applies to(?:$|\s|…|\.\.\.)/.test(text(cell))
                                   : text(cell) === expected[i])) &&
-            inColumn(headerRows[0], 1) && visible(table) && headers.every(plain);
+            positioned(headerRows[0], 1, 1) && visible(table) && headers.every(plain(1));
     };
     let table;
     for (const candidate of document.querySelectorAll('table')) {
@@ -189,15 +204,15 @@ _TABLE = r"""
         table = candidate;
     }
     if (!table) return '';
-    const columns = table.getAttribute('aria-colcount');
-    if (columns !== null && columns !== String(expected.length)) return '';
+    if (!matchesIfPresent(table, 'aria-colcount', expected.length)) return '';
     if (table.closest('form,[aria-busy="true"]') ||
         table.querySelector('form,input,textarea,select,[contenteditable],table,iframe,[aria-busy="true"],progress,[role="progressbar"]')) return '';
     const bodies = Array.from(table.tBodies, body => body.rows);
     const count = bodies.reduce((n, body) => n + body.length, 0);
     if (!count || count > 32) return '';
-    const total = table.getAttribute('aria-rowcount');
-    if (total !== null && total !== String(count + 1)) return '';
+    // table.rows also counts footer rows and rows directly under the table.
+    if (table.rows.length !== count + 1) return '';
+    if (!matchesIfPresent(table, 'aria-rowcount', count + 1)) return '';
     var accountControls;
     ACCOUNT_CHECK
     if (accountControls === undefined &&
@@ -205,11 +220,10 @@ _TABLE = r"""
     for (const body of bodies) {
         for (const tr of Array.from(body)) {
             // A partial table cannot prove which grant is first or depleted.
-            const index = tr.getAttribute('aria-rowindex');
-            if ((index !== null && index !== String(rows.length + 2)) ||
-                !inColumn(tr, 1) || !visible(tr)) return '';
+            const row = rows.length + 2;
+            if (!positioned(tr, row, 1) || !visible(tr)) return '';
             const cells = Array.from(tr.cells);
-            if (cells.length !== expected.length || !cells.every(plain)) return '';
+            if (cells.length !== expected.length || !cells.every(plain(row))) return '';
             rows.push(cells.map(text));
         }
     }
@@ -223,12 +237,13 @@ _BUTTONS = r"""
             ((b.tagName || '').toUpperCase() === 'A' &&
              /(?:^|\s)(?:next|prev|previous)(?:\s|$)/i.test(b.getAttribute('rel') || ''))) return '';
         const name = text(b);
-        if (name === null) return '';
+        // Partly hidden text rejects only a button in view. An unseen one is skipped below.
+        if (name === null && visible(b)) return '';
         const paging = [name, label.trim().replace(/\s+/g, ' ')].some(v =>
             /^(?:(?:go to )?(?:(?:next|previous|first|last)(?: page)?|page\s+[0-9]+)|(?:show|load) more)$/i.test(v));
         // An open menu offers other accounts. Only a button outside it can name this one.
         const candidate = name && Array.from(name).length <= 128 &&
-            !b.closest('form,table,[role="menu"],[role="listbox"],[aria-busy="true"]') &&
+            !b.closest('form,table,[role="menu"],[role="listbox"],[aria-selected="false" i],[aria-pressed="false" i],[aria-pressed="mixed" i],[aria-busy="true"]') &&
             !b.querySelector('input,textarea,select,[contenteditable],[aria-busy="true"]');
         if (!paging && !candidate) continue;
         if (!visible(b)) continue;
@@ -241,11 +256,16 @@ _BUTTONS = r"""
 _METERS = r"""
     const labels = ALLOWED_LABELS;
     const dialogSelector = 'dialog,[role="dialog"]';
-    const dialogs = Array.from(document.querySelectorAll(dialogSelector)).filter(d =>
+    const matches = d =>
         Array.from(d.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]'))
-            .some(h => text(h) === 'Usage' && h.closest(dialogSelector) === d && visible(h)) && visible(d));
-    if (dialogs.length !== 1) return '';
-    const dialog = dialogs[0];
+            .some(h => text(h) === 'Usage' && h.closest(dialogSelector) === d && visible(h)) && visible(d);
+    let dialog;
+    for (const candidate of document.querySelectorAll(dialogSelector)) {
+        if (!matches(candidate)) continue;
+        if (dialog) return '';
+        dialog = candidate;
+    }
+    if (!dialog) return '';
     if (dialog.closest('form,[aria-busy="true"]') || dialog.querySelector('[aria-busy="true"]')) return '';
     const shared = new Set();
     const meterSelector = 'meter,[role="meter"]';
@@ -263,7 +283,7 @@ _METERS = r"""
             if (p.querySelector('form,iframe,input,textarea,select,[contenteditable],' + dialogSelector)) break;
             if (!visible(p)) continue;
             for (const child of p.querySelectorAll ? p.querySelectorAll('*') : [])
-                if (clean(child.innerText || '') && !visible(child)) return '';
+                if (child !== meter && clean(child.innerText || '') && !visible(child)) return '';
             const lines = (p.innerText || '').split(/\r?\n/).map(clean);
             const names = lines.filter(line => labels.includes(line));
             const resets = lines.filter(line => /^Resets\s/.test(line));
@@ -396,6 +416,11 @@ def require_option(ok):
                        "with --help, correct them, and retry.")
 
 
+_LABEL_FORMAT = ("Use 1 to 96 ASCII letters, digits, spaces, parentheses, slashes, dots, "
+                 "underscores or hyphens, start with a letter or digit, and use no leading "
+                 "or trailing whitespace.")
+
+
 def _valid_label(label):
     return (isinstance(label, str) and label == label.strip() and
             bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ()/._-]{0,95}", label)))
@@ -439,6 +464,7 @@ def _read(browser, script, url, limit, extra=None):
 
             reader = threading.Thread(target=drain, daemon=True)
             reader.start()
+            deadline = time.monotonic() + 5
             expired = None
             try:
                 status = process.wait(timeout=5)
@@ -448,7 +474,9 @@ def _read(browser, script, url, limit, extra=None):
             # Raise outside the handler to keep the command out of the exception chain.
             if expired is not None:
                 raise expired
-            reader.join()
+            reader.join(max(0, deadline - time.monotonic()))
+            if reader.is_alive():
+                raise subprocess.TimeoutExpired(argv[0], 5)
     except OSError as error:
         # A failed kill can retain the original timeout and its command.
         status = None
@@ -473,9 +501,7 @@ def read_visible(browser, url, label):
     if url not in PAGES:
         raise ValueError("Unsupported URL. Use an exact URL from PAGES.")
     if not _valid_label(label):
-        raise ValueError("Invalid label. Use 1 to 96 ASCII letters, digits, spaces, "
-                         "parentheses, slashes, dots, underscores or hyphens, start with "
-                         "a letter or digit, and use no leading or trailing whitespace.")
+        raise ValueError(f"Invalid label. {_LABEL_FORMAT}")
     return _read(browser, _SCRIPT, url, 64, label)
 
 
@@ -504,14 +530,27 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
             require(isinstance(row, list) and len(row) == width)
             require(all(isinstance(s, str) and s.isprintable() and len(s) <= 256 for s in row))
             if source == "claude":
-                require(row[0] in _LABELS and row[2].startswith("Resets "))
+                require(row[0] in _LABELS and row[2].startswith("Resets ") and row[2][7:].strip())
                 match = re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.[0-9]{1,9})?%(?: (?:used|remaining))?", row[1])
                 # The page shows a credit in dollars, such as "$3.48 / $15 USD used".
-                money = re.fullmatch(f"{_DOLLARS} / {_DOLLARS} USD used", row[1])
-                require(money or match and Fraction(match[1] + (match[2] or "")) <= 100)
-            elif not row[2 if source == "openai" else 1].strip():
-                raise _Problem("A grant balance is blank. Wait for the usage dashboard "
-                               "to finish loading and retry.")
+                money = re.fullmatch(f"({_DOLLARS}) / ({_DOLLARS}) USD used", row[1])
+                if money:
+                    used, total = (Fraction(amount[1:].replace(",", ""))
+                                   for amount in money.groups())
+                    require(total > 0 and used <= total)
+                else:
+                    require(match and Fraction(match[1] + (match[2] or "")) <= 100)
+            else:
+                balance = row[2 if source == "openai" else 1]
+                if not balance.strip():
+                    raise _Problem("A grant balance is blank. Wait for the usage dashboard "
+                                   "to finish loading and retry.")
+                money = re.fullmatch(rf"({_DOLLARS})(?:\s*/\s*({_DOLLARS}))?", balance)
+                require(money)
+                if money[2]:
+                    amount, total = (Fraction(value[1:].replace(",", ""))
+                                     for value in money.groups())
+                    require(total > 0 and amount <= total)
         if source == "claude":
             require(len({row[0] for row in rows}) == len(rows))
         return rows
@@ -524,9 +563,10 @@ def capture_dashboard(browser: str, source: str, account=None) -> list[list[str]
 
 
 def remaining(value, args):
-    if args.limit_cents is not None:
-        match = re.fullmatch(r"\$(0|[1-9][0-9]{0,12}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,4})(?:\.([0-9]{2}))?", value)
-        require(match)
+    if match := re.fullmatch(r"\$(0|[1-9][0-9]{0,12}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,4})(?:\.([0-9]{2}))?", value):
+        if args.limit_cents is None:
+            raise _Problem("The visible amount is in dollars. Check the label and retry with "
+                           "--limit-cents instead of a percentage option.")
         cents = int(match[1].replace(",", "")) * 100 + int(match[2] or 0)
         if cents > args.limit_cents:
             raise _Problem("The visible balance exceeds --limit-cents. Check the account and "
@@ -534,8 +574,13 @@ def remaining(value, args):
         return cents * 10000 // args.limit_cents
     match = re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.[0-9]{1,9})?%(?: (used|remaining))?", value)
     require(match)
+    if args.limit_cents is not None:
+        raise _Problem("The visible amount is a percentage. Check the label and retry with "
+                       "--percent-used or --percent-remaining instead of --limit-cents.")
     percent = Fraction(match[1] + (match[2] or ""))
-    require(percent <= 100)
+    if percent > 100:
+        raise _Problem("The visible percentage exceeds 100%. Check the account and "
+                       "label, reload the page, and retry.")
     if match[3] not in (None, "used" if args.percent_used else "remaining"):
         raise _Problem(f"The visible percentage is marked '{match[3]}'. Check the label and "
                        f"retry with --percent-{match[3]}.")
@@ -559,7 +604,7 @@ def observe(argv):
     parser.add_argument("--window", required=True)
     parser.add_argument("--reset-at", required=True)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--limit-cents", type=int)
+    mode.add_argument("--limit-cents")
     mode.add_argument("--percent-used", action="store_true")
     mode.add_argument("--percent-remaining", action="store_true")
     args = parser.parse_args(argv)
@@ -574,12 +619,15 @@ def observe(argv):
         raise _Problem("Invalid --window. Use 1 to 96 ASCII letters, digits, hyphens or "
                        "underscores and retry.")
     if not _valid_label(args.label):
-        raise _Problem("Invalid --label. Use 1 to 96 ASCII letters, digits, spaces, "
-                       "parentheses, slashes, dots, underscores or hyphens, start with "
-                       "a letter or digit, and use no leading or trailing whitespace.")
-    if args.limit_cents is not None and not 1 <= args.limit_cents <= 10**14:
-        raise _Problem("Invalid --limit-cents. Use the original grant amount in whole cents "
-                       "(1 to 100000000000000) and retry.")
+        raise _Problem(f"Invalid --label. {_LABEL_FORMAT}")
+    if args.limit_cents is not None:
+        try:
+            args.limit_cents = int(args.limit_cents)
+        except ValueError:
+            args.limit_cents = None
+        if args.limit_cents is None or not 1 <= args.limit_cents <= 10**14:
+            raise _Problem("Invalid --limit-cents. Use the original grant amount in whole cents "
+                           "(1 to 100000000000000) and retry.")
     def check_reset(at):
         if at >= args.reset_at:
             raise _Problem("The reset time has passed. Set --reset-at to a future Unix timestamp "
@@ -607,8 +655,9 @@ def main(argv):
     except Exception as error:
         problem = _problem(error, "--url page",
                            "No visible amount matched the case-sensitive label exactly once. "
-                           "Open the exact page given by --url in the front tab, keep that tab "
-                           "focused, check the exact label given by --label, and retry.")
+                           "Open the exact page given by --url in the front tab, keep the "
+                           "browser window frontmost with that tab focused, check the exact "
+                           "label given by --label, and retry.")
     print(problem, file=sys.stderr)
     return 1
 

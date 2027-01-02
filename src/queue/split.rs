@@ -31,6 +31,14 @@ impl Queue<'_> {
         !self.unrouted().is_empty() || ids.iter().any(|id| busy(self, id).unwrap_or(false))
     }
 
+    /// The files of a split job as they came, if this run is of its last piece.
+    pub(crate) fn came(&self, run: &str) -> Option<Map<String>> {
+        let last = self.get(run.strip_prefix("q-")?).ok()?;
+        let piece = last.identity.piece.filter(|piece| piece.last)?;
+        let whole = self.get(&piece.of).ok()?;
+        Some(self.stored_snapshot(&whole).ok()?.files)
+    }
+
     /// Last jobs that no route can hold, and whose checks nobody ran yet.
     pub(super) fn unrouted(&self) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
         self.unrouted.lock().expect("last jobs without a route")
@@ -44,6 +52,10 @@ struct Plan {
     /// Since the checks of the whole failed with all parts done.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     again: Option<Again>,
+    /// The jobs that do the rest of one that had begun when somebody cancelled all of it, each
+    /// with that one.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    rest: Map<String>,
 }
 
 /// One part after the other goes on from what they have together, since two at once could
@@ -66,6 +78,7 @@ impl Plan {
     /// Every job that it has or will have.
     fn all(&self) -> impl Iterator<Item = &String> {
         let before = self.again.iter().flat_map(|again| &again.before);
+        let before = self.rest.values().chain(before);
         before.chain(&self.children).chain([&self.join])
     }
 }
@@ -145,7 +158,13 @@ pub(super) fn control(queue: &Queue, id: &str, retry: bool) -> Result<Map<Value>
             now.open()
         };
         if meant {
-            let now = match queue.control_one(&part, retry) {
+            // The whole is cancelled by now. If nobody can tell whether the agent of this one
+            // still works, the next shift cancels it instead of asking again.
+            let now = match !retry && !queue.idle(&now)? {
+                true => queue.drop_soon(&now),
+                false => queue.control_one(&part, retry),
+            };
+            let now = match now {
                 Ok(mut now) if now["cancels"].is_string() => now["cancels"].take(),
                 Ok(mut now) => now["status"].take(),
                 Err(why) => json!(why.to_string()),
@@ -259,14 +278,81 @@ fn hold(queue: &Queue, entry: &Entry, error: &anyhow::Error) -> Result<()> {
 
 /// A split job that was cancelled or tried again goes on with the smaller jobs that it has,
 /// whoever has room for all of it by now. Otherwise both would do the work.
-pub(super) fn goes_on(queue: &Queue, entry: &Entry) -> Result<bool> {
+pub(super) fn goes_on(
+    queue: &Queue,
+    pool: &Pool,
+    permissions: &Permissions,
+    entry: &Entry,
+) -> Result<bool> {
     if !queue.path(&entry.id).join(PLAN).is_file() {
         return Ok(false);
     }
-    let why = format!("Split into{MARK}");
-    queue.defer(entry, Status::Blocked, "no_eligible_route", Some(why))?;
-    queue.note_split(&entry.id);
+    let cx = Cx {
+        queue,
+        pool,
+        permissions,
+        live: permissions.live,
+    };
+    // It concerns only this job. The others go on.
+    go_on(&cx, entry).or_else(|error| hold(queue, entry, &error))?;
     Ok(true)
+}
+
+fn go_on(cx: &Cx, entry: &Entry) -> Result<()> {
+    let queue = cx.queue;
+    let path = queue.path(&entry.id).join(PLAN);
+    let mut plan: Plan = read(&path)?;
+    for part in plan.children.iter_mut().chain([&mut plan.join]) {
+        if !queue.has_job(part)? {
+            continue;
+        }
+        let now = queue.get(part)?;
+        if now.open() && queue.wish(&now.run).is_some_and(|wish| wish.exists()) {
+            // Its agent has not ended yet. A later look goes on.
+            return Ok(());
+        }
+        // One that had begun cannot go back in line.
+        let over = matches!(now.status, Status::Cancelled | Status::Abandoned);
+        if over && !can_return(queue.state, part) {
+            let rest = free_name(queue, part, "again")?;
+            plan.rest
+                .insert(rest.clone(), std::mem::replace(part, rest));
+        }
+    }
+    // The plan comes first, so that whoever cancels the whole finds all that there is.
+    save(&path, &plan)?;
+    for (id, old) in &plan.rest {
+        if !plan.children.contains(id) || queue.has_job(id)? {
+            continue;
+        }
+        let job = queue.get(old)?;
+        let snapshot = whole(queue, &job)?;
+        let (mut mission, files) = (snapshot.mission, &snapshot.files);
+        let fits = |mission: &Mission| fits(mission, files, cx.pool, cx.permissions, cx.live);
+        let before = fits(&mission)?;
+        mission.budget = mission.budget.saturating_sub(job.counted().try_into()?);
+        if before && !fits(&mission)? {
+            let why = format!(
+                "{old} had begun, and what is left of its share of the budget pays for no call"
+            );
+            return fail(queue, entry, &why);
+        }
+        let part = Part {
+            files: mission.files.clone(),
+            writable: mission.writable.clone(),
+        };
+        let job = (&mission, files, entry);
+        publish_child(cx, job, id, &part, &[], &snapshot.root)?;
+    }
+    {
+        // `spool queue retry` can have ended before it came to them.
+        let _lock = queue.edit()?;
+        control(queue, &entry.id, true)?;
+    }
+    let why = format!("Split into{MARK}");
+    let next = queue.defer(entry, Status::Blocked, "no_eligible_route", Some(why))?;
+    queue.note_split(&entry.id);
+    not_in_vain(queue, &next)
 }
 
 /// Runs the original checks for a job before it is split, or for a last job that no route can
@@ -293,7 +379,7 @@ pub(super) fn check_without_route(
             verifier: snapshot.mission.verifier(&queue.path(id))?,
             plans: Default::default(),
         };
-        engine.assess(&snapshot.files)
+        engine.look(&snapshot.files, || queue.came(&join.run))
     };
     let cx = Cx {
         queue,
@@ -418,6 +504,7 @@ fn split_up(cx: &Cx, entry: &Entry) -> Result<()> {
             .collect::<Result<_>>()?,
         join: free_name(queue, &entry.id, "join")?,
         again: None,
+        rest: Map::new(),
     };
     let mut mission = mission.clone();
     mission.budget = share;
@@ -534,36 +621,47 @@ fn ask_again(cx: &Cx, split: &Entry, plan: Plan, mut again: Again) -> Result<()>
         children: vec![id],
         join,
         again: Some(again),
+        rest: plan.rest,
     };
     save(&queue.path(&split.id).join(PLAN), &plan)?;
     not_in_vain(queue, split)
 }
 
-/// What the agents of the parts said that they did, the newest first.
-fn said(queue: &Queue, plan: &Plan) -> Result<String> {
-    let mut all = String::new();
+/// What the agent of a job said that it did.
+fn brief(queue: &Queue, entry: &Entry) -> Option<String> {
+    let mut writers = queue.record(entry)?.replies.into_iter().rev();
+    let writer = writers.find(|(id, _)| id.contains("-writer-"));
+    let brief = improve::line(&writer?.1.brief, 600);
+    (!brief.is_empty()).then_some(brief)
+}
+
+/// The same for each part, with its job and the files it was for, the newest first.
+fn briefs(queue: &Queue, plan: &Plan) -> Result<Vec<(Entry, String, String)>> {
+    let mut all = vec![];
     let mut seen = BTreeSet::new();
     let ids: Vec<_> = plan.all().collect();
     for id in ids.into_iter().rev().filter(|id| !last(queue, id)) {
         let entry = queue.get(id)?;
         let mission: Mission = read(&queue.path(id).join("mission.json"))?;
-        let brief = queue.record(&entry).and_then(|rec| {
-            let mut writers = rec.replies.into_iter().rev();
-            let writer = writers.find(|(id, _)| id.contains("-writer-"));
-            Some(improve::line(&writer?.1.brief, 600))
-        });
         let new = mission
             .writable
             .iter()
             .any(|name| seen.insert(name.clone()));
-        if let Some(brief) = brief.filter(|brief| new && !brief.is_empty()) {
-            let more = format!(
-                "\n- {}: {brief}",
-                improve::line(&mission.writable.join(", "), 300)
-            );
-            if all.len() + more.len() <= SAID {
-                all += &more;
-            }
+        if let Some(brief) = brief(queue, &entry).filter(|_| new) {
+            let files = improve::line(&mission.writable.join(", "), 300);
+            all.push((entry, files, brief));
+        }
+    }
+    Ok(all)
+}
+
+/// The same for the next agent, as far as there is room.
+fn said(queue: &Queue, plan: &Plan) -> Result<String> {
+    let mut all = String::new();
+    for (_, files, brief) in briefs(queue, plan)? {
+        let more = format!("\n- {files}: {brief}");
+        if all.len() + more.len() <= SAID {
+            all += &more;
         }
     }
     Ok(match all.is_empty() {
@@ -640,6 +738,9 @@ fn advance(cx: &Cx, parent: &Entry, binding: &str) -> Result<()> {
         };
     }
     if !queue.has_job(&plan.join)? {
+        if so_far(queue, parent, &plan)?.is_empty() {
+            return fail(queue, parent, "the smaller jobs deleted all of its files");
+        }
         publish_join(queue, cx.pool, parent, &plan)?;
         return Ok(());
     }
@@ -681,6 +782,13 @@ fn finish(cx: &Cx, parent: &Entry, plan: &Plan, binding: &str) -> Result<()> {
     if after == snapshot.files {
         return fail(queue, parent, NOTHING);
     }
+    let join = queue.get(&plan.join)?;
+    // Mostly it only ran the checks, and the agents of the parts did it all.
+    let mut made = briefs(queue, plan)?;
+    made.retain(|(part, _, _)| part.status == Status::Verified);
+    let writer = made.first().and_then(|(part, _, _)| part.writer.clone());
+    let told = made.into_iter().rev().map(|(_, _, brief)| brief);
+    let told: Vec<_> = told.chain(brief(queue, &join)).collect();
     // The last job has run the original checks on these very files, so they are not run again.
     let sha = hash(&after)?;
     let dir = run_dir(queue.state, &parent.run)?;
@@ -705,6 +813,7 @@ fn finish(cx: &Cx, parent: &Entry, plan: &Plan, binding: &str) -> Result<()> {
             replies: Map::new(),
             hint_ids: Default::default(),
             looked: Default::default(),
+            unfinished: vec![],
         };
         // Saved with the last event alone, so nobody finds it without the files.
         rec.note(
@@ -717,16 +826,12 @@ fn finish(cx: &Cx, parent: &Entry, plan: &Plan, binding: &str) -> Result<()> {
             "baseline",
             json!({"passed":false,"snapshot_sha256":hash(&snapshot.files)?}),
         );
-        let mut edits = Map::new();
-        for name in &snapshot.mission.writable {
-            if snapshot.files.get(name) != after.get(name) {
-                edits.insert(name.clone(), after[name].clone());
-            }
-        }
+        let mut edits = edits_between(&snapshot.files, &after);
+        edits.retain(|name, _| snapshot.mission.writable.contains(name));
         rec.replies.insert(
             "1-writer-split".into(),
             Reply {
-                brief: "combined result of the smaller jobs".into(),
+                brief: told.join(" "),
                 edits,
                 tokens: None,
             },
@@ -740,14 +845,13 @@ fn finish(cx: &Cx, parent: &Entry, plan: &Plan, binding: &str) -> Result<()> {
                 "added":added,"removed":removed}),
         )?;
     }
-    let join = queue.get(&plan.join)?;
     let mut next = parent.clone();
     next.set(Status::Verified, None);
     next.binding = Some(binding.into());
     next.candidate_sha256 = Some(sha);
     next.units = 0;
     next.action = join.action.or(Some("split".into()));
-    next.writer = join.writer;
+    next.writer = join.writer.or(writer);
     next.why = None;
     queue.replace(parent, &next, None, None)?;
     Ok(())
@@ -762,15 +866,26 @@ fn so_far(queue: &Queue, parent: &Entry, plan: &Plan) -> Result<Map<String>> {
     for id in &plan.children {
         let child = queue.get(id)?;
         if child.status == Status::Verified {
-            let (_, after) = patch::verified(
+            let (before, after) = patch::verified(
                 queue.state,
                 &queue.path(id).join("mission.json"),
                 &child.run,
             )?;
-            files.extend(after);
+            files = with_edits(&files, &edits_between(&before, &after));
         }
     }
     Ok(files)
+}
+
+/// The files of a job that was split which are gone when its last piece begins.
+pub(super) fn gone(queue: &Queue, entry: &Entry, files: &Map<String>) -> Vec<String> {
+    let whole = || {
+        let piece = entry.identity.piece.as_ref().filter(|piece| piece.last)?;
+        queue.stored_snapshot(&queue.get(&piece.of).ok()?).ok()
+    };
+    let all = whole().map_or(vec![], |whole| whole.mission.files);
+    let gone = all.into_iter().filter(|name| !files.contains_key(name));
+    gone.collect()
 }
 
 fn combined(queue: &Queue, plan: &Plan) -> Result<Map<String>> {
@@ -808,7 +923,7 @@ fn publish_child(
     child.guards.clear();
     child.verify_hints.clear();
     child.verify_failure_line = None;
-    let stage = tempfile::tempdir()?;
+    let stage = crate::storage::Folder::new()?;
     let mut body = Map::new();
     for name in &part.files {
         body.insert(name.clone(), files[name].clone());
@@ -837,9 +952,12 @@ fn publish_join(queue: &Queue, pool: &Pool, parent: &Entry, plan: &Plan) -> Resu
     let files = so_far(queue, parent, plan)?;
     let mut mission = snapshot.mission.clone();
     mission.root = ".".into();
+    // What a smaller job took away is no file of this one.
+    mission.files.retain(|name| files.contains_key(name));
+    mission.writable.retain(|name| files.contains_key(name));
     // Nothing at all is no budget. `unpaid` sees to it that no agent is asked then.
     mission.budget = left(queue, &parent.id, mission.budget)?.max(1);
-    let stage = tempfile::tempdir()?;
+    let stage = crate::storage::Folder::new()?;
     materialize(stage.path(), &files)?;
     // Keep the original checks and the original capability requirements.
     let mut frozen = Snapshot::frozen(mission, stage.path(), pool)?;
@@ -880,7 +998,7 @@ fn changed_verify(writable: &[String], files: &Map<String>) -> Result<Vec<String
     let mut checks = Vec::new();
     for name in writable {
         checks.push(format!(
-            "hashlib.sha256(pathlib.Path({}).read_bytes()).hexdigest()!={}",
+            "changed({},{})",
             serde_json::to_string(name)?,
             serde_json::to_string(&digest(files[name].as_bytes()))?
         ));
@@ -889,7 +1007,10 @@ fn changed_verify(writable: &[String], files: &Map<String>) -> Result<Vec<String
         "python3".into(),
         "-c".into(),
         format!(
-            "import hashlib,pathlib,sys; sys.exit(0 if ({}) else 1)",
+            "import hashlib,pathlib,sys; \
+             changed=lambda name,was: not pathlib.Path(name).is_file() or \
+             hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest()!=was; \
+             sys.exit(0 if ({}) else 1)",
             checks.join(" or ")
         ),
     ])
@@ -1122,7 +1243,7 @@ fn fits(
         }
         let allowed = |key: &String, bytes| {
             let r = &pool.resources[key];
-            r.input_limit() >= bytes
+            r.room(sizes.text) >= bytes
                 && health::authorize(pool, permissions, key).is_ok()
                 && (!live || r.probe)
         };

@@ -638,7 +638,12 @@ impl View<'_> {
             None if windows.iter().any(|id| is_credit(pool, id)) => "API credit",
             _ => "Subscription",
         };
+        // An agent that is started as its own settings have it, with nothing to read.
+        let theirs = |r: &Resource| matches!(r.tool(), Some("acp" | "command"));
+        let unseen = windows.is_empty() && !members.is_empty();
+        let unseen = unseen && members.iter().all(|(_, r)| theirs(r));
         let about = match (kind, mark) {
+            ("Subscription" | "API key", _) if unseen => UNSEEN,
             (_, Some("chatgpt-dot")) => {
                 "Talking to it takes nothing from the limits of ChatGPT. Tasks it starts in Codex or ChatGPT Work do. OpenAI also limits how much it can do in a day, and Spool has no number for that. It works on a computer of its own in the cloud, and OpenAI chooses its models."
             }
@@ -829,6 +834,9 @@ impl View<'_> {
 }
 
 pub(crate) const OWN: &str = "own";
+/// What an account is that only the settings of its agent know.
+pub(crate) const UNSEEN: &str = "The settings of its agent decide who pays: a plan that stops by itself, a plan that goes on for money when it is used up, or a key that is paid by use. Spool cannot see which.";
+
 const PAID: &str = "Each call costs money. It is not part of a subscription.";
 
 /// The limit that a person set for a group.

@@ -315,8 +315,8 @@ function waitsFor(s:Snapshot,j:Job):Omit<Wait,'jobs'>{
     case 'paused':return {says:j.reason==='checkpoint_requested'?'since you stopped the queue':j.reason==='requires_original_mode'?'for the permissions they began with':j.reason==='signed_out'?'for you to sign in':'for room on an account'}
     case 'blocked':{
       if(j.reason==='no_eligible_route'){
-        if(j.pool_sha256!==s.pool_sha256)return {says:'for a route check in this pool',route:true}
         if(splitInto(j))return {says:'for smaller jobs to pass'}
+        if(j.pool_sha256!==s.pool_sha256)return {says:'for a route check in this pool',route:true}
         const sizes=inputSizes(j)
         return {says:sizes?'because the input is too large':'because no route qualified',route:true,sizes}
       }

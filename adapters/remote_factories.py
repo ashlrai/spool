@@ -47,7 +47,7 @@ SSH = ["ssh", "-T", "-oBatchMode=yes", "-oForwardAgent=no",
 # The remote command is always this one. Only the folder changes, and it is
 # checked by FOLDER before it is allowed in.
 PATHS = ('export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin'
-         ':/usr/bin:/bin"; ')
+         ':/usr/bin:/bin:$PATH"; ')
 
 
 def remote_command(folder):

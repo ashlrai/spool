@@ -4,6 +4,15 @@ use crate::{report::countdown, store::now, terminal};
 use serde_json::{Map, Value};
 use std::{collections::BTreeSet, fmt::Write};
 
+/// Print a text that is ready. A reader such as `head` may leave early, and that is no error.
+pub(crate) fn print(text: &str) -> anyhow::Result<()> {
+    use std::io::{ErrorKind, Write};
+    match std::io::stdout().lock().write_all(text.as_bytes()) {
+        Err(error) if error.kind() != ErrorKind::BrokenPipe => Err(error.into()),
+        _ => Ok(()),
+    }
+}
+
 /// Rows of a table before the rest is only counted, and letters of a cell. A
 /// longer text goes below its row.
 const ROWS: usize = 40;

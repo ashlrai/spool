@@ -25,6 +25,7 @@ function element(tag, attrs = {}, children = [], value = "") {
     getBoundingClientRect() { return { left: -500, top: 5000, width: 40, height: 20 }; },
     matches(selectors) {
       return selectors.split(",").some(selector => {
+        if (selector === ":popover-open") return this.openPopover === true;
         const [, tag, key, op, val] = /^(\w*)(?:\[([\w-]+)(?:(\*?=)"([^"]+)"(?: i)?)?\])?$/.exec(selector);
         if (tag && tag !== this.tag) return false;
         if (!key) return true;
@@ -128,6 +129,84 @@ test("billing requires one rendered exact organization button", () => {
   assert.equal(run("openai", [button(), table()], { labels: ["anything"] }), null);
 });
 
+test("billing waits for the account button to finish updating", () => {
+  const label = element("span", {}, [], org);
+  const account = element("button", {}, [label], org);
+  const header = element("header", {}, [account]);
+  for (const node of [header, account, label]) {
+    node.attrs["aria-busy"] = "true";
+    assert.equal(run("openai", [header, table()]), null);
+    node.attrs["aria-busy"] = "false";
+    assert.deepEqual(run("openai", [header, table()]), [credit]);
+  }
+});
+
+test("account choices in dialogs do not identify the active organization", () => {
+  for (const [tag, attrs] of [
+    ["dialog", { open: "" }], ["div", { role: "dialog" }], ["div", { role: "alertdialog" }],
+  ]) {
+    const picker = element(tag, attrs, [button()]);
+    assert.equal(run("openai", [button("Other org"), picker, table()]), null);
+    assert.deepEqual(run("openai", [button(), picker, table()]), [credit]);
+    const wrapper = element("div", { role: "button" }, [element(tag, attrs, [], org)], org);
+    assert.equal(run("anthropic", [wrapper, table([promo], true)]), null);
+    const more = element(tag, attrs, [button("Next page")]);
+    assert.equal(run("openai", [button(), more, table()]), null);
+  }
+});
+
+test("account choices in open popovers do not identify the active organization", () => {
+  const popover = (children, value = "") => Object.assign(
+    element("div", { popover: "" }, children, value), { openPopover: true });
+  const picker = popover([button()]);
+  assert.equal(run("openai", [button("Other org"), picker, table()]), null);
+  assert.deepEqual(run("openai", [button(), picker, table()]), [credit]);
+  const floating = Object.assign(button(), { attrs: { popover: "" }, openPopover: true });
+  assert.equal(run("openai", [button("Other org"), floating, table()]), null);
+  const wrapper = element("div", { role: "button" }, [popover([], org)], org);
+  assert.equal(run("anthropic", [wrapper, table([promo], true)]), null);
+  assert.equal(run("openai", [button(), popover([button("Next page")]), table()]), null);
+
+  const label = "Weekly included usage";
+  const reset = "Resets Mar 4, 2031 (UTC)";
+  const usage = element("div", { role: "region", "aria-label": label }, [
+    element("div", { role: "meter", "aria-label": label, "aria-valuemin": "0",
+      "aria-valuemax": "100", "aria-valuenow": "24", "aria-valuetext": "24% used" }),
+  ], "Weekly\n" + reset);
+  assert.equal(run("grok", [button("Other org"), picker, usage], { labels: ["weekly"] }), null);
+  assert.deepEqual(run("grok", [button(), picker, usage], { labels: ["weekly"] }),
+    [["weekly", "24% used", reset]]);
+});
+
+test("account choices in menus and listboxes do not identify the active organization", () => {
+  const label = "Weekly included usage";
+  const reset = "Resets Mar 4, 2031 (UTC)";
+  const usage = element("div", { role: "region", "aria-label": label }, [
+    element("div", { role: "meter", "aria-label": label, "aria-valuemin": "0",
+      "aria-valuemax": "100", "aria-valuenow": "24", "aria-valuetext": "24% used" }),
+  ], "Weekly\n" + reset);
+  for (const role of ["menu", "listbox"]) {
+    const picker = element("div", { role }, [button()]);
+    assert.equal(run("openai", [button("Other org"), picker, table()]), null);
+    assert.deepEqual(run("openai", [button(), picker, table()]), [credit]);
+    const wrapper = element("div", { role: "button" }, [element("div", { role }, [], org)], org);
+    assert.equal(run("anthropic", [wrapper, table([promo], true)]), null);
+    const more = element("div", { role }, [button("Next page")]);
+    assert.equal(run("openai", [button(), more, table()]), null);
+    assert.equal(run("grok", [button("Other org"), picker, usage], { labels: ["weekly"] }), null);
+    assert.deepEqual(run("grok", [button(), picker, usage], { labels: ["weekly"] }),
+      [["weekly", "24% used", reset]]);
+  }
+  for (const role of ["menuitem", "menuitemradio", "menuitemcheckbox", "option"]) {
+    const item = element("button", { role }, [], org);
+    assert.equal(run("openai", [button("Other org"), item, table()]), null);
+    assert.deepEqual(run("openai", [button(), item, table()]), [credit]);
+    const wrapper = element("div", { role: "button" }, [element("span", { role }, [], org)], org);
+    assert.equal(run("anthropic", [wrapper, table([promo], true)]), null);
+    assert.equal(run("grok", [button("Other org"), item, usage], { labels: ["weekly"] }), null);
+  }
+});
+
 test("reject ambiguous, incomplete, paginated or non-rendered grant tables", () => {
   for (const change of [
     t => { t.tHead.rows[0].cells[0].innerText = "New heading"; },
@@ -177,7 +256,7 @@ test("the style of a grant table is read once however many rows it has", () => {
 
 test("reject duplicate grants, invalid balances and unbounded output", () => {
   const other = ["Jan 2, 2031", ...credit.slice(1)];
-  for (const rows of [[], [credit, credit], [credit, other], [credit.slice(0, 3)],
+  for (const rows of [[credit, credit], [credit, other], [credit.slice(0, 3)],
     [[org, "Pending", credit[2], credit[3]]], [[org, "Active", "$21 / $20", credit[3]]],
     [[org, "Active", credit[2], "Unknown"]], [["\u200b", ...credit.slice(1)]],
     [["x".repeat(257), ...credit.slice(1)]]]) {
@@ -187,6 +266,22 @@ test("reject duplicate grants, invalid balances and unbounded output", () => {
   assert.equal(run("anthropic", [button(), table(bulk(33), true)]), null);
   const large = bulk(20).map(([name, ...rest]) => [name + "例".repeat(200), ...rest]);
   assert.equal(run("anthropic", [button(), table(large, true)]), null);
+});
+
+test("keep dialog text out of Anthropic grant names", () => {
+  for (const detail of [
+    element("dialog", { open: "" }),
+    element("div", { role: "dialog" }),
+    element("div", { role: "alertdialog" }),
+  ]) {
+    const t = table([promo], true);
+    const name = t.tBodies[0].rows[0].cells[0];
+    detail.parentElement = name;
+    name.children.push(detail);
+    detail.innerText = "private note";
+    name.innerText += "\n" + detail.innerText;
+    assert.equal(run("anthropic", [button(), t]), null);
+  }
 });
 
 test("reject grant scopes outside the fixed API names", () => {
@@ -206,7 +301,9 @@ test("retain complete overlapping credit rows without adding balances or inferri
     assert.deepEqual(run("openai", [button(), table(rows)]), rows);
   }
   assert.deepEqual(run("anthropic", [button(), table([promo, extra], true)]), [promo, extra]);
-  assert.equal(run("openai", [button(), table([exhausted])]), null);
+  for (const rows of [[exhausted], [exhausted, later.with(2, "$0.00 / $60")]]) {
+    assert.deepEqual(run("openai", [button(), table(rows)]), []);
+  }
   for (const bad of [[credit, exhausted], [later, [...exhausted.slice(0, 3), "Unknown"]],
                      [later, exhausted, ["Jan 2, 2031", ...exhausted.slice(1)]]]) {
     assert.equal(run("openai", [button(), table(bad)]), null);
@@ -252,6 +349,50 @@ test("reads the banked weekly item and boost once, and only on an opted-in usage
   assert.equal(run("claude", [p], opts), null);
 });
 
+test("Claude reads meter values only for requested limits and offers", () => {
+  const extra = Array.from({ length: 20 }, (_, i) => ["Other " + i, "10% used", week[2]]);
+  const p = panel([week, daily, ...extra]);
+  let reads = 0;
+  for (const card of p.children.slice(1)) {
+    const bar = card.children[0];
+    const get = bar.getAttribute;
+    bar.getAttribute = function (key) {
+      if (key === "aria-valuetext") reads++;
+      return get.call(this, key);
+    };
+  }
+  const opts = { labels: [daily[0]] };
+  assert.deepEqual(run("claude", [p], opts), [daily]);
+  assert.equal(reads, 1);
+
+  reads = 0;
+  opts.offers = true;
+  assert.deepEqual(run("claude", [p], opts).offer.rows, [daily, week]);
+  assert.equal(reads, 2);
+});
+
+test("Claude usage skips offer controls unless requested", () => {
+  const p = panel();
+  const buttons = Array.from({ length: 20 }, () => button("Details"));
+  for (const b of buttons) {
+    const group = element("div", { role: "group" }, [b]);
+    group.parentElement = p;
+    p.children.push(group);
+  }
+  let hits = 0;
+  const query = p.querySelectorAll;
+  p.querySelectorAll = function (selector) {
+    const nodes = query.call(this, selector);
+    hits += nodes.length;
+    return nodes;
+  };
+  assert.deepEqual(run("claude", [p]), [week]);
+  assert.equal(hits, 2); // Only the heading and meter.
+
+  buttons[0].attrs["aria-busy"] = "true";
+  assert.equal(run("claude", [p]), null);
+});
+
 test("offer capture scans usage dialog nodes once for both group titles", () => {
   const extra = Array.from({ length: 20 }, (_, i) => ["Other " + i, "10% used", week[2]]);
   const p = panel([week, ...extra]);
@@ -284,6 +425,20 @@ test("offer capture ignores reset buttons inside nested dialogs", () => {
   }
 });
 
+test("Claude ignores reset dates from native dialogs and alert dialogs", () => {
+  for (const [tag, attrs] of [["dialog", { open: "" }], ["div", { role: "alertdialog" }]]) {
+    const p = panel();
+    const detail = element(tag, attrs, [], "Expires Dec 25, 2:59 AM EST");
+    const reset = element("div", { role: "group", "aria-label": "Weekly reset" },
+      [detail, button("Reset for free")], "Weekly reset\n" + detail.innerText + "\nReset for free");
+    reset.parentElement = p;
+    p.children.push(reset);
+    const result = run("claude", [p], { offers: true });
+    assert.deepEqual(result.rows, [week]);
+    assert.equal(result.offer.weekly_reset, "");
+  }
+});
+
 test("offer capture takes reset buttons from the single dialog pass", () => {
   const p = panel([week]);
   const reset = element("div", { role: "group", "aria-label": "Weekly reset" },
@@ -301,6 +456,47 @@ test("offer capture takes reset buttons from the single dialog pass", () => {
   assert.equal(scans, 0);
 });
 
+test("offer capture checks only nodes inside the weekly reset group for its button", () => {
+  const p = panel([week]);
+  const before = Array.from({ length: 20 }, (_, i) => button("Before " + i));
+  const after = Array.from({ length: 20 }, (_, i) => button("After " + i));
+  const reset = element("div", { role: "group", "aria-label": "Weekly reset" },
+    [element("h3", {}, [], "Weekly reset"), button("Reset for free")],
+    "Weekly reset\nExpires Dec 25, 2:59 AM EST\nReset for free");
+  for (const node of [...before, reset, ...after]) {
+    node.parentElement = p;
+    p.children.push(node);
+  }
+  let containsChecks = 0, outsideButtonChecks = 0;
+  const origContains = reset.contains;
+  reset.contains = function (node) {
+    containsChecks++;
+    return origContains.call(this, node);
+  };
+  for (const b of [...before, ...after]) {
+    const origMatches = b.matches;
+    b.matches = function (selector) {
+      if (selector === "button") outsideButtonChecks++;
+      return origMatches.call(this, selector);
+    };
+  }
+  assert.equal(run("claude", [p], { offers: true }).offer.weekly_reset, "Dec 25, 2:59 AM EST");
+  assert.equal(containsChecks, 3);
+  assert.equal(outsideButtonChecks, 0);
+
+  containsChecks = 0;
+  const expiry = reset.innerText;
+  reset.innerText = "Weekly reset\nReset for free";
+  assert.equal(run("claude", [p], { offers: true }).offer.weekly_reset, "");
+  assert.equal(containsChecks, 0);
+
+  reset.innerText = expiry;
+  const duplicate = button("Reset for free");
+  duplicate.parentElement = reset;
+  reset.children.push(duplicate);
+  assert.equal(run("claude", [p], { offers: true }).offer.weekly_reset, "");
+});
+
 test("Grok reads a single matching weekly meter and ignores plan and API values", () => {
   const label = "Weekly included usage";
   const reset = "Resets Mar 4, 2031 (UTC)";
@@ -308,11 +504,26 @@ test("Grok reads a single matching weekly meter and ignores plan and API values"
     "aria-valuemax": "100", "aria-valuenow": "24", "aria-valuetext": "24% used" });
   const region = () => element("div", { role: "region", "aria-label": label }, [bar()], "Weekly\n" + reset);
   const usage = region();
+  const extra = Array.from({ length: 20 }, () => element("span"));
+  let checks = 0;
+  for (const node of extra) {
+    const matches = node.matches;
+    node.matches = function (selector) {
+      if (selector.includes("meter") || selector.includes("progressbar")) checks++;
+      return matches.call(this, selector);
+    };
+    node.parentElement = usage;
+    usage.children.push(node);
+  }
   const api = element("div", { role: "region", "aria-label": "API credit" }, [bar()]);
   Object.defineProperty(api, "innerText", { get() { throw Error("out of scope"); } });
   const options = { labels: ["weekly"] };
   assert.deepEqual(run("grok", [button(), api, usage], options), [["weekly", "24% used", reset]]);
+  assert.equal(checks, extra.length);
   assert.equal(run("grok", [button("Other"), usage], options), null);
+  assert.equal(run("grok", [element("button", { "aria-busy": "true" }, [], org), usage], options), null);
+  const picker = element("div", { role: "dialog" }, [button()]);
+  assert.equal(run("grok", [button("Other"), picker, usage], options), null);
   assert.equal(run("grok", [button(), usage, region()], options), null);
   assert.equal(run("grok", [button(), usage], { labels: ["credit"] }), null);
   for (const change of [
@@ -321,6 +532,7 @@ test("Grok reads a single matching weekly meter and ignores plan and API values"
     r => { r.attrs.hidden = ""; },
     r => { r.children.push(element("div", { role: "progressbar" })); },
     r => { r.children.push(bar()); },
+    r => { r.children[0].attrs["aria-busy"] = "true"; },
     r => { r.children[0].attrs["aria-valuenow"] = "25"; },
     r => { r.children[0].attrs["aria-valuemax"] = "99"; },
     r => { r.children[0].attrs["aria-label"] = "Plan"; },
@@ -331,6 +543,22 @@ test("Grok reads a single matching weekly meter and ignores plan and API values"
   }
   for (const tag of ["form", "table"]) {
     assert.equal(run("grok", [button(), element(tag, {}, [region()])], options), null);
+  }
+});
+
+test("Grok weekly ignores reset dates inside dialogs and open popovers", () => {
+  const label = "Weekly included usage";
+  const reset = "Resets Mar 4, 2031 (UTC)";
+  for (const [tag, attrs, openPopover] of [
+    ["dialog", { open: "" }], ["div", { role: "dialog" }], ["div", { role: "alertdialog" }],
+    ["div", { popover: "" }, true],
+  ]) {
+    const detail = element(tag, attrs, [], reset);
+    if (openPopover) detail.openPopover = true;
+    const bar = element("div", { role: "meter", "aria-label": label, "aria-valuemin": "0",
+      "aria-valuemax": "100", "aria-valuenow": "24", "aria-valuetext": "24% used" });
+    const usage = element("div", { role: "region", "aria-label": label }, [bar, detail], reset);
+    assert.equal(run("grok", [button(), usage], { labels: ["weekly"] }), null);
   }
 });
 
@@ -434,6 +662,70 @@ test("an old OpenAI grant row allows fixed no-expiry words only when inactive", 
   }
 });
 
+test("hidden menu siblings do not count toward the billing control cap", () => {
+  const items = Array.from({ length: 65 }, (_, i) => button("Item " + i));
+  const menu = element("nav", { hidden: "" }, items);
+  assert.deepEqual(run("openai", [button(), menu, table()]), [credit]);
+
+  const visibleItems = Array.from({ length: 64 }, (_, i) => button("Item " + i));
+  assert.equal(run("openai", [button(), ...visibleItems, table()]), null);
+});
+
+test("billing searches for a form or table only once in a hidden menu", () => {
+  const items = Array.from({ length: 59 }, () => button("Details"));
+  items.push(button("Next page"));
+  const menu = element("nav", { hidden: "" }, items);
+  let walks = 0;
+  for (const b of items) {
+    const closest = b.closest;
+    b.closest = function (selector) {
+      walks++;
+      return closest.call(this, selector);
+    };
+  }
+  assert.deepEqual(run("openai", [button(), menu, table()]), [credit]);
+  assert.equal(walks, 1);
+
+  delete menu.attrs.hidden;
+  items[0].attrs.hidden = "";
+  assert.equal(run("openai", [button(), menu, table()]), null);
+});
+
+test("billing skips wrapped controls inside hidden menus", () => {
+  const wrap = b => element("li", {}, [b]);
+  const items = Array.from({ length: 59 }, () => button("Details"));
+  items.push(button("Next page"));
+  const list = element("ul", {}, items.map(wrap));
+  const menu = element("nav", { hidden: "" }, [list]);
+  let walks = 0;
+  const watch = b => {
+    const closest = b.closest;
+    b.closest = function (selector) {
+      walks++;
+      return closest.call(this, selector);
+    };
+    return b;
+  };
+  items.forEach(watch);
+  assert.deepEqual(run("openai", [button(), menu, table()]), [credit]);
+  assert.equal(walks, 1);
+
+  delete menu.attrs.hidden;
+  list.children[0].attrs.hidden = "";
+  assert.equal(run("openai", [button(), menu, table()]), null);
+
+  delete list.children[0].attrs.hidden;
+  menu.attrs.hidden = "";
+  for (let i = 0; i < 5; i++) {
+    const li = wrap(watch(button("Extra " + i)));
+    li.parentElement = list;
+    list.children.push(li);
+  }
+  walks = 0;
+  assert.deepEqual(run("openai", [button(), menu, table()]), [credit]);
+  assert.equal(walks, 1);
+});
+
 test("hidden subtrees and visible ancestors are checked once per read", () => {
   let styles = 0;
   const hidden = Array.from({ length: 60 }, (_, i) => {
@@ -498,12 +790,25 @@ test("reject grant tables paginated by a form button or padded aria-label", () =
   assert.equal(run("openai", [button(), rowTable]), null);
 });
 
+test("billing rejects visible ARIA pagination links and ignores hidden ones", () => {
+  for (const next of [
+    element("span", { role: "link", "aria-label": "Next page" }, [], ">"),
+    element("a", { href: "#2", "aria-label": "Go to page 2" }, [], "2"),
+  ]) {
+    assert.equal(run("openai", [button(), table(), next]), null);
+    next.attrs.hidden = "";
+    assert.deepEqual(run("openai", [button(), table(), next]), [credit]);
+  }
+});
+
 test("reject grant tables paginated by a plain link", () => {
   for (const extra of [
     element("a", { href: "#next" }, [], "Next page"),
     element("a", { href: "#previous", "aria-label": "Go to previous page" }, [], ">"),
     element("a", { href: "#2", rel: "nofollow next" }, [], "2"),
     element("a", { href: "#2", rel: "NEXT" }, [], "2"),
+    element("a", { href: "#1", rel: "first" }, [], "1"),
+    element("a", { href: "#last", rel: "LAST" }, [], "»"),
   ]) {
     assert.equal(run("openai", [button(), table(), extra]), null);
   }
@@ -752,6 +1057,28 @@ test("Claude usage stops at containers shared with a deeper meter card", () => {
     shared,
   ]);
   assert.deepEqual(run("claude", [dialog]), [week]);
+  shared.children.reverse();
+  assert.deepEqual(run("claude", [dialog]), [week]);
+});
+
+test("Claude usage checks only neighboring deep meters for each card", () => {
+  const extra = Array.from({ length: 31 }, (_, i) => ["Other " + i, "10% used", week[2]]);
+  const p = panel([week, ...extra]);
+  const cards = p.children.slice(1);
+  let checks = 0;
+  for (const card of cards) {
+    let inner = card.children[0];
+    for (let i = 0; i < 4; i++) inner = element("div", {}, [inner]);
+    inner.parentElement = card;
+    card.children[0] = inner;
+    const contains = card.contains;
+    card.contains = function (node) {
+      checks++;
+      return contains.call(this, node);
+    };
+  }
+  assert.deepEqual(run("claude", [p]), [week]);
+  assert.equal(checks, 2 * (cards.length - 1));
 });
 
 test("Claude usage checks only capped meters when verifying card wrappers", () => {
@@ -897,4 +1224,113 @@ test("non-HTML controls and headings without innerText do not break reads", () =
   badge.parentElement = p;
   p.children.unshift(badge);
   assert.deepEqual(run("claude", [p]), [week]);
+});
+
+test("Claude usage rejects headings, meter cards and offers containing nested dialogs", () => {
+  const headingDialog = element("section", { role: "dialog" }, [
+    element("h2", {}, [element("div", { role: "dialog" }, [], "Usage")], "Usage"),
+    element("div", {}, [
+      element("div", { role: "meter", "aria-valuetext": week[1] }),
+    ], [week[0], week[2]].join("\n")),
+  ]);
+  assert.equal(run("claude", [headingDialog]), null);
+
+  const cardDialog = element("section", { role: "dialog" }, [
+    element("h2", {}, [], "Usage"),
+    element("div", {}, [
+      element("div", { role: "meter", "aria-valuetext": week[1] }),
+      element("div", { role: "dialog" }, [], [week[0], week[2]].join("\n")),
+    ], [week[0], week[2]].join("\n")),
+  ]);
+  assert.equal(run("claude", [cardDialog]), null);
+
+  const p = panel([week]);
+  const reset = element("div", { role: "group", "aria-label": "Weekly reset" },
+    [button("Reset for free"), element("div", { role: "dialog" }, [], "Expires Dec 25, 2:59 AM EST")],
+    "Weekly reset\nExpires Dec 25, 2:59 AM EST\nReset for free");
+  const gift = element("div", { role: "group", "aria-label": "2x usage and a free reset" },
+    [element("div", { role: "dialog" }, [],
+      "As a holiday gift, you get up to 2x usage until Jan 3, 4 PM PT, plus a limit reset to use by Dec 25, 2:59 AM EST.")],
+    "As a holiday gift, you get up to 2x usage until Jan 3, 4 PM PT, plus a limit reset to use by Dec 25, 2:59 AM EST.");
+  for (const item of [reset, gift]) { item.parentElement = p; p.children.push(item); }
+  assert.deepEqual(run("claude", [p], { offers: true }),
+    { rows: [week], offer: { rows: [week], weekly_reset: "", boost_until: "", claim_by: "" } });
+});
+
+test("a balance on an expired or inactive OpenAI grant gives no credit", () => {
+  for (const state of ["Expired", "Inactive"]) {
+    assert.deepEqual(run("openai", [button(), table([credit.with(1, state)])]), []);
+  }
+});
+
+test("a verified grant table with nothing left is an empty reading, not a failure", () => {
+  const used = credit.with(2, "$0 / $20");
+  const old = ["Oct 1, 2030", "Expired", "$0 / $10", "-"];
+  for (const rows of [[], [old], [used, old]]) {
+    assert.deepEqual(run("openai", [button(), table(rows)]), []);
+  }
+  const drained = promo.with(1, "$0 of $30");
+  for (const rows of [[], [drained]]) {
+    assert.deepEqual(run("anthropic", [button(), table(rows, true)], { labels: [] }), []);
+  }
+  // A used-up row with a bad date still fails the whole table.
+  assert.equal(run("openai", [button(), table([used.with(3, "soon")])]), null);
+});
+
+test("reject billing grant tables and Grok weekly readings inside dialogs", () => {
+  const label = "Weekly included usage";
+  const reset = "Resets Mar 4, 2031 (UTC)";
+  const region = () => element("div", { role: "region", "aria-label": label }, [
+    element("div", { role: "meter", "aria-label": label, "aria-valuemin": "0",
+      "aria-valuemax": "100", "aria-valuenow": "24", "aria-valuetext": "24% used" }),
+  ], "Weekly\n" + reset);
+  for (const [tag, attrs] of [
+    ["dialog", { open: "" }], ["div", { role: "dialog" }], ["div", { role: "alertdialog" }],
+  ]) {
+    assert.equal(run("openai", [button(), element(tag, attrs, [table()])]), null);
+    assert.equal(run("anthropic", [button(), element(tag, attrs, [table([promo], true)])], { labels: [] }), null);
+    assert.equal(run("grok", [button(), element(tag, attrs, [region()])], { labels: ["weekly"] }), null);
+  }
+  for (const role of ["dialog", "alertdialog"]) {
+    const t = table();
+    t.attrs.role = role;
+    assert.equal(run("openai", [button(), t]), null);
+  }
+  const notice = () => element("dialog", { open: "" }, [], "Notice");
+  assert.deepEqual(run("openai", [button(), notice(), table()]), [credit]);
+  assert.deepEqual(run("grok", [button(), notice(), region()], { labels: ["weekly"] }),
+    [["weekly", "24% used", reset]]);
+});
+
+test("billing skips layout checks on non-pagination rel links", () => {
+  let rects = 0, styles = 0;
+  const watch = link => {
+    const measure = link.getBoundingClientRect;
+    link.getBoundingClientRect = function () {
+      rects++;
+      return measure.call(this);
+    };
+    Object.defineProperty(link, "css", { get() { styles++; return {}; } });
+    return link;
+  };
+  const invoiceLinks = Array.from({ length: 20 }, (_, i) =>
+    watch(element("a", { href: "#invoice-" + i, rel: "noopener noreferrer" }, [], "Invoice " + i)));
+  const invoices = element("table", {}, invoiceLinks);
+  const plain = watch(element("a", { rel: "noopener" }, [], "Docs"));
+  assert.deepEqual(run("openai", [button(), table(), invoices, plain]), [credit]);
+  assert.equal(rects, 0);
+  assert.equal(styles, 0);
+
+  const next = element("a", { href: "#2", rel: "noopener next" }, [], "2");
+  next.parentElement = invoices;
+  invoices.children.push(next);
+  assert.equal(run("openai", [button(), table(), invoices, plain]), null);
+
+  next.attrs.hidden = "";
+  assert.deepEqual(run("openai", [button(), table(), invoices, plain]), [credit]);
+
+  const nav = element("nav", { "aria-label": "Table pagination" });
+  assert.equal(run("openai", [button(), table(), invoices, nav]), null);
+  nav.attrs.hidden = "";
+  assert.deepEqual(run("openai", [button(), table(), invoices, nav]), [credit]);
 });

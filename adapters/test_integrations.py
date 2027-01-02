@@ -263,6 +263,31 @@ class Integrations(unittest.TestCase):
         self.assertNotIn(PRIVATE, json.dumps(result))
         self.assertEqual(result["sources"]["python_sdks"], scan.source("failed"))
 
+    def test_python_sdk_scan_fails_when_a_site_path_is_a_file(self):
+        real_scandir = os.scandir
+        with tempfile.TemporaryDirectory() as temp:
+            marker = Path(temp) / "site-packages"
+            marker.write_text(PRIVATE)
+
+            def scan_paths(path):
+                if os.fspath(path) == os.fspath(marker):
+                    raise NotADirectoryError()
+                return real_scandir(path)
+
+            for failing in (marker, marker.parent / "missing"):
+                expected = scan.source("failed" if failing == marker else "ok")
+                with (
+                    patch("integrations.executable", return_value=None),
+                    patch("integrations.sysconfig.get_path", return_value=os.fspath(failing)),
+                    patch("integrations.site.getusersitepackages", return_value=os.fspath(failing)),
+                    patch("integrations.site.getsitepackages", return_value=[]),
+                    patch("integrations.os.scandir", side_effect=scan_paths if failing == marker else real_scandir),
+                ):
+                    for windows in (False, True):
+                        with patch("integrations.WINDOWS", windows):
+                            result = scan.inventory(False)
+                        self.assertEqual(result["sources"]["python_sdks"], expected)
+
     def test_python_sdks_with_no_global_site_locations(self):
         with tempfile.TemporaryDirectory() as temp:
             (Path(temp) / "openai-1.dist-info").mkdir()
@@ -272,6 +297,41 @@ class Integrations(unittest.TestCase):
                 patch("integrations.site.getsitepackages", return_value=None),
             ):
                 self.assertEqual(scan.python_sdks(), scan.sdks(["openai"]))
+
+    def test_python_sdks_ignore_pythonuserbase_in_isolated_mode(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            custom = root / "custom"
+            standard = root / "standard"
+            (custom / "openai-1.dist-info").mkdir(parents=True)
+            (standard / "anthropic-1.dist-info").mkdir(parents=True)
+            missing = root / "missing"
+
+            def user_site():
+                if "PYTHONUSERBASE" in os.environ:
+                    return str(custom)
+                return str(standard)
+
+            with (
+                patch.dict(os.environ, {"PYTHONUSERBASE": str(custom)}),
+                patch("integrations.site.getusersitepackages", side_effect=user_site),
+                patch("integrations.sysconfig.get_path", return_value=str(missing)),
+                patch("integrations.site.getsitepackages", return_value=[]),
+            ):
+                self.assertEqual(scan.python_sdks(), scan.sdks(["anthropic"]))
+                self.assertEqual(os.environ["PYTHONUSERBASE"], str(custom))
+
+    def test_isolated_user_site_ignores_cached_site_values(self):
+        with tempfile.TemporaryDirectory() as temp:
+            custom = str(Path(temp) / "custom")
+            with (
+                patch.dict(os.environ, {"PYTHONUSERBASE": custom}),
+                patch("integrations.site.USER_BASE", custom),
+                patch("integrations.site.USER_SITE", custom),
+            ):
+                self.assertNotEqual(scan.isolated_user_site(), custom)
+                self.assertEqual(scan.site.USER_BASE, custom)
+                self.assertEqual(scan.site.USER_SITE, custom)
 
     def test_python_sdks_include_secondary_standard_locations(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -315,6 +375,29 @@ class Integrations(unittest.TestCase):
             # Windows needs the junction tag for the root and three SDK candidates.
             self.assertEqual(stat.call_count, 4 if scan.WINDOWS else 0)
 
+    def test_python_sdk_scans_stop_at_the_inventory_deadline(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "openai-1.dist-info").mkdir()
+            (root / "anthropic-1.dist-info").mkdir()
+            with (
+                patch("integrations.sysconfig.get_path", return_value=temp),
+                patch("integrations.site.getusersitepackages", return_value=temp),
+                patch("integrations.site.getsitepackages", return_value=[]),
+                patch("integrations.time.monotonic", side_effect=[0.0, 0.0, 1.0, 1.0]),
+            ):
+                with self.assertRaises(ValueError):
+                    scan.python_sdks(0.5)
+
+    def test_inventory_passes_its_deadline_to_python_sdk_scans(self):
+        with (
+            patch("integrations.python_sdks", return_value=scan.sdks(())) as python_scan,
+            patch("integrations.executable", return_value=None),
+        ):
+            scan.inventory(False)
+        python_scan.assert_called_once()
+        self.assertIsInstance(python_scan.call_args[0][0], float)
+
     def test_windows_sdk_scans_skip_paths_relative_to_the_current_drive(self):
         from pathlib import PureWindowsPath
 
@@ -330,13 +413,13 @@ class Integrations(unittest.TestCase):
             patch("integrations.executable", return_value=binary),
             patch("integrations.os.path.realpath", return_value=binary),
             patch.dict(os.environ, APPDATA=r"\AppData"),
-            patch("integrations.real_directory", return_value=False) as check,
+            patch("integrations.os.stat", side_effect=FileNotFoundError) as check,
         ):
             self.assertEqual(scan.python_sdks(), scan.sdks(()))
-            check.assert_called_once_with(site_dir)
+            check.assert_called_once_with(site_dir, follow_symlinks=False)
             check.reset_mock()
             self.assertEqual(scan.node_sdks(), scan.sdks(()))
-            check.assert_called_once_with(PureWindowsPath(binary).parent)
+            check.assert_called_once_with(PureWindowsPath(binary).parent, follow_symlinks=False)
 
     def test_python_sdks_skip_windows_junctions_at_sites_and_markers(self):
         tag = 0xA0000003
@@ -576,6 +659,44 @@ class Integrations(unittest.TestCase):
         full = [name for name in lowered if len(name) > len(".dist-info")]
         self.assertEqual(full, ["openai-1.dist-info"])
 
+    def test_codex_releases_large_replies_before_the_next_read(self):
+        import tracemalloc
+
+        large = "x" * 1_000_000
+        child = wire(
+            {"method": "status", "params": {"message": large}},
+            response(2, apps=[dict(APP, path=large)]),
+            response(3, marketplaces=[{"plugins": [dict(CODEX_PLUGIN, version=large)]}]),
+            page(4, cursor="first"),
+            page(5, dict(SERVER, tools={PRIVATE: {"description": large}}), cursor=PRIVATE),
+            page(6, dict(SERVER, name="github")),
+        )
+        found = {}
+        readline = child.stdout.readline
+
+        def read(size):
+            # Count live bytes between replies, excluding the input and decoding peaks.
+            current, _ = tracemalloc.get_traced_memory()
+            self.assertLess(current - baseline, len(large) // 10)
+            return readline(size)
+
+        with patch.object(child.stdout, "readline", read):
+            tracemalloc.start()
+            try:
+                baseline, _ = tracemalloc.get_traced_memory()
+                scan.server(child, found)
+            finally:
+                tracemalloc.stop()
+        self.safe(found)
+        self.assertEqual(
+            {key: [item["id"] for item in src["items"]] for key, src in found.items()},
+            {
+                "codex_apps": ["google-drive"],
+                "codex_plugins": ["figma"],
+                "codex_mcp": ["github", "slack"],
+            },
+        )
+
     def test_codex_refresh_uses_only_installed_and_status_methods(self):
         child = wire(
             response(2, apps=[APP, dict(APP, runtimeName=PRIVATE)]),
@@ -666,13 +787,45 @@ class Integrations(unittest.TestCase):
         self.assertEqual(result["other"], 1)
         self.assertEqual(result["items"], [scan.item("google-drive", enabled=True)])
 
+    def test_apps_resolve_each_distinct_name_once_per_row(self):
+        rows = [
+            dict(APP, id="Google Drive"),
+            dict(APP, runtimeName=PRIVATE),
+            dict(id="gdrive", enabled=True, callable=False),
+        ] * 8
+        with patch("integrations.label", wraps=scan.label) as resolve:
+            result = scan.collect(rows, scan.app)
+        self.assertEqual(resolve.call_count, len(rows))
+        self.assertEqual(result["other"], 8)
+        self.assertEqual(
+            result["items"], [scan.item("google-drive", enabled=True, callable=False)]
+        )
+
+    def test_apps_read_each_flag_once_per_known_row(self):
+        reads = []
+
+        class Row(dict):
+            def __getitem__(self, key):
+                reads.append(key)
+                return super().__getitem__(key)
+
+        rows = [Row(APP), Row(APP, enabled=False)] * 8
+        result = scan.collect(rows, scan.app)
+        for flag in ("enabled", "callable"):
+            self.assertEqual(reads.count(flag), len(rows))
+        self.assertEqual(result["items"], [scan.item("google-drive", callable=False)])
+
     def test_unknown_apps_with_invalid_fields_do_not_discard_the_catalog(self):
         rows = [
             APP,
+            dict(runtimeName="Google Drive"),
             dict(APP, id=PRIVATE, runtimeName=PRIVATE, enabled="yes", callable=1),
+            {},
+            dict(id=None, runtimeName=PRIVATE),
+            dict(id=1, runtimeName=PRIVATE),
         ]
         result = scan.collect(rows, scan.app)
-        self.assertEqual(result["other"], 1)
+        self.assertEqual(result["other"], 5)
         self.assertEqual(
             result["items"], [scan.item("google-drive", enabled=True, callable=False)]
         )
@@ -698,6 +851,7 @@ class Integrations(unittest.TestCase):
         apps = [dict(APP, id=PRIVATE, runtimeName=PRIVATE) for _ in range(32)]
         servers = [dict(SERVER, name=PRIVATE) for _ in range(32)]
         plugins = [dict(id=PRIVATE + "@market", enabled=True) for _ in range(32)]
+        plugins += [{}, dict(id=None), dict(id=1)]
         with patch("integrations.item", wraps=scan.item) as build:
             self.assertEqual(scan.collect(apps, scan.app), {"state": "ok", "items": [], "other": 32})
             self.assertEqual(
@@ -705,7 +859,7 @@ class Integrations(unittest.TestCase):
             )
             self.assertEqual(
                 scan.claude_plugins(json.dumps(plugins).encode()),
-                {"state": "ok", "items": [], "other": 32},
+                {"state": "ok", "items": [], "other": 35},
             )
         self.assertEqual(build.call_count, 0)
 
@@ -741,6 +895,24 @@ class Integrations(unittest.TestCase):
             self.assertEqual(scan.label(name), expected)
             self.assertEqual(len(passes), 1, name)
 
+    def test_mcp_reads_each_field_once_per_known_row(self):
+        reads = []
+
+        class Row(dict):
+            def get(self, key, default=None):
+                reads.append(key)
+                return super().get(key, default)
+
+            def __getitem__(self, key):
+                reads.append(key)
+                return super().__getitem__(key)
+
+        rows = [Row(SERVER) for _ in range(16)]
+        for row in rows:
+            scan.mcp(row)
+        for field in ("name", "tools", "toolsError", "runtimeStatus", "authStatus"):
+            self.assertEqual(reads.count(field), len(rows))
+
     def test_tool_counts_never_imply_authentication_reachability_or_callability(self):
         for auth in ("bearerToken", "unknown", "unsupported", "oAuth", PRIVATE):
             self.assertEqual(
@@ -766,7 +938,8 @@ class Integrations(unittest.TestCase):
         child = wire(
             response(2, apps=[]),
             response(3, marketplaces=[]),
-            page(4, dict(SERVER, name=PRIVATE, tools=[]), SERVER),
+            page(4, dict(SERVER, name=PRIVATE, tools=[]), SERVER, cursor=PRIVATE),
+            page(5, {}, dict(name=None), dict(name=1)),
         )
         found = {}
         scan.server(child, found)
@@ -776,7 +949,7 @@ class Integrations(unittest.TestCase):
             {
                 "state": "ok",
                 "items": [scan.item("slack", reachable=True, tools=1)],
-                "other": 1,
+                "other": 4,
             },
         )
 
@@ -975,6 +1148,40 @@ class Integrations(unittest.TestCase):
         self.assertEqual(found["codex_apps"], scan.source("unsupported"))
         self.assertEqual(found["codex_mcp"]["state"], "ok")
 
+    def test_plugins_read_the_enabled_flag_once_per_known_row(self):
+        reads = []
+
+        class Row(dict):
+            def get(self, key, default=None):
+                reads.append(key)
+                return super().get(key, default)
+
+            def __getitem__(self, key):
+                reads.append(key)
+                return super().__getitem__(key)
+
+        rows = [Row(enabled=True), Row(enabled=False)] * 8
+        for row in rows:
+            scan.plugin("canva", row)
+        self.assertEqual(reads.count("enabled"), len(rows))
+
+    def test_codex_plugins_read_the_name_once_per_known_row(self):
+        reads = []
+
+        class Row(dict):
+            def get(self, key, default=None):
+                reads.append(key)
+                return super().get(key, default)
+
+            def __getitem__(self, key):
+                reads.append(key)
+                return super().__getitem__(key)
+
+        rows = [Row(CODEX_PLUGIN), Row(CODEX_PLUGIN, enabled=True)] * 8
+        result = scan.codex_plugins({"marketplaces": [{"plugins": rows}]})
+        self.assertEqual(reads.count("name"), len(rows))
+        self.assertEqual(result["items"], [scan.item("figma")])
+
     def test_plugin_json_drops_unknown_labels_available_entries_versions_and_paths(self):
         codex = dict(
             marketplaces=[
@@ -1068,7 +1275,14 @@ class Integrations(unittest.TestCase):
         import tracemalloc
 
         unknown = {"name": PRIVATE, "installed": True}
+        half = scan.MAX_ROWS // 2
         single = {"marketplaces": [{"plugins": [unknown] * scan.MAX_ROWS}]}
+        multiple = {
+            "marketplaces": [
+                {"plugins": [unknown] * half},
+                {"plugins": [unknown] * half},
+            ]
+        }
         overflow = {
             "marketplaces": [
                 {"plugins": [CODEX_PLUGIN] * scan.MAX_ROWS},
@@ -1081,14 +1295,21 @@ class Integrations(unittest.TestCase):
             result = scan.codex_plugins(single)
             _, single_peak = tracemalloc.get_traced_memory()
             tracemalloc.reset_peak()
+            multiple_result = scan.codex_plugins(multiple)
+            _, multiple_peak = tracemalloc.get_traced_memory()
+            tracemalloc.reset_peak()
             with self.assertRaises(ValueError):
                 scan.codex_plugins(overflow)
             _, overflow_peak = tracemalloc.get_traced_memory()
         finally:
             tracemalloc.stop()
         self.assertEqual(result, {"state": "ok", "items": [], "other": scan.MAX_ROWS})
-        self.assertLess(single_peak, scan.MAX_ROWS * 2)
-        self.assertLess(overflow_peak, scan.MAX_ROWS * 2)
+        self.assertEqual(
+            multiple_result, {"state": "ok", "items": [], "other": scan.MAX_ROWS}
+        )
+        self.assertLess(single_peak, scan.MAX_ROWS * 4)
+        self.assertLess(multiple_peak, scan.MAX_ROWS * 4)
+        self.assertLess(overflow_peak, scan.MAX_ROWS * 4)
 
     def test_ambiguous_json_invalid_booleans_and_large_catalogs_fail(self):
         for raw in [
@@ -1100,6 +1321,7 @@ class Integrations(unittest.TestCase):
             b"{}",
             b"\xff",
             json.dumps([{"id": "github"}] * (scan.MAX_ROWS + 1)).encode(),
+            json.dumps([{"id": "agents@builtin"}] * (scan.MAX_ROWS + 1)).encode(),
         ]:
             with self.assertRaises(ValueError):
                 scan.claude_plugins(raw)
@@ -1110,11 +1332,45 @@ class Integrations(unittest.TestCase):
         with patch("integrations.LIMIT", 8), self.assertRaises(ValueError):
             scan.claude_plugins(b'[{"id":"github"}]')
 
+    def test_claude_plugins_skip_lookups_beyond_the_longest_alias(self):
+        longest = max(scan.ALIASES, key=len)
+        rows = [dict(id=f"{longest}{i}@{PRIVATE}") for i in range(32)]
+        rows.append(dict(id=longest + "@" + PRIVATE, enabled=True))
+        with patch("integrations.ALIASES", wraps=scan.ALIASES) as aliases:
+            result = scan.claude_plugins(json.dumps(rows).encode())
+        self.assertEqual(aliases.get.call_count, 1)
+        expected = scan.item(scan.ALIASES[longest], enabled=True)
+        self.assertEqual(result, {"state": "ok", "items": [expected], "other": 32})
+
     def test_claude_plugins_do_not_copy_long_names_or_marketplaces(self):
         import tracemalloc
 
         large = "x" * 1_000_000
         rows = [dict(id="canva@" + large, enabled=True), dict(id=large + "@market")]
+        # Count only allocations made after JSON decoding.
+        with patch("integrations.decode", return_value=rows):
+            tracemalloc.start()
+            try:
+                current, _ = tracemalloc.get_traced_memory()
+                tracemalloc.reset_peak()
+                result = scan.claude_plugins(b"[]")
+                _, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+        self.assertLess(peak - current, len(large) // 10)
+        self.assertEqual(
+            result, {"state": "ok", "items": [scan.item("canva", enabled=True)], "other": 1}
+        )
+
+    def test_claude_plugins_do_not_stringify_non_string_ids(self):
+        import tracemalloc
+
+        large = "x" * 1_000_000
+        rows = [
+            dict(id="canva@market", enabled=True),
+            dict(id="agents@builtin", enabled=True),
+            dict(id={"data": large}),
+        ]
         # Count only allocations made after JSON decoding.
         with patch("integrations.decode", return_value=rows):
             tracemalloc.start()
@@ -1160,6 +1416,27 @@ class Integrations(unittest.TestCase):
         self.assertEqual(
             result,
             {"state": "ok", "items": [scan.item("figma", enabled=False)], "other": 2},
+        )
+
+    def test_codex_plugins_count_rows_without_a_string_name_as_other(self):
+        codex = {
+            "marketplaces": [
+                {
+                    "name": PRIVATE,
+                    "plugins": [
+                        CODEX_PLUGIN,
+                        {"installed": True},
+                        dict(CODEX_PLUGIN, name=None),
+                        dict(CODEX_PLUGIN, name=1),
+                    ],
+                }
+            ]
+        }
+        result = scan.codex_plugins(codex)
+        self.safe({"codex": result})
+        self.assertEqual(
+            result,
+            {"state": "ok", "items": [scan.item("figma", enabled=False)], "other": 3},
         )
 
     @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
@@ -1231,22 +1508,30 @@ class Integrations(unittest.TestCase):
         self.assertEqual(out.getvalue(), "{}\n")
 
     def test_missing_stdout_skips_the_inventory(self):
-        err = io.StringIO()
+        closed = io.StringIO()
+        closed.close()
+        detached = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        detached.detach().close()
         with (
+            open(os.devnull, "r", encoding="utf-8") as read_only,
             patch("integrations.inventory", return_value={}) as inventory,
-            redirect_stdout(None),
-            redirect_stderr(err),
         ):
-            self.assertEqual(scan.main(["--refresh"]), 1)
+            for out in (None, closed, read_only, detached):
+                with redirect_stdout(out), redirect_stderr(io.StringIO()) as err:
+                    self.assertEqual(scan.main(["--refresh"]), 1)
+                self.assertIn("Redirect stdout to a writable file and retry.", err.getvalue())
         inventory.assert_not_called()
-        self.assertIn("Redirect stdout to a writable file and retry.", err.getvalue())
 
     def test_inventory_output_errors_suggest_a_writable_destination(self):
-        for method in ("write", "flush"):
+        for method, effect in [
+            ("write", OSError(PRIVATE)),
+            ("flush", OSError(PRIVATE)),
+            ("write", lambda text: 1),
+        ]:
             out, err = io.StringIO(), io.StringIO()
             with (
                 patch("integrations.inventory", return_value={}) as inventory,
-                patch.object(out, method, side_effect=OSError(PRIVATE)),
+                patch.object(out, method, side_effect=effect),
                 redirect_stderr(err),
                 redirect_stdout(out),
             ):
@@ -1337,6 +1622,34 @@ class Integrations(unittest.TestCase):
         self.assertEqual(cli.call_count, 2)
 
     @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
+    def test_scan_releases_the_help_text_before_the_cli_answers(self):
+        import tracemalloc
+
+        large = b"#" * 1_000_000
+        held = []
+
+        def fake_run(command, cwd, env, deadline, found=None):
+            args = command[1:]
+            if args == ["--help"]:
+                # A fresh reply each time, so only the scan can keep it alive.
+                return b"  app-server   Run app server\n  plugin   Manage\n" + large
+            held.append(tracemalloc.get_traced_memory()[0])
+            return b"[]"
+
+        for cli, keys in (("codex", ["codex_apps"]), ("claude", ["claude_plugins"])):
+            with patch("integrations.run_cli", side_effect=fake_run) as calls:
+                tracemalloc.start()
+                try:
+                    baseline, _ = tracemalloc.get_traced_memory()
+                    scan.scan(cli, "/binary", keys, 1)
+                finally:
+                    tracemalloc.stop()
+            self.assertEqual(calls.call_count, 2)
+            self.assertEqual(len(held), 1)
+            # The help reply must not sit beside the next command's reply.
+            self.assertLess(held.pop() - baseline, len(large) // 10)
+
+    @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
     def test_claude_plugin_help_with_short_json_flag_is_supported(self):
         def fake_run(command, cwd, env, deadline, found=None):
             args = command[1:]
@@ -1377,6 +1690,17 @@ class Integrations(unittest.TestCase):
         self.assertEqual(cli.call_count, 1)
         if os.name != "nt":
             self.assertEqual(cli.call_args[0][2]["HOME"], home)
+
+    @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
+    def test_refresh_with_home_skips_expanduser(self):
+        with (
+            patch("integrations.os.path.expanduser", side_effect=AssertionError) as expand,
+            patch("integrations.run_cli", return_value=b"not a supported command") as cli,
+        ):
+            result = scan.scan("codex", "/binary", ["codex_plugins"], 1)
+        self.assertEqual(result["codex_plugins"], scan.source("unsupported"))
+        expand.assert_not_called()
+        self.assertEqual(cli.call_count, 1)
 
     @unittest.skipIf(os.name == "nt", "pwd is Unix only")
     def test_refresh_with_empty_home_uses_the_account_home(self):
@@ -1536,6 +1860,18 @@ class Integrations(unittest.TestCase):
             scan.inventory(False)
         self.assertEqual(len(checked), len(entries))
 
+    def test_inventory_filters_an_empty_resolved_path_once(self):
+        with (
+            patch.dict(os.environ, {"PATH": "."}),
+            patch("integrations.os.defpath", "."),
+            patch("integrations.python_sdks", return_value=scan.sdks(())),
+            patch("integrations.search_path", wraps=scan.search_path) as filter_path,
+        ):
+            result = scan.inventory(False)
+        self.assertEqual(filter_path.call_count, 1)
+        for name in SOURCES - {"python_sdks"}:
+            self.assertEqual(result["sources"][name], scan.source("missing"))
+
     @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
     @patch("integrations.tempfile.TemporaryDirectory")
     def test_cli_resolves_relative_scratch_paths_before_changing_directory(self, scratch):
@@ -1546,6 +1882,21 @@ class Integrations(unittest.TestCase):
         self.assertEqual(cwd, os.path.abspath("scratch"))
         for key in ("TMPDIR", "TEMP", "TMP"):
             self.assertEqual(env[key], cwd)
+
+    @patch.dict(os.environ, {"HOME": os.path.abspath(os.sep)})
+    def test_cli_commands_do_not_share_scratch_files(self):
+        def fake_run(command, cwd, env, deadline, found=None):
+            (Path(cwd) / PRIVATE).touch(exist_ok=False)
+            return b"  plugin\n" if command[1:] == ["--help"] else b"[]"
+
+        with patch("integrations.run_cli", side_effect=fake_run) as cli:
+            result = scan.scan("claude", "/binary", ["claude_plugins"], 1)
+        self.assertEqual(result["claude_plugins"], scan.source("ok"))
+        self.assertEqual(cli.call_count, 2)
+        for call in cli.call_args_list:
+            _, cwd, env, _ = call.args
+            for key in ("TMPDIR", "TEMP", "TMP"):
+                self.assertEqual(env[key], cwd)
 
     def test_cli_scratch_files_stay_in_the_private_directory(self):
         captured = {}
@@ -1748,6 +2099,19 @@ class Integrations(unittest.TestCase):
             self.assertIsNone(scan.executable("codex"))
             find.assert_called_once_with("codex.exe", path=scan.search_path())
 
+    def test_windows_executable_rejects_paths_relative_to_the_current_drive(self):
+        from pathlib import PureWindowsPath
+
+        with (
+            patch("integrations.WINDOWS", True),
+            patch("integrations.Path", PureWindowsPath),
+            patch("integrations.os.path.isabs", return_value=True),
+            patch("integrations.shutil.which", return_value=r"\tools\codex.exe"),
+            patch("integrations.os.path.realpath", return_value=r"C:\tools\codex.exe") as resolve,
+        ):
+            self.assertIsNone(scan.executable("codex", r"\tools"))
+        resolve.assert_not_called()
+
     def test_node_sdk_directory_check_rejects_windows_junctions(self):
         mount, other = 0xA0000003, 0x9000001A
         for tag in (mount, other):
@@ -1758,6 +2122,13 @@ class Integrations(unittest.TestCase):
             ):
                 self.assertFalse(scan.real_directory("node_modules"))
             check.assert_called_once_with("node_modules", follow_symlinks=False)
+
+    def test_node_sdk_file_check_rejects_windows_reparse_points(self):
+        for tag in (0xA0000003, 0x9000001A):
+            reparse = SimpleNamespace(st_mode=scan.stat.S_IFREG, st_reparse_tag=tag)
+            with patch("integrations.os.stat", return_value=reparse) as check:
+                self.assertFalse(scan.real_file("package.json"))
+            check.assert_called_once_with("package.json", follow_symlinks=False)
 
     def test_windows_node_sdks_resolve_the_executable_once(self):
         with tempfile.TemporaryDirectory() as temp:

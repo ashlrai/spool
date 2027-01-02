@@ -151,7 +151,7 @@ pub fn own(idea: &Idea) -> bool {
 }
 
 pub fn files(area: &Area) -> impl Iterator<Item = &String> {
-    area.files.iter().chain(&area.tests)
+    area.own()
 }
 
 /// What stands before the files of a job and what comes after them.
@@ -452,7 +452,7 @@ fn there(command: &[String]) -> Vec<String> {
 }
 
 /// A command as somebody would type it.
-fn words(command: &[String]) -> String {
+pub(super) fn words(command: &[String]) -> String {
     let plain = |c: char| c.is_alphanumeric() || "_-./=:,@%+".contains(c);
     let word = |w: &String| match !w.is_empty() && w.chars().all(plain) {
         true => w.clone(),
@@ -779,6 +779,7 @@ pub fn step(p: &mut Round, watch: &mut issues::Watch, held: bool) -> Result<bool
     if watch.offers.next.is_none_or(|t| Instant::now() >= t) {
         watch.offers.next = Some(Instant::now() + LOOK);
         let there = hub.fetch_target();
+        let there = there.and_then(|()| super::look::missing(&tree, &mut p.progress.log, true));
         let there = there.and_then(|()| pulls::look(p, &mut watch.offers.proofs, &hub, held));
         if matches!(there, Ok(true)) {
             watch.offers.next = Some(Instant::now() + SOON);

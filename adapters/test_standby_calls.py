@@ -77,7 +77,8 @@ class CallsTests(OverSsh):
         self.assertGreater(last - broke, 60 / PACE)
         self.assertLess(last, standby.starts()[0])
         self.until("its job to wait", lambda: laptop.jobs()["second"] == "paused")
-        self.assertIn("the calls that still ran have ended", laptop.says())
+        # It says so at its next look at the lease, a moment after the job waits.
+        self.until("its word about it", lambda: "the calls that still ran have ended" in laptop.says())
         self.assertIn("The other computer that shares this queue can be at this job by now",
                       (laptop.root / ".spool/runs/q-second/record.json").read_text())
         (standby.root / "hold").unlink()

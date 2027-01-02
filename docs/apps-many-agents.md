@@ -95,7 +95,8 @@ in a live local session or in GitHub Actions. The two tools can be used together
 
 For engineering work you want to continue in Spool, review and commit it in the
 accessible Git workspace, then use the [Copilot worker catalog](providers.md#use-any-other-agent).
-The catalog starts Copilot over ACP; this route has not yet been tried here.
+The catalog starts Copilot over ACP. This route was tried here with Copilot 1.0.129 and
+a stand-in for its model, not yet on a Copilot plan.
 Spool does not select a Pinocchio agent profile or import its memory, schedule,
 session, tools or approvals. Herdr's pane status is not a Spool verification.
 

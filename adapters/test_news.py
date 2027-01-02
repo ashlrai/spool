@@ -111,6 +111,9 @@ class RepairImportEvidenceTests(unittest.TestCase):
         self.assertEqual(news.rust_literal_imports("use {foo::{decoy, bar}, r#good::x};\nextern crate another;"),
                          ([("foo", 1), ("good", 1), ("another", 2)], True))
 
+    def test_a_rust_path_at_the_start_of_a_file_reaches_its_crate(self):
+        self.assertEqual(news.rust_literal_imports("foo::bar::define!();"), ([("foo", 1)], True))
+
     def test_a_rust_path_reaches_a_crate_without_a_use(self):
         source = ("use foo::{bar::baz, qux};\n"
                   "#[tokio::main]\nasync fn main() {\n    let found = regex::Regex::new(r\"a::b\");\n"
@@ -277,6 +280,13 @@ class PypiRepairTests(unittest.TestCase):
         self.assertIn("Remove or replace", rows["unfixed"]["fixes"][0]["mitigation"])
         subprocess.run(["git", "apply", "--check", "-"], cwd=self.repo, input=single["patch"].encode(), check=True)
         self.assertEqual(self.git(self.repo, "status", "--porcelain"), "")
+
+    def test_a_repair_applies_whatever_the_person_set_for_git_diff(self):
+        plain = self.single()["patch"]
+        for name in ("diff.noprefix", "diff.mnemonicPrefix"):
+            own = dict(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0=name, GIT_CONFIG_VALUE_0="true")
+            with self.subTest(name), patch.dict(os.environ, own):
+                self.assertEqual(self.single()["patch"], plain)
 
     def test_pypi_reports_untried_repairs_when_time_runs_out(self):
         with patch.object(news, "time") as clock:

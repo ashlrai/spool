@@ -9,6 +9,7 @@ import hashlib
 import http.client
 import json
 import os
+from os.path import lexists as exists
 from pathlib import Path
 import platform
 import plistlib
@@ -168,6 +169,7 @@ class Redirects(HTTPRedirectHandler):
         return super().redirect_request(request, fp, code, msg, headers, url)
 
 
+@functools.lru_cache(maxsize=None)
 def trust():
     """Verify every certificate, without SSLKEYLOGFILE."""
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -184,9 +186,14 @@ def trust():
 
 
 def fetch(url, limit, file=None):
+    # One extra byte distinguishes an exact fit from a longer download.
+    limit = max(0, limit)
     if PARCEL:
         with (PARCEL["folder"] / url.rpartition("/")[2]).open("rb") as sent:
-            shutil.copyfileobj(sent, file)
+            while chunk := sent.read(min(MIB, limit + 1)):
+                require(len(chunk) <= limit, "download_limit")
+                file.write(chunk)
+                limit -= len(chunk)
         return file.tell()
     # A slow line may take its time, but not one that stands still.
     deadline = time.monotonic() + 90
@@ -196,11 +203,8 @@ def fetch(url, limit, file=None):
     try:
         with build_opener(ProxyHandler({}), HTTPSHandler(context=trust()), Redirects()).open(request, timeout=20) as response:
             require(response.status == 200, "network_error")
-            while True:
-                # read() waits for the whole chunk, so a trickle would outlast the deadline.
-                chunk = response.read1(128 * 1024)
-                if not chunk:
-                    break
+            # read() waits for the whole chunk, so a trickle would outlast the deadline.
+            while chunk := response.read1(min(128 * 1024, limit - total + 1)):
                 total += len(chunk)
                 require(total <= limit, "download_limit")
                 require(time.monotonic() < deadline, "network_error")
@@ -219,7 +223,12 @@ def fetch(url, limit, file=None):
         raise Stop("rate_limited" if error.code in (403, 429) else "network_error") from error
     except (URLError, TimeoutError, OSError, http.client.HTTPException) as error:
         raise Stop("disk_full" if getattr(error, "errno", None) in FULL else "network_error") from error
-    return parse(body) if file is None else total
+    if file is not None:
+        return total
+    # Only a 404 says that a release is gone.
+    data = parse(body)
+    require(data is not None, "invalid_metadata")
+    return data
 
 
 @functools.lru_cache(maxsize=None)
@@ -303,6 +312,12 @@ def digest(path):
         for chunk in iter(lambda: file.read(4 * MIB), b""):
             result.update(chunk)
     return result.hexdigest()
+
+
+def cache_matches(path, row, key):
+    # Local builds and interrupted adoptions may have only a checksum.
+    size = row.get(key + "_size")
+    return (size is None or regular(path).st_size == size) and digest(path) == row[key]
 
 
 def directory(path, create=False):
@@ -617,14 +632,13 @@ def inspect_package(path, target, expected):
                     seen.add(name.casefold())
                 required = ["Spool.app/Contents/Info.plist", "Spool.app/Contents/MacOS/spool",
                             "Spool.app/Contents/MacOS/spool-desktop"]
-                require(set(required) <= set(package.namelist()), "invalid_app")
-                metadata = package.getinfo(required[0])
+                metadata, *binaries = map(package.getinfo, required)
                 require(metadata.file_size < MIB, "invalid_app")
                 check_info(package.read(metadata), expected)
-                for name in required[1:]:
-                    with package.open(name) as stream:
-                        check_header(stream, target, package.getinfo(name).file_size)
-        except zipfile.BadZipFile as error:
+                for binary in binaries:
+                    with package.open(binary) as stream:
+                        check_header(stream, target, binary.file_size)
+        except (zipfile.BadZipFile, KeyError) as error:
             raise Stop("invalid_app") from error
 
 
@@ -673,10 +687,6 @@ def mac_replace(source, destination, swap):
     require(rename(os.fsencode(source), os.fsencode(destination), flag) == 0, "swap_failed")
 
 
-def exists(path):
-    return os.path.lexists(path)
-
-
 def room(folder, row):
     # An app takes about three times its download once it is unpacked.
     require(shutil.disk_usage(folder).free > 4 * row["asset_size"] + 256 * MIB, "disk_full")
@@ -708,9 +718,11 @@ def exclusive(path, wait=0):
 def broken_off(folder):
     """Remove what somebody began to write here more than a day ago. Such a file never got its own name."""
     for path in list(folder.iterdir()):
+        if not re.fullmatch("tmp[a-z0-9_]{8}", path.name):
+            continue
         with contextlib.suppress(Stop, OSError):
             info = path.lstat()
-            if not re.fullmatch("tmp[a-z0-9_]{8}", path.name) or info.st_mtime > time.time() - 86400:
+            if info.st_mtime > time.time() - 86400:
                 continue
             if stat.S_ISDIR(info.st_mode):
                 directory(path)
@@ -916,6 +928,12 @@ class Installer:
             files.append((self.package(row), "local"))
         return files
 
+    def staged_for(self, number):
+        row = self.state["staged"]
+        if row and row["tag"] == "v" + number and all(exists(path) for path, _ in self.cached(row)):
+            return row
+        return None
+
     def discard(self, row):
         if not row or any(self.state[k] and self.state[k]["slot"] == row["slot"] for k in SLOTS):
             return
@@ -923,7 +941,7 @@ class Installer:
         with contextlib.suppress(OSError, Stop):
             directory(asset.parent)
             for path, key in self.cached(row):
-                if path and digest(path) == row[key]:
+                if path and cache_matches(path, row, key):
                     path.unlink()
             asset.parent.rmdir()
 
@@ -934,7 +952,7 @@ class Installer:
             # Intact files of this exact release need no second download or build.
             with contextlib.suppress(OSError, Stop):
                 directory(self.paths(old)[0].parent)
-                fresh = any(digest(path) != old[key] for path, key in self.cached(old))
+                fresh = not all(cache_matches(path, old, key) for path, key in self.cached(old))
         row = {**row, "slot": uuid.uuid4().hex} if fresh else old
         asset, bundle = self.paths(row)
         if fresh:
@@ -964,8 +982,9 @@ class Installer:
                 inspect_package(asset, self.target, row["tag"][1:])
             require(digest(asset) == row["asset"], "digest_mismatch")
             sync_dir(asset.parent)
-            self.save(staged=row)
-            self.discard(old)
+            if fresh:
+                self.save(staged=row)
+                self.discard(old)
         finally:
             if self.state["staged"] != row:
                 shutil.rmtree(asset.parent, ignore_errors=True)
@@ -1083,7 +1102,7 @@ class Installer:
             self.rollback_ready(active)
             require(trusted_source() == original, "identity_mismatch")
         else:
-            original = fingerprint(path) if existing else None
+            original = fingerprint(path) if app else checksum
         self.probe(source, tag, development=True)
         row = {"tag": tag, "slot": uuid.uuid4().hex, "adopted": True}
         asset, _ = self.paths(row)
@@ -1098,7 +1117,7 @@ class Installer:
                 require(digest(asset) == checksum, "digest_mismatch")
             size = regular(asset).st_size
             require(0 < size <= 192 * MIB, "download_limit")
-            row.update(asset_size=size, asset=digest(asset))
+            row.update(asset_size=size, asset=digest(asset) if app else checksum)
             row["local"] = row["asset"]
             sync_file(asset)
             sync_dir(asset.parent)
@@ -1203,7 +1222,7 @@ class Installer:
             return self.result("manual", row, asset, verified=True)
         app = self.kind == "desktop"
         if app and in_use(path):
-            require(replacement is None, "desktop_running")
+            require(replacement is None and not rollback, "desktop_running")
             return self.result("staged", row, asset, verified=True, reason="desktop_running")
         old = self.state["installed"]
         expected = old["payload"] if old else None
@@ -1232,11 +1251,11 @@ class Installer:
                 # Whoever could start the old one can start the new one. Nobody else may write to it.
                 candidate.chmod(0o700 | (path.stat().st_mode & 0o055 if old else 0))
                 sync_file(candidate)
-                require(digest(candidate) == row["asset"], "digest_mismatch")
                 if old:
                     os.link(path, folder / "previous")
             payload = measure(candidate)
-            require(payload and (not (rollback or replacement) or payload == row["payload"]), "digest_mismatch")
+            require(payload and (app or payload == row["asset"])
+                    and (not (rollback or replacement) or payload == row["payload"]), "digest_mismatch")
             self.probe(candidate, row["tag"], development=local)
             if app:
                 sync_app(candidate)
@@ -1260,8 +1279,7 @@ class Installer:
             else:
                 os.link(candidate, path)
             sync_dir(path.parent)
-            if replacement:
-                require(measure(path) == payload, "destination_changed")
+            require(measure(path) == payload, "destination_changed")
             self.probe(path, row["tag"], development=local)
             if replacement:
                 replacement()
@@ -1331,7 +1349,9 @@ class Installer:
             return self.result("ready", self.state["installed"])
         if action != "recover":
             require(self.state["pending"] is None, "recovery_required")
-        if action in ("stage", "check", "build"):
+        if action == "install":
+            require(tag is not None, "tag_required")
+        elif action in ("stage", "check", "build"):
             self.newest = published(self.kind, self.target, source=action == "build")
             if self.newest is None:
                 return self.result("no_release")
@@ -1369,9 +1389,9 @@ class Installer:
                     keeper.hold(self.destination, left, *before)
                     raise
             if action == "install":
-                require(tag is not None, "tag_required")
                 row = self.state["staged"]
-                require(row and row["tag"] == tag, "not_staged")
+                require(row, "not_staged")
+                require(row["tag"] == tag, "tag_mismatch")
                 require(source == row.get("source", False), "source_mode_mismatch")
             else:
                 require(action in ("stage", "build"), "invalid_arguments")
@@ -1527,10 +1547,12 @@ class Keeper:
         self.missing = None
 
     def load(self):
-        # Another version may have written it, and it only times and reports.
-        with contextlib.suppress(OSError, ValueError):
-            data = json.loads(self.record.read_bytes())
-            self.data = data if isinstance(data, dict) else {}
+        # A missing record is normal. A damaged one may hide a rollback hold.
+        with contextlib.suppress(FileNotFoundError):
+            require(regular(self.record).st_nlink == 1, "unsafe_file")
+            data = parse(self.record.read_bytes())
+            require(isinstance(data, dict), "invalid_state")
+            self.data = data
         if not isinstance(self.data.get("places"), dict):
             self.data["places"] = {}
 
@@ -1575,17 +1597,27 @@ class Keeper:
         if self.target in MAC_CPU:
             apps = [self.home / "Applications/Spool.app", APPLICATIONS / "Spool.app"]
         found = {path.resolve(): "desktop" for path in apps if exists(path)}
-        for path in filter(exists, [*tools, *filter(None, [self.running])]):
+        if self.running and self.running not in tools:
+            tools.append(self.running)
+        for path in filter(exists, tools):
             # A link can lead into an app, and that one changes as a whole.
-            app = around(path.resolve())
-            found.setdefault(app or path.resolve(), "desktop" if app else "cli")
+            path = path.resolve()
+            app = around(path)
+            found.setdefault(app or path, "desktop" if app else "cli")
         return sorted(found.items(), key=lambda place: place[1] == "cli")
 
     def place(self, kind):
         """The one of this kind that a person uses. None is the managed one."""
+        # Packaged apps share one staging record wherever they are installed.
+        if kind == "desktop" and self.target not in MAC_CPU:
+            return None
         found = [path for path, each in self.places() if each == kind]
         own = self.app if kind == "desktop" else None if self.app else self.running
         return own if own in found else found[0] if found else None
+
+    def held(self, number):
+        left = self.data.get("held")
+        return bool(number and left and version(number) <= version(left))
 
     def look(self, current):
         """What another computer has to know before it sends anything."""
@@ -1594,7 +1626,8 @@ class Keeper:
             return {"version": 1, "status": "off" if off else "unsupported", "target": self.target, "places": []}
         self.load()
         places = []
-        working = None
+        held = self.held(current)
+        working = functools.cache(self.works)
         for path, kind in self.places():
             found = here(kind, path, self.target)
             if found is None:
@@ -1611,18 +1644,19 @@ class Keeper:
             own = bool(old.get("own")) and old["own"] == (digest(path) if path.is_file() else fingerprint(path))
             row = {key: old[key] for key in ("reason", "to") if old.get(key)} if old.get("version") == found else {}
             state = "own" if own else old.get("state", "current") if row else "current"
-            staged = app.state["staged"]
-            busy = in_use(path)
-            if not busy:
-                if working is None:
-                    working = self.works()
-                busy = working
+            behind = version(found) < version(current) and not own and not (
+                row.get("to") == current and state in ("failed", "manual", "held"))
+            # A rollback can come before the first automatic check of this copy.
+            if behind and held:
+                row, state, behind = {"to": current}, "held", False
+                if self.data.get("held_for"):
+                    row["reason"] = self.data["held_for"]
+            busy = in_use(path) or working()
             places.append({
                 **row, "kind": kind, "version": found, "state": state,
-                "behind": version(found) < version(current) and not own and not (
-                    row.get("to") == current and state in ("failed", "manual", "held")),
+                "behind": behind,
                 "known": app.managed, "busy": busy,
-                "staged": bool(staged and staged["tag"] == "v" + current)})
+                "staged": bool(app.staged_for(current))})
         return {"version": 1, "status": "busy" if worker_active() else "ready", "target": self.target, "places": places}
 
     @contextlib.contextmanager
@@ -1647,18 +1681,14 @@ class Keeper:
             with contextlib.ExitStack() as held:
                 try:
                     for state in sorted(states):
-                        # An absent lock can belong to an old registration, but an
-                        # unreadable lock cannot prove that its owner stopped working.
+                        # An old registration can outlive its folders. Where they still
+                        # exist, take the locks even before the first shift or worker.
                         for path in (state / "software.lock", state / "queue/worker.lock"):
                             try:
-                                path.lstat()
+                                directory(path.parent)
                             except FileNotFoundError:
                                 continue
-                            if path.name == "software.lock":
-                                held.enter_context(exclusive(path))
-                            else:
-                                with exclusive(path):
-                                    pass
+                            held.enter_context(exclusive(path))
                     # An agent of the computer that sent this can have come since.
                     require(not (PARCEL and worker_active()), "at_work")
                 except (Stop, OSError) as error:
@@ -1679,21 +1709,22 @@ class Keeper:
         return True
 
     def report(self, status):
-        return {**self.data, "version": 1, "status": status}
+        fields = ("places", "latest", "notes", "checked_at", "next_at", "held", "held_for", "reason", "updated")
+        return {"version": 1, "status": status,
+                **{key: self.data[key] for key in fields if key in self.data}}
 
     def run(self, when):
         if self.off():
             return self.report("off")
         tree(self.home, self.base, create=True)
-        if self.target not in DESKTOP:
-            self.load()
-            self.save(reason="unsupported_platform", next_at=int(time.time()) + self.EVERY)
-            return self.report("unsupported")
         self.ends = self.ENDS.get(when, 0)
         self.asked = when == "now"
         with exclusive(self.base / "auto.lock", 120 if when == "finish" else 0):
             self.load()
             now = int(time.time())
+            if self.target not in DESKTOP:
+                self.save(reason="unsupported_platform", next_at=now + self.EVERY)
+                return self.report("unsupported")
             places = self.data["places"]
             waits = any(row.get("state") == "ready" for row in places.values())
             # A clock that was set back must not keep this waiting for long.
@@ -1741,9 +1772,8 @@ class Keeper:
     def ask(self, now):
         row = published("cli", self.target)
         notes = PARCEL.get("notes") if PARCEL else changes("latest")
-        require(isinstance(notes, list) and len(notes) <= 40
-                and all(isinstance(line, str) and len(line) <= 200
-                        and all(c.isprintable() for c in line) for line in notes), "invalid_metadata")
+        require(isinstance(notes, list) and len(notes) <= 40 and all(
+                isinstance(line, str) and len(line) <= 200 and line.isprintable() for line in notes), "invalid_metadata")
         self.save(checked_at=now, latest=row["tag"][1:] if row else None,
                   notes=notes)
 
@@ -1773,12 +1803,20 @@ class Keeper:
             with exclusive(app.base / "lock"):
                 try:
                     app.load()
-                    if app.state["pending"]:
-                        app.recover()
+                    pending = app.state["pending"]
+                    if pending:
+                        # Restoring the previous program is an exchange too.
+                        with self.rest(self.BRIEF):
+                            app.recover()
+                    # Another install may have finished before we took the lock.
+                    if pending or (app.managed and app.state["installed"]["tag"] != "v" + found):
                         row["version"] = here(kind, path, self.target)
                         if row["version"] is None:
                             return None
                 except Stop as error:
+                    # A missing backup can leave the unconfirmed update in place. Keep its journal.
+                    if str(error) == "recovery_conflict" and fingerprint(path) == pending["payload"]:
+                        return {**row, "state": "waiting", "reason": str(error)}
                     # A person put this file there since, or the record came from another computer. So it
                     # is about nothing that is here, and this file is compared with its release anew.
                     require(str(error) in ("other_computer", "recovery_conflict"), str(error))
@@ -1790,7 +1828,8 @@ class Keeper:
         except (Stop, OSError) as error:
             self.plan(row, old, now)
             reason = because(error)
-            state = "current" if "to" not in row else "manual" if reason == "not_writable" else "waiting"
+            state = ("current" if "to" not in row and not app.state["pending"]
+                     else "manual" if reason == "not_writable" else "waiting")
             return {**row, "state": state, "reason": reason}
 
     def plan(self, row, old, now):
@@ -1799,7 +1838,7 @@ class Keeper:
             same = old if old.get("to") == latest else {}
             since = same.get("since", now)
             tries = same.get("tries", 0)
-            if tries >= 2 and now - since >= 86400:
+            if tries >= 2 and (now < since or now - since >= 86400):
                 since, tries = now, 0
             row.update(to=latest, since=since, tries=tries)
 
@@ -1827,8 +1866,7 @@ class Keeper:
     def renew(self, app, path, row, old, now):
         kind = app.kind
         number = row.get("to")
-        held = self.data.get("held")
-        still = number and held and version(number) <= version(held)
+        still = self.held(number)
         if not number or still:
             # Nothing to do, also when what was staged has been withdrawn since.
             staged = app.state["staged"]
@@ -1855,12 +1893,13 @@ class Keeper:
         if row["tries"] >= 2:
             return {**row, "state": "failed", "reason": old.get("reason")}
         source = bool(self.source and kind == "desktop" and (app.state["installed"] or {}).get("source"))
-        staged = app.state["staged"]
+        staged = app.staged_for(number)
         # Another computer sends nothing twice. What it asks for is what it checked.
-        newest = (staged if (self.fresh or PARCEL) and staged and staged["tag"] == "v" + number
+        newest = (staged if (self.fresh or PARCEL) and staged
                   else published(kind, self.target, source=source))
         require(newest and newest["tag"] == "v" + number, "tag_mismatch")
         known = bool(staged and staged["slot"] == old.get("slot") and old["version"] == row["version"]
+                     and old.get("reason") != "digest_mismatch"
                      and all(staged.get(key) == value for key, value in newest.items()))
         # What was checked and only waits is checked again when it is exchanged.
         if not known:
@@ -1934,17 +1973,21 @@ class Keeper:
         keep = {"cache-" + app.state[key]["slot"] for key in SLOTS if app.state[key]}
         beside = app.destination.parent.iterdir() if app.destination else ()
         for folder in [*app.base.iterdir(), *beside]:
-            if (re.fullmatch(r"(cache-|\.spool-update-)[0-9a-f]{32}", folder.name) and folder.name not in keep
-                    and folder.lstat().st_mtime < time.time() - 86400):
+            prefix = "cache-" if folder.parent == app.base else ".spool-update-"
+            if (folder.name.startswith(prefix) and is_hex(folder.name[len(prefix):], 32)
+                    and folder.name not in keep and folder.lstat().st_mtime < time.time() - 86400):
                 directory(folder)
                 shutil.rmtree(folder, ignore_errors=True)
 
     def tidy(self):
         """Remove files for other computers that nobody needs any more."""
-        for path in self.base.glob("parcels/*"):
-            with contextlib.suppress(OSError):
-                if path.stat().st_mtime < time.time() - 86400:
-                    path.unlink()
+        parcels = self.base / "parcels"
+        with contextlib.suppress(Stop, OSError):
+            directory(parcels)
+            for path in parcels.iterdir():
+                with contextlib.suppress(Stop, OSError):
+                    if regular(path).st_mtime < time.time() - 86400:
+                        path.unlink()
         broken_off(self.base)
         known = {Installer(self.home, kind, self.target, None, path).base.name: path for path, kind in self.places()}
         for folder in list(self.base.iterdir()):
@@ -2004,11 +2047,15 @@ class Keeper:
 def changes(tag):
     """What is new, one line each. The list of changes comes first in the notes."""
     body = (api("/releases/" + tag) or {}).get("body") or ""
-    lines = [line.strip()[2:] for line in body.split("\n---")[0].splitlines()
-             if line.lstrip().startswith(("- ", "* "))]
+    lines = []
+    for line in body.split("\n---")[0].splitlines():
+        if line.lstrip().startswith(("- ", "* ")):
+            lines.append(line.strip()[2:])
+            if len(lines) == 40:
+                break
     # The app and a terminal show plain text. A bold beginning says it all, and a link keeps its words.
     lines = [re.sub(r"\[([^]]*)\]\([^)]*\)|[*`]+", r"\1", re.sub(r"^\*\*(.+?)\*\*.*", r"\1", line)) for line in lines]
-    return ["".join(c for c in line if c.isprintable())[:200] for line in lines[:40]]
+    return ["".join(c for c in line if c.isprintable())[:200] for line in lines]
 
 
 def worker_active():
@@ -2016,7 +2063,7 @@ def worker_active():
     if sys.platform == "linux":
         for entry in Path("/proc").glob("[0-9]*/cmdline"):
             with contextlib.suppress(OSError):
-                if b"spool-home/worker.py" in entry.read_bytes().replace(b"\0", b" "):
+                if b"spool-home/worker.py" in entry.read_bytes():
                     return True
         return False
     called = execute(["ps", "-ax", "-o", "args="], "processes_unknown")[1]
@@ -2032,27 +2079,29 @@ def pack(home, target, needs, number):
     # It can have been withdrawn since this computer took it.
     require((rows["cli latest"] or {}).get("tag") == "v" + number, "tag_mismatch")
     paths = []
-    packed = {}
+
+    @functools.cache
+    def packed(kind, tag):
+        row = published(kind, target, tag)
+        if row is None:
+            return None  # Nobody published that one, so over there it is a build of one's own.
+        files = [folder / name for name in names(kind, target, tag)]
+        for file, key in zip(files, ("asset", "bundle")):
+            size = row[key + "_size"]
+            with contextlib.suppress(FileNotFoundError):
+                if cache_matches(file, row, key):
+                    continue
+            room(folder, row)
+            url = f"https://github.com/{REPO}/releases/download/{tag}/{file.name}"
+            write_file(file, lambda out: require(fetch(url, size, out) == size, "download_incomplete"))
+        verify(*files, row)
+        paths.extend(str(file) for file in files if str(file) not in paths)
+        return row
+
     for need in needs:
         kind, _, old = need.partition("@")
         tag = "v" + (old or number)
-        if (kind, tag) in packed:
-            rows[f"{kind} {tag if old else 'latest'}"] = packed[(kind, tag)]
-            continue
-        row = published(kind, target, tag)
-        packed[(kind, tag)] = row
-        rows[f"{kind} {tag if old else 'latest'}"] = row
-        if row is None:
-            continue  # Nobody published that one, so over there it is a build of one's own.
-        files = [folder / name for name in names(kind, target, tag)]
-        for file, key in zip(files, ("asset", "bundle")):
-            if not exists(file) or digest(file) != row[key]:
-                room(folder, row)
-                write_file(file, lambda out: require(
-                    fetch(f"https://github.com/{REPO}/releases/download/{tag}/{file.name}", row[key + "_size"], out)
-                    == row[key + "_size"], "download_incomplete"))
-        verify(*files, row)
-        paths += [str(file) for file in files if str(file) not in paths]
+        rows[f"{kind} {tag if old else 'latest'}"] = packed(kind, tag)
     return {"version": 1, "status": "packed", "rows": rows, "notes": changes("tags/v" + number), "paths": paths}
 
 
@@ -2141,11 +2190,14 @@ def main():
         reason = str(error)
     except PermissionError:
         reason = denied()
+    except OSError as error:
+        reason = because(error)
     except Exception:
         # OS diagnostics, provider URLs and malformed public input stay local.
         reason = "invalid_or_unavailable"
     if app:
-        return app.result("error", reason=reason)
+        row = app.state["staged"] if reason == "source_mode_mismatch" else None
+        return app.result("error", row, reason=reason)
     return {"version":1,"status":stopped,"reason":reason}
 
 

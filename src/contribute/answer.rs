@@ -312,13 +312,12 @@ impl Pull {
         self.maintains(word) && yes.is_none_or(|yes| word.after(yes.published_at.as_ref()))
     }
 
-    /// The last no of a maintainer, also if somebody answered it.
+    /// The last no of a maintainer for the whole project, also if somebody answered it. A comment
+    /// on a line is about the code.
     fn no(&self, url: &str) -> Option<No> {
         let general = self.reviews.nodes.iter().chain(&self.comments.nodes);
-        let lines = self.review_threads.nodes.iter();
-        let all = general.chain(lines.flat_map(|thread| &thread.comments.nodes));
-        let all = all.filter(|word| self.stands(word));
-        let no = all.filter(|word| person::said(&seen(&word.body)) == Some(person::NO));
+        let all = general.filter(|word| self.stands(word));
+        let no = all.filter(|word| person::ends(&seen(&word.body)));
         let last = no.max_by_key(|word| &word.published_at)?;
         let at = last.published_at.as_deref().and_then(moment);
         let words = line(&unlinked(&seen(&last.body)), 300);
@@ -364,7 +363,8 @@ impl Pull {
             // One that somebody took back asks for nothing any more.
             if changes || word.state == "COMMENTED" && !ask.text.is_empty() {
                 let clear = ask.text.is_empty() || person::asks(&ask.text);
-                let (wants, unclear) = (changes && clear, changes && !clear);
+                let unclear = changes && !clear && !person::points(&ask.text);
+                let wants = changes && clear;
                 let ask = Ask {
                     wants,
                     unclear,
@@ -535,19 +535,20 @@ fn stand(done: &Done, pull: &Pull) -> Stand {
         red.clear();
     }
     let wants = said.iter().any(|ask| ask.wants);
-    // Whoever turns it down does not want its checks repaired either.
-    let kept = red.iter().any(|red| red.job.is_some()) && !said.iter().any(|ask| ask.unclear);
+    let kept = red.iter().any(|red| red.job.is_some());
+    // Whoever turns it down does not want its lines changed or its checks repaired either.
+    let unclear = said.iter().find(|ask| ask.unclear);
     if said.is_empty() && red.is_empty() && sign.is_empty() {
         return Stand::Quiet;
     }
     match alone(done, pull, &said, &sign, &red) {
         Some(why) => Stand::Person(why),
-        None if wants || kept => {
+        None if (wants || kept) && unclear.is_none() => {
             // Of any other only its own page says why it failed.
             red.retain(|red| red.job.is_some());
             Stand::Asks(Asks { said, red })
         }
-        None => Stand::Person(match said.first() {
+        None => Stand::Person(match unclear.or(said.first()) {
             Some(ask) => format!("{} wrote to you.", ask.by),
             None => format!(
                 "The check {} failed, and only its own page says why.",
@@ -1069,7 +1070,15 @@ impl Desk<'_> {
         let refs = format!("{commit}:refs/heads/{}", self.pull.head_ref_name);
         let clone = self.gh.cwd.join("project");
         let failed = "could not send the new commit";
-        self.gh.git(&clone, &["push", &to.url, &refs], failed)?;
+        // Only this branch, whatever the person's own settings add.
+        let push = [
+            "push",
+            "--no-follow-tags",
+            "--recurse-submodules=no",
+            &to.url,
+            &refs,
+        ];
+        self.gh.git(&clone, &push, failed)?;
         self.comment(commit, &text)
     }
 

@@ -2225,13 +2225,15 @@ fn go_on_reaches_duet_on_the_web_when_the_desktop_app_is_not_there() {
 fn the_same_words_go_out_through_the_app_again_on_another_day() {
     let app = "Apps/Chat.app";
     let mut place = Place::new(json!({"duet":{"kind":"claude-duet","project":"acme/app",
-        "app":"Chat","chat":"Chat","worker":"one"}}));
+        "app":"Chat","chat":"Spool","worker":"one"}}));
     let root = place.root().canonicalize().unwrap();
     fs::create_dir_all(root.join(app)).unwrap();
     place.pool["resources"]["one"]["apps"] = json!([root.join(app)]);
     fs::write(root.join("pool.json"), place.pool.to_string()).unwrap();
     fs::write(root.join("input"), r#"{"text":"Go on."}"#).unwrap();
     let desk = root.join("desk.json");
+    let window = json!({"running":true,"reply":"","title":"Spool","texts":["Ready."]});
+    fs::write(&desk, window.to_string()).unwrap();
     for times in 1..3 {
         let out = Command::new(env!("CARGO_BIN_EXE_spool"))
             .args(["teammates", "--write", "duet"])
@@ -2264,7 +2266,7 @@ struct App {
 impl App {
     fn new(file: &str) -> Self {
         let place = Place::new(
-            json!({"duet":{"kind":"claude-duet","app":"Chat","chat":"Chat","worker":"one",
+            json!({"duet":{"kind":"claude-duet","app":"Chat","chat":"Spool","worker":"one",
             "file":"/nowhere/sign","answers":true}}),
         );
         let root = place.root().canonicalize().unwrap();
@@ -2274,7 +2276,7 @@ impl App {
         fs::write(root.join(file), pool.to_string()).unwrap();
         let desk = root.join("desk.json");
         let app = Self { place, desk };
-        app.put(&json!({"running":true,"reply":"","texts":["Ready."]}));
+        app.put(&json!({"running":true,"reply":"","title":"Spool","texts":["Ready."]}));
         app
     }
 
@@ -2440,7 +2442,7 @@ fn a_chat_has_a_name_and_an_app() {
     for (chat, app, good) in [
         ("Claude Duet", true, true),
         ("Claude Duet", false, false),
-        ("12", true, false),
+        ("+1 555 0100", true, true),
         ("Claude\nDuet", true, false),
         ("", true, false),
     ] {

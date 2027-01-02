@@ -93,13 +93,14 @@ def integer(text):
 
 
 def decode(raw):
+    # Equal balances can have different exponents, so cache the original text.
     return decode_object(
         raw,
         MAX_BYTES,
         lambda: require(False),
         empty=True,
-        parse_int=integer,
-        parse_float=Decimal,
+        parse_int=lru_cache(maxsize=64)(integer),
+        parse_float=lru_cache(maxsize=64)(Decimal),
         object_only=False,
     )
 
@@ -108,20 +109,22 @@ def remaining_bps(value, *, fraction=False):
     # Avoid binary floats and rounded subtraction near a basis-point boundary.
     require(type(value) in (int, Decimal))
     require(0 <= value <= (1 if fraction else 100))
-    if type(value) is int:
-        exact = value
-    else:
+    if type(value) is Decimal:
         require(abs(value.as_tuple().exponent) <= 128)
         exact = int(value)
-        if exact != value:
-            exact = Fraction(value)
-    return int(exact * 10000 if fraction else 10000 - exact * 100)
+        value = exact if exact == value else Fraction(value)
+    return int(value * 10000 if fraction else 10000 - value * 100)
 
 
 _STAMP = re.compile(
     r"([0-9]{4}-[0-9]{2}-[0-9]{2})[Tt]([0-9]{2}:[0-9]{2}:[0-9]{2})"
     r"(?:\.[0-9]+)?([Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])"
 )
+
+
+@lru_cache(maxsize=64)
+def _reset_instant(stamp):
+    return int(datetime.fromisoformat(stamp).timestamp())
 
 
 @lru_cache(maxsize=64)
@@ -133,7 +136,19 @@ def reset_seconds(text):
     date, clock, offset = match.groups()
     if offset[0] in "Zz":
         offset = "+00:00"
-    return int(datetime.fromisoformat(date + "T" + clock + offset).timestamp())
+    return _reset_instant(date + "T" + clock + offset)
+
+
+# Either cache can skip the conversion, so clear both together.
+_clear_reset_text = reset_seconds.cache_clear
+
+
+def _clear_reset_caches():
+    _clear_reset_text()
+    _reset_instant.cache_clear()
+
+
+reset_seconds.cache_clear = _clear_reset_caches
 
 
 def checked_record(record):
@@ -144,10 +159,11 @@ def checked_record(record):
 def require_codex_access(record):
     # A non-empty time window does not override a provider-side block.
     checked_record(record)
-    for flag in ("spendControlReached", "disabled", "permissionDenied"):
-        require(record.get(flag) is None or record[flag] is False)
-    for flag in ("hasPermission", "enabled"):
-        require(record.get(flag) is None or record[flag] is True)
+    for flag, value in record.items():
+        if flag in ("spendControlReached", "disabled", "permissionDenied"):
+            require(value is None or value is False)
+        elif flag in ("hasPermission", "enabled"):
+            require(value is None or value is True)
 
 
 def codex_out(record):
@@ -241,14 +257,18 @@ def codex_inventory(data, now):
     return {"version": 1, "source": "codex", "observed_at": now, **report}
 
 
-def agy_groups(data, wanted=None):
+def require_agy_success(data):
     require(data["status"] == "SUCCESS" and "error" not in data)
     require(type(data["num_turns"]) is int and data["num_turns"] == 0)
     command = data["command"]
     require(command["name"] == "usage" and "error" not in command)
-    require("error" not in command["data"])
-    groups = command["data"]["groups"]
+    groups = checked_record(command["data"]).get("groups")
     require(isinstance(groups, list))
+    return groups
+
+
+def agy_groups(data, wanted=None):
+    groups = require_agy_success(data)
     if wanted is None:  # Only inventory has a group limit.
         require(1 <= len(groups) <= 32)
     # Select by exact name only after ruling out ambiguous labels.
@@ -278,23 +298,37 @@ def agy_limits(data, group):
                      "--group and --map to find an enabled group.")
     buckets = selected["buckets"]
     require(isinstance(buckets, list))
+    if not buckets:
+        raise Reason("The configured agy group has no quota windows. Use --inventory instead of "
+                     "--group and --map to check other groups.")
     return unique([(item["window"], item) for item in buckets])
 
 
-def agy_reading(bucket, disabled, now):
+def agy_reading(bucket, disabled, now, balances=None):
     # Keep display-only partial readings separate from the collector's
     # all-or-nothing mappings. A disabled row can retain a stale fraction.
-    if disabled or bucket.get("disabled") is True:
+    if "error" in bucket:
+        return {"state": "unknown"}
+    disabled = disabled or bucket.get("disabled", False)
+    if disabled is True:
         return {"state": "disabled"}
     try:
-        require(bucket.get("disabled", False) is False)
+        require(disabled is False)
         fraction = bucket.get("remaining_fraction")
-        if fraction is None or "error" in bucket:
+        if fraction is None:
             return {"state": "unknown"}
-        bps = remaining_bps(fraction, fraction=True)
+        if balances is None or type(fraction) is not Decimal:
+            bps = remaining_bps(fraction, fraction=True)
+        else:
+            # Equal decimals can have different exponents. Only one may be valid.
+            key = fraction.as_tuple()
+            if key not in balances:
+                balances[key] = remaining_bps(fraction, fraction=True)
+            bps = balances[key]
         result = {"remaining_bps": bps}
-        if bucket.get("reset_time") is not None:
-            reset = reset_seconds(bucket["reset_time"])
+        stamp = bucket.get("reset_time")
+        if stamp is not None:
+            reset = reset_seconds(stamp)
             require(now < reset <= 253402300799)
             result["reset_at"] = reset
     except (ValueError, TypeError, OverflowError, OSError):
@@ -312,6 +346,7 @@ _GROUP = re.compile(r"[A-Za-z0-9][A-Za-z0-9 .,()_+&-]{0,95}")
 
 def agy_inventory(data, now):
     groups = agy_groups(data)
+    balances = {}
     rows = []
     for group in groups:
         name = group["name"]
@@ -322,13 +357,14 @@ def agy_inventory(data, now):
         buckets = group.get("buckets", [] if "error" in group else None)
         require(isinstance(buckets, list) and len(buckets) <= 32)
         selected = unique(
-            [(b["window"], b) for b in buckets if b.get("window") in ("5h", "weekly")]
+            [(window, b) for b in buckets if (window := b.get("window")) in ("5h", "weekly")]
         )
         if "error" in group:
             selected = {}
+            disabled = False
         row = {"name": name}
         for period in ("5h", "weekly"):
-            row[period] = agy_reading(selected.get(period, {}), disabled, now)
+            row[period] = agy_reading(selected.get(period, {}), disabled, now, balances)
         rows.append(row)
     # Deliberately no top-level windows. This report cannot fund dispatch.
     return {"version": 1, "source": "agy", "observed_at": now, "groups": rows}
@@ -346,8 +382,15 @@ def mappings_for(provider, mappings):
     for mapping in mappings:
         source, _, target = mapping.rpartition("=")
         require_args(source and source.isprintable() and source not in result)
-        require_args(_TARGET.fullmatch(target) and target not in targets)
-        require_args(allowed is None or source in allowed)
+        require_args(_TARGET.fullmatch(target))
+        if target in targets:
+            raise Arguments("No observation. Two mappings cannot share a Spool window. "
+                            "Give each window a different name.")
+        if allowed is not None and source not in allowed:
+            raise Arguments(
+                f"No observation. Unknown {provider} --map source. "
+                f"Use one of: {', '.join(allowed)}."
+            )
         result[source] = target
         targets.add(target)
     require_args(result)
@@ -379,8 +422,9 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
     elif provider == "muse":
         limits = checked_record(data["usage"])
         # Meta says when it counted, which is not always now.
-        require(type(limits["observedAtMs"]) is int)
-        observed = limits["observedAtMs"] // 1000
+        observed_ms = limits["observedAtMs"]
+        require(type(observed_ms) is int)
+        observed = observed_ms // 1000
         # The clock of a computer is often a few seconds off.
         if abs(observed - now) <= 30:
             observed = now
@@ -393,23 +437,27 @@ def normalize(data, provider, mappings, limit_id, group, now, *, require_complet
     exhausted = False
     for source, target in mappings.items():
         window = checked_record(limits[source])
-        if provider == "agy" and window.get("disabled") is True:
-            # When weekly quota is gone the CLI can omit the shorter
-            # reset and still show a positive, unusable fraction.
-            disabled.append(target)
-            continue
         if provider == "claude":
             remaining = remaining_bps(window["used_percentage"])
             reset = window["resets_at"]
         elif provider == "codex":
             remaining, reset, _ = single or codex_reading(limits, alias, source, now)
         elif provider == "muse":
-            require(type(window["usedPercent"]) is int and type(window["resetsAtMs"]) is int)
-            remaining = remaining_bps(min(window["usedPercent"], 100))  # It counts on beyond the plan.
-            reset = window["resetsAtMs"] // 1000
+            used = window["usedPercent"]
+            require(type(used) is int)
+            reset_ms = window["resetsAtMs"]
+            require(type(reset_ms) is int)
+            remaining = remaining_bps(min(used, 100))  # It counts on beyond the plan.
+            reset = reset_ms // 1000
         else:
+            flag = window.get("disabled", False)
+            if provider == "agy" and flag is True:
+                # When weekly quota is gone the CLI can omit the shorter
+                # reset and still show a positive, unusable fraction.
+                disabled.append(target)
+                continue
+            require(flag is False)
             # remaining_amount alone gives no denominator for a percentage.
-            require(window.get("disabled", False) is False)
             fraction = window["remaining_fraction"]
             remaining = remaining_bps(fraction, fraction=True)
             exhausted = exhausted or (provider == "agy" and fraction == 0)
@@ -466,7 +514,8 @@ def read_codex(child, *, want_models=True):
     client = {"name": "spool", "title": "Spool", "version": "1"}
     checked_record(ask("initialize", 1, {"clientInfo": client}))
     send("initialized")
-    limits, models = checked_record(ask("account/rateLimits/read", 2, {})), {}
+    limits, models = ask("account/rateLimits/read", 2, {}), {}
+    require_codex_access(limits)
     if want_models and os.environ.get("SPOOL_MODELS") == "1":
         # Codex never says in a call which model it uses. Spool starts it without
         # the settings of its user, so it takes the default of this list. The
@@ -476,9 +525,10 @@ def read_codex(child, *, want_models=True):
             names = set()
             # Spool's worker always goes to OpenAI, whatever the settings name.
             listing = ask("model/list", 3, {"modelProvider": "openai"})
-            require("error" not in listing)
+            require_codex_access(listing)
             for place, row in enumerate(listing["data"]):
-                require(len(found) < 800 and "error" not in row)
+                require(len(found) < 800)
+                require_codex_access(row)
                 model = row["model"]
                 effort = row["defaultReasoningEffort"]
                 default = row.get("isDefault", False)
@@ -497,31 +547,38 @@ def read_codex(child, *, want_models=True):
                 tiers = row.get("serviceTiers")
                 require(tiers is None or isinstance(tiers, list))
                 for tier in tiers or ():
-                    require(isinstance(tier, dict) and "error" not in tier)
+                    require_codex_access(tier)
                     tier_id = tier.get("id")
                     require(isinstance(tier_id, str) or (fast and tier_id is None))
                     if not fast and not faster:
                         faster = tier_id == "priority"
-                if effort in skip:
-                    levels = [item["reasoningEffort"] for item in row.get("supportedReasoningEfforts") or ()]
-                    if "max" not in levels:
-                        require(not default)  # Skipping it could hide a second default.
-                        continue
-                    effort = "max"
-                uses = {"model": model, "effort": effort, "fast": fast, "place": place}
-                require(isinstance(effort, str) and _EFFORT.fullmatch(effort))
+                supported = row.get("supportedReasoningEfforts")
+                require(supported is None or isinstance(supported, list))
+                needs_max = effort in skip
+                if not needs_max:
+                    require(isinstance(effort, str) and _EFFORT.fullmatch(effort))
                 efforts = []
                 seen = set(skip)
-                for item in row.get("supportedReasoningEfforts") or ():
+                for item in supported or ():
+                    require_codex_access(item)
                     level = item["reasoningEffort"]
-                    require(isinstance(level, str) and "error" not in item)
+                    require(isinstance(level, str))
                     if level not in seen:
                         seen.add(level)
                         efforts.append(level)
+                        if not needs_max and level != effort:
+                            require(_EFFORT.fullmatch(level))
+                if needs_max:
+                    if "max" not in seen:
+                        require(not default)  # Skipping it could hide a second default.
+                        continue
+                    effort = "max"
+                    require(_EFFORT.fullmatch(effort))
+                    for level in efforts:
                         if level != effort:
                             require(_EFFORT.fullmatch(level))
-                uses["efforts"] = efforts
-                uses["faster"] = faster
+                uses = {"model": model, "effort": effort, "fast": fast, "place": place,
+                        "efforts": efforts, "faster": faster}
                 found[model] = uses
                 if default:
                     require("default" not in found)
@@ -562,14 +619,18 @@ def agy_models(binary, cwd, env, timeout=10):
             else:
                 os.killpg(child.pid, signal.SIGKILL)
 
+    deadline = time.monotonic() + timeout
     timer = Timer(timeout, expire)
     timer.start()
     try:
-        said = child.stdout.read(MAX_BYTES + 1)
-        require(len(said) <= MAX_BYTES and child.wait() == 0)
+        try:
+            said = child.stdout.read(MAX_BYTES + 1)
+        finally:
+            timer.cancel()
+            timer.join()
+        require(len(said) <= MAX_BYTES)
+        require(child.wait(timeout=max(0, deadline - time.monotonic())) == 0)
     finally:
-        timer.cancel()
-        timer.join()
         stop(child)
     # A helper can hold stdout open after the CLI exits successfully.
     require(not expired)
@@ -593,7 +654,8 @@ def agy_models(binary, cwd, env, timeout=10):
 
 
 def not_started(name):
-    raise Reason(f"Could not start {name}. Check that it is installed and on PATH.")
+    raise Reason(f"Could not start {name}. Check that it is installed and executable. "
+                 "List its directory in PATH using an absolute path.")
 
 
 def stop(child):
@@ -641,10 +703,13 @@ def stop(child):
         child.wait(timeout=1)
 
 
-def fetch(provider, timeout, *, want_models=True):
+def fetch(provider, timeout, *, want_models=True, group=None, mappings=None):
     command = {"codex": ["codex", "app-server"], "agy": ["agy", "usage", "--json"], "muse": ["muse", "serve"]}[provider]
     read = {"codex": read_codex, "muse": read_muse}.get(provider)
+    # The last ones say how this computer reaches the internet, see `network` in src/transport.rs.
+    names = "HTTPS_PROXY ALL_PROXY NO_PROXY https_proxy all_proxy no_proxy SSL_CERT_FILE SSL_CERT_DIR NODE_EXTRA_CA_CERTS"
     env = {"HOME": os.environ.get("HOME"), "PATH": os.environ.get("PATH")}
+    env.update((name, os.environ[name]) for name in names.split() if os.environ.get(name))
     # The settings folder of a second account. It is here only if the pool names it.
     if provider == "codex" and os.environ.get("CODEX_HOME"):
         env["CODEX_HOME"] = os.environ["CODEX_HOME"]
@@ -665,7 +730,8 @@ def fetch(provider, timeout, *, want_models=True):
         env["HOME"] = env["HOME"] or os.environ.get("USERPROFILE")
         env.update(SYSTEMROOT=os.environ.get("SYSTEMROOT"), USERPROFILE=env["HOME"])
     if not env["HOME"]:
-        raise Reason("HOME is not set. Set HOME so the CLI can find your sign-in.")
+        setting = "HOME or USERPROFILE" if WINDOWS else "HOME"
+        raise Reason(f"{setting} is not set. Set {setting} so the CLI can find your sign-in.")
     if WINDOWS and not env["SYSTEMROOT"]:
         raise Reason("SYSTEMROOT is not set. Set SYSTEMROOT so Windows can start the CLI.")
     with tempfile.TemporaryDirectory(prefix="spool-usage-") as cwd:
@@ -692,12 +758,33 @@ def fetch(provider, timeout, *, want_models=True):
 
             signal.signal(signal.SIGALRM, expire)
             signal.alarm(timeout)
+        stopped = False
         try:
             if read:
                 return read_codex(child, want_models=False) if read is read_codex and not want_models else read(child)
             result, models = decode(child.stdout.read(MAX_BYTES + 1)), {}
+            groups = require_agy_success(result)
             require(child.wait() == 0)
-            if want_models and os.environ.get("SPOOL_MODELS") == "1":
+            # The reading arrived, so the deadline does not run while the group ends.
+            if WINDOWS:
+                timer.cancel()
+            else:
+                left = signal.alarm(0)
+            began = time.monotonic()
+            # A reaped CLI frees its process group's ID. End the group's helpers
+            # now, before a model request gives that ID time to be another job's.
+            stop(child)
+            stopped = True
+            deadline += time.monotonic() - began
+            if not WINDOWS:
+                signal.alarm(left)
+            if groups and want_models and os.environ.get("SPOOL_MODELS") == "1":
+                if group is not None:
+                    # A slow model list must not turn a refusal into a timeout.
+                    limits = agy_limits(result, group)
+                    for source in mappings or ():
+                        if source not in limits or "error" in limits[source]:
+                            return result, models
                 remaining = deadline - time.monotonic()
                 if remaining > 0:
                     with suppress(Exception):  # The limits count without it.
@@ -718,7 +805,8 @@ def fetch(provider, timeout, *, want_models=True):
                 signal.alarm(0)
             # The timer may fire late, or a model list may swallow its error.
             late = time.monotonic() >= deadline
-            stop(child)
+            if not stopped:
+                stop(child)
             if expired or late:
                 raise TimeoutError()
 
@@ -766,7 +854,10 @@ def main():
         raise Arguments("No observation. agy --map requires --group with the exact name "
                         "of an enabled group. List the exact group names with --inventory.")
     require_args(not args.group or len(args.group) == 1)
-    require_args(args.timeout is None or (args.fetch and 1 <= args.timeout <= 30))
+    if args.timeout is not None and not args.fetch:
+        raise Arguments("No observation. --timeout requires --fetch. "
+                        "Omit --timeout when piping a snapshot.")
+    require_args(args.timeout is None or 1 <= args.timeout <= 30)
     selected = args.limit_id[0] if args.limit_id else None
     group = args.group[0] if args.group else None
     require_args(all(name and name.isprintable() for name in (selected, group) if name is not None))
@@ -774,9 +865,11 @@ def main():
     if args.require_complete:
         require_args(args.provider == "codex" and mappings and "primary" in mappings)
     if args.fetch:
-        data, models = fetch(args.provider, args.timeout or 30, want_models=not args.inventory)
+        data, models = fetch(args.provider, args.timeout or 30, want_models=not args.inventory,
+                             group=group, mappings=mappings)
     else:
-        raw = b"" if sys.stdin is None else sys.stdin.buffer.read(MAX_BYTES + 1)
+        # A terminal sends no snapshot, and reading one would wait without a word.
+        raw = b"" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.buffer.read(MAX_BYTES + 1)
         if not raw or raw.isspace():
             raise Reason("No snapshot arrived on standard input. Pipe a fresh provider snapshot "
                          "into this command.")

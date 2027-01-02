@@ -8,6 +8,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import tracemalloc
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -245,6 +246,21 @@ class Import(unittest.TestCase):
         with self.assertRaisesRegex(converter.Refused, "archive_size"):
             converter.archive_entries(io.BytesIO(archive([(member, ANS)])))
 
+    def test_archive_directory_prefix_is_read_once(self):
+        entries = []
+        for i in range(11):
+            member = zipfile.ZipInfo(f"member-{i:02d}.md")
+            member.comment = b"x" * 65535
+            entries.append((member, b""))
+        raw = archive(entries)
+        stream = io.BytesIO(raw)
+        with mock.patch.object(stream, "read", wraps=stream.read) as read:
+            self.assertEqual(converter.archive_entries(stream), 11)
+        width = min(len(raw), 65535 + 22)
+        start = raw.index(b"PK\x01\x02")
+        self.assertEqual([call.args[0] for call in read.call_args_list],
+                         [width, len(raw) - width - start])
+
     def test_archive_member_read_skips_unselected_file_data(self):
         class Counted:
             def __init__(self, stream):
@@ -312,6 +328,37 @@ class Import(unittest.TestCase):
             result = self.convert(*args)
         self.assertEqual(result["memories"][0]["sha256"], converter.digest(ANS.encode()))
 
+    def test_archive_member_read_stops_one_byte_past_checked_size(self):
+        requested = []
+
+        class Counted(io.BytesIO):
+            def read(self, size=-1):
+                requested.append(size)
+                return super().read(size)
+
+        raw = ANS.encode()
+        bundle = self.root / "export.zip"
+        bundle.write_bytes(archive([("summary.md", raw)]))
+        args = self.args("claude-memory", bundle, "--member", "summary.md")
+        with mock.patch.object(converter.zipfile.ZipFile, "open", return_value=Counted(raw)):
+            result = self.convert(*args)
+        self.assertEqual(result["memories"][0]["sha256"], converter.digest(raw))
+        self.assertEqual(requested, [len(raw) + 1, 1])
+
+        requested.clear()
+        with mock.patch.object(converter.zipfile.ZipFile, "open", return_value=Counted(raw + b"x" * 1000)):
+            with self.assertRaisesRegex(converter.Refused, "source_size"):
+                self.convert(*args)
+        self.assertEqual(requested, [len(raw) + 1])
+
+    def test_archive_tail_read_recovers_from_short_reads(self):
+        class Short(io.BytesIO):
+            def read(self, size=-1):
+                return super().read(min(size, 3))
+
+        raw = archive([("summary.md", ANS)])
+        self.assertEqual(converter.archive_entries(Short(raw)), 1)
+
     def test_zip_for_unsupported_source_reports_unsupported_archive(self):
         bundle = self.root / "export.zip"
         bundle.write_bytes(archive([("note.md", ANS)]))
@@ -339,6 +386,20 @@ class Import(unittest.TestCase):
             self.convert(*args)
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
 
+    def test_archive_comment_length_mismatch_reports_unsupported_format(self):
+        bundle = self.root / "export.zip"
+        # Declare a one-byte archive comment in the end record.
+        raw = archive([("summary.md", ANS)])[:-2] + b"\x01\x00"
+        args = self.args("claude-memory", bundle, "--member", "summary.md")
+        for comment in (b"", b"xx"):
+            bundle.write_bytes(raw + comment)
+            with self.subTest(comment=comment):
+                with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
+        bundle.write_bytes(raw + b"x")
+        self.assertEqual(self.write(args)["text"], ANS)
+
     def test_nonzero_archive_disk_numbers_report_unsupported_format(self):
         bundle = self.root / "export.zip"
         raw = archive([("summary.md", ANS)])
@@ -363,6 +424,34 @@ class Import(unittest.TestCase):
                 with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
                     self.convert(*args)
                 self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
+
+    def test_archive_with_prepended_bytes_reports_unsupported_format(self):
+        bundle = self.root / "export.zip"
+        bundle.write_bytes(b"#!/bin/sh\n" + archive([("summary.md", ANS)]))
+        args = self.args("claude-memory", bundle, "--member", "summary.md")
+        with mock.patch.object(converter.zipfile, "ZipFile", wraps=converter.zipfile.ZipFile) as open_zip:
+            with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
+                self.convert(*args)
+        open_zip.assert_not_called()
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
+
+    def test_stored_member_with_conflicting_sizes_reports_unsupported_format(self):
+        bundle = self.root / "export.zip"
+        member = zipfile.ZipInfo("summary.md")
+        member.compress_type = zipfile.ZIP_STORED
+        args = self.args("claude-memory", bundle, "--member", member.filename)
+        data = ANS.encode()
+        body = data + b"PRIVATE_OTHER"
+        raw = bytearray(archive([(member, body)]))
+        # Both headers give the uncompressed size and CRC of only the prefix.
+        for offset in (14, raw.rfind(b"PK\x01\x02") + 16):
+            converter.struct.pack_into("<III", raw, offset, converter.zlib.crc32(data), len(body), len(data))
+        bundle.write_bytes(raw)
+        with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
+        bundle.write_bytes(archive([(member, data)]))
+        self.assertEqual(self.write(args)["text"], ANS)
 
     def test_corrupted_archive_member_reports_unsupported_format(self):
         bundle = self.root / "export.zip"
@@ -395,6 +484,18 @@ class Import(unittest.TestCase):
         with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
             self.convert(*args)
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_format")
+
+    def test_patched_or_strongly_encrypted_member_reports_unsupported_member(self):
+        bundle = self.root / "export.zip"
+        raw = archive([("summary.md", ANS)])
+        entry = raw.rfind(b"PK\x01\x02")
+        args = self.args("claude-memory", bundle, "--member", "summary.md")
+        for flag in (0x20, 0x40, 0x2000):
+            bundle.write_bytes(raw[:entry + 8] + flag.to_bytes(2, "little") + raw[entry + 10:])
+            with self.subTest(flag=flag):
+                with self.assertRaisesRegex(converter.Refused, "unsupported_member"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], "unsupported_member")
 
     def test_claude_memory_markdown_selector_ignores_fenced_headings(self):
         bundle = self.root / "export.zip"
@@ -659,6 +760,41 @@ class Import(unittest.TestCase):
             converter.safe_text(note)
         self.assertEqual(joiners.sub.call_count, 0)
         self.assertEqual(joiners.search.call_count, 0)
+
+    def test_ascii_notes_skip_the_separate_ascii_scan(self):
+        class Text(str):
+            scans = 0
+
+            def isascii(self):
+                Text.scans += 1
+                return str.isascii(self)
+
+        converter.safe_text(Text("Ship now.\n" * 400))
+        self.assertEqual(Text.scans, 0)
+
+    def test_mixed_note_joiner_scan_is_reused(self):
+        with mock.patch.object(converter, "JOINERS", wraps=converter.JOINERS) as joiners:
+            converter.safe_text("Café\n" + ANS)
+        self.assertEqual(joiners.sub.call_count + joiners.search.call_count, 1)
+
+    def test_mixed_note_joiner_scan_skips_ascii_text(self):
+        class Counted:
+            def __init__(self, pattern):
+                self.pattern = pattern
+                self.scanned = 0
+
+            def search(self, text, *args):
+                self.scanned += len(text)
+                return self.pattern.search(text, *args)
+
+            def sub(self, replacement, text):
+                self.scanned += len(text)
+                return self.pattern.sub(replacement, text)
+
+        counted = Counted(converter.JOINERS)
+        with mock.patch.object(converter, "JOINERS", counted):
+            converter.safe_text("é" + " x" * 999)
+        self.assertEqual(counted.scanned, 1)
 
     def test_mixed_note_skips_printable_ascii_in_character_loop(self):
         # Count characters passed to the loop directly or in matched runs.
@@ -948,6 +1084,26 @@ class Import(unittest.TestCase):
         with self.assertRaisesRegex(converter.Refused, "select_nonempty_note"):
             converter.safe_text("\u200d \u00ad")
 
+    def test_private_use_characters_are_refused(self):
+        args = self.args("markdown", self.note)
+        answer = "Assistant: " + ANS
+        for c in ("\ue000", "\uf8ff", "\U000f0000", "\U0010fffd"):
+            self.note.write_text("U" + c + "ser: PRIVATE_QUESTION\n" + answer, encoding="utf-8")
+            with self.subTest(c=ascii(c)), self.assertRaisesRegex(converter.Refused, "control_characters"):
+                self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "control_characters")
+        self.assertEqual(self.write([*args, "--lines", "2-2"])["text"], answer)
+
+    def test_noncharacters_cannot_hide_a_transcript(self):
+        args = self.args("markdown", self.note)
+        answer = "Assistant: " + ANS
+        for c in ("\ufdd0", "\ufffe", "\U0001fffe", "\U0010ffff"):
+            self.note.write_text("U" + c + "ser: PRIVATE_QUESTION\n" + answer, encoding="utf-8")
+            with self.subTest(c=ascii(c)), self.assertRaisesRegex(converter.Refused, "control_characters"):
+                self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], "control_characters")
+        self.assertEqual(self.write([*args, "--lines", "2-2"])["text"], answer)
+
     def test_a_joiner_does_not_hide_a_secret(self):
         for c in ("\u200c", "\u200d", "\u00ad"):
             for secret in ("sk-proj-PRI%sVATE_abcdefghj01234", "pass%sword: PRIVATE", "%ssk-proj-PRIVATE_abcdefghj01234",
@@ -955,6 +1111,15 @@ class Import(unittest.TestCase):
                 with self.subTest(c=ascii(c), secret=secret), \
                         self.assertRaisesRegex(converter.Refused, "sensitive_content"):
                     converter.safe_text("Note " + secret % c)
+
+    def test_only_high_entropy_tokens_need_path_checks(self):
+        path = "src/components/dashboard/analytics/WeeklyRevenueChart"
+        note = " ".join([path, "src/v1/" * 6] * 32 + [path + "2"])
+        with mock.patch.object(converter, "path_like", wraps=converter.path_like) as check:
+            converter.safe_text(note)
+        check.assert_called_once_with(path + "2")
+        with self.assertRaisesRegex(converter.Refused, "sensitive_content"):
+            converter.safe_text("docs/WeeklyRevenueChartComponentsDashboard2")
 
     def test_a_long_path_is_no_secret(self):
         for path in ("src/components/dashboard/analytics/WeeklyRevenueChart2.tsx",
@@ -1120,12 +1285,25 @@ class Import(unittest.TestCase):
         self.assertEqual(self.run_adapter(args, ok=False)["reason"], "select_one_note")
         self.assertEqual(self.write([*args, "--lines", "2-2"])["text"], answer)
 
+    def test_invalid_heading_names_the_rules_to_use(self):
+        reason = "invalid_heading_use_nonempty_printable_title_up_to_128"
+        for heading in ("", "x" * 129, "bad\ntitle"):
+            args = self.args("markdown", self.note, "--heading", heading)
+            with self.subTest(heading=heading):
+                with self.assertRaisesRegex(converter.Refused, "^" + reason + "$"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
+        chosen = self.write(self.args("markdown", self.note, "--heading", "Summary"))
+        self.assertEqual(chosen["text"], "# Summary\n" + ANS)
+
     def test_invalid_arguments_say_to_check_help(self):
         self.assertEqual(self.run_adapter([], ok=False)["reason"], "arguments_check_help")
 
     def test_no_implicit_secret_transfer_or_echo(self):
         for secret in ("api_key = PRIVATE", "Authorization: Bearer PRIVATE_VALUE", "SESSION_ID=PRIVATE",
                        "Meeting passcode: 482913", "PASS_CODE=PRIVATE", "pass-code: PRIVATE", "pass code: PRIVATE",
+                       "passphrase: PRIVATE", "PASS_PHRASE=PRIVATE", "pass-phrase: PRIVATE", "pass phrase: PRIVATE",
+                       "ACCESS_KEY_ID=PRIVATE", "access-key-id: PRIVATE", "access key id: PRIVATE", "accesskeyid=PRIVATE",
                        "password: PRIVATE", "sk-proj-PRIVATE_abcdefghj01234", "-----BEGIN PRIVATE KEY-----",
                        "_api_key_ = PRIVATE", "__password__: PRIVATE", "_glrt-PRIVATE0abcdefghj0123_", 
                        "https://user:PRIVATE@example.invalid", "GITHUB_TOKEN='PRIVATE'"):
@@ -1346,6 +1524,15 @@ class Import(unittest.TestCase):
         self.run_adapter(args, ok=False)
         self.assertFalse(self.output.exists())
 
+    @unittest.skipIf(os.name == "nt", "Windows does not open directories with os.open")
+    def test_written_packet_flushes_the_directory_entry(self):
+        args = self.args("markdown", self.note, "--lines", "2-2")
+        key = self.convert(*args)["preview_sha256"]
+        save = [*args, "--expect", key, "--out", str(self.output)]
+        with mock.patch.object(converter.os, "fsync", wraps=converter.os.fsync) as sync:
+            self.assertEqual(self.convert(*save)["status"], "written")
+        self.assertEqual(sync.call_count, 2)
+
     def test_failed_packet_write_removes_incomplete_output(self):
         args = self.args("markdown", self.note, "--lines", "2-2")
         key = self.convert(*args)["preview_sha256"]
@@ -1499,6 +1686,41 @@ class Import(unittest.TestCase):
                 self.assertFalse(os.path.lexists(out))
         self.assertEqual(read.call_count, 0)
 
+    def test_invalid_topic_or_author_names_the_value_to_fix(self):
+        cases = (
+            (self.args("markdown", self.note, "--topic", "PRIVATE_TOPIC"),
+             "invalid_topic_use_lowercase_slug_up_to_32"),
+            (self.args("markdown", self.note, "--author", "PRIVATE/author"),
+             "invalid_author_use_existing_team_id"),
+        )
+        for args, reason in cases:
+            with self.subTest(reason=reason):
+                with self.assertRaisesRegex(converter.Refused, "^" + reason + "$"):
+                    self.convert(*args)
+                self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
+        self.assertEqual(self.convert(*self.args("markdown", self.note))["status"], "preview")
+
+    def test_project_import_names_chatgpt_only_flags_to_remove(self):
+        path = self.root / "AGENTS.md"
+        path.write_text(ANS, encoding="utf-8")
+        args = self.args("project", path)
+        for name in ("conversation", "project", "message"):
+            invalid = [*args, "--" + name, "PRIVATE_ID"]
+            reason = f"remove_{name}_flag_for_non_chatgpt_source"
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(converter.Refused, reason):
+                    self.convert(*invalid)
+                self.assertEqual(self.run_adapter(invalid, ok=False)["reason"], reason)
+        self.assertEqual(self.write(args)["text"], ANS)
+
+    def test_invalid_chatgpt_project_names_the_flag_value_to_fix(self):
+        args = self.args("chatgpt", self.chat, "--conversation", CONVERSATION,
+                         "--project", "bad/id", "--message", MESSAGE)
+        reason = "invalid_project_use_exact_chatgpt_project_id"
+        with self.assertRaisesRegex(converter.Refused, "^" + reason + "$"):
+            self.convert(*args)
+        self.assertEqual(self.run_adapter(args, ok=False)["reason"], reason)
+
     def test_invalid_selector_is_refused_without_reading_source(self):
         cases = [
             self.args("chatgpt", self.chat),
@@ -1525,6 +1747,21 @@ class Import(unittest.TestCase):
                 with self.subTest(member=member), self.assertRaisesRegex(converter.Refused, "invalid_member"):
                     self.convert(*self.args("claude-memory", bundle, "--member", member))
         self.assertEqual(read.call_count, 0)
+
+    def test_oversized_archive_member_is_refused_without_splitting(self):
+        class Member(str):
+            splits = 0
+
+            def split(self, sep=None, maxsplit=-1):
+                Member.splits += 1
+                return str.split(self, sep, maxsplit)
+
+        bundle = self.root / "export.zip"
+        args = converter.parse(self.args("chatgpt", bundle, *SCOPE, "--member", "a/b"))
+        args.member = Member("/" * 10000)
+        with self.assertRaisesRegex(converter.Refused, "invalid_member"):
+            converter.read_source(args)
+        self.assertEqual(Member.splits, 0)
 
     def test_missing_or_file_output_parent_reports_output_path(self):
         args = self.args("markdown", self.note, "--lines", "2-2")
@@ -1591,6 +1828,60 @@ class Import(unittest.TestCase):
         payload = Raw(b'[{"text":"\\"' + b"[" * 200 + b'\\\\"}]')
         self.assertEqual(converter.decode(payload), [{"text": '"' + "[" * 200 + "\\"}])
         self.assertEqual(Raw.steps, 0)
+
+    def test_json_depth_check_skips_string_tokens(self):
+        class Counted:
+            def __init__(self, pattern):
+                self.pattern = pattern
+                self.matches = 0
+                self.seen = None
+
+            def finditer(self, raw):
+                self.seen = raw
+                for match in self.pattern.finditer(raw):
+                    self.matches += 1
+                    yield match
+
+            def match(self, raw, pos=0):
+                self.seen = raw
+                match = self.pattern.match(raw, pos)
+                if match is not None:
+                    self.matches += 1
+                return match
+
+        data = {f"k{i}": "[" * 200 if i == 0 else f"v{i}" for i in range(200)}
+        counted = Counted(converter.JSON_TOKEN)
+        with mock.patch.object(converter, "JSON_TOKEN", counted):
+            self.assertEqual(converter.decode(converter.encode(data)), data)
+        self.assertEqual(counted.matches, 2)
+        counted = Counted(converter.JSON_TOKEN)
+        payload = b"[" * (converter.JSON_DEPTH + 1)
+        payload += b",".join([b'""'] * 200) + b"]" * (converter.JSON_DEPTH + 1)
+        with mock.patch.object(converter, "JSON_TOKEN", counted):
+            with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
+                converter.decode(payload)
+        self.assertIs(counted.seen, payload)
+        self.assertEqual(counted.matches, converter.JSON_DEPTH + 1)
+
+    def test_json_depth_check_skips_long_whitespace_runs(self):
+        payload = b" " * (1024 * 1024)
+        payload += b"[" * (converter.JSON_DEPTH + 1) + b"]" * (converter.JSON_DEPTH + 1)
+        self.assertLessEqual(len(payload), converter.JSON_LIMIT)
+        tracemalloc.start()
+        try:
+            base = tracemalloc.get_traced_memory()[0]
+            tracemalloc.reset_peak()
+            with self.assertRaisesRegex(converter.Refused, "unsupported_format"):
+                converter.decode(payload)
+            peak = tracemalloc.get_traced_memory()[1] - base
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, len(payload) // 2)
+
+    def test_valid_json_with_trailing_whitespace_decodes(self):
+        self.chat.write_bytes(self.chat.read_bytes() + b" " * 40)
+        result = self.run_adapter(self.args("chatgpt", self.chat, *SCOPE))
+        self.assertEqual(result["status"], "preview")
 
     def test_invalid_utf8_and_json_report_unsupported_format(self):
         chat_args = self.args("chatgpt", self.chat, *SCOPE)

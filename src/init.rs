@@ -19,7 +19,6 @@ use std::{
 pub(crate) const CONSOLE: &str = "claude-console";
 
 #[derive(clap::Args, Default)]
-#[command(group(clap::ArgGroup::new("limits").args(["track", "limit"]).multiple(true)))]
 pub struct Options {
     #[arg(default_value = "spool-home")]
     dir: PathBuf,
@@ -41,7 +40,7 @@ pub struct Options {
     #[arg(long, value_delimiter = ',', value_parser = profiles())]
     track: Vec<String>,
     /// Budget monitored accounts to one basis point per dispatch, with no percentage reserve.
-    #[arg(long, requires = "limits")]
+    #[arg(long)]
     all_in: bool,
     /// Your own limit for an account whose sign-in shows none, such as claude=12/5h for 12 calls in any five hours. Takes the place of its --track.
     #[arg(long, requires = "all_in", value_delimiter = ',', value_name = "ACCOUNT=CALLS/TIME", value_parser = own_limit)]
@@ -196,7 +195,7 @@ fn validate_model(name: &str, port: Option<u16>) -> Result<()> {
             |b| b.is_ascii_alphanumeric() || (port.is_some() && b == b'/' && name.len() > 1)
         ) && name
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._:/-+".contains(&b)),
+            .all(|b| b.is_ascii_alphanumeric() || b"._:/-+@".contains(&b)),
         "expected a model ID such as org/model:tag or an absolute path with --port"
     );
     ensure!(
@@ -1097,7 +1096,7 @@ pub(crate) fn join(path: &Path, ids: &[String], track: &[String]) -> Result<Valu
     }
     save(path, &file)?;
     summary += "\nAsk each one how much is left now:\n  spool usage --table --refresh\n";
-    summary += "\nStart a running `spool queue work` again.";
+    summary += "\nA running `spool queue work` takes it up by itself.";
     Ok(json!({"connected":ids, "pool":path, "contacted":false, "summary":summary}))
 }
 
@@ -1250,6 +1249,13 @@ pub fn init(options: Options) -> Result<Value> {
         );
     }
     let described = agents::described(&connect);
+    // Where no plan is read, there is none to use up.
+    let unread = !described.is_empty() && described.len() == connect.len();
+    ensure!(
+        !all_in || unread || !track.is_empty() || !limit.is_empty(),
+        "--all-in needs --track or --limit <ACCOUNT=CALLS/TIME>, which say what each plan has left. \
+         For example: spool init factory --all-in --track claude-cli,codex --connect claude,codex"
+    );
     if let Some(agent) = described.first() {
         ensure!(
             project.is_some(),
@@ -2554,6 +2560,10 @@ mod tests {
             assert!(init(&dir, Some(invalid.into()), None, vec![]).is_err());
             assert!(!dir.exists());
         }
+        // As LM Studio names one of two sizes, here and on another computer.
+        let sized = "qwen3-8b@4bit".to_owned();
+        let peer = vec![format!("mini@1234={sized}")];
+        init(&tmp.path().join("sized"), Some(sized), Some(1234), peer)?;
         let result = init(&dir, Some("org/model:7b".into()), None, vec![])?;
         assert_eq!(result["enabled"], json!(["ollama"]));
         assert_eq!(

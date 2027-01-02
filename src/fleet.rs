@@ -84,7 +84,10 @@ pub fn parallel<T: Send>(hosts: &[String], f: impl Fn(&str) -> T + Sync) -> Map<
     let mut output = Map::new();
     for batch in hosts.chunks(4) {
         thread::scope(|s| {
-            let handles: Vec<_> = batch.iter().map(|id| (id, s.spawn(|| f(id)))).collect();
+            let handles: Vec<_> = batch
+                .iter()
+                .map(|id| (id, crate::transport::beside(s, || f(id))))
+                .collect();
             for (id, h) in handles {
                 output.insert(id.clone(), h.join().expect("machine task"));
             }
@@ -161,7 +164,7 @@ pub fn deliver<T: DeserializeOwned>(
             _ => format!("-c '{}'", loader()),
         };
         let cmd = format!(
-            r#"export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.lmstudio/bin:/usr/bin:/bin:/usr/sbin:/sbin"; exec python3 -I -S {script} {}"#,
+            r#"export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.lmstudio/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"; exec python3 -I -S {script} {}"#,
             args.join(" ")
         );
         (
@@ -189,7 +192,7 @@ pub fn deliver<T: DeserializeOwned>(
     // the script may be the one that makes room.
     let out = invoke(
         &argv,
-        &std::env::temp_dir(),
+        &crate::storage::temp(),
         &[&body, files].concat(),
         timeout,
         512 * 1024,
