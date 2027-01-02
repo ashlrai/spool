@@ -40,10 +40,15 @@ struct Event {
 impl Event {
     /// What a program can go by.
     fn row(&self, why: &str) -> Value {
-        let mut row = match &self.id {
-            Some(job) => json!({"state":self.event,"job":job}),
-            None => json!({"state":self.reason}),
+        let state = if self.reason.is_empty() {
+            &self.event
+        } else {
+            &self.reason
         };
+        let mut row = json!({"state":state});
+        if let Some(job) = &self.id {
+            row["job"] = json!(job);
+        }
         if let Some(code) = self.code {
             row["code"] = json!(code);
         }
@@ -74,6 +79,11 @@ fn sentence(name: &str, row: &Value) -> String {
         ),
         "daily_limit" => "has added as many jobs today as `daily_limit` allows".into(),
         "in_flight" => "waits until its last job has ended".into(),
+        UNLANDED => format!(
+            "added nothing when it was last due, because {0} passed on the same files and its \
+             change is not in the project yet. To see it: spool queue patch {0}",
+            text("job")
+        ),
         "uncertain" => "waits, because the queue does not say what became of its last job".into(),
         "precheck_failed" => format!("its precheck sees nothing to do, exit code {}", row["code"]),
         "precheck_timeout" => "its precheck took too long".into(),
@@ -90,6 +100,68 @@ fn sentence(name: &str, row: &Value) -> String {
 fn text(path: &Path) -> Result<String> {
     let text = path.to_str().context("a path must be UTF-8")?;
     Ok(text.into())
+}
+
+/// What the program remembers of these schedules. Two files can have one name.
+fn memory(state: &Path, file: &Path) -> Result<PathBuf> {
+    let name = &hash(&text(file)?)?[..16];
+    Ok(state.join("schedules").join(format!("{name}.json")))
+}
+
+/// What a schedule that is kept going could not do. No terminal shows that, so it stays here for
+/// the inbox until the schedule works again.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Stuck {
+    state: String,
+    pub(crate) why: String,
+    pub(crate) since: u64,
+}
+
+/// These are true for as long as each look says them. The others come once for a due time.
+const UNAPPROVED: [&str; 2] = ["mission_unreadable", "mission_changed"];
+const REFUSED: [&str; 4] = [
+    "submission_failed",
+    "precheck_error",
+    "precheck_timeout",
+    UNLANDED,
+];
+const UNLANDED: &str = "unlanded";
+
+impl Stuck {
+    /// Whether the schedule itself needs somebody. A change that waits is among the jobs.
+    pub(crate) fn asks(&self) -> bool {
+        self.state != UNLANDED
+    }
+}
+
+pub(crate) fn stuck(state: &Path, file: &Path) -> Map<Stuck> {
+    let file = file.canonicalize().ok();
+    let place = file.and_then(|file| memory(state, &file).ok());
+    place.map_or_else(Map::new, |place| noted(&place))
+}
+
+fn noted(memory: &Path) -> Map<Stuck> {
+    read(&memory.with_extension("stuck")).unwrap_or_default()
+}
+
+/// What is wrong after one more look.
+fn note(stuck: &mut Map<Stuck>, rows: &[(String, Value)]) {
+    stuck.retain(|name, old| {
+        !UNAPPROVED.contains(&&*old.state) || rows.iter().any(|(row, _)| row == name)
+    });
+    for (name, row) in rows {
+        let state = row["state"].as_str().unwrap_or_default();
+        if UNAPPROVED.contains(&state) || REFUSED.contains(&state) {
+            let why = sentence(name, row);
+            if stuck.get(name).is_none_or(|old| old.why != why) {
+                let (state, since) = (state.into(), crate::store::now());
+                stuck.insert(name.clone(), Stuck { state, why, since });
+            }
+        } else if state != "missed" {
+            // That only says that the last try is over.
+            stuck.remove(name);
+        }
+    }
 }
 
 type FileStamp = (SystemTime, u64);
@@ -145,10 +217,8 @@ impl Inputs {
 pub(super) fn run(queue: &Queue, pool: &Path, options: &Options) -> Result<Value> {
     let file = options.file.canonicalize();
     let file = file.with_context(|| format!("cannot open {}", options.file.display()))?;
-    let state = queue.state.join("schedules");
-    fs::create_dir_all(&state)?;
-    // Two files can have one name.
-    let state = state.join(format!("{}.json", &hash(&text(&file)?)?[..16]));
+    let state = memory(queue.state, &file)?;
+    fs::create_dir_all(state.parent().context("missing folder")?)?;
     let exe = crate::upkeep::spool()?;
     let mut argv = [
         transport::PYTHON,
@@ -175,7 +245,7 @@ pub(super) fn run(queue: &Queue, pool: &Path, options: &Options) -> Result<Value
     let end = Instant::now() + Duration::from_secs(options.for_seconds);
     let (mut added, mut all) = (vec![], Map::<Value>::new());
     let mut missions = BTreeSet::new();
-    let mut watching = false;
+    let (mut watching, mut failed, mut last) = (false, false, None);
     loop {
         // Read afresh even if the stamp is unchanged. While the file is broken,
         // keep watching the last known missions.
@@ -185,8 +255,23 @@ pub(super) fn run(queue: &Queue, pool: &Path, options: &Options) -> Result<Value
         };
         // A precheck may take long enough for another edit.
         let before = inputs.stamps(&file);
+        let edited = last
+            .replace(before.clone())
+            .is_some_and(|last| last != before);
         let last_look = match look(&argv, &file, &over) {
             Ok(rows) => {
+                if crate::service::kept() {
+                    let old = noted(&state);
+                    // Somebody did something about it, and the next time shows whether it helps.
+                    let mut new = if edited { Map::new() } else { old.clone() };
+                    note(&mut new, &rows);
+                    if let Some(names) = inputs.refresh(&file) {
+                        new.retain(|name, _| names.contains(name));
+                    }
+                    if new != old {
+                        save(&state.with_extension("stuck"), &new)?;
+                    }
+                }
                 for (name, row) in rows {
                     if row["state"] == "queued" {
                         added.push(row["job"].clone());
@@ -200,12 +285,15 @@ pub(super) fn run(queue: &Queue, pool: &Path, options: &Options) -> Result<Value
                 watching = true;
                 Ok(())
             }
-            Err(error) if watching => {
+            // Nobody reads what a kept one prints. It ends when a second look fails, as a kept
+            // `spool requests` does, so that its status and the inbox say why.
+            Err(error) if watching && !(failed && crate::service::kept()) => {
                 eprintln!("{error:#}");
                 Err(error)
             }
             Err(error) => return Err(error),
         };
+        failed = last_look.is_err();
         let next = (Instant::now() + PAUSE).min(end);
         let mut checked = Instant::now();
         let mut pending = None;
@@ -238,7 +326,10 @@ pub(super) fn run(queue: &Queue, pool: &Path, options: &Options) -> Result<Value
 fn look(argv: &[String], file: &Path, over: &dyn Fn() -> bool) -> Result<Vec<(String, Value)>> {
     let mut log = tempfile::tempfile()?;
     let folder = file.parent().context("missing folder")?;
-    let command = transport::command(argv, folder, &["HOME".into()])?;
+    // What the queue and the precheck need to reach the internet, as in a terminal.
+    let ways = crate::service::settings().into_keys();
+    let env: Vec<_> = ways.chain(["HOME".into()]).collect();
+    let command = transport::command(argv, folder, &env)?;
     let fine = match transport::run_wanted(command, LONGEST_LOOK_MS, log.try_clone()?, over) {
         Err(_) if over() => true,
         ran => ran.context("Python 3.9 or later is required")?,
@@ -266,4 +357,31 @@ fn look(argv: &[String], file: &Path, over: &dyn Fn() -> bool) -> Result<Vec<(St
     }
     ensure!(fine, "{}: the schedules could not be read", file.display());
     Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_wrong_with_a_schedule_stays_until_it_works() {
+        let mut stuck = Map::new();
+        let mut after = |rows: &[(&str, &str)]| {
+            let rows: Vec<_> = rows
+                .iter()
+                .map(|(name, state)| ((*name).to_owned(), json!({"state":state,"why":"no"})))
+                .collect();
+            note(&mut stuck, &rows);
+            stuck.keys().cloned().collect::<Vec<_>>()
+        };
+        let both = [("a", "mission_changed"), ("b", "submission_failed")];
+        assert_eq!(after(&both), ["a", "b"]);
+        // Each look would say that the first one is still so. The second one is not due again yet.
+        assert_eq!(after(&[("b", "missed")]), ["b"]);
+        assert_eq!(after(&[("c", "precheck_failed")]), ["b"]);
+        assert!(after(&[("b", "queued")]).is_empty());
+        // A change that waits is among the jobs, so this asks nobody.
+        assert_eq!(after(&[("b", UNLANDED)]), ["b"]);
+        assert!(!stuck["b"].asks());
+    }
 }
