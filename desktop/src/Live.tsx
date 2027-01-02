@@ -8,6 +8,7 @@ import { short, spent } from './Spend'
 import { openTrace, traceSays } from './Trace'
 import { AgentLabel, Empty, JobName, useWidth, WorkerLabel, WorkerMark } from './ui'
 import './live.css'
+import { CheckRail } from './SpoolGraph'
 import { outsideKey, outsideWorkLabel, outsideWorking } from './Outside'
 import { Brand, brandKey } from './brands'
 import { mateActive, mateWork } from './accounts'
@@ -417,11 +418,13 @@ export function Live({app}:{app:App}){
     <IdlePlaces app={app}/>
     {data&&<>
       <Hands app={app} data={data}/>
-      <section aria-label="Calls"><div className="filterRow">
+      <section aria-label="Calls"><div className="sectionHead"><h2>Spool graph</h2></div>
+        <p className="caption">Observed agent calls by time. Outside activity is shown separately.</p><div className="filterRow">
         <div className="segmented" role="group" aria-label="Time range">{spans.map(m=><button key={m} aria-pressed={minutes===m} onClick={()=>setMinutes(m)}>{spanName(m)}</button>)}</div></div>
         {calls.length?<div className="lanePanel"><Lanes key={minutes} app={app} data={data} minutes={minutes}/><Legend data={data}/></div>:
           <Empty icon={Radio} title={'No agent calls in '+inLast(minutes)} body="Run the queue and every call appears here as it happens. Open one to steer it."/>}
-        {(calls.length>0&&data.truncated||data.unreadable>0)&&<p className="caption">{calls.length>0&&data.truncated&&'Only the most recent runs are shown. '}{data.unreadable>0&&count(data.unreadable,'run')+' could not be read.'}</p>}</section>
+        {(data.truncated||data.unreadable>0)&&<p className="caption">{data.truncated&&'Only the most recent runs are shown. '}{data.unreadable>0&&count(data.unreadable,'run')+' could not be read.'}</p>}
+        <CheckRail data={data} minutes={minutes}/></section>
       {lines.length>0&&<section><div className="sectionHead"><h2>What happened</h2></div>
         <ol className="story">{lines.slice(0,more?200:14).map(l=>{const Icon=l.icon
           const row=<><Icon size={16} className={l.tone}/><b title={runJob(l.run.run)}><JobName id={runJob(l.run.run)}/></b><span>{l.what}</span>

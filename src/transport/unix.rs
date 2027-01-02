@@ -470,6 +470,12 @@ pub(crate) fn end(note: &Path) -> bool {
     })
 }
 
+/// End what goes on beyond its time. Says whether its place is free then, which it also is if
+/// nobody can tell whose group that is.
+pub(crate) fn overdue(note: &Path) -> bool {
+    !matches!(noted(note), Some((_, Some(true)))) || end(note)
+}
+
 fn nonblocking(pipe: &impl AsRawFd) -> io::Result<()> {
     let fd = pipe.as_raw_fd();
     // SAFETY: the borrowed pipe keeps its descriptor live for both calls.

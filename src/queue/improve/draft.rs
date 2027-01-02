@@ -130,6 +130,12 @@ fn nearest<'a>(test: &str, sources: &[&'a String]) -> Option<&'a String> {
     all.next().filter(|_| all.next().is_none()).copied()
 }
 
+/// A file in C or C++ that only says what another one holds.
+fn header(path: &str) -> bool {
+    let end = path.rsplit_once('.').map_or("", |(_, end)| end);
+    one_of(end, "h hh hpp hxx")
+}
+
 /// What makes a name for an area.
 fn plainest(text: &str) -> String {
     let keep = |c: char| c.is_ascii_alphanumeric() || c == '_';
@@ -194,7 +200,10 @@ fn pair(
     let (mut found, mut alone) = (BTreeMap::<String, BTreeSet<String>>::new(), BTreeSet::new());
     for (test, subject) in tests {
         let same = |path: &&String| called(path) == subject && language(path) == language(&test);
-        let same: Vec<_> = sources.iter().copied().filter(same).collect();
+        let mut same: Vec<_> = sources.iter().copied().filter(same).collect();
+        if same.iter().any(|path| !header(path)) {
+            same.retain(|path| !header(path));
+        }
         match nearest(&test, &same).cloned() {
             Some(source) => found.entry(source).or_default().insert(test),
             None => alone.insert(test),
@@ -216,6 +225,13 @@ fn pair(
             below.is_some_and(|name| !name.contains('/'))
         });
         left = rest;
+        // Its header can lie in another folder.
+        let own = |path: &&String| header(path) && called(path) == called(&source);
+        let own: Vec<_> = left.iter().filter(own).collect();
+        if let Some(own) = nearest(&source, &own).cloned() {
+            left.remove(&own);
+            files.insert(own);
+        }
         files.insert(source.clone());
         areas.push(Area {
             id: source,

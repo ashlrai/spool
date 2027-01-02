@@ -553,8 +553,18 @@ impl<'a> See<'a> {
         let (mut waiting, mut ended, mut case) = (0, false, "question.elsewhere");
         let mut kept = false;
         let why = if let Some(job) = &q.job {
-            let path = self.state.join("queue/jobs").join(job);
-            let row: Value = read(&path.join("receipt.json")).ok()?;
+            let receipt = |job: &str| {
+                let path = self.state.join("queue/jobs").join(job);
+                read::<Value>(&path.join("receipt.json")).ok()
+            };
+            let mut row = receipt(job)?;
+            // A piece that has ended hears nothing any more, and only the whole can go back.
+            if matches!(said(&row, "status"), "verified" | "failed")
+                && let Some(whole) = row["piece"]["of"].as_str()
+            {
+                row = receipt(whole)?;
+            }
+            let job = said(&row, "id");
             let (status, reason) = (said(&row, "status"), said(&row, "reason"));
             if let Some((id, area)) = improve::origin(&self.loops, job) {
                 case = "question.loop";
@@ -941,7 +951,7 @@ impl<'a> See<'a> {
                         1 => "Look at a job that nobody can read.".into(),
                         n => format!("Look at {n} jobs that nobody can read."),
                     },
-                    "Its files are damaged, so no agent takes it.",
+                    "Its files are damaged or its folder is closed, so no agent takes it.",
                 )
             });
         }

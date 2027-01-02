@@ -573,6 +573,57 @@ fn a_question_beside_a_change_stops_nothing() {
 }
 
 #[test]
+fn an_answer_to_a_piece_of_a_split_job_reaches_the_whole() {
+    let split = || {
+        let f = Factory::new(&["a"]);
+        for name in ["one", "two"] {
+            fs::write(f.root().join(name), "x".repeat(40_000)).unwrap();
+        }
+        let check = ["sh", "-c", "grep -qx fixed one && grep -qx fixed two"];
+        f.add(
+            "wide",
+            json!({"files":["one","two"],"writable":["one","two"],"verify":check}),
+        );
+        f.says(&[
+            json!({"brief":QUESTION,"edits":{"one":"fixed"}}),
+            json!({"brief":"Done.","edits":{"two":"fixed"}}),
+        ]);
+        f
+    };
+    let limit = |f: &Factory, limit: u64| {
+        f.change("pool.json", |pool| {
+            pool["groups"]["a"]["limit"] = json!(limit)
+        });
+    };
+    // Its job is over, so all of it is done again the way the answer says.
+    let f = split();
+    f.work();
+    assert_eq!(f.job("wide")["status"], "verified");
+    let entry = f.entry("question");
+    assert_eq!(labels(&entry), ["quiet", "silent", "Leave it as it is"]);
+    f.answer(&entry, "silent");
+    assert_eq!(f.waiting(), [""; 0]);
+    let again = f.job("wide-r2");
+    assert_eq!(
+        (&again["status"], &again["revises"]),
+        (&json!("queued"), &json!("wide"))
+    );
+
+    // While others still work on it, they hear the answer.
+    let f = split();
+    limit(&f, 1);
+    f.work();
+    assert_eq!(f.job("wide")["parts"]["wide-s1"]["status"], "verified");
+    f.answer(&f.entry("question"), "silent");
+    assert_eq!(f.waiting(), [""; 0]);
+    limit(&f, 30);
+    f.work();
+    assert_eq!(f.job("wide")["status"], "verified");
+    let told = f.calls()[1].to_string();
+    assert!(told.contains("The operator answers: silent"), "{told}");
+}
+
+#[test]
 fn whoever_agrees_with_what_an_agent_did_starts_nobody() {
     let f = Factory::new(&["a"]);
     f.add("name", json!({}));

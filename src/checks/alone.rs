@@ -29,6 +29,10 @@ const TOOLS: &[(&str, &str)] = &[
     ("swift test", "swift"),
     ("mix test", "exs"),
     ("rake test", "rb"),
+    ("deno test", "ts"),
+    ("deno task test", "ts"),
+    ("dart test", "dart"),
+    ("flutter test", "dart"),
 ];
 /// What a cargo command takes along beside the named tests.
 const ALL: &str = "--all-targets --tests --lib --bins --examples --benches";

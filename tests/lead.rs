@@ -360,6 +360,12 @@ fn the_leader_is_told_how_each_worker_is_paid_and_who_is_idle() {
     f.pool["groups"]["agent"] = json!({"slots":1,"billing":"subscription","limit":9});
     f.pool["groups"]["agent"]["name"] = json!("The dot of the team");
     f.pool["resources"]["primary"]["context_bytes"] = json!(65536);
+    // Its own settings decide, whether a person let it work or not.
+    for (id, billing) in [("theirs", "subscription"), ("unasked", "api")] {
+        f.pool["groups"][id] = json!({"slots":1,"billing":billing});
+        f.pool["resources"][id] = json!({"group":id,"units":1,"context_bytes":65536,
+            "command":["python3","-I","/s/worker.py","acp","--allow-remote","--project","/p","--",id]});
+    }
     for (id, model) in [
         ("local", "qwen3.8:35b"),
         ("remote", "/PRIVATE_PATH/qwen3.8"),
@@ -382,6 +388,11 @@ fn the_leader_is_told_how_each_worker_is_paid_and_who_is_idle() {
     assert!(says("primary").starts_with("a paid plan at a fixed price"));
     assert_eq!(of("api").0, "API key");
     assert_eq!(says("api"), "money for each call");
+    assert_eq!(of("theirs").0, "Subscription");
+    assert_eq!(of("unasked").0, "API key");
+    for worker in ["theirs", "unasked"] {
+        assert!(says(worker).starts_with("nobody here can see who pays"));
+    }
     let cost = of("api").1["cost"].as_str().unwrap();
     assert_eq!(cost, "What a job costs is not known yet.");
     assert_eq!(of("local").0, "Local model");
