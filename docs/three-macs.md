@@ -198,6 +198,8 @@ for every worker. Every call counts, wherever it was made, also
 in the [limits](usage.md#limits-of-your-own) of an account. If you pause the queue on one of
 them, or turn an agent off, that travels too, and so does the end of it. You can go on like
 this, back and forth, and also bring a standby up to date again while the laptop still works.
+A file that is older than the last one is refused, going by the clock of the computer that made it.
+If a clock was set since and you know that the file is newer, the refusal says what to add.
 
 Start only one of the two, or both do the same jobs.
 

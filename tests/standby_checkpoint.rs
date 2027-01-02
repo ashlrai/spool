@@ -633,26 +633,35 @@ fn what_the_finder_or_a_crash_leaves_in_the_queue_stops_no_checkpoint() {
 }
 
 fn restore(root: &Path, checkpoint: &Value) -> std::process::Output {
+    restore_as(root, checkpoint, &[])
+}
+
+fn restore_as(root: &Path, checkpoint: &Value, more: &[&str]) -> std::process::Output {
     let path = root.join("from-elsewhere.json");
     fs::write(&path, checkpoint.to_string()).unwrap();
     let file = path.to_str().unwrap();
-    invoke(
-        root,
-        &[
-            "--pool",
-            "pool.json",
-            "peer",
-            "--checkpoint",
-            "--restore",
-            file,
-        ],
-    )
+    let args = [
+        "--pool",
+        "pool.json",
+        "peer",
+        "--checkpoint",
+        "--restore",
+        file,
+    ];
+    invoke(root, &[&args[..], more].concat())
 }
 
 fn work(root: &Path) -> Value {
     let out = queue(root, &["--json", "work"]).output().unwrap();
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{said}");
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn queued(root: &Path) -> Value {
+    let out = queue(root, &["--json", "status", "--all"])
+        .output()
+        .unwrap();
     serde_json::from_slice(&out.stdout).unwrap()
 }
 
@@ -1071,6 +1080,28 @@ fn what_happened_on_both_sides_stays_with_the_better_end() {
     older["made_at"] = json!(1);
     refused(&restore(laptop, &older), "older than the one");
     assert_eq!(kept(laptop), before);
+}
+
+#[test]
+fn a_file_that_is_newer_than_its_clock_says_can_be_restored_by_its_hash() {
+    let (laptop, standby) = both();
+    let (laptop, standby) = (laptop.path(), standby.path());
+    // The clock of the standby was ahead, and somebody set it right.
+    let mut ahead = export(standby);
+    ahead["made_at"] = json!(4_102_444_800_u64);
+    assert!(restore(laptop, &ahead).status.success());
+    work(standby);
+    let back = export(standby);
+    let out = restore(laptop, &back);
+    refused(&out, "a clock was set since");
+    let said = String::from_utf8(out.stderr).unwrap();
+    let hash = &said.split_once("--expect ").unwrap().1[..64];
+    let other = "0".repeat(64);
+    refused(&restore_as(laptop, &back, &["--expect", &other]), "sha256");
+    assert_eq!(status_of(&queued(laptop), "next"), "queued");
+    let out = restore_as(laptop, &back, &["--expect", hash]);
+    assert!(out.status.success());
+    assert_eq!(status_of(&queued(laptop), "next"), "verified");
 }
 
 /// Whether the queue is paused, and which agents are off.

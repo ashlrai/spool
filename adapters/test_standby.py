@@ -285,6 +285,9 @@ class StandbyTests(Pair):
     def test_a_laptop_that_wakes_up_ends_what_the_standby_does_again(self):
         self.asleep()
         laptop, standby = self.laptop, self.standby
+        # The clock of the standby was ahead at the last hand-over, and was set right since.
+        last = {"made_at": time.time_ns() // 10**9 + 7200, "marks": {}, "spent": {}}
+        (laptop.root / ".spool/queue/common.json").write_text(json.dumps(last))
         laptop.tell(signal.SIGCONT)
         self.until("the end of its call", lambda: laptop.jobs()["second"] == "paused")
         self.assertEqual((laptop.at_work(), standby.at_work()), (0, 1))

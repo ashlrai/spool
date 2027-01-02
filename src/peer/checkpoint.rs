@@ -284,15 +284,28 @@ pub fn read_file(path: &Path) -> Result<Value> {
 }
 
 /// Put a checkpoint into a factory that has no jobs, or bring two together that went on
-/// from the same one. After an error the same checkpoint can be tried again.
-pub fn restore(state: &Path, pool: &Path, file: &Path) -> Result<Value> {
+/// from the same one. After an error the same checkpoint can be tried again. One that looks older
+/// than the last one needs its hash in `expect`.
+pub fn restore(state: &Path, pool: &Path, file: &Path, expect: Option<&str>) -> Result<Value> {
     let bytes = fs::read(file).with_context(|| format!("read {}", file.display()))?;
-    take(state, pool, &bytes, None)
+    let print = digest(&bytes);
+    ensure!(
+        expect.is_none_or(|expect| expect == print),
+        "this file has another sha256"
+    );
+    take(state, pool, &bytes, None, expect.is_some())
 }
 
 /// The same for a checkpoint that is not in a file. With `over`, the calls that the other
-/// computer had open are over in so many seconds, and not only when their time is.
-pub(crate) fn take(state: &Path, pool: &Path, bytes: &[u8], over: Option<u64>) -> Result<Value> {
+/// computer had open are over in so many seconds, and not only when their time is. With `last`,
+/// somebody knows that it is the newest, whatever the clock of that computer said.
+pub(crate) fn take(
+    state: &Path,
+    pool: &Path,
+    bytes: &[u8],
+    over: Option<u64>,
+    last: bool,
+) -> Result<Value> {
     let checkpoint = parse(bytes)?;
     let mut marks = Common::of(&checkpoint)?;
     let spent: Option<Ledger> = checkpoint
@@ -335,8 +348,10 @@ pub(crate) fn take(state: &Path, pool: &Path, bytes: &[u8], over: Option<u64>) -
     }
     if let Some(before) = &before {
         ensure!(
-            before.made_at <= checkpoint.made_at,
-            "this checkpoint is older than the one that was restored here last"
+            last || before.made_at <= checkpoint.made_at,
+            "this checkpoint is older than the one that was restored here last. If you know that \
+             it is newer, a clock was set since. Then add --expect {}",
+            digest(bytes)
         );
     }
     if !alone {
