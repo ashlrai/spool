@@ -1104,6 +1104,18 @@ def on_disk(args):
     return False
 
 
+def connect(conn, seconds):
+    """Python gives each address of a name the whole time of the call. Behind a router whose
+    IPv6 leads nowhere, the one that works would never have its turn."""
+    def first(address, timeout, *_):
+        line = socket.create_connection(address, seconds)
+        line.settimeout(timeout)  # A model can think for long.
+        return line
+
+    conn._create_connection = first  # There is no other way to give only this step less time.
+    conn.connect()
+
+
 def api_request(args, task, role):
     """Use fixed origins and direct connections. Never follow a redirect."""
     global ssl  # For trust(), whose text is the same in every adapter.
@@ -1164,6 +1176,7 @@ def api_request(args, task, role):
     else:
         conn = http.client.HTTPSConnection(HTTPS[provider], timeout=args.timeout, context=trust())
     try:
+        connect(conn, args.timeout if provider in LOOPBACK else min(5, args.timeout / 4))
         conn.request("POST", path, json.dumps(payload).encode(), headers)
         response = conn.getresponse()
         # For HTTP workers, require a status from a fixed HTTPS provider.

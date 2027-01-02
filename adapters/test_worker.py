@@ -3,6 +3,7 @@
 from contextlib import suppress
 import errno
 import io
+import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -2078,6 +2079,7 @@ HTTPServer((host, int(port)), Handler).serve_forever()
     def test_ollama_outlives_the_call_that_started_it_and_ran_out_of_time(self):
         self.fake_cli("ollama", f"""
 import json, os, pathlib, socket, time
+import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 socket.getfqdn = str  # A real lookup takes seconds on some Macs.
 home = pathlib.Path(os.environ["HOME"])
@@ -2752,6 +2754,41 @@ sys.exit(int((home / "code").read_text()))
                 worker.api_request(args, "data", "writer")
                 headers = factory.return_value.request.call_args.args[3]
                 self.assertEqual(headers["Authorization"], "Bearer " + sent)
+
+    @patch.dict(os.environ, {"OPENAI_API_KEY": "k"}, clear=True)
+    def test_an_address_that_leads_nowhere_leaves_time_for_the_one_that_works(self):
+        port, calls = self.serve(CHAT)
+        waited, sent = [], []
+
+        class Line(socket.socket):
+            def connect(self, address):
+                if address[0] != "127.0.0.1":
+                    waited.append(self.gettimeout())
+                    raise TimeoutError
+                super().connect(address)
+
+            def sendall(self, data):
+                sent.extend([self.gettimeout()] if self.gettimeout() else [])  # The server has none.
+                super().sendall(data)
+
+        def line(host, timeout, context):
+            return plain(host, int(port), timeout=timeout)
+
+        # As behind a router that announces IPv6 and has none. Two are usual for one name.
+        rows = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (name, int(port)))
+                for name in ("127.0.0.2", "127.0.0.3", "127.0.0.1")]
+        plain = http.client.HTTPConnection
+        for timeout, most in ((9, 2.25), (600, 5)):
+            with patch.object(sys, "argv", ["worker.py", "openai", "--allow-remote", "--model", "m", "--timeout", str(timeout)]):
+                args = worker.options()
+            args.steps = Mock(spent={})
+            with patch("http.client.HTTPSConnection", line), patch("socket.socket", Line), \
+                    patch("socket.getaddrinfo", return_value=rows):
+                self.assertEqual(json.loads(worker.api_request(args, "data", "writer")[0]), ANSWER)
+            self.assertEqual(waited[-2:], [most, most])
+            # The answer itself may still take all the time.
+            self.assertEqual(sent[-1], timeout)
+        self.assertEqual(len(calls), 2)
 
     def test_an_api_tells_what_its_answer_used_even_when_that_is_useless(self):
         self.env["LC_SPOOL_TRACE"] = "1"
