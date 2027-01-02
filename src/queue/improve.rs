@@ -132,6 +132,8 @@ const ERRORS: usize = 2;
 /// Why the ideas for an area that the program does not have any more go nowhere.
 const LOST: &str = "No area of the program has its files now, so its ideas wait. Name them in the program and start the loop again.";
 const LOG: usize = 400;
+/// The parts of a program, listed and found.
+const MOST_AREAS: usize = 256;
 /// Changes at once, if the program does not say.
 const FEW: usize = 3;
 /// How long to wait when the checks fail without any new change.
@@ -232,8 +234,14 @@ pub struct Program {
     #[serde(default)]
     #[schemars(length(max = 4096))]
     aim: String,
-    #[schemars(length(min = 1, max = 256))]
+    /// The parts that agents may change. Only with `find_areas` can there be none.
+    #[serde(default)]
+    #[schemars(length(max = 256))]
     areas: Vec<Area>,
+    /// Also take every other source with a test of its own name, as `spool improve draft` finds
+    /// them, and the ones that the project gets later. What runs its test comes from checks.json.
+    #[serde(default)]
+    find_areas: bool,
     /// Branch on origin to open a pull request against for each tested repair of a vulnerable
     /// package, in every project of the repository. The keys below do that for a single area.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -435,7 +443,7 @@ impl Program {
         let (p, repo) = Self::project(path)?;
         let command = |c: &Vec<String>| crate::spec::command_ok(c);
         ensure!(
-            (1..=256).contains(&p.areas.len())
+            (usize::from(!p.find_areas)..=MOST_AREAS).contains(&p.areas.len())
                 && p.backlog.is_none_or(|n| (1..=32).contains(&n))
                 && p.at_once
                     .is_none_or(|n| n.count().is_none_or(|n| (1..=64).contains(&n)))
@@ -1421,6 +1429,17 @@ impl Round<'_> {
             return Ok(());
         }
         self.program.areas = areas::fit(&self.listed, &self.tree)?;
+        if self.program.find_areas {
+            let open = self.progress.log.iter().filter(|c| c.state.open());
+            let ideas = self
+                .progress
+                .areas
+                .iter()
+                .filter(|(_, t)| !t.ideas.is_empty());
+            let busy = open.map(|c| &c.area).chain(ideas.map(|(id, _)| id));
+            let more = draft::more(&self.tree.dir, &self.listed, &busy.collect())?;
+            self.program.areas.extend(more);
+        }
         self.fitted = head;
         self.lacks()
     }
@@ -3783,6 +3802,11 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         others: Default::default(),
     };
     p.fit()?;
+    if !opts.plan {
+        for area in &p.program.areas {
+            p.progress.areas.entry(area.id.clone()).or_default();
+        }
+    }
     p.recall()?;
     p.save()?;
     p.progress.trials.follow(p.program.trial);

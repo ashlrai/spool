@@ -468,6 +468,66 @@ fn a_source_that_holds_its_own_tests_is_an_area_by_itself() {
     );
 }
 
+/// Sources with a test of their own name need no word in the program.
+#[test]
+fn a_loop_finds_its_areas_and_takes_new_ones_as_the_project_grows() {
+    let f = Factory::new();
+    let app = f.root().join("app");
+    let write = |name: &str| {
+        let test = format!(
+            "import unittest, {name}\nclass T(unittest.TestCase):\n    def test(self):\n        self.assertEqual({name}.one, 1)\n"
+        );
+        fs::write(app.join(format!("{name}.py")), "one = 1\n").unwrap();
+        fs::write(app.join(format!("test_{name}.py")), test).unwrap();
+    };
+    write("rows");
+    write("more");
+    fs::write(app.join("alone.py"), "one = 1\n").unwrap();
+    let checks = json!({"version":1,"groups":[
+        {"id":"units","run":[PYTHON,"-B","-m","unittest"],"needs":["*.py"]}]});
+    fs::write(app.join("checks.json"), checks.to_string()).unwrap();
+    f.commit("More parts");
+    let parts = || -> Vec<String> {
+        let plan = f.json(&["improve", "run", "improve.json", "--plan"]);
+        let next = plan["next"].as_array().unwrap().iter();
+        let mut next: Vec<_> = next
+            .map(|n| n["area"].as_str().unwrap().to_owned())
+            .collect();
+        next.sort();
+        next
+    };
+    let listed = json!([{"id":"rows","files":["code_.py"],"tests":["check.py"],"test":[PYTHON,"-B","check.py"]},
+        {"id":"own","files":["more.py"],"tests":["test_more.py"],"test":[PYTHON,"-B","test_more.py"]}]);
+    f.program(json!({"areas":listed,"at_once":8}));
+    assert_eq!(parts(), ["own", "rows"]);
+    // The listed ones keep their names and their files.
+    f.program(json!({"areas":listed,"at_once":8,"find_areas":true}));
+    assert_eq!(parts(), ["own", "rows", "rows-2"]);
+
+    let none = json!({"version":1,"repo":"app","budget":90,"at_once":8,"timeout_ms":30000});
+    fs::write(f.root().join("improve.json"), none.to_string()).unwrap();
+    let out = f.run(&["improve", "run", "improve.json", "--plan"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("1–256 areas"));
+    let mut all = none;
+    all["find_areas"] = json!(true);
+    fs::write(f.root().join("improve.json"), all.to_string()).unwrap();
+    assert_eq!(parts(), ["more", "rows"]);
+    f.pass();
+    let idea = |area: &str| f.run(&["improve", "idea", area, "Say two in place of one."]);
+    assert!(!idea("late").status.success());
+    write("late");
+    f.commit("One more part");
+    f.pass();
+    assert!(idea("late").status.success());
+    let waits = f.pass();
+    let late = waits["open"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["area"] == "late");
+    assert!(late, "{waits:#}");
+}
+
 #[test]
 fn a_change_that_only_looks_simpler_is_not_even_judged() {
     for code in [

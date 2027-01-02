@@ -100,6 +100,10 @@ file that is there stays as it is. Correct by hand what the names cannot say:
 }
 ```
 
+With `"find_areas": true` the loop looks for areas in the same way by itself, when it begins
+and whenever the project has a new commit. So a source that is new, or gets its first test,
+becomes one too. What `areas` lists stays as it is, and the list can be left out.
+
 ```sh
 spool improve run improve.json --plan
 spool queue work --all-in --live --for-seconds 21600 &
