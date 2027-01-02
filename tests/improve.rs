@@ -406,6 +406,68 @@ fn less_code_lands_without_a_new_test_and_its_lines_are_counted() {
     assert!(judged["goal"].as_str().unwrap().contains("not just denser"));
 }
 
+/// In Rust most tests stand in the source itself.
+#[cfg(unix)]
+#[test]
+fn a_source_that_holds_its_own_tests_is_an_area_by_itself() {
+    let source = |body: &str, more: &str| {
+        format!(
+            "pub fn mean(a: &[i32]) -> i32 {{\n{body}}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn two() {{\n        assert_eq!(mean(&[1, 3]), 2);\n    }}\n{more}}}\n"
+        )
+    };
+    let old = "    let mut total = 0;\n    for row in a {\n        total += row;\n    }\n    total / a.len() as i32\n";
+    let guard = format!("    if a.is_empty() {{\n        return 0;\n    }}\n{old}");
+    let none = "\n    #[test]\n    fn none() {\n        assert_eq!(mean(&[]), 0);\n    }\n";
+    let first = source(old, "");
+    let f = Factory::new();
+    fs::write(f.root().join("app/mean.rs"), &first).unwrap();
+    f.commit("In Rust");
+    let build = "rustc --edition 2021 --test mean.rs -o program && ./program -q";
+    f.program(
+        json!({"attempts":1,"judge":"after","areas":[{"id":"mean","files":["mean.rs"],
+        "tests":["mean.rs"],"test":["sh","-c",build]}]}),
+    );
+    let answers = |text: &str| {
+        let answer = json!({"brief":"Give zero for no rows.","edits":{"mean.rs":text}});
+        fs::write(f.root().join("change"), answer.to_string()).unwrap();
+    };
+    // Its new test has to fail without the change, as anywhere else.
+    answers(&source(&guard, ""));
+    let done = f.round();
+    assert_eq!(
+        (&done["landed"], &done["recent"][0]["state"]),
+        (&json!(0), &json!("nothing")),
+        "{done:#}"
+    );
+    answers(&source(&guard, none));
+    let done = f.round();
+    assert_eq!(done["landed"], 1, "{done:#}");
+    let landed = f.git(&["show", "spool/improve:mean.rs"]);
+    assert_eq!(landed, source(&guard, none).trim());
+    let asked = f.asked(false).remove(0);
+    assert_eq!(asked["writable"], json!(["mean.rs"]));
+    let goal = asked["goal"].as_str().unwrap();
+    assert!(goal.contains("Add a test in mean.rs"), "{goal}");
+
+    // Less code is its to write, but the tests in there stay.
+    let progress = f.root().join(".spool/improve/main/progress.json");
+    let sum = "    a.iter().sum::<i32>() / a.len() as i32\n";
+    let short = guard.replace(old, sum);
+    for (text, landed) in [(source(&short, ""), 1), (source(&short, none), 2)] {
+        edit(&progress, |all| all["areas"]["mean"]["next"] = json!(6));
+        answers(&text);
+        let done = f.round();
+        assert_eq!(done["recent"][0]["angle"], "simplify");
+        assert_eq!(done["landed"], landed, "{done:#}");
+    }
+    let asked = f.asked(false).pop().unwrap();
+    let goal = asked["goal"].as_str().unwrap();
+    assert!(
+        goal.contains("Leave the tests in mean.rs as they are"),
+        "{goal}"
+    );
+}
+
 #[test]
 fn a_change_that_only_looks_simpler_is_not_even_judged() {
     for code in [

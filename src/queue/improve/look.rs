@@ -617,7 +617,7 @@ fn home(p: &Round, change: &Change) -> Option<String> {
     let names: Vec<_> = names.split('\0').filter(there).collect();
     let has = |area: &super::Area, name: &&str| area.files.iter().any(|file| file == name);
     let all = |area: &&super::Area| {
-        let own = |name| has(area, name) || area.tests.iter().any(|test| test == name);
+        let own = |name: &&str| area.own().any(|own| own == name);
         !names.is_empty() && names.iter().all(own)
     };
     let old = p.program.area(&change.area);
@@ -716,6 +716,8 @@ fn removed_from(
         for (index, line) in old.lines().enumerate() {
             match left.get_mut(line).filter(|count| **count > 0) {
                 Some(count) => *count -= 1,
+                // Which of many brackets is gone says nothing about whose line it was.
+                None if !line.contains(char::is_alphanumeric) => {}
                 None => gone.push(index),
             }
         }

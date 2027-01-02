@@ -135,6 +135,11 @@ the workers that [use their own tools](providers.md#let-an-agent-use-its-own-too
 `"capabilities": ["tools"]` in the pool and that area `"requires": ["tools"]`.
 An area can have its own `aim`.
 
+A source that holds its own tests, as most do in Rust, stands in `files` and in `tests`. A
+change there needs a new test below `#[cfg(test)]` that fails without the rest of it, and one
+that only makes the code shorter has to leave the tests as they are. A `test` that runs them
+is for example `["cargo", "test", "parser::"]`.
+
 If the project has an `AGENTS.md` with a section `## What we want now`, every request and
 every judge gets that too, from the newest commit on the loop's branch. So agents that
 work there by themselves and those of the loop want the same, and one commit changes it.
