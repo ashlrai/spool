@@ -1233,16 +1233,17 @@ fn write(dir: &Path, edits: &Map<Option<String>>) -> Result<()> {
 
 /// Stage these files and no others. In a project that began on Windows, Git would store many
 /// files with other line ends now, and `add -u` takes all of them along.
-fn stage(clone: &Path, edits: &Map<String>) -> Result<()> {
+fn stage(clone: &Path, edits: &Map<Option<String>>) -> Result<()> {
     let failed = "could not stage the change";
     for (name, text) in edits {
         let kept = ["cat-file", "blob", &format!("HEAD:{name}")];
         let kept = transport::project_git(clone, &kept, &[], None)?;
         let windows = |text: &[u8]| text.windows(2).any(|two| two == b"\r\n");
-        if !(kept.success && windows(&kept.stdout) && windows(text.as_bytes())) {
+        let text = text.as_ref().filter(|text| windows(text.as_bytes()));
+        let Some(text) = text.filter(|_| kept.success && windows(&kept.stdout)) else {
             git(clone, &["add", "--", name], failed)?;
             continue;
-        }
+        };
         // It stays as it is stored, or every line of it would be another one.
         let args = ["hash-object", "-w", "--no-filters", "--stdin"];
         let new = transport::project_git(clone, &args, text.as_bytes(), None)?;
@@ -2210,24 +2211,26 @@ mod tests {
         fs::write(clone.join("code"), "one\r\ntwo\r\n")?;
         fs::write(clone.join("notes"), "x\r\n")?;
         fs::write(clone.join("unix"), "y\n")?;
+        fs::write(clone.join("old"), "v\r\n")?;
         git(&["add", "-A"])?;
         git(&["commit", "-qm", "From Windows"])?;
         fs::write(clone.join(".git/info/attributes"), "* text\n")?;
         fs::remove_file(clone.join("notes"))?;
         git(&["checkout", "--", "notes"])?;
 
-        let edits: Map<String> = [
-            ("code", "one\r\nthree\r\n"),
-            ("new", "z\r\n"),
-            ("unix", "w\n"),
+        let edits: Map<Option<String>> = [
+            ("code", Some("one\r\nthree\r\n")),
+            ("new", Some("z\r\n")),
+            ("old", None),
+            ("unix", Some("w\n")),
         ]
-        .map(|(name, text)| (name.to_owned(), text.to_owned()))
+        .map(|(name, text)| (name.to_owned(), text.map(str::to_owned)))
         .into();
         write(clone, &edits)?;
         stage(clone, &edits)?;
         assert_eq!(
             git(&["diff", "--cached", "--numstat", "HEAD"])?,
-            "1\t1\tcode\n1\t0\tnew\n1\t1\tunix\n"
+            "1\t1\tcode\n1\t0\tnew\n0\t1\told\n1\t1\tunix\n"
         );
         Ok(())
     }
