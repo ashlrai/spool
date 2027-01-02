@@ -9,7 +9,10 @@
 //! that took an earlier one, only what changed on the other side since.
 use super::common::{self, Common};
 use crate::{
-    queue::{ELSEWHERE, Queue, after::GIVEN},
+    queue::{
+        ELSEWHERE, Queue,
+        after::{ASKED, GIVEN},
+    },
     spec::{Pool, digest, hash},
     store::{self, Ledger, Record},
 };
@@ -770,9 +773,13 @@ fn job_files(root: &Path, dir: &Path) -> Result<BTreeMap<String, String>> {
         }
     }
     ensure!(whole(&files), "job is missing mission or receipt");
-    let named = mission_files(&files);
     // The files of a job that waits for others lie here while it gets new ones.
     let behind = common::receipt_in(&files).is_ok_and(|e| e.behind());
+    let asked = dir.join(ASKED);
+    if behind && inspect(root, &asked)?.is_some() {
+        files.insert("mission.json".into(), read_text(root, &asked)?);
+    }
+    let named = mission_files(&files);
     let own = if behind && exists_dir(root, &dir.join(GIVEN))? {
         GIVEN
     } else {

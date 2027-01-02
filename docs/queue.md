@@ -330,6 +330,9 @@ If two of the changes meet in one file, both stay as long as they change other l
 [what can stand together](#land-finished-changes-together) at the same place. If they do not go
 together, no agent is asked, and `spool queue status old` names the two. Send one of them back.
 
+If one of the jobs before it deletes a file that `old` only reads, `old` goes on without that file.
+If it may change that file, no agent is asked either, and its status says what to do.
+
 If a job fails, those behind it wait. Once [another try](#send-a-patch-back) of it has passed, they
 start from that, without a word from you. If you send back one that passed, all that have not begun
 wait for the new one too. One that was cancelled goes on after `spool queue retry`.

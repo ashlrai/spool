@@ -1653,7 +1653,7 @@ impl Queue<'_> {
 
     fn stored_snapshot(&self, entry: &Entry) -> Result<Snapshot> {
         let base = self.path(&entry.id);
-        let path = base.join("mission.json");
+        let path = base.join(after::mission(entry, &base));
         ensure!(path.symlink_metadata()?.is_file(), "invalid frozen mission");
         let mut mission: Mission = read(&path)?;
         let source = after::source(entry, &base);
