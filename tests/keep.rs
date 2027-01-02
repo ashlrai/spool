@@ -975,6 +975,24 @@ fn going_back_while_agents_work_says_what_to_end_first() {
 }
 
 #[test]
+fn the_line_for_the_app_on_linux_can_be_pasted_whatever_the_folder_is_called() {
+    let computer = Computer::new();
+    let tool = computer.tool("home");
+    let at = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let record = json!({"version":1,"checked_at":at,"next_at":at + 3600,"latest":newer(),
+        "places":{tool.to_str().unwrap():{"kind":"desktop","version":OLD,"state":"manual",
+            "reason":"package","to":newer(),"package":"/home/my files/Spool.deb"}}});
+    fs::create_dir_all(computer.record().parent().unwrap()).unwrap();
+    fs::write(computer.record(), record.to_string()).unwrap();
+    let said = computer.json(&tool, &["upkeep", "status"])["spool"].take();
+    let answer = said["answer"].as_str().unwrap();
+    assert!(
+        answer.contains("sudo apt install '/home/my files/Spool.deb'"),
+        "{said}"
+    );
+}
+
+#[test]
 fn the_status_takes_what_a_person_did_since_the_last_look_for_done() {
     let computer = Computer::new();
     let tool = computer.tool("home");

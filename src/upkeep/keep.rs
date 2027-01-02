@@ -806,7 +806,8 @@ pub(super) fn told(place: &Place) -> Option<String> {
         "manual" => match (&place.package, reason) {
             (Some(package), _) => {
                 format!(
-                    "The app needs your password for {to}. Install it with: sudo apt install {package}"
+                    "The app needs your password for {to}. Install it with: sudo apt install {}",
+                    crate::service::quote(package)
                 )
             }
             (_, reason) => format!("The {name} needs you for {to}{}", because(reason)),
