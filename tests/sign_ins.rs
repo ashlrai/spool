@@ -973,6 +973,44 @@ fn a_worker_named_like_its_tool_still_signs_in_to_its_own_folder() {
     assert!(root.join("its home/signed-in").exists());
 }
 
+/// As `spool init` names them, a worker here is called like its tool.
+#[test]
+fn the_name_of_a_tool_means_the_first_account_of_the_computer_that_was_named() {
+    let mut place = Place::new();
+    place.pool["resources"]["spare"]["command"][4] = json!("grok");
+    place.pool["resources"]["spare"]["host"] = json!("other");
+    place.pool["resources"]["openai"]["host"] = json!("third");
+    let said = place.cli(&["access", "--sign-in", "grok", "--host", "other"]);
+    assert_eq!(said["host"], "other", "{said}");
+    let there = fs::read_to_string(place.root().join("there")).unwrap();
+    assert!(there.contains("grok login --device-auth"), "{there}");
+
+    // Where nobody uses the tool, a person hears where its worker is.
+    let said = place.cli(&["access", "--sign-in", "grok", "--host", "third"]);
+    let why = "grok works on local. Add --host local";
+    assert_eq!(said["error"], why, "{said}");
+
+    // Here two accounts, and the one that is not the first has the worker called like the tool.
+    let root = place.root().to_owned();
+    fs::create_dir(root.join("its home")).unwrap();
+    fs::write(root.join("person"), "").unwrap();
+    let resources = place.pool["resources"].as_object_mut().unwrap();
+    resources["spare"].as_object_mut().unwrap().remove("host");
+    resources["grok"]["env"] = json!(["HOME", "PATH", "GROK_HOME"]);
+    place.cli(&["access", "--refresh"]);
+    let in_at = |folder: &str| root.join(folder).join("signed-in").exists();
+    let said = place.cli(&["inbox", "answer", "signin-grok-local", "signin"]);
+    assert_eq!(said["version"], 1, "{said}");
+    assert!(in_at("") && !in_at("its home"));
+
+    let doctor = place.cli(&["doctor", "--json", "--live", "--all-in"]);
+    let how = "`spool access --sign-in grok:grok` opens the sign-in";
+    assert!(doctor.to_string().contains(how), "{doctor}");
+    let said = place.cli(&["inbox", "answer", "signin-grok-grok-local", "signin"]);
+    assert_eq!(said["version"], 1, "{said}");
+    assert!(in_at("its home"));
+}
+
 #[test]
 fn each_organization_has_a_sign_in_of_its_own() {
     let mut place = Place::new();
