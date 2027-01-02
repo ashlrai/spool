@@ -54,6 +54,9 @@ OWN = "This is an automatic answer from Spool."
 TAKING = "Taking this. Spool"
 # A mission goal may not be longer, and a quoted request fills only part of it.
 LONGEST, QUOTED, WHOLE, CHANGE = 65536, 4000, 8000, 30000
+# GitHub can list an event hours late, so each run looks that far back. And it lists only the newest
+# 300. A page can have a few less than it should.
+LATE, LISTED = 6 * 3600, 200
 # The most a run reads, and how long `gh` may take.
 INPUT, FETCH_SECONDS = 32 << 20, 120
 
@@ -81,6 +84,10 @@ def stamp(text):
 
 def clock(seconds):
     return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def minute(where):
+    return datetime.fromtimestamp(where[0], timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
 
 def plain(text, most=QUOTED):
@@ -418,23 +425,24 @@ def configure(path):
 
 
 def read_cursor(path):
+    """Where the last run got to, and which late events it knows. An older Spool did not note those."""
     try:
         data = json.loads(path.read_text())
     except OSError:
-        return None
+        return None, None
     except ValueError:
         raise Failed(f"The cursor in {path} is not JSON. Move it away to start over.")
     at = stamp(data.get("at")) if isinstance(data, dict) else None
     where = data.get("id") if isinstance(data, dict) else None
     if at is None or not (isinstance(where, str) and re.fullmatch(r"[0-9]{1,20}", where)):
         raise Failed(f"The cursor in {path} is not readable. Move it away to start over.")
-    return (at, int(where))
+    return (at, int(where)), set(data["seen"]) if isinstance(data.get("seen"), list) else None
 
 
-def write_cursor(path, where):
+def write_cursor(path, where, seen):
     at, number = where
     staging = path.with_name(path.name + ".tmp")
-    staging.write_text(json.dumps({"version": 1, "at": clock(at), "id": str(number)}) + "\n")
+    staging.write_text(json.dumps({"version": 1, "at": clock(at), "id": str(number), "seen": sorted(seen)}) + "\n")
     os.replace(staging, path)
 
 
@@ -482,12 +490,18 @@ def process(cfg, raw, since=None, ask=None):
         events = listed(raw)
     except (UnicodeDecodeError, ValueError):
         raise Failed("The events were not a stream of JSON pages.") from None
-    start = read_cursor(cfg["cursor"])
+    start, known = read_cursor(cfg["cursor"])
+    began = start is not None
+
+    def keep(where, left=()):
+        seen = [event["id"] for event in events
+                if (where[0] - LATE, 0) < position(event) <= where and event["id"] not in left]
+        write_cursor(cfg["cursor"], where, seen)
+
     if start is None and since is None:
         # No --since: this run only records where it started, so history is
         # never replayed as new work. An empty feed starts at now.
-        newest = max((position(event) for event in events), default=None)
-        write_cursor(cfg["cursor"], newest or (time.time(), 0))
+        keep(max((position(event) for event in events), default=None) or (time.time(), 0))
         return {"version": 1, "drafts": [], "reported": [], "waiting": 0, "primed": True}
     read = start
     if since is not None:
@@ -497,14 +511,18 @@ def process(cfg, raw, since=None, ask=None):
         # Also after a run that only noted where it began.
         read = start or (at, 0)
         start = min(read, (at, 0))
+    # More came than GitHub lists, and it does not say what stood before those.
+    oldest = position(events[0]) if events else read
+    cut = {"cut": [minute(read), minute(oldest)]} if began and len(events) >= LISTED and oldest > read else {}
     pending = [(position(event), event) for event in events]
-    pending = [(where, event) for where, event in pending if where > start]
+    pending = [(where, event) for where, event in pending if where > start or known is not None
+               and (read[0] - LATE, 0) < where <= read and event["id"] not in known]
     drafts, reported, seen, last = [], [], 0, start
     for where, event in pending:
         if len(drafts) >= cfg["limit"]:
             break  # The rest waits for the next run; the cursor stays behind it.
         seen += 1
-        last = where
+        last = max(last, where)
         found = wants(event, cfg, ask)
         if found is None:
             continue
@@ -525,10 +543,10 @@ def process(cfg, raw, since=None, ask=None):
         made = write(cfg["drafts"], name, new)
         if made is not None:
             drafts.append(made.name)
-    if seen:
-        write_cursor(cfg["cursor"], max(read, last))
+    if seen or known is None:
+        keep(max(read, last), {event["id"] for _, event in pending[seen:]})
     return {"version": 1, "drafts": drafts, "reported": reported,
-            "waiting": len(pending) - seen, "primed": False}
+            "waiting": len(pending) - seen, "primed": False, **cut}
 
 
 def main(argv=None, raw=None):

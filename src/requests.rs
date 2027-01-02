@@ -7,12 +7,12 @@ use crate::{
     contribute, inbox, queue,
     queue::improve::Hub,
     spec::{Mission, digest, find, read},
-    store::{lock, save},
+    store::{lock, now, save},
     team::bus::slack_next,
     transport, vault,
 };
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -177,6 +177,15 @@ pub fn run(options: &Options, state: &Path) -> Result<Value> {
     loop {
         let began = Instant::now();
         let out = ask.once(state);
+        if let (Ok(report), Place::Github { repo, .. }) = (&out, &options.from)
+            && let Some(why) = cut(report)
+        {
+            let (repo, at) = (repo.clone(), now());
+            save(
+                &folder.join(format!(".{}.gap", ask.name)),
+                &Gap { repo, why, at },
+            )?;
+        }
         let over = || Instant::now() >= end || queue::ENDED.load(Ordering::Acquire) > 0;
         if over() {
             return out;
@@ -404,6 +413,36 @@ impl Ask {
     }
 }
 
+/// A time in a project on GitHub that no look has seen. It stays for the inbox, since nobody reads
+/// what a kept reader says.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Gap {
+    pub(crate) repo: String,
+    pub(crate) why: String,
+    pub(crate) at: u64,
+}
+
+pub(crate) fn gaps(state: &Path) -> Vec<Gap> {
+    let files = fs::read_dir(state.join(FOLDER)).into_iter().flatten();
+    let paths = files.flatten().map(|file| file.path());
+    let paths = paths.filter(|path| path.extension().is_some_and(|end| end == "gap"));
+    let gaps = paths.filter_map(|path| read(&path).ok());
+    gaps.filter(|gap: &Gap| gap.at + inbox::WEEK > now())
+        .collect()
+}
+
+fn cut(report: &Value) -> Option<String> {
+    let [from, to] = report["cut"].as_array()?.as_slice() else {
+        return None;
+    };
+    Some(format!(
+        "More happened than GitHub lists, which is the newest 300 events. Spool has not seen what \
+         people asked for between {} and {}.",
+        from.as_str()?,
+        to.as_str()?
+    ))
+}
+
 /// Messages that asked for something and cannot become a job.
 fn missed(report: &Value) -> Vec<String> {
     let rows = |key: &str| report[key].as_array().into_iter().flatten();
@@ -418,6 +457,7 @@ fn missed(report: &Value) -> Vec<String> {
         };
         format!("A message {why}.")
     }));
+    lines.extend(cut(report));
     lines
 }
 

@@ -81,6 +81,9 @@ spool requests github OWNER/REPO --mention fix.json --pull-request review.json
   taken. [Let good changes from strangers land](strangers.md) is for those.
 
 The first look only notes where it began. You are asked about what comes after it.
+GitHub can list something hours late, so each look goes back six hours and asks about nothing twice.
+It lists only the newest 300 events of a project. If more came while nobody looked, your inbox names
+the time that Spool has not seen.
 
 Several of these can go on side by side for one project, such as one for comments and one for pull
 requests, or two that look for different names.

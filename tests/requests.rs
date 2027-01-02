@@ -343,6 +343,33 @@ fn a_reader_goes_on_where_it_was_before_the_update() {
     }
 }
 
+#[test]
+fn a_time_that_github_no_longer_lists_is_in_the_inbox() {
+    let f = Factory::new();
+    let pushes = |from: u32, to: u32| {
+        let push = |n: u32| {
+            json!({"id":n.to_string(),"type":"PushEvent",
+                "created_at":format!("2026-12-30T{:02}:{:02}:00Z", n / 60, n % 60)})
+        };
+        f.write("events", &(from..to).rev().map(push).collect());
+    };
+    pushes(0, 60);
+    f.look();
+    pushes(30, 330);
+    f.look();
+    let waits = || f.json(&["inbox"])["entries"].take();
+    assert_eq!(waits(), json!([]));
+    pushes(400, 700);
+    let why = "More happened than GitHub lists, which is the newest 300 events. Spool has not \
+               seen what people asked for between 2026-12-30 05:29 UTC and 2026-12-30 06:40 UTC.";
+    assert_eq!(f.look()["summary"], why);
+    let asked = waits();
+    assert_eq!(asked[0]["ask"], "Look at what people asked for in o/r.");
+    assert_eq!(asked[0]["why"], why);
+    f.json(&["inbox", "answer", asked[0]["id"].as_str().unwrap(), "go"]);
+    assert_eq!(waits(), json!([]));
+}
+
 /// Whoever pays for a review knows how much of the change its agent sees.
 #[test]
 fn a_question_about_a_pull_request_says_what_the_job_gets_of_it() {

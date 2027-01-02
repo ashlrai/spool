@@ -307,6 +307,47 @@ class GitHubRequestsTests(unittest.TestCase):
             "2026-12-30")
         self.assertEqual(result["drafts"], [])
 
+    def test_what_github_lists_late_is_heard_and_nothing_twice(self):
+        first = [opened(1, "stranger", "2026-12-30T01:00:00Z", 1, head_repo="stranger/r")]
+        late = [comment(2, "maintainer", "MEMBER", "spool the late one", "2026-12-30T00:30:00Z", 9),
+                comment(3, "maintainer", "MEMBER", "spool from yesterday", "2026-12-29T12:00:00Z", 8)]
+        cursor = self.root / "requests.json.cursor"
+        cfg = self.configure()
+        github_requests.process(cfg, stream(first))
+        self.assertEqual(github_requests.process(cfg, stream(first + late))["drafts"], ["mention-2-9.json"])
+        # Its person said no and threw it away.
+        (self.drafts / "mention-2-9.json").unlink()
+        before = cursor.read_text()
+        said = github_requests.process(cfg, stream(first + late))
+        self.assertEqual((said["drafts"], said["reported"], cursor.read_text()), ([], [], before))
+        # An older Spool did not note what it had seen, so that counts as seen.
+        cursor.write_text(json.dumps({"version": 1, "at": "2026-12-30T01:00:00Z", "id": "1"}))
+        for _ in range(2):
+            more = comment(4, "maintainer", "MEMBER", "spool too", "2026-12-30T00:40:00Z", 7)
+            self.assertEqual(github_requests.process(cfg, stream([*first, more]))["drafts"], [])
+
+    def test_late_ones_that_wait_for_the_next_look_are_not_forgotten(self):
+        cfg = self.configure(limit=1)
+        new = opened(1, "stranger", "2026-12-30T02:00:00Z", 1, head_repo="stranger/r")
+        github_requests.process(cfg, stream([new]))
+        late = [comment(n, "maintainer", "MEMBER", "spool do it", f"2026-12-30T01:0{n}:00Z", n) for n in (2, 3)]
+        for name in ("mention-2-2.json", "mention-3-3.json"):
+            self.assertEqual(github_requests.process(cfg, stream([new, *late]))["drafts"], [name])
+        self.assertEqual(github_requests.process(cfg, stream([new, *late]))["waiting"], 0)
+
+    def test_a_list_that_does_not_reach_back_is_named(self):
+        def pushes(first, count):
+            return [{"id": str(n), "type": "PushEvent", "created_at": f"2026-12-30T{n // 60:02d}:{n % 60:02d}:00Z"}
+                    for n in range(first, first + count)]
+        cfg = self.configure()
+        github_requests.process(cfg, stream(pushes(60, 3)))
+        self.assertNotIn("cut", github_requests.process(cfg, stream(pushes(61, 290))))
+        said = github_requests.process(cfg, stream(pushes(400, 300)))
+        self.assertEqual(said["cut"], ["2026-12-30 05:50 UTC", "2026-12-30 06:40 UTC"])
+        self.assertNotIn("cut", github_requests.process(cfg, stream(pushes(401, 300))))
+        # A quiet project has few events, and the last one from before goes after some weeks.
+        self.assertNotIn("cut", github_requests.process(cfg, stream(pushes(800, 5))))
+
     def test_the_same_event_read_twice_gives_the_same_draft(self):
         event = comment(11, "maintainer", "MEMBER", "spool first", AT.format(n=1), 11)
         raw = stream([event], [event])

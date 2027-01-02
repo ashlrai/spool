@@ -686,7 +686,18 @@ impl<'a> See<'a> {
             })
         };
         let drafts = requests::waiting(self.state).into_iter();
-        drafts.filter_map(entry).collect()
+        let mut all: Vec<_> = drafts.filter_map(entry).collect();
+        all.extend(requests::gaps(self.state).into_iter().map(|gap| {
+            let there = format!("https://github.com/{}/issues", gap.repo);
+            let about = digest(format!("{} {}", gap.repo, gap.why).as_bytes());
+            let ask = format!("Look at what people asked for in {}.", gap.repo);
+            Entry {
+                since: Some(gap.at),
+                answers: vec![Answer::open("", &there, &[]), Answer::go("")],
+                ..Entry::new("gap", &about[..12], ask, gap.why)
+            }
+        }));
+        all
     }
 
     /// What somebody asked for and nobody did, since its check passed before anybody began.
