@@ -29,7 +29,13 @@ use super::{
     tree::{Glance, Tree, Trial},
     *,
 };
-use crate::{checks, cores, engine::billing, flow, pace, prove::planted, transport};
+use crate::{
+    checks, cores,
+    engine::billing,
+    flow, pace,
+    prove::{INSIDE, planted},
+    transport,
+};
 pub(crate) use issues::{RIGHTS, seen, unlinked};
 pub(crate) use issues::{ready, ready_issues};
 #[cfg(test)]
@@ -1237,14 +1243,23 @@ impl Round<'_> {
     /// has an idea for, or one where Spool can tell whether the tests are good.
     fn bare(&self, area: &Area) -> bool {
         let at = |name: &String| self.tree.dir.join(name);
-        if area.tests.iter().any(|name| at(name).exists()) {
+        let text = |name| Some((String::as_str(name), fs::read_to_string(at(name)).ok()?));
+        // In Rust they can stand in the source.
+        let own = |name: &String| name.ends_with(".rs") && area.files.contains(name);
+        let none = |name| {
+            text(name).is_none_or(|(_, text)| !text.contains(INSIDE) && !text.contains("#[test]"))
+        };
+        if area
+            .tests
+            .iter()
+            .any(|name| at(name).exists() && !(own(name) && none(name)))
+        {
             return false;
         }
         let track = self.progress.areas.get(&area.id);
         if track.is_some_and(|track| !track.ideas.is_empty()) {
             return true;
         }
-        let text = |name| Some((String::as_str(name), fs::read_to_string(at(name)).ok()?));
         let texts: Vec<_> = area.files.iter().filter_map(text).collect();
         planted::fits(texts.iter().map(|(name, text)| (*name, &**text)))
     }
@@ -1941,12 +1956,16 @@ impl Round<'_> {
         }
         let tests = area.tests.join(" or ");
         if first {
+            let place = match area.tests.iter().any(|name| area.files.contains(name)) {
+                true => "into a module of their own below `#[cfg(test)]` at its end.",
+                false => "which is empty now.",
+            };
             let like = match &*area.read {
                 [] => "the other tests of this project".into(),
                 read => read.join(" and "),
             };
             goal.push_str(&format!(
-                "They go into {tests}, which is empty now. Change nothing else. \
+                "They go into {tests}, {place} Change nothing else. \
                  Write them like {like}, with what this project already uses.\n\
                  Test what somebody who calls this code can see: what it gives back for an ordinary input, on both sides of each limit, for an empty one and for one that is wrong. No test may depend on the time, on the network or on another test.\n\
                  Spool runs them on the code as it is, and there they have to pass. Then it puts small faults into the code, one at a time, such as a comparison turned round or a number that is one off. At least half of these have to make your tests fail.\n\

@@ -389,7 +389,8 @@ they fail even then, it says so and calls nothing proven.
 `--failing` is for tests that fail before the change already: it needs no new one then.
 `--planted` is for the first tests of code that stays as it is. Spool puts small faults into
 the files of the folder, one at a time, such as a comparison turned round, and the tests have
-to fail for at least half of them. It needs `--project`.
+to fail for at least half of them. In Rust you can name the source, if only its tests are new.
+It needs `--project`.
 `--shorter` in place of the test files asks for less code. It counts neither what a tool put
 into the folder, nor what Git leaves out, nor what a link names. It refuses a change to a
 test, also to one that stands beside the code, and a file of the tests that lost a line.

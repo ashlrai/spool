@@ -27,6 +27,8 @@ pub(crate) mod planted;
 
 /// A proof infrastructure failure names only one of these. Never a path or error text.
 const STAGES: [&str; 5] = ["prerequisites", "source", "cache", "setup", FILES];
+/// What a source in Rust says above the tests that stand in it.
+pub(crate) const INSIDE: &str = "#[cfg(test)]";
 /// The tests need more than the files that the job has.
 pub(crate) const FILES: &str = "files";
 
@@ -716,9 +718,10 @@ impl Proof {
             ..Self::default()
         };
         if opts.planted {
+            // In Rust they stand in the file with the code.
             let code = own
                 .iter()
-                .filter(|(name, _)| !opts.test_file.contains(name));
+                .filter(|(name, _)| !opts.test_file.contains(name) || inline::is_source(name));
             let code: Vec<_> = code
                 .filter_map(|(name, text)| Some((&**name, std::str::from_utf8(text).ok()?)))
                 .collect();
@@ -1043,7 +1046,11 @@ fn refused(opts: &Options, here: &Path) -> Result<Option<&'static str>> {
         return Ok(Some("no-new-test"));
     }
     if opts.planted {
-        return Ok((!only_tests(opts, here)?).then_some("changes-code"));
+        let alone = |name: &String| {
+            !inline::is_source(name) || tests_alone(here, name, &opts.original).is_some()
+        };
+        let only = opts.test_file.iter().all(alone) && only_tests(opts, here)?;
+        return Ok((!only).then_some("changes-code"));
     }
     // Both runs would have the same files then. A test that passes once and then fails would
     // count as proof.

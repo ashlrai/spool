@@ -652,6 +652,21 @@ fn a_source_without_a_test_is_an_area_too_where_the_place_of_its_first_one_is_kn
                 "rows: rows/rows.go | rows/rows_test.go | go test ./rows",
             ],
         ),
+        // In Rust they stand in the source.
+        (
+            &[
+                "Cargo.toml",
+                "src/lib.rs",
+                "src/mean.rs=#[cfg(test)] mod tests {}\n",
+                "src/rows/mod.rs=X",
+                "src/names.rs",
+            ],
+            "cargo test --locked",
+            &[
+                "mean: src/mean.rs | src/mean.rs | cargo test mean:: --locked",
+                "rows: src/rows/mod.rs | src/rows/mod.rs | cargo test rows:: --locked",
+            ],
+        ),
         // In these a file is no test before somebody says so, and here no test shows where.
         (
             &[
