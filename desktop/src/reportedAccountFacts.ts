@@ -73,3 +73,48 @@ export function summary(f:Facts){
   const amount=(s:string)=>s===''?'unknown':f.currency+' '+s
   return ['Reported monthly plan fee: '+amount(f.fee),'Reported provider cap: '+amount(f.cap)+' ('+f.period+', '+f.enforcement+' enforcement)','Reported provider state: '+f.state,'Owner entered '+f.asOf.slice(0,10)+' UTC. Not an observed balance or a Spool setting.']
 }
+
+type Account = {id:string;name:string;kind:string;mark?:string}
+type Source = 'grok-team'|'grok-personal'|'duet'
+type Meter = {name:string;unit:ReportedBalance['unit']|'state'|'renewal';surface:'team-billing'|'bot-usage'|'personal-usage'|'duet-usage'}
+const schemas:Record<Source,Record<string,Meter>>={
+  'grok-team':{primary:{name:'Grok Models monthly',unit:'percent_used',surface:'team-billing'},other:{name:'Other Models monthly',unit:'percent_used',surface:'team-billing'},bot:{name:'Bot weekly',unit:'percent_used',surface:'bot-usage'},credit:{name:'Promotional credit',unit:'USD_left',surface:'team-billing'},overage:{name:'Additional usage',unit:'state',surface:'team-billing'}},
+  'grok-personal':{weekly:{name:'Personal weekly',unit:'percent_used',surface:'personal-usage'},bot:{name:'Bot weekly',unit:'percent_used',surface:'bot-usage'},credit:{name:'Promotional credit',unit:'USD_left',surface:'personal-usage'},overage:{name:'Additional usage',unit:'state',surface:'personal-usage'}},
+  duet:{daily:{name:'Duet daily promotion',unit:'USD_left',surface:'duet-usage'},weekly:{name:'Duet weekly promotion',unit:'USD_left',surface:'duet-usage'},renewal:{name:'Duet weekly renewal',unit:'renewal',surface:'duet-usage'},expiry:{name:'Duet promotion',unit:'USD_left',surface:'duet-usage'},claude:{name:'Shared Claude weekly',unit:'percent_used',surface:'duet-usage'}}
+}
+const exact=(v:unknown,keys:string[]):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.prototype.hasOwnProperty.call(v,k))
+const named=(v:unknown):v is string=>typeof v==='string'&&v.length>=1&&v.length<=120&&v.trim()===v&&!/[\x00-\x1f\x7f]/.test(v)
+const sourceNames:Record<Source,string>={'grok-team':'Grok Team (reported)', 'grok-personal':'Grok personal (reported)',duet:'Claude Duet (reported)'}
+type Preview={source:string;rows:string[];missing:string[]}
+/** A pasted display-only receipt. Matching an owner-supplied label is not provider authentication. */
+export function previewReport(text:string,account:Account,expectedAccount:string,expectedWorkspace:string,now:number):Preview|null{
+  if(text.length>16384||!named(expectedAccount)||!named(expectedWorkspace)||account.kind!=='Subscription')return null
+  try{
+    const r:unknown=JSON.parse(text)
+    if(!exact(r,['version','source','account','readings'])||r.version!==1||typeof r.source!=='string'||!Object.hasOwn(schemas,r.source))return null
+    const source=r.source as Source,schema=schemas[source],id=r.account
+    if((source==='duet'?account.mark!=='claude-code'&&account.mark!=='claude-duet':account.mark!=='grok')||
+      !exact(id,['id','name','providerAccount','workspace'])||id.id!==account.id||id.name!==account.name||id.providerAccount!==expectedAccount||id.workspace!==expectedWorkspace||
+      !Array.isArray(r.readings)||!r.readings.length||r.readings.length>Object.keys(schema).length)return null
+    const seen=new Set<string>(),rows:string[]=[]
+    for(const reading of r.readings){
+      if(!exact(reading,['id','surface','value','observedAt','boundary'])||typeof reading.id!=='string'||!Object.hasOwn(schema,reading.id)||seen.has(reading.id)||typeof reading.value!=='string'||
+      !exact(reading.boundary,['kind','date','zone']))return null
+      seen.add(reading.id)
+      const meter=schema[reading.id]
+      if(reading.surface!==meter.surface)return null
+      const b={meter:meter.name,unit:meter.unit==='state'?'USD_left':meter.unit==='renewal'?'USD_left':meter.unit,value:meter.unit==='state'?'':reading.value,observedAt:reading.observedAt,boundary:reading.boundary.kind,date:reading.boundary.date,zone:reading.boundary.zone}
+      if(!validBalance(b))return null
+      if(meter.unit==='state'&&!['enabled','disabled','unknown'].includes(reading.value))return null
+      if(meter.unit==='state'&&b.boundary!=='unknown')return null
+      if(reading.id==='credit'&&b.boundary==='reset'||reading.id==='expiry'&&b.boundary!=='expiry'||reading.id==='expiry'&&b.value!=='')return null
+      const described=describeBalance(b,now)
+      const future=Date.parse(b.observedAt)/1000>now||!Number.isFinite(now)
+      const status=future?'Time unconfirmed':now-Date.parse(b.observedAt)/1000<300?'Reported':'Old report'
+      const info=meter.unit==='state'?meter.name+': '+(future?'unknown':reading.value):
+        meter.unit==='renewal'?meter.name+': '+(future||!reading.value?'unknown':'USD '+reading.value+' (renewal amount, not current balance)'):null
+      rows.push((info?status+': '+info+'. '+described.boundary:described.label+'. '+described.boundary)+'. Reported '+b.observedAt+' via '+meter.surface+'.')
+    }
+    return {source:sourceNames[source],rows,missing:Object.entries(schema).filter(([k])=>!seen.has(k)).map(([,m])=>m.name)}
+  }catch{return null}
+}
