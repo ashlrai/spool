@@ -112,7 +112,8 @@ async function month({ plan, plans, csrf }) {
   else if (cap_cents !== null) rows.push(['Limit', state === 'reached'
     ? `${dollars(cap_cents)} on top of the plan are used up, so nothing hosted starts any more this month`
     : `${dollars(cap_cents)} on top of the plan, ${dollars(remaining_cents)} left`])
-  show('account-limit', cap_cents !== null)
+  // It stops only what is hosted. An account has no other sign of a hosted factory than its hours.
+  show('account-limit', cap_cents !== null && body.meters.hosted_factory_hour.used > 0)
   $('account-cap').value = `${cap_cents / 100}`
   $('account-limit').onsubmit = event => { event.preventDefault(); limit(csrf) }
   $('account-usage').replaceChildren(...rows.flatMap(([name, text]) => [node('dt', name), node('dd', text)]))

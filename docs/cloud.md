@@ -261,13 +261,13 @@ is charged for metered use. Checkout can sell a pack without changing the
 plan.
 
 The customer sets a hard spend cap in whole dollars for a month, on the
-account page. It counts what the month costs on top of the plan. Until then
-it is $50 on Pay as you go, $100 on Pro and $100 times seats on Team. When
-the cap is reached, hosted dispatch stops until the next month. The laptop
-factory keeps working. A cap of $0 leaves all that the plan includes and
-stops before the first unit that would cost more. A cap that somebody set
-stays when the plan changes, and only a person on the account page raises it.
-An Enterprise contract sets its own.
+account page, once a hosted factory has run in that month. It counts what the
+month costs on top of the plan. Without one it is $50 on Pay as you go, $100
+on Pro and $100 times seats on Team. When the cap is reached, hosted dispatch
+stops until the next month. The laptop factory keeps working. A cap of $0
+leaves all that the plan includes and stops before the first unit that would
+cost more. A cap that somebody set stays when the plan changes, and only a
+person on the account page raises it. An Enterprise contract sets its own.
 
 Alerts fire at 50, 80 and 100 percent of included usage and of the spend
 cap. The account page shows live meters, credit left, the cap, and a

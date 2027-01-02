@@ -375,7 +375,7 @@ test('a customer sees what the month costs so far, and how near the limit is', a
 })
 
 test('a customer decides on the account page what a month may cost at most', async () => {
-  const { store, page } = await customer('pro', 'active', now() + week, { agent_run: 250 })
+  const { store, page } = await customer('pro', 'active', now() + week, { agent_run: 250, hosted_factory_hour: 1 })
   const field = page.$('account-cap'), limit = () => page.$('account-usage').kids.at(-1).textContent
   const set = async value => {
     field.value = value
@@ -393,7 +393,10 @@ test('a customer decides on the account page what a month may cost at most', asy
   assert.equal(await set(' '), 'Your plan has its usual limit again.')
   assert.deepEqual([await store.ownCap('u1'), field.value], [null, '100'])
   // A contract sets it for an Enterprise.
-  assert.equal((await customer('enterprise', 'active', now() + week)).page.$('account-limit').hidden, true)
+  assert.equal((await customer('enterprise', 'active', now() + week, { hosted_factory_hour: 1 })).page.$('account-limit').hidden, true)
+  // It stops only what is hosted, so nobody sets one before a hosted factory was at work.
+  const { page: own, month } = await customer('pro', 'active', now() + week, { agent_run: 250 })
+  assert.deepEqual([own.$('account-limit').hidden, month['Agent runs']], [true, '250 of 200 runs, $6.00 on top of the plan'])
 })
 
 test('a customer hears that a payment failed before the factory stops', async () => {
