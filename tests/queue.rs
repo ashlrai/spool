@@ -940,6 +940,12 @@ fn two_jobs_that_add_lines_at_the_same_place_both_land() {
             );
             p.job(name, "app", &edits, &claim);
         }
+        let edits = [
+            ("docs/notes.txt", "Sums.\n", "Sums.\nempty\n"),
+            ("sums.py", "max(rows)", "max(rows, default=None)"),
+        ];
+        let claim = "from sums import top; assert top([]) is None";
+        p.job("wide", "app", &edits, claim);
         // This one changes the line itself, as one before it does.
         for (name, new) in [("many", "Many sums.\n"), ("few", "Few sums.\n")] {
             let holds = format!("assert {new:?} in open('docs/notes.txt').read()");
@@ -949,15 +955,99 @@ fn two_jobs_that_add_lines_at_the_same_place_both_land() {
         let done = p.land(&names);
         assert_eq!(p.on("spool/ready"), names, "{done}");
         assert_eq!(done["left_out_by_conflict"], json!([]));
+        // Nobody else would say in which files two texts stand one after the other now.
+        let both = |n: usize| &done["landed"][n]["put_together"];
+        assert!(both(0).is_null(), "{done}");
+        for n in [1, 2] {
+            assert_eq!(*both(n), json!(["docs/notes.txt", "sums.py"]), "{done}");
+        }
         let notes = p.git(&["show", "spool/ready:docs/notes.txt"]);
         assert_eq!(notes, "Sums.\nfirst\nsecond\nthird");
         let sums = p.git(&["show", "spool/ready:sums.py"]);
         assert_eq!(sums.matches("def ").count(), 6, "{sums}");
 
+        // In the other file it meets nobody.
+        let done = p.land(&["wide"]);
+        let both = &done["landed"][0]["put_together"];
+        assert_eq!(*both, json!(["docs/notes.txt"]), "{done}");
+
         let done = p.land(&["many", "few", "--branch", "other"]);
         assert_eq!(p.on("other"), ["many"]);
         let left = json!([{"id":"few","files":["docs/notes.txt"],"with":"many"}]);
         assert_eq!(done["left_out_by_conflict"], left);
+    }
+}
+
+/// Its own check passed with the first try already, which says nothing against the second one.
+#[test]
+fn what_was_sent_back_can_say_more_beside_another_job() {
+    let p = Project::new();
+    for name in ["first", "second"] {
+        let new = format!("Sums.\n{name}\n");
+        let claim = format!("assert '{name}' in open('docs/notes.txt').read()");
+        p.job(name, "app", &[("docs/notes.txt", "Sums.\n", &new)], &claim);
+    }
+    p.0.json(&["work"]);
+    p.land(&["first", "second"]);
+    let more = json!({"brief":"More.","edits":{"docs/notes.txt":"Sums.\nfirst\nand more\n"}});
+    fs::write(p.0.root().join("first.reply"), more.to_string()).unwrap();
+    p.0.revise("first", "again", "Say more.", 0);
+    p.0.json(&["work"]);
+    let done = p.land(&["again"]);
+    assert_eq!(p.on("spool/ready"), ["first", "second", "again"], "{done}");
+    let notes = p.git(&["show", "spool/ready:docs/notes.txt"]);
+    assert_eq!(notes, "Sums.\nfirst\nsecond\nand more");
+}
+
+#[test]
+fn of_two_answers_to_one_task_only_the_first_lands() {
+    for listed in [true, false] {
+        let p = Project::new();
+        p.write("settings.json", "");
+        if !listed {
+            p.git(&["rm", "-q", "checks.json"]);
+        }
+        p.commit("With empty settings");
+        let last = "NAMES = [\"total\", \"mean\", \"top\"]\n";
+        // The last one of a name counts in Python, so each passes its check after the other too.
+        let range = [
+            "def spread(rows):\n    return max(rows) - min(rows) if rows else 0\n",
+            "def spread(rows):\n    if not rows:\n        return 0\n    return max(rows) - min(rows)\n",
+        ];
+        let claim = "from sums import spread; assert spread([1, 4]) == 3 and spread([]) == 0";
+        for (id, text) in ["short", "long"].iter().zip(range) {
+            let new = format!("{last}\n\n{text}");
+            p.job(id, "app", &[("sums.py", last, &new)], claim);
+        }
+        // Two lines in other words, of which one is enough.
+        let claim = "assert 'spread' in open('docs/notes.txt').read()";
+        for (id, text) in [("says", "The spread too.\n"), ("tells", "And a spread.\n")] {
+            let new = format!("Sums.\n{text}");
+            p.job(id, "app", &[("docs/notes.txt", "Sums.\n", &new)], claim);
+        }
+        // Each fills the file that was empty.
+        for (id, text) in [
+            ("host", "{\"host\": \"here\"}\n"),
+            ("port", "{\"port\": 80}\n"),
+        ] {
+            let claim = format!("import json; assert {id:?} in json.load(open('settings.json'))");
+            p.job(id, "app", &[("settings.json", "", text)], &claim);
+        }
+        p.0.json(&["work"]);
+        let done = p.land(&["short", "says", "host", "long", "tells", "port"]);
+        assert_eq!(p.on("spool/ready"), ["short", "says", "host"], "{done}");
+        let left = json!([{"id":"long","files":["sums.py"],"with":"short"},
+            {"id":"tells","files":["docs/notes.txt"],"with":"says"},
+            {"id":"port","files":["settings.json"],"with":"host"}]);
+        assert_eq!(done["left_out_by_conflict"], left);
+        let sums = p.git(&["show", "spool/ready:sums.py"]);
+        assert_eq!(sums.matches("def spread").count(), 1, "{sums}");
+        let settings = p.git(&["show", "spool/ready:settings.json"]);
+        assert_eq!(settings, "{\"host\": \"here\"}");
+        // The same once the first one is on the branch already.
+        let again = p.land(&["long", "tells", "port"]);
+        assert_eq!(again["left_out_by_conflict"], left, "{again}");
+        assert_eq!(again["commit"], done["commit"]);
     }
 }
 

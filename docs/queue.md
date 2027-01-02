@@ -315,8 +315,8 @@ those that they waited for. Its folder has to be theirs, or one inside or around
 written into your project.
 
 If two of the changes meet in one file, both stay as long as they change other lines, or only add
-some at the same place. If they do not go together, no agent is asked, and `spool queue status
-old` names the two. Send one of them back.
+[what can stand together](#land-finished-changes-together) at the same place. If they do not go
+together, no agent is asked, and `spool queue status old` names the two. Send one of them back.
 
 If a job fails, those behind it wait. Once [another try](#send-a-patch-back) of it has passed, they
 start from that, without a word from you. One that was cancelled goes on after
@@ -402,8 +402,13 @@ without it. While a check fails already without any of them, each job is tried b
 all that landed before. These checks have [all your rights](sandbox.md#what-stays-outside).
 Without a `checks.json`, the job's own check has to pass there.
 
-Where two jobs only add lines at the same place of a file, such as a list of changes, both
-stay, one after the other. If both change a line that was there, it is a conflict.
+Where two jobs only add at the same place of a file, such as a line to a list of changes or a
+function each, both stay, one after the other, and **Put together** names the file. If one of
+them changes a line that was there, it is a conflict. So it is where both would not stand right:
+
+- The file was empty, or both add something with the same name or the same words.
+- They add steps inside a function, or one of them goes on with what stands above.
+- The own check of the later job passes without it, since the other one did the same work.
 
 At the end, the own check of a job runs once more if another one changed a file that it needs.
 If the two do not go together, the later one is left out, as long as all else passes without
@@ -411,7 +416,7 @@ it. If you want that one, merge the branch and land it after that.
 
 | In the answer | What it means | What to do |
 | --- | --- | --- |
-| **Landed** | It is a commit on the branch | Read it, then merge the branch |
+| **Landed** | It is a commit on the branch. **Put together** names the files where its lines stand right after those of another change that came at the same place | Read it, those files above all, then merge the branch |
 | **Already there** | It landed before, or the same change came another way | Nothing |
 | **Left out by checks** | These checks fail with it and did not before. **With** names the job whose own check it was, or that its own check does not go with | See why with `spool check --commit TRIED` in your project |
 | **Left out by conflict** | It does not fit after the job under **With**, or after your own commits if there is none | Try another order on another `--branch`, or merge first and add it again with a new ID |

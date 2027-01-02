@@ -493,7 +493,7 @@ fn changed(q: &Queue, given: &Snapshot, line: &[Entry]) -> Result<Map<String>> {
             if *now == before[name] {
                 now.clone_from(text);
             } else if now != text {
-                let Some(both) = both_add(&before[name], now, text)? else {
+                let Some((both, _)) = both_add(&before[name], now, text)? else {
                     let id = &job.id;
                     bail!(match by.get(&own) {
                         Some(other) => format!(
