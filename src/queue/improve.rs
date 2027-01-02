@@ -1253,7 +1253,10 @@ impl Round<'_> {
             return Ok(false);
         }
         let most = self.program.timeout_ms;
-        let base = crate::prove::on_base(&area.test, &self.tree.dir, most, !known)?;
+        // As in the check of a job. A sandbox can have variables of its own.
+        let env = crate::checks::variables(&self.tree.dir, area.own());
+        let env = self.pool.check_inside.is_none().then_some(&*env);
+        let base = crate::prove::on_base(&area.test, &self.tree.dir, env, most, !known)?;
         let ok = base.passed == Some(true);
         *look &= ok || !known;
         let said = line(&crate::still::plain(&crate::show::plain(&base.said)), 400);

@@ -80,13 +80,18 @@ pub(crate) fn spread<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Syn
 }
 
 fn user_dir(xdg: &str, win: &str, fallback: &str) -> Result<PathBuf> {
-    use std::env::var_os;
-    let base = if let Some(dir) = var_os(xdg) {
-        PathBuf::from(dir)
+    // What is empty or begins nowhere would mean the folder that somebody is in, such as a
+    // project. The rules for these names say that it counts as not set.
+    let set = |name: &str| {
+        let dir = std::env::var_os(name).map(PathBuf::from);
+        dir.filter(|dir| dir.is_absolute())
+    };
+    let base = if let Some(dir) = set(xdg) {
+        dir
     } else if cfg!(windows) {
-        PathBuf::from(var_os(win).with_context(|| format!("{win} is not set"))?)
+        set(win).with_context(|| format!("{win} is not set"))?
     } else {
-        PathBuf::from(var_os("HOME").context("HOME is not set")?).join(fallback)
+        set("HOME").context("HOME is not set")?.join(fallback)
     };
     Ok(base.join("spool"))
 }
@@ -1415,7 +1420,8 @@ impl Record {
         open.then_some(last)
     }
 
-    /// The units of the calls that a provider refused at once because a limit was used up.
+    /// The units of the calls that a provider refused at once because a limit was used up, and of
+    /// those whose program did not start.
     /// Nobody worked on them. An agent that came to the limit in the middle of its work used
     /// that much of the plan, and each further try from the start would do so again.
     pub(crate) fn refused(&self) -> u64 {
@@ -1523,6 +1529,20 @@ impl Record {
     /// Whether a run that is held, because its calls broke off, can go on.
     pub(crate) fn worker_recovered(&self, ledger: &Ledger) -> bool {
         self.worker_answers(ledger) || self.again_at().is_some_and(|at| at <= now())
+    }
+
+    /// When it stopped last because a program did not start, and for which worker that was.
+    pub(crate) fn not_started(&self) -> Option<(u64, &str)> {
+        let over = |e: &&Value| {
+            let what = e["event"].as_str();
+            what.is_some_and(|what| ["held", "joined", "pool_changed"].contains(&what))
+        };
+        let last = self.events.iter().rev().find(|e| !over(e))?;
+        let detail = (last["event"] == "worker_stopped").then_some(&last["detail"])?;
+        let worker = detail["worker"]
+            .as_str()
+            .filter(|_| detail["stage"] == "not_started")?;
+        Some((last["at"].as_u64()?, worker))
     }
 
     /// Who was signed out or out of reach when they were asked last, if nobody has gone on

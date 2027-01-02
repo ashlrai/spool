@@ -544,6 +544,20 @@ fn ignored(repo: &Path) -> Result<Option<PathBuf>> {
     Ok(config.map(|at| at.join("git").join("ignore")))
 }
 
+/// This one folder, where Git reads a list of them. In its name can stand what parts such a list,
+/// as in `Shop:2026`, which the Finder shows as `Shop/2026`.
+fn in_list(folder: &Path) -> std::ffi::OsString {
+    let folder = transport::for_git(folder);
+    let parts = if cfg!(windows) { ';' } else { ':' };
+    match folder.to_str() {
+        Some(name) if name.contains(parts) || name.starts_with('"') => {
+            let name = name.replace('\\', r"\\").replace('"', r#"\""#);
+            format!("\"{name}\"").into()
+        }
+        _ => folder.into(),
+    }
+}
+
 /// What Git says when this fails, to put behind a sentence.
 fn complaint(command: std::process::Command) -> Option<String> {
     let mut log = tempfile::tempfile().ok()?;
@@ -553,7 +567,11 @@ fn complaint(command: std::process::Command) -> Option<String> {
     let mut said = vec![];
     log.rewind().ok()?;
     log.take(1 << 16).read_to_end(&mut said).ok()?;
-    let said = String::from_utf8_lossy(&said).into_owned();
+    gist(&String::from_utf8_lossy(&said))
+}
+
+/// What matters in that, or nothing if it gives no reason.
+pub(crate) fn gist(said: &str) -> Option<String> {
     // With an error of a file, the last word only says that it stopped.
     let lines = |begin: &str| {
         let lines = said.lines().filter_map(|line| line.strip_prefix(begin));
@@ -584,10 +602,7 @@ impl Source<'_> {
                 "GIT_OBJECT_DIRECTORY",
                 transport::for_git(&self.memory.join("objects")),
             );
-            cmd.env(
-                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-                transport::for_git(&self.objects),
-            );
+            cmd.env("GIT_ALTERNATE_OBJECT_DIRECTORIES", in_list(&self.objects));
             Ok::<_, anyhow::Error>(cmd)
         };
         let out = transport::run(command()?, input, 300_000, limit)?;
@@ -3436,6 +3451,28 @@ pub(crate) fn committed_plan(source: &Source, files: &Files) -> Result<Option<Pl
         return Ok(None);
     };
     Plan::parse(&source.plan(id)?).map(Some)
+}
+
+/// The variables that the checks of this project get, as far as they read one of these files.
+pub(crate) fn variables<'a>(
+    repo: &Path,
+    files: impl IntoIterator<Item = &'a String>,
+) -> Vec<String> {
+    // Without readable checks nothing is promised, and whoever runs them says what is wrong.
+    let plan = std::fs::read(repo.join(FILE)).ok();
+    let Some(plan) = plan.and_then(|raw| Plan::parse(&raw).ok()) else {
+        return vec![];
+    };
+    let files = files.into_iter().map(|name| (name.clone(), <_>::default()));
+    let files: Files = files.collect();
+    let reads = |group: &&Group| !select(&files, &group.needs).is_empty();
+    let names: BTreeSet<_> = plan
+        .groups
+        .iter()
+        .filter(reads)
+        .flat_map(|g| &g.env)
+        .collect();
+    names.into_iter().cloned().collect()
 }
 
 /// One memory per repository, shared by all of its worktrees.

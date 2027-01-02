@@ -24,8 +24,10 @@ for review.
 
 ## Install
 
-Choose **Try offline** in the desktop app. Or run the same demo in a terminal
-with Git and Python 3.9 or newer. No account or API key needed.
+The desktop app needs macOS 12.3 or newer on a Mac, and Ubuntu 22.04,
+Debian 12 or newer on Linux. Choose **Try offline** in it. Or run the same
+demo in a terminal with Git and Python 3.9 or newer. No account or API key
+needed.
 
 **macOS or Linux**
 
