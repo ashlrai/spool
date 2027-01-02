@@ -430,6 +430,8 @@ async function main() {
   } catch {
     // In a container the number of the user can have no name. Only a Mac needs one, and has it.
   }
+  // The settings folder of a second account. It is here only if the pool names it.
+  if (process.env.CLAUDE_CONFIG_DIR) env.CLAUDE_CONFIG_DIR = process.env.CLAUDE_CONFIG_DIR;
   if (windows) {
     if (!SYSTEMROOT || !isAbsolute(SYSTEMROOT)) {
       throw told(

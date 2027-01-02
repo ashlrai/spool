@@ -648,6 +648,9 @@ def fetch(provider, timeout, *, want_models=True):
     names = "HTTPS_PROXY ALL_PROXY NO_PROXY https_proxy all_proxy no_proxy SSL_CERT_FILE SSL_CERT_DIR NODE_EXTRA_CA_CERTS"
     env = {"HOME": os.environ.get("HOME"), "PATH": os.environ.get("PATH")}
     env.update((name, os.environ[name]) for name in names.split() if os.environ.get(name))
+    # The settings folder of a second account. It is here only if the pool names it.
+    if provider == "codex" and os.environ.get("CODEX_HOME"):
+        env["CODEX_HOME"] = os.environ["CODEX_HOME"]
     if not env["PATH"]:
         not_started(provider)
     # Keep shell launchers on Windows and relative PATH entries out of the trusted command path.

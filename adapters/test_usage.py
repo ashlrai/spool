@@ -142,7 +142,9 @@ class UsageTests(unittest.TestCase):
 from pathlib import Path
 home = Path(os.environ["HOME"])
 assert os.environ["PATH"] == str(home)
-assert not any(key in os.environ for key in ("OPENAI_API_KEY", "CODEX_HOME", "SSH_AUTH_SOCK"))
+assert not any(key in os.environ for key in ("OPENAI_API_KEY", "SSH_AUTH_SOCK"))
+# The folder of a second account comes along for its own program only.
+assert os.environ.get("CODEX_HOME") == ("PRIVATE_PROVIDER_VALUE" if sys.argv[1:] == ["app-server"] else None)
 assert not list(Path.cwd().iterdir())
 assert not sys.stdin.isatty()
 (home / "called").write_text(str(Path.cwd()))

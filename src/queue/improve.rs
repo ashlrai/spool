@@ -3369,16 +3369,16 @@ pub(crate) fn map_past(state: &Path) -> (Vec<Landed>, Option<u64>) {
             continue;
         };
         let most = format!("-{PAST}");
-        let args = ["log", &most, "--format=%H%x1f%ct%x1f%B%x1e", "HEAD"];
+        let args = ["log", &most, "--format=%H%x1f%ct%x1f%ae%x1f%B%x1e", "HEAD"];
         // Whoever has no history here has at least the log.
         let Ok(text) = tree.text(&args) else { continue };
         let own = tree.text(&["symbolic-ref", "--short", "HEAD"]);
         let own = own.unwrap_or_default();
+        let known = load(&dir.path()).map(|state| state.log).unwrap_or_default();
         let mut count = 0;
         for commit in text.split('\x1e') {
-            let mut parts = commit.trim_start().splitn(3, '\x1f');
-            let (Some(sha), Some(at), Some(said)) = (parts.next(), parts.next(), parts.next())
-            else {
+            let parts: Vec<_> = commit.trim_start().splitn(4, '\x1f').collect();
+            let &[sha, at, by, said] = &*parts else {
                 continue;
             };
             let Ok(at) = at.parse::<u64>() else { continue };
@@ -3386,7 +3386,9 @@ pub(crate) fn map_past(state: &Path) -> (Vec<Landed>, Option<u64>) {
             if count == PAST {
                 back_to = back_to.max(Some(at));
             }
-            let Some(mut one) = landed(&id, &own, sha, at, said) else {
+            // Anybody can write the lines of the loop below a commit.
+            let ours = |job: &str| by == "spool@localhost" || known.iter().any(|c| c.job == job);
+            let Some(mut one) = landed(&id, &own, sha, at, said, ours) else {
                 continue;
             };
             if !one.facts["pull"].is_null() {
@@ -3408,7 +3410,14 @@ pub(crate) fn map_past(state: &Path) -> (Vec<Landed>, Option<u64>) {
     (all, back_to)
 }
 
-fn landed(id: &str, own: &str, sha: &str, at: u64, said: &str) -> Option<Landed> {
+fn landed(
+    id: &str,
+    own: &str,
+    sha: &str,
+    at: u64,
+    said: &str,
+    ours: impl Fn(&str) -> bool,
+) -> Option<Landed> {
     let mut lines = said.lines();
     let first = lines.next()?;
     let last = |key: &str| {
@@ -3432,7 +3441,7 @@ fn landed(id: &str, own: &str, sha: &str, at: u64, said: &str) -> Option<Landed>
         let title = lines.find(|line| !line.trim().is_empty()).unwrap_or("");
         return (branch != own).then(|| pull(number, title));
     }
-    let Some(job) = last("Spool-Job: ") else {
+    let Some(job) = last("Spool-Job: ").filter(|job| ours(job)) else {
         // GitHub puts the number behind the title of one that lands as a single commit.
         let (title, number) = first.trim_end().strip_suffix(')')?.rsplit_once(" (#")?;
         return Some(pull(number.parse().ok()?, title));

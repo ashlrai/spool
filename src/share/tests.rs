@@ -406,3 +406,34 @@ fn an_older_spool_finds_the_stricter_choice_and_no_time() {
     let short: Choice = serde_json::from_value(short).unwrap();
     assert_eq!(short.at(9), Some(Choice::for_good(Way::All)));
 }
+
+#[test]
+fn a_choice_for_a_name_that_is_gone_is_told() {
+    let mut pool = pool();
+    let mut ledger = ledger(&pool, &[("claude-week", 50), ("codex-week", 50)]);
+    chosen(
+        &pool,
+        &mut ledger,
+        "claude=all codex=80 grok=leftover 70",
+        None,
+    );
+    ledger.off.insert("codex".into());
+    assert_eq!(ledger.strays(&pool, NOW), None);
+    // Both get other names in the file.
+    for (id, name) in [("codex", "home"), ("claude", "own"), ("grok", "work")] {
+        let group = pool.groups.remove(id).unwrap();
+        pool.groups.insert(name.into(), group);
+        for worker in pool.resources.values_mut().filter(|r| r.group == id) {
+            worker.group = name.into();
+        }
+    }
+    let worker = pool.resources.remove("codex").unwrap();
+    pool.resources.insert("mine".into(), worker);
+    assert_eq!(
+        ledger.strays(&pool, NOW).unwrap(),
+        "codex may be used up to 80%, grok gives only what would be lost, codex is turned off"
+    );
+    // Whoever chooses again has seen it.
+    chosen(&pool, &mut ledger, "home=80", None);
+    assert_eq!(ledger.strays(&pool, NOW).unwrap(), "codex is turned off");
+}
