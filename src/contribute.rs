@@ -1176,16 +1176,17 @@ fn ignored(clone: &Path, new: &[&String]) -> Result<bool> {
     Ok(out.success)
 }
 
-fn sized(edits: &Map<String>) -> bool {
+fn sized(edits: &Map<Option<String>>) -> bool {
     let mut bytes = 0usize;
     edits.iter().all(|(name, text)| {
+        let text = text.as_deref().unwrap_or_default();
         bytes = bytes.saturating_add(name.len()).saturating_add(text.len());
         text.len() <= spec::MAX && bytes <= spec::MAX
     })
 }
 
-/// Write one file without following a link out of `root`.
-fn put(root: &Path, name: &str, text: &str) -> Result<()> {
+/// Write one file without following a link out of `root`, or take it away.
+fn put(root: &Path, name: &str, text: Option<&str>) -> Result<()> {
     ensure!(
         spec::source_path(name) && !name.contains(['\\', ':']),
         "a change may use only a relative path inside the project"
@@ -1212,6 +1213,9 @@ fn put(root: &Path, name: &str, text: &str) -> Result<()> {
             Err(error) => return Err(error.into()),
         }
     }
+    let Some(text) = text else {
+        return Ok(fs::remove_file(&path)?);
+    };
     if path.symlink_metadata().is_ok() {
         fs::write(&path, text)?;
     } else {
@@ -1220,25 +1224,26 @@ fn put(root: &Path, name: &str, text: &str) -> Result<()> {
     Ok(())
 }
 
-fn write(dir: &Path, edits: &Map<String>) -> Result<()> {
+fn write(dir: &Path, edits: &Map<Option<String>>) -> Result<()> {
     for (name, text) in edits {
-        put(dir, name, text)?;
+        put(dir, name, text.as_deref())?;
     }
     Ok(())
 }
 
 /// Stage these files and no others. In a project that began on Windows, Git would store many
 /// files with other line ends now, and `add -u` takes all of them along.
-fn stage(clone: &Path, edits: &Map<String>) -> Result<()> {
+fn stage(clone: &Path, edits: &Map<Option<String>>) -> Result<()> {
     let failed = "could not stage the change";
     for (name, text) in edits {
         let kept = ["cat-file", "blob", &format!("HEAD:{name}")];
         let kept = transport::project_git(clone, &kept, &[], None)?;
         let windows = |text: &[u8]| text.windows(2).any(|two| two == b"\r\n");
-        if !(kept.success && windows(&kept.stdout) && windows(text.as_bytes())) {
+        let text = text.as_ref().filter(|text| windows(text.as_bytes()));
+        let Some(text) = text.filter(|_| kept.success && windows(&kept.stdout)) else {
             git(clone, &["add", "--", name], failed)?;
             continue;
-        }
+        };
         // It stays as it is stored, or every line of it would be another one.
         let args = ["hash-object", "-w", "--no-filters", "--stdin"];
         let new = transport::project_git(clone, &args, text.as_bytes(), None)?;
@@ -1260,7 +1265,7 @@ fn passes(
     clone: &Path,
     names: &[String],
     check: &Check,
-    edits: &Map<String>,
+    edits: &Map<Option<String>>,
 ) -> Result<bool> {
     let copy = tempfile::tempdir()?;
     for name in names {
@@ -1514,7 +1519,7 @@ impl<'a> Site<'a> {
         }))
     }
 
-    fn passes(&self, edits: &Map<String>) -> Result<bool> {
+    fn passes(&self, edits: &Map<Option<String>>) -> Result<bool> {
         passes(
             self.pool,
             self.state,
@@ -1558,9 +1563,10 @@ impl<'a> Site<'a> {
         let edits = &reply.edits;
         if edits.is_empty()
             || !sized(edits)
-            || !edits
-                .keys()
-                .all(|name| allowed(name, &self.names, writable))
+            || !edits.iter().all(|(name, text)| {
+                allowed(name, &self.names, writable)
+                    && (text.is_some() || self.names.contains(name))
+            })
         {
             return Ok(Err("no_valid_edits".into()));
         }
@@ -2205,24 +2211,26 @@ mod tests {
         fs::write(clone.join("code"), "one\r\ntwo\r\n")?;
         fs::write(clone.join("notes"), "x\r\n")?;
         fs::write(clone.join("unix"), "y\n")?;
+        fs::write(clone.join("old"), "v\r\n")?;
         git(&["add", "-A"])?;
         git(&["commit", "-qm", "From Windows"])?;
         fs::write(clone.join(".git/info/attributes"), "* text\n")?;
         fs::remove_file(clone.join("notes"))?;
         git(&["checkout", "--", "notes"])?;
 
-        let edits: Map<String> = [
-            ("code", "one\r\nthree\r\n"),
-            ("new", "z\r\n"),
-            ("unix", "w\n"),
+        let edits: Map<Option<String>> = [
+            ("code", Some("one\r\nthree\r\n")),
+            ("new", Some("z\r\n")),
+            ("old", None),
+            ("unix", Some("w\n")),
         ]
-        .map(|(name, text)| (name.to_owned(), text.to_owned()))
+        .map(|(name, text)| (name.to_owned(), text.map(str::to_owned)))
         .into();
         write(clone, &edits)?;
         stage(clone, &edits)?;
         assert_eq!(
             git(&["diff", "--cached", "--numstat", "HEAD"])?,
-            "1\t1\tcode\n1\t0\tnew\n1\t1\tunix\n"
+            "1\t1\tcode\n1\t0\tnew\n0\t1\told\n1\t1\tunix\n"
         );
         Ok(())
     }
@@ -2307,20 +2315,24 @@ mod tests {
     #[test]
     fn a_write_does_not_follow_a_link_or_keep_an_oversized_edit() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        put(dir.path(), "src/added.rs", "fresh\n")?;
+        put(dir.path(), "src/added.rs", Some("fresh\n"))?;
         assert_eq!(
             fs::read_to_string(dir.path().join("src/added.rs"))?,
             "fresh\n"
         );
-        let edits = Map::from([("added".into(), "x".repeat(spec::MAX + 1))]);
+        put(dir.path(), "src/added.rs", None)?;
+        assert!(!dir.path().join("src/added.rs").exists());
+        let edits = Map::from([("added".into(), Some("x".repeat(spec::MAX + 1)))]);
         assert!(!sized(&edits));
         #[cfg(unix)]
         {
             let outside = tempfile::tempdir()?;
             fs::write(outside.path().join("secret"), "keep\n")?;
             std::os::unix::fs::symlink(outside.path(), dir.path().join("out"))?;
-            assert!(put(dir.path(), "out/secret", "changed\n").is_err());
-            assert!(put(dir.path(), "out", "changed\n").is_err());
+            for text in [Some("changed\n"), None] {
+                assert!(put(dir.path(), "out/secret", text).is_err());
+                assert!(put(dir.path(), "out", text).is_err());
+            }
             assert_eq!(fs::read_to_string(outside.path().join("secret"))?, "keep\n");
         }
         Ok(())

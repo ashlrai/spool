@@ -13,6 +13,7 @@ import { gzipSync } from 'node:zlib'
 import { inline } from '../desktop/src/markdown.mjs'
 import { persistentReceipts } from './persistent-receipts.mjs'
 import { starSnapshot } from './latest-numbers.mjs'
+import { overnight } from './overnight.mjs'
 import './pace.test.mjs'
 import './stars.test.mjs'
 import './contact.test.mjs'
@@ -1652,8 +1653,8 @@ describe('site pages', { concurrency: 6 }, () => {
 
   // The build fixture above deliberately has a different date and count. A
   // historical example must stay on its own public receipt through refreshes.
-  for (const width of [320, 1280]) test(`The overnight evidence fits at ${width}px and keeps its own date`, () => withPage({
-    viewport: { width, height: 800 }, reducedMotion: 'reduce', javaScriptEnabled: width > 320,
+  for (const width of [320, 390, 430, 1280]) for (const script of [false, true]) test(`The overnight evidence fits at ${width}px with script ${script} and keeps its own date`, () => withPage({
+    viewport: { width, height: 800 }, reducedMotion: 'reduce', javaScriptEnabled: script,
   }, async page => {
     const night = page.locator('#change'), proof = night.locator('details')
     await expect(night.locator('.beside h2')).toHaveText('1,423 verified changes overnight')
@@ -1670,21 +1671,41 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect.poll(() => picture.evaluate(img => img.complete && img.naturalWidth > 0)).toBe(true)
     const hours = [118, 122, 47, 106, 73, 94, 282, 103, 50, 95, 283, 50]
     const marked = [113, 115, 28, 78, 0, 0, 172, 0, 0, 0, 172, 0]
+    const prs = [6, 9, 9, 13, 30, 36, 46, 35, 34, 30, 30, 22]
     const alt = await picture.getAttribute('alt')
-    assert.ok(alt.includes(hours.join(', ')) && alt.includes(marked.join(', ')))
+    assert.ok(alt.includes(hours.join(', ')) && alt.includes(marked.join(', ')) && alt.includes(prs.join(', ')))
+    assert.equal(readFileSync(at('../docs/images/overnight-throughput.svg'), 'utf8'), overnight(true).svg)
+    assert.equal(prs.reduce((sum, count) => sum + count, 0), 300)
+    // Measure labels in the browser's own SVG text layout at the same scale as the image.
+    assert.deepEqual(await picture.evaluate((image, svg) => {
+      const node = new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement
+      const chart = document.importNode(node, true)
+      Object.assign(chart.style, { position: 'fixed', left: '-10000px', width: '720px', height: '665px' })
+      document.body.append(chart)
+      try {
+        const labels = [...chart.querySelectorAll('text')].map(text => text.getBBox())
+        const inside = labels.every(box => box.x >= 0 && box.y >= 0 && box.x + box.width <= 720 && box.y + box.height <= 665)
+        const overlap = labels.some((a, i) => labels.slice(i + 1).some(b =>
+          a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height))
+        return { inside, overlap, readable: 28 * image.getBoundingClientRect().width / 720 >= 10 }
+      } finally {
+        chart.remove()
+      }
+    }, overnight().svg), { inside: true, overlap: false, readable: true })
     // Count the actual marks, including partial rows, independently of the labels.
     assert.deepEqual(await picture.evaluate(async img => {
       await img.decode()
       const canvas = document.createElement('canvas')
-      canvas.width = 720; canvas.height = 304
+      canvas.width = 720; canvas.height = 665
       const ctx = canvas.getContext('2d')
-      ctx.drawImage(img, 0, 0, 720, 304)
-      const pixels = ctx.getImageData(0, 0, 720, 304).data
+      ctx.drawImage(img, 0, 0, 720, 665)
+      const pixels = ctx.getImageData(0, 0, 720, 665).data
       return Array.from({ length: 12 }, (_, i) => {
-        let dots = 0, white = 0
-        for (let y = 250; y >= 40; y -= 6) {
+        let dots = 0, white = 0, green = 0
+        const base = i < 6 ? 168 : 559, center = 120 * (i % 6) + 60
+        for (let y = base; y >= base - 220; y -= 6) {
           const before = dots
-          for (let x = i * 60 + 9; x <= i * 60 + 51; x += 6) {
+          for (let x = center - 21; x <= center + 21; x += 6) {
             const at = 4 * (720 * y + x)
             if (pixels[at + 3] < 220) continue
             dots++
@@ -1692,15 +1713,19 @@ describe('site pages', { concurrency: 6 }, () => {
           }
           if (before === dots) break // Clear space before the printed number.
         }
-        return [dots, white]
+        for (let x = center - 46; x < center + 46; x++) {
+          const at = 4 * (720 * (base + 20) + x)
+          if (pixels[at + 3] > 220 && pixels[at + 1] > 210 && pixels[at] < 150) green++
+        }
+        return [dots, white, green]
       })
-    }), hours.map((count, i) => [count, marked[i]]))
+    }), hours.map((count, i) => [count, marked[i], 2 * prs[i]]))
 
     await proof.locator('summary').press('Enter')
     await expect(proof).toHaveAttribute('open', '')
     const receipt = 'https://github.com/ashlrai/spool/blob/8a207767daf3aef9b9e6c990b1b7d9fe543beb8f'
     await expect(proof.locator('a[href*="numbers.json"]')).toHaveAttribute('href', receipt + '/numbers.json#L353-L430')
-    await expect(proof.locator('a[href*="verified.tsv"]')).toHaveAttribute('href', receipt + '/verified.tsv?plain=1#L49-L349')
+    await expect(proof.locator('a[href*="verified.tsv"]')).toHaveAttribute('href', receipt + '/verified.tsv?plain=1#L49-L348')
     await expect(night.locator('.beside figcaption')).toContainText('678')
     await expect(proof).toContainText('300 pull requests')
     await expect(proof).toContainText('72 commits')

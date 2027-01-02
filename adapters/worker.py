@@ -203,8 +203,9 @@ def decode(raw, *, parse_constant=None):
     return json.loads(raw, object_pairs_hook=unique, parse_constant=parse_constant)
 
 
-def string_map(data):
-    return isinstance(data, dict) and all(isinstance(v, str) for v in data.values())
+def string_map(data, gone=False):
+    """Names with a text for each. With `gone`, one can have None in place of it."""
+    return isinstance(data, dict) and all(isinstance(v, str) or gone and v is None for v in data.values())
 
 
 def strings(data):
@@ -733,7 +734,7 @@ def model_feedback(request):
     if request["role"] == "writer" and info["stage"] == "retry":
         if "previous_edits" in info:
             previous = info["previous_edits"]
-            require(string_map(previous) and previous.keys() <= set(request["writable"]))
+            require(string_map(previous, gone=True) and previous.keys() <= set(request["writable"]))
             feedback["rejected_edits"] = previous
         for name, shown in (("previous_diff", "rejected_diff"), ("message", "message")):
             if name in info:
@@ -835,7 +836,7 @@ def proposal(request, content, tokens, *, replace=False, hands=False):
         changes = result.pop(field)
         result["edits"] = expand_replacements(request, changes) if changes or not question else {}
     edits = result["edits"]
-    require(string_map(edits))
+    require(string_map(edits, gone=hands))
     # Whoever worked in the files and left them all as they are says why, and Spool keeps that.
     require(not edits if request["role"] == "reader" else edits or question or hands)
     require(edits.keys() <= set(request["writable"]), "edit outside writable set")
@@ -2585,7 +2586,7 @@ def hands_prompt(request, args, apps):
     parts = [request["goal"].strip(), HANDS, *([apps] if apps else []), *([SHELL] if args.shell else [])]
     if request["role"] == "writer":
         names = "\n".join(f"- {name}" for name in request["writable"])
-        parts.append(f"Edit files in place. Only changes to these files are kept:\n{names}")
+        parts.append(f"Edit files in place, and delete one that should go. Only changes to these files are kept:\n{names}")
         end = "Finish with a few plain sentences: what you changed, why, and how you know it works."
     else:
         end = "Change nothing. Finish with what you found, naming files and lines."
@@ -2714,6 +2715,7 @@ def hands_request(args, request, tmp):
     for name in writable:
         path = room / name
         if not os.path.lexists(path):
+            edits[name] = None
             continue
         require(not path.is_symlink() and path.resolve() == room.resolve() / name and path.is_file(), "the agent left a link")
         require(path.stat().st_size <= LIMIT, "changed file too large")

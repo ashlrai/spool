@@ -113,6 +113,10 @@ pub(crate) fn visible(text: &str) -> bool {
 fn diff(before: &Map<String>, after: &Map<String>) -> Result<String> {
     // Git must both produce a textual review and reproduce the exact candidate
     // when it applies the complete patch to a disposable copy.
+    ensure!(
+        before.keys().all(|name| after.contains_key(name)),
+        "a proposal takes no file away"
+    );
     let raw = patch::diff(before, after)?;
     ensure!(raw.len() <= MAX_PATCH, "proposal patch exceeds 768 KiB");
     let text = String::from_utf8(raw).context("proposal patch must be UTF-8")?;
