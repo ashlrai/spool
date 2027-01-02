@@ -75,8 +75,8 @@ and see how a failed check guides the second edit.
 
 ## 3. Connect your agents
 
-See who is signed in. `signed_out` means: sign in with that tool's own command.
-`unknown`: Spool cannot tell.
+See who is signed in. **signed out** means: sign in with that tool's own command.
+**does not say**: Spool cannot tell.
 
 ```sh
 spool access --refresh --pool spool-demo/pool.json
@@ -234,7 +234,7 @@ git -C ../my-project log -p main..spool/improve
 ```diff
     Return 0 for an empty list
 
-    Return 0 for an empty list. Dividing by a length of zero raised ZeroDivisionError.
+    Dividing by a length of zero raised ZeroDivisionError.
 
     Spool-Job: improve-main-mean-1
     Written-By: claude

@@ -77,6 +77,7 @@ other kinds they offer it below the first. In a terminal, put commas between the
 | --- | --- |
 | A question of an agent | One of its choices, **You decide**, or your own words |
 | Work that somebody [asked for](requests.md) on GitHub, or in Linear, Jira or Slack | Give it to an agent, no, or read it there |
+| A time in which more happened in your project on GitHub [than it lists](requests.md#github) | Look there yourself, then say so |
 | Such work that no agent did, because its [check passed already](requests.md#the-check-has-to-be-able-to-fail) | Try it again with a changed check, or leave it |
 | A step of the [leader](lead.md#it-acts) that can cost money, or that nobody can take back | Do it, or no |
 | A job whose check broke or cannot start | Try it again, or cancel it. The question says what broke |
@@ -101,6 +102,7 @@ other kinds they offer it below the first. In a terminal, put commas between the
 | A credit that ends within a week, and that no agent can use because its key is missing | Connect it, or let it end |
 | A credit that ends within a week, on an account that you set up without an agent | Add an agent, or let it end |
 | A tenth or more of the week's credit of Claude Duet that would be left over, in the last two days of the week | [Give it work](persistent-agents.md), or let it end |
+| A [schedule](queue.md#add-missions-at-set-times) that is kept going and adds no job, since its mission changed or the queue refuses it | See why, and approve the mission again or repair it |
 | A full disk | See [what takes the space](storage.md) |
 | [Other apps](hands.md) that this Mac does not let agents use | Allow it in System Settings, or do without it |
 | A message or a change from a [teammate](team.md) | Answer it, or read the change |

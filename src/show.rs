@@ -1,6 +1,6 @@
 //! What a person sees in a terminal. A pipe gets the same result as JSON, and
 //! what a short report leaves out is left out of both.
-use crate::{report::countdown, store::now, terminal};
+use crate::{report::countdown, spec::left_of_limit, store::now, terminal};
 use serde_json::{Map, Value};
 use std::{collections::BTreeSet, fmt::Write};
 
@@ -354,6 +354,10 @@ fn label(key: &str) -> (String, Option<Unit>) {
     let name = letters
         .next()
         .map(|first| first.to_uppercase().chain(letters).collect());
+    if key == "funded" {
+        let times = |n| left_of_limit(n).map_or("no limit".into(), |n| n.to_string());
+        return (name.unwrap_or_default(), Some(times));
+    }
     let time = matches!(
         key,
         "at" | "as_of" | "since" | "day_start" | "next_reset" | "recheck_by" | "spend_by"
@@ -731,7 +735,7 @@ mod tests {
         let result = json!({
             "observed_at": ago, "checked_at": 0, "elapsed_ms": 102_000, "wait_ms": 640,
             "used_bps": 944, "free_bytes": 26_500_000_000_u64, "small_bytes": 12,
-            "max_age_seconds": 300, "limit": u32::MAX, "all_in": true, "tools": ["a", "b"],
+            "max_age_seconds": 300, "limit": u32::MAX, "funded": u32::MAX - 1, "all_in": true, "tools": ["a", "b"],
             "changed_ns": ago * 1_000_000_000, "idle_seconds": 0, "next_reset": 0,
             "recheck_by": ago,
         });
@@ -749,6 +753,7 @@ mod tests {
             "Checked     never",
             "Elapsed     1m 42s",
             "Free        26.5 GB",
+            "Funded      no limit",
             "Idle        0s",
             "Limit       no limit",
             "Max age     5m 0s",

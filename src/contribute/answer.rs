@@ -871,7 +871,7 @@ impl Desk<'_> {
         *attempted += 1;
         let mut took = Took::default();
         let sent = match self.work(asks, helpers, first, &mut took) {
-            Ok(Ok((commit, check))) => self.send(asks, &commit, check, took).map(|()| commit),
+            Ok(Ok((commit, check))) => self.send(asks, &commit, &check, took).map(|()| commit),
             Ok(Err(miss)) => {
                 self.note(asks, miss.reason, miss.tried, took)?;
                 return Ok(Some(Err(miss.reason.into())));
@@ -896,7 +896,7 @@ impl Desk<'_> {
         helpers: &mut Helpers<'h>,
         first: (&'h String, u64),
         took: &mut Took,
-    ) -> Result<Result<(String, &'static str), Miss>> {
+    ) -> Result<Result<(String, String), Miss>> {
         let (options, pool, state) = (self.options, self.pool, self.state);
         let from = self.pull.head_repository.as_ref().context("a fork")?;
         let sent = Sent {

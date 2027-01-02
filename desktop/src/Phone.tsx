@@ -35,6 +35,7 @@ export function PhoneAccess({app}:{app:App}){
   const [chosen,setDraft]=useState<PhonePolicy>()
   const draft=chosen??{start:true,leaders:app.leaders}
   const [pair,setPair]=useState<PhonePairing>()
+  const [expiredAt,setExpiredAt]=useState<number>()
   const [pairChecked,setPairChecked]=useState(false)
   const [approve,setApprove]=useState<string|null>(null)
   const [busy,setBusy]=useState('')
@@ -68,11 +69,25 @@ export function PhoneAccess({app}:{app:App}){
     const timer=setInterval(()=>run('',()=>call<PhoneStatus>({op:'phone'}),s=>{setStatus(s);setPairChecked(true)}),2500)
     return()=>clearInterval(timer)
   },[on,call,run])
+  // The code has its own deadline even when a status read or connection is waiting.
+  const expiresAt=pair?.expires_at
+  useEffect(()=>{
+    if(expiresAt===undefined)return
+    let timer:ReturnType<typeof setTimeout>
+    const watch=()=>{
+      const remaining=expiresAt*1000-Date.now()
+      if(remaining>0)timer=setTimeout(watch,remaining)
+      else setExpiredAt(expiresAt)
+    }
+    watch()
+    return()=>clearTimeout(timer)
+  },[expiresAt])
+  const expired=expiresAt!==undefined&&(expiredAt===expiresAt||Date.now()/1000>=expiresAt)
   // Only a successful read after this pair was made can say it is no longer current.
   const known=pairChecked&&(status?.pairing_expires_at===null||typeof status?.pairing_expires_at==='number'&&Number.isSafeInteger(status.pairing_expires_at)&&status.pairing_expires_at>0)
   const joined=!!pair&&known&&status?.pairing_expires_at===null&&phones.some(d=>d.paired_at>=pair.expires_at-600)
   const newest=joined?phones.reduce((a,b)=>b.paired_at>a.paired_at?b:a):undefined
-  const lapsed=!!pair&&!joined&&known&&status?.pairing_expires_at!==pair.expires_at
+  const lapsed=!!pair&&!joined&&(expired||known&&status?.pairing_expires_at!==pair.expires_at)
 
   const save=(policy:PhonePolicy|null)=>run(policy?on?'Saving':'Turning on':'Turning off',()=>call<PhoneStatus>({op:'phoneAccess',policy}),s=>{
     if(!policy){setPair(undefined);setApprove(null);setDraft(status?.policy??undefined)}
@@ -114,7 +129,11 @@ export function PhoneAccess({app}:{app:App}){
         <div className="phoneFrame">{pair.reachable===false||lapsed
           ?<div className="phoneCode waiting"><Smartphone size={34}/></div>:<QrCode rows={pair.qr} label="QR code that opens the pairing page"/>}</div>
         <div>
-          {pair.reachable===false?<>
+          {lapsed?<>
+            <h3>{expired?'That code has expired':'That code is no longer available'}</h3>
+            <p>Each code works once, for ten minutes.</p>
+            <button className="btn primary" disabled={!!busy} onClick={fresh}>Make a new code</button>
+          </>:pair.reachable===false?<>
             <h3>Connect to your private network</h3>
             <p>Spool will ask Tailscale to offer the phone page to your own signed-in devices at <b className="phoneAddress">{pair.address.replace('https://','')}</b>. Nothing else on this computer is shared, and nothing becomes public.</p>
             {approve?<>
@@ -122,10 +141,6 @@ export function PhoneAccess({app}:{app:App}){
               <div className="phoneLink"><code>{approve}</code><IconButton icon={Copy} text="Copy approval link" run={()=>app.copy(approve)}/></div>
             </>:null}
             <button className="btn primary" disabled={!!busy} onClick={connect}>{busy==='Connecting'?<Spin text="Connecting"/>:<><Link2 size={14}/>{approve?'Connect again':'Connect'}</>}</button>
-          </>:lapsed?<>
-            <h3>{Date.now()/1000>=pair.expires_at?'That code has expired':'That code is no longer available'}</h3>
-            <p>Each code works once, for ten minutes.</p>
-            <button className="btn primary" disabled={!!busy} onClick={fresh}>Make a new code</button>
           </>:<>
             <h3>Scan with your phone’s camera</h3>
             <p>Use a phone signed in to the same Tailscale network. The code works once and expires at {time(pair.expires_at)}.</p>

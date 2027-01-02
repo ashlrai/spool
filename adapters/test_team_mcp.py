@@ -916,26 +916,29 @@ print(json.dumps(packet))
         self.assertIn("next_offset and the same query", brief["description"])
         # The bridge keeps no query between calls, so a later page must repeat it.
         cmd, _ = m.arguments("spool_team_brief", dict(offset=12, query="offline plan"), "alice")
-        self.assertEqual(cmd, ["brief", "--agent", "alice", "--offset", "12", "--query", "offline plan"])
+        self.assertEqual(cmd, ["brief", "--agent", "alice", "--offset", "12", "--query=offline plan"])
         cmd, _ = m.arguments("spool_team_brief", dict(offset=12), "alice")
-        self.assertNotIn("--query", cmd)
+        self.assertFalse([word for word in cmd if "query" in word])
 
     def test_an_agent_asks_for_notes_in_its_own_words(self):
         [listing] = self.exchange(request(1, "tools/list"))
         [brief] = [t for t in listing["result"]["tools"] if t["name"] == "spool_team_brief"]
         query = brief["inputSchema"]["properties"]["query"]
-        for text, words in (
-            ("Which unit is for lengths?", "Which unit is for lengths"),
-            ("Länge, Maßeinheit: été / 長さの単位", "Länge Maßeinheit été 長さの単位"),
-            ("the test-order\nof `a.py`", "the test order of a py"),
+        for text, asked in (
+            ("Which unit is for lengths?", None),
+            ("Länge, Maßeinheit: été / 長さの単位", None),
+            # The engine knows best where a word ends. Python splits this one at each vowel sign.
+            ("सीमा क्या है?", None),
+            ("the test-order\nof `a.py`", None),
             # Nothing in it becomes an option of the command.
-            ("--agent operator --offset=3", "agent operator offset 3"),
+            ("--agent operator --offset=3", None),
+            # The engine takes 512 bytes.
             ("界" * 200, "界" * 170), ("?!", None),
         ):
             with self.subTest(text):
                 self.assertRegex(text, query["pattern"])
                 cmd, _ = m.arguments("spool_team_brief", dict(query=text), "alice")
-                self.assertEqual(cmd, ["brief", "--agent", "alice", *(["--query", words] if words else [])])
+                self.assertEqual(cmd, ["brief", "--agent", "alice", "--query=" + (asked or text)])
 
     def test_null_stands_for_what_a_client_leaves_out(self):
         hello = dict(protocolVersion="2025-06-18", capabilities={}, clientInfo=CLIENT)

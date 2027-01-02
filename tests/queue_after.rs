@@ -364,6 +364,13 @@ fn changes_that_do_not_go_together_are_said_and_nobody_is_asked() {
 #[test]
 fn a_file_that_one_job_takes_away_is_not_there_for_the_next() {
     let shop = Shop::new();
+    for args in [
+        &["init", "-q"][..],
+        &["add", "."],
+        &["commit", "-qm", "start"],
+    ] {
+        shop.git(args);
+    }
     let gone = json!({"name":"gone","file":"stock.txt","from":"","to":null,
         "more":[["orders.txt","cents","units"]]});
     let check = "import os; assert not os.path.exists('stock.txt')";
@@ -377,8 +384,26 @@ fn a_file_that_one_job_takes_away_is_not_there_for_the_next() {
     shop.add("orders", "gone");
     shop.mission("stock", &["stock.txt"], ["cents", "units"], &[]);
     shop.add("stock", "gone");
+    shop.mission(
+        "bills",
+        &["bills.txt", "stock.txt"],
+        ["cents", "units"],
+        &[],
+    );
+    shop.add("bills", "gone");
     let work = shop.work();
-    assert_eq!(work["counts"], json!({"blocked":1,"verified":2}), "{work}");
+    assert_eq!(work["counts"], json!({"blocked":1,"verified":3}), "{work}");
+    // It only reads what is gone.
+    let bills = START.replace("cents", "units");
+    assert_eq!(
+        shop.saw("bills"),
+        json!({"bills.txt":bills.replace("units", "cents")})
+    );
+    shop.add("bills", "gone");
+    let landed = shop.run(&["queue", "land", "bills"]);
+    assert_eq!(landed["landed"].as_array().unwrap().len(), 2, "{landed}");
+    let bills = shop.git(&["show", "spool/ready:bills.txt"]);
+    assert_eq!(bills, START.replace("cents", "units"));
     assert!(
         shop.saw("orders")["orders.txt"]
             .as_str()
@@ -510,6 +535,12 @@ fn a_shift_that_was_killed_in_between_loses_no_job_and_does_none_twice() {
             2 => {
                 fs::rename(&source, &given).unwrap();
                 half(&source);
+                let [mission, asked] = ["mission.json", ".given.json"].map(|name| job.join(name));
+                let text = fs::read_to_string(&mission).unwrap();
+                fs::rename(&mission, asked).unwrap();
+                let mut fewer: Value = serde_json::from_str(&text).unwrap();
+                fewer["files"] = json!(["money.txt"]);
+                fs::write(&mission, fewer.to_string()).unwrap();
             }
             // While the ones from before go. By then it is a job like any other.
             _ => {}
@@ -526,6 +557,7 @@ fn a_shift_that_was_killed_in_between_loses_no_job_and_does_none_twice() {
         let jobs = copy["jobs"].as_array().unwrap();
         let old = jobs.iter().find(|job| job["id"] == "old").unwrap();
         assert_eq!(old["files"]["source/money.txt"], START, "{at}");
+        assert_eq!(old["files"]["source/stock.txt"], START, "{at}");
         assert!(!old.to_string().contains(".given"));
         let work = shop.work();
         assert_eq!(work["counts"], json!({"verified":2}), "{at}: {work}");

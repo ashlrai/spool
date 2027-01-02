@@ -73,12 +73,20 @@ spool requests github OWNER/REPO --mention fix.json --pull-request review.json
 - `--mention` is for comments that mention Spool, with or without `@`: below an issue or a pull
   request, on a line of one, and in a review. Only those of owners, members and collaborators count.
   `--name` changes the name to look for.
+  The job also gets the title and the text of what the comment stands below, as a quotation of up to
+  8,000 letters. Somebody else can have written that, so the question says who and how much it is.
 - `--pull-request` is for new pull requests from the project itself. The job gets the title, the
   link and the change as a quotation, up to 30,000 letters of it. The question says how much that is.
   The files of the job are those in your folder, without the change. One from a fork is never
   taken. [Let good changes from strangers land](strangers.md) is for those.
 
 The first look only notes where it began. You are asked about what comes after it.
+GitHub can list something hours late, so each look goes back six hours and asks about nothing twice.
+It lists only the newest 300 events of a project. If more came while nobody looked, your inbox names
+the time that Spool has not seen.
+
+Several of these can go on side by side for one project, such as one for comments and one for pull
+requests, or two that look for different names.
 
 ## Linear and Jira
 
@@ -90,8 +98,9 @@ spool requests jira --site example.atlassian.net --project APP --email you@examp
 ```
 
 The question follows its issue. The next look gives it the new words of an issue that somebody
-edited, and takes it away once the issue is closed or has lost the label. A job goes on with what it
-began with. If you changed a draft by hand, Spool says so when its issue says something else by now.
+edited, and takes it away once the issue is closed or has lost the label. With new words it has
+another name in the inbox, so a yes counts only for the words that you read. A no holds for later
+words too. A job goes on with what it began with. If you changed a draft by hand, Spool says so when its issue says something else by now.
 
 Several labels, teams, projects and sites can go on side by side, each with a mission of its own. An
 issue with two of your labels is asked about once.
@@ -105,6 +114,9 @@ the same name. `--key` names another one:
 ```sh
 spool vault set LINEAR_API_KEY --for api.linear.app
 ```
+
+If Linear or Jira refuses a look, Spool says what that means and what to do, such as to make a new key
+in place of one that has ended. Jira has to be the one in the cloud of Atlassian.
 
 ## Slack
 

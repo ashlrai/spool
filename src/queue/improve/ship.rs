@@ -558,6 +558,10 @@ pub struct Delivery {
     /// What they had there when a search found none of our changes to blame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     in_vain: Option<String>,
+    /// The newest change here that this request has. What landed since goes out with the next
+    /// one, so this one only gets smaller until all of it passes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    newest: Option<String>,
     /// When the rest last failed here with nobody to blame, and what it was made of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     unsent: Option<(u64, String)>,
@@ -632,6 +636,11 @@ impl Delivery {
         let steps = self.search.take().map(|search| search.steps);
         let steps = steps.into_iter().flatten();
         self.tried.extend(steps.filter(|step| !step.is_empty()));
+    }
+
+    /// The changes that were left out.
+    fn gone(&self) -> Vec<String> {
+        self.out.iter().map(|out| out.change.clone()).collect()
     }
 
     /// How long a step that failed waits for its next try. GitHub is mostly back in a moment.
@@ -757,6 +766,7 @@ impl Delivery {
             sent: vec![],
             red: None,
             theirs: None,
+            newest: None,
             unsent: None,
             blame: None,
             seen: None,
@@ -2064,12 +2074,32 @@ impl<'a> Hub<'a> {
         Ok(true)
     }
 
+    /// Send all that is ready.
     fn send(&self, d: &mut Delivery) -> Result<()> {
+        if d.blame.is_none() {
+            d.newest = None;
+        }
+        self.send_less(d)
+    }
+
+    /// Once something was left out, send only the rest of the same changes.
+    fn send_less(&self, d: &mut Delivery) -> Result<()> {
         if d.blame.is_some() || self.held(d)? {
             return Ok(());
         }
         let (seen, left) = self.prepare(d)?;
-        let mut head = self.rest(d)?;
+        // What somebody else added to it is on our branch now, on top of all.
+        if d.out.is_empty() || seen.as_ref().is_some_and(|commit| !d.sent(commit)) {
+            d.newest = None;
+        }
+        let newest = self.tree.head()?;
+        let mut head = self.same(d, &d.gone())?;
+        let range = format!("{}..{head}", self.there());
+        if d.newest.is_some() && self.tree.made(&range)?.is_empty() {
+            // Nothing of it is left, so the others take its place.
+            d.newest = None;
+            head = self.rest(d)?;
+        }
         if let Some(red) = &d.red {
             let already = !d.commit.is_empty()
                 && !self
@@ -2084,7 +2114,9 @@ impl<'a> Hub<'a> {
                 head = checked;
             }
         }
-        self.send_head(d, &head, seen.as_deref())
+        self.send_head(d, &head, seen.as_deref())?;
+        d.newest.get_or_insert(newest);
+        Ok(())
     }
 
     /// Prove the remainder before asking GitHub to check it again.
@@ -2116,7 +2148,7 @@ impl<'a> Hub<'a> {
             let failing = self.tree.delivery_checks(&head, ids)?;
             if failing.is_empty() {
                 if self.brought_back(d)? {
-                    head = self.rest(d)?;
+                    head = self.same(d, &d.gone())?;
                     continue;
                 }
                 return Ok(Some(head));
@@ -2124,6 +2156,11 @@ impl<'a> Hub<'a> {
             let fixes = failing.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
             let fixes = checks::mends(&self.tree.dir, &fixes)?;
             if !fixes.is_empty() {
+                if d.newest.take().is_some() {
+                    // That goes on top of all that is here.
+                    head = self.same(d, &d.gone())?;
+                    continue;
+                }
                 let patch = self.tree.mended(&head, &fixes)?;
                 if !patch.is_empty() {
                     let tree = self.tree.beside("delivery", &head)?;
@@ -2154,7 +2191,7 @@ impl<'a> Hub<'a> {
                 .find(|(id, _)| d.out.iter().any(|out| out.guessed(id)));
             if let Some(wrong) = wrong {
                 d.out.retain(|out| !out.guessed(&wrong.0));
-                let whole = self.rest(d)?;
+                let whole = self.same(d, &d.gone())?;
                 let state = state(&whole)?;
                 let new = known.as_ref() != Some(&state);
                 return Ok(d.ask(&base, &whole, vec![wrong.clone()], state, new));
@@ -2190,7 +2227,7 @@ impl<'a> Hub<'a> {
                 let new = known.as_ref() != Some(&state);
                 return Ok(d.ask(&base, &head, failing, state, new));
             }
-            head = self.rest(d)?;
+            head = self.same(d, &d.gone())?;
         }
     }
 
@@ -2206,7 +2243,7 @@ impl<'a> Hub<'a> {
             if d.out.iter().any(|other| one.shares(other)) {
                 let others = d.out.iter().map(|out| &out.change);
                 let others: Vec<_> = others.filter(|c| **c != one.change).cloned().collect();
-                let with = self.tree.without(&self.there(), &others)?;
+                let with = self.same(d, &others)?;
                 if self.tree.delivery_checks(&with, &one.here)?.is_empty() {
                     d.out.remove(at);
                     // They proved it without this one.
@@ -2397,8 +2434,19 @@ impl<'a> Hub<'a> {
 
     /// The branch without what was left out, as the commit that goes out.
     fn rest(&self, d: &Delivery) -> Result<String> {
-        let out: Vec<_> = d.out.iter().map(|out| out.change.clone()).collect();
-        self.tree.without(&self.there(), &out)
+        self.tree.without(&self.there(), &d.gone())
+    }
+
+    /// The branch without these, and without what landed here since the request began.
+    fn same(&self, d: &Delivery, out: &[String]) -> Result<String> {
+        let (there, head) = (self.there(), self.tree.head()?);
+        if let Some(newest) = &d.newest
+            && self.within(newest, &head)?
+            && !self.tree.made(&format!("{newest}..{head}"))?.is_empty()
+        {
+            return self.tree.beside("delivery", newest)?.without(&there, out);
+        }
+        self.tree.without(&there, out)
     }
 
     /// Why nothing of a request is left.
@@ -2639,7 +2687,7 @@ impl<'a> Hub<'a> {
         for one in out {
             d.exclude(one);
         }
-        self.send(d)
+        self.send_less(d)
     }
 
     /// What to try to find the change that these checks fail with. None when
@@ -3150,6 +3198,7 @@ impl<'a> Hub<'a> {
     /// Forget a request that is not ours, so the next step opens one of our own.
     fn leave_foreign(&self, d: &mut Delivery) {
         d.stage = Stage::Idle;
+        d.newest = None;
         d.end_search();
         (d.number, d.url, d.red, d.why) = (None, None, None, None);
         (d.again, d.queued) = (false, false);
@@ -3185,6 +3234,7 @@ impl<'a> Hub<'a> {
         d.why = None;
         d.end_search();
         d.red = None;
+        d.newest = None;
         self.landed(d, commit);
         Ok(true)
     }
@@ -3259,7 +3309,7 @@ impl<'a> Hub<'a> {
                 }
             }
             self.fetch_target()?;
-            self.send(d)?;
+            self.send_less(d)?;
             return Ok(None);
         }
         let all = now["statusCheckRollup"].as_array();
@@ -3411,7 +3461,7 @@ impl<'a> Hub<'a> {
                     // The queue gave it back, because a check failed together with what
                     // landed before it. Taken in, that shows on the request itself.
                     self.fetch_target()?;
-                    self.send(d)?;
+                    self.send_less(d)?;
                 }
             }
             return Ok(None);
@@ -3837,7 +3887,7 @@ pub fn step(
                 d.exclude(found);
                 d.unsent = None;
                 hub.fetch_target()?;
-                hub.send(&mut d)?;
+                hub.send_less(&mut d)?;
                 return Ok(None);
             }
             if let (Some(commit), None) = (&d.then, &watch.then) {

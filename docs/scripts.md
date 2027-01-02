@@ -16,7 +16,7 @@ Each program says in its first lines what it reads and what it writes. This list
 them, also those that are newer than this page:
 
 ```sh
-grep -m1 '^"""' $A/*.py
+grep -m1 '^"""' $A/*.py | grep -v /test_
 ```
 
 ## Requests become drafts

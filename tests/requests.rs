@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Output},
 };
 
@@ -20,13 +20,22 @@ case "$path" in
 esac
 "#;
 
+/// What a question about a comment ends with. The issue is from somebody else.
+const ISSUE: &str =
+    "The job also gets the issue of @bob as a quotation: its title and 3 words of text.";
+
 /// It answers for Linear and Jira with the file of that host, and writes down what was asked.
 const PYTHON: &str = r#"
-import io, pathlib, sys, urllib.request
+import io, pathlib, sys, urllib.error, urllib.request
 root, at = pathlib.Path(sys.argv[1]), sys.argv.index("-c")
 def urlopen(asked, **_):
     with (root / "asked").open("a") as file:
         print(asked.full_url, (asked.data or b"").decode(), file=file)
+    if (root / "refuses").exists():
+        number = int((root / "refuses").read_text())
+        if not number:
+            raise OSError("PRIVATE")
+        raise urllib.error.HTTPError(asked.full_url, number, "PRIVATE", {}, io.BytesIO(b"PRIVATE"))
     return io.BytesIO((root / asked.host).read_bytes())
 urllib.request.urlopen = urlopen
 script, sys.argv = sys.argv[at + 1], sys.argv[at + 1:]
@@ -80,7 +89,8 @@ impl Factory {
         let event = |(id, right, body): &(u64, &str, &str)| {
             json!({"id":id.to_string(),"type":"IssueCommentEvent",
                 "created_at":format!("2026-12-30T01:{id:02}:00Z"),
-                "payload":{"action":"created","issue":{"number":7},"comment":{"body":body,
+                "payload":{"action":"created","issue":{"number":7,"title":"Old options",
+                    "body":"Nobody needs them.","user":{"login":"bob"}},"comment":{"body":body,
                     "author_association":right,"user":{"login":"ada","type":"User"},
                     "html_url":format!("https://github.com/o/r/issues/7#issuecomment-{id}")}}})
         };
@@ -89,8 +99,13 @@ impl Factory {
     }
 
     fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
         let path = std::env::var("PATH").unwrap();
-        Command::new(env!("CARGO_BIN_EXE_spool"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+        command
             .current_dir(self.root())
             .args(args)
             .env("HOME", self.root())
@@ -98,15 +113,26 @@ impl Factory {
             .env("BAD_KEY", "two words")
             .env("SPOOL_SLACK_TOKEN", "two words")
             .env_remove("LINEAR_API_KEY")
-            .env_remove("SPOOL_WORKER")
-            .output()
-            .unwrap()
+            .env_remove("SPOOL_WORKER");
+        command
     }
 
     fn json(&self, args: &[&str]) -> Value {
         let out = self.run(args);
         assert!(out.status.success(), "{args:?} {out:?}");
         serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    /// A file that a reader of GitHub has for itself, if there is one with this end.
+    fn own(&self, end: &str) -> Option<PathBuf> {
+        let files = fs::read_dir(self.root().join(".spool/requests")).unwrap();
+        let mut files = files.map(|file| file.unwrap().path()).filter(|path| {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            name.starts_with(".github-") && name.ends_with(end)
+        });
+        let first = files.next();
+        assert!(files.next().is_none());
+        first
     }
 
     fn look(&self) -> Value {
@@ -170,8 +196,7 @@ impl Factory {
 fn a_look_that_is_refused_leaves_the_one_that_goes_on_as_it_is() {
     let factory = Factory::new();
     factory.look();
-    let folder = factory.root().join(".spool/requests");
-    let settings = || fs::read_to_string(folder.join(".github-o-r.json")).unwrap();
+    let settings = || fs::read_to_string(factory.own(".json").unwrap()).unwrap();
     let before = settings();
     fs::copy(
         factory.root().join("project/fix.json"),
@@ -181,7 +206,7 @@ fn a_look_that_is_refused_leaves_the_one_that_goes_on_as_it_is() {
 
     let other = "project/other.json";
     let ask = ["requests", "github", "o/r", "--mention", other];
-    let goes_on = fs::File::open(folder.join(".github-o-r.lock")).unwrap();
+    let goes_on = fs::File::open(factory.own(".lock").unwrap()).unwrap();
     goes_on.lock().unwrap();
     assert!(factory.why(&ask).contains("busy"));
     assert_eq!(settings(), before);
@@ -259,6 +284,97 @@ fn a_request_that_waits_gets_the_mission_as_it_is_now() {
     assert!(goal.contains("> spool keep the last row"), "{job}");
 }
 
+const OPENED: &str = r#"{"id":"9","type":"PullRequestEvent","created_at":"2026-12-30T02:00:00Z",
+    "payload":{"action":"opened","pull_request":{"number":9}}}"#;
+
+#[test]
+fn two_readers_of_one_project_each_hear_what_they_look_for() {
+    let f = Factory::new();
+    let pulls = [
+        "requests",
+        "github",
+        "o/r",
+        "--pull-request",
+        "project/fix.json",
+    ];
+    f.events(&[(1, "MEMBER", "spool do what was there before")]);
+    f.look();
+    f.json(&pulls);
+    f.events(&[(2, "MEMBER", "spool do this")]);
+    let mut events: Value =
+        serde_json::from_slice(&fs::read(f.root().join("events")).unwrap()).unwrap();
+    let opened: Value = serde_json::from_str(OPENED).unwrap();
+    events.as_array_mut().unwrap().insert(0, opened);
+    f.write("events", &events);
+    let pull = json!({"number":9,"title":"Faster","user":{"login":"ada"},"changed_files":1,
+        "head":{"repo":{"full_name":"o/r"}}});
+    f.write("repos-o-r-pulls-9", &pull);
+    let one = "1 new request waits for you. `spool inbox` shows it.";
+    assert_eq!(f.look()["summary"], one);
+    assert_eq!(f.json(&pulls)["summary"], one);
+    // And at the same time.
+    let kept = ["--for-seconds", "20"];
+    let mut kept = f.command(&[&pulls[..], &kept].concat()).spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let more = f.run(&["requests", "github", "o/r", "--mention", "project/fix.json"]);
+    kept.kill().unwrap();
+    kept.wait().unwrap();
+    assert!(more.status.success(), "{more:?}");
+    assert_eq!(f.titles().len(), 2);
+}
+
+/// Before, all that looked at one project had one file.
+#[test]
+fn a_reader_goes_on_where_it_was_before_the_update() {
+    for same in [true, false] {
+        let f = Factory::new();
+        f.events(&[(1, "MEMBER", "spool do what was there before")]);
+        f.look();
+        let folder = f.root().join(".spool/requests");
+        let cursor = folder.join(".github-o-r.json.cursor");
+        fs::rename(f.own(".cursor").unwrap(), &cursor).unwrap();
+        let settings = f.own(".json").unwrap();
+        let mut old: Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
+        fs::remove_file(settings).unwrap();
+        if !same {
+            // It looked for something else, so this one begins anew.
+            old["templates"] = json!({"pull_request":old["templates"]["mention"]});
+        }
+        fs::write(folder.join(".github-o-r.json"), old.to_string()).unwrap();
+        f.events(&[(2, "MEMBER", "spool do this")]);
+        let says = f.look()["summary"].take();
+        assert_eq!(cursor.exists(), !same);
+        assert_eq!(f.asked().len(), usize::from(same), "{says}");
+    }
+}
+
+#[test]
+fn a_time_that_github_no_longer_lists_is_in_the_inbox() {
+    let f = Factory::new();
+    let pushes = |from: u32, to: u32| {
+        let push = |n: u32| {
+            json!({"id":n.to_string(),"type":"PushEvent",
+                "created_at":format!("2026-12-30T{:02}:{:02}:00Z", n / 60, n % 60)})
+        };
+        f.write("events", &(from..to).rev().map(push).collect());
+    };
+    pushes(0, 60);
+    f.look();
+    pushes(30, 330);
+    f.look();
+    let waits = || f.json(&["inbox"])["entries"].take();
+    assert_eq!(waits(), json!([]));
+    pushes(400, 700);
+    let why = "More happened than GitHub lists, which is the newest 300 events. Spool has not \
+               seen what people asked for between 2026-12-30 05:29 UTC and 2026-12-30 06:40 UTC.";
+    assert_eq!(f.look()["summary"], why);
+    let asked = waits();
+    assert_eq!(asked[0]["ask"], "Look at what people asked for in o/r.");
+    assert_eq!(asked[0]["why"], why);
+    f.json(&["inbox", "answer", asked[0]["id"].as_str().unwrap(), "go"]);
+    assert_eq!(waits(), json!([]));
+}
+
 /// Whoever pays for a review knows how much of the change its agent sees.
 #[test]
 fn a_question_about_a_pull_request_says_what_the_job_gets_of_it() {
@@ -311,7 +427,8 @@ fn a_question_says_how_much_of_a_request_it_leaves_out() {
         why.contains("The beginning of 304 words: “@spool make"),
         "{why}"
     );
-    assert!(why.ends_with("…” Read all of it there first."), "{why}");
+    let end = format!("…” Read all of it there first. {ISSUE}");
+    assert!(why.ends_with(&end), "{why}");
     assert!(!why.contains("the end"), "{why}");
 
     // Linear and Jira have a title, and the text below it.
@@ -323,7 +440,10 @@ fn a_question_says_how_much_of_a_request_it_leaves_out() {
     let why = f.asked()[0]["why"].as_str().unwrap().to_owned();
     assert_eq!(
         why,
-        "@ada asked for it in o/r#7. It also has 63 words of text. Read all of it there first."
+        format!(
+            "@ada asked for it in o/r#7. It also has 63 words of text. Read all of it there first. \
+             {ISSUE}"
+        )
     );
 }
 
@@ -361,7 +481,10 @@ fn a_mention_on_github_becomes_a_job_only_with_the_yes_of_a_person() {
         option["ask"],
         "Give “spool remove the old option” to an agent?"
     );
-    assert_eq!(option["why"], "@ada asked for it in o/r#7.");
+    assert_eq!(
+        option["why"],
+        format!("@ada asked for it in o/r#7. {ISSUE}")
+    );
     let link = "https://github.com/o/r/issues/7#issuecomment-4";
     assert_eq!(option["answers"][2]["open"], link);
     let jobs = |f: &Factory| f.json(&["queue", "status"])["jobs"].clone();
@@ -380,6 +503,7 @@ fn a_mention_on_github_becomes_a_job_only_with_the_yes_of_a_person() {
     let goal = job["goal"].as_str().unwrap();
     assert!(goal.starts_with("Do what is asked for below."), "{goal}");
     assert!(goal.contains("> spool remove the old option"), "{goal}");
+    assert!(goal.ends_with("> Title: Old options\n> Nobody needs them."));
 
     // Whoever is not signed in hears that, and nothing is forgotten.
     fs::write(f.root().join("signed-out"), "").unwrap();
@@ -558,6 +682,13 @@ fn a_request_from_linear_follows_its_issue_until_it_is_a_job() {
     assert_eq!(f.titles(), ["Give “Export doubles a row” to an agent?"]);
     assert_eq!(f.says(&LINEAR), "Nobody asked for anything new.");
 
+    // A yes to the words from before is none to these.
+    let asks = || f.asked()[0]["id"].as_str().unwrap().to_owned();
+    assert!(asks().starts_with("request-linear-eng-7-"));
+    let why = f.why(&["inbox", "answer", "request-linear-eng-7", "yes"]);
+    assert!(why.contains("has other words by now"), "{why}");
+    assert_eq!(f.json(&["queue", "status"])["jobs"], json!([]));
+
     // What a person changed stays, and the person hears of it.
     let file = f.root().join(".spool/requests/linear-eng-7.json");
     let draft = fs::read_to_string(&file).unwrap();
@@ -572,7 +703,7 @@ fn a_request_from_linear_follows_its_issue_until_it_is_a_job() {
     assert!(f.says(&LINEAR).starts_with("1 new request"));
 
     // A job goes on with what it began with, and its issue is not asked about again.
-    f.json(&["inbox", "answer", "request-linear-eng-7", "yes"]);
+    f.json(&["inbox", "answer", &asks(), "yes"]);
     let goal = f.json(&["queue", "describe", "linear-eng-7"])["goal"].clone();
     assert!(goal.as_str().unwrap().contains("> In the PDF."), "{goal}");
     f.linear(&[issue(seven, "Something else", "", "spool")]);
@@ -580,6 +711,16 @@ fn a_request_from_linear_follows_its_issue_until_it_is_a_job() {
     f.linear(&[]);
     f.json(&LINEAR);
     assert!(file.exists());
+    assert_eq!(f.titles(), Vec::<String>::new());
+
+    // A no holds, whatever the issue says later.
+    for text in ["One.", "Two."] {
+        f.linear(&[issue("ENG-9", "A third", text, "spool")]);
+        f.json(&LINEAR);
+    }
+    f.json(&["inbox", "answer", &asks(), "go"]);
+    f.linear(&[issue("ENG-9", "A third", "Three.", "spool")]);
+    f.json(&LINEAR);
     assert_eq!(f.titles(), Vec::<String>::new());
 }
 
@@ -603,6 +744,51 @@ fn a_look_that_finds_nothing_says_what_is_there() {
     // One question each, whatever comes of it.
     let asked = fs::read_to_string(f.root().join("asked")).unwrap();
     assert_eq!(asked.lines().count(), 2, "{asked}");
+}
+
+#[test]
+fn a_tracker_that_refuses_says_what_is_wrong_and_what_to_do() {
+    let f = Factory::new();
+    f.linear(&[]);
+    let jira = |site: &str| {
+        let own = ["requests", "jira", "--project", "APP", "--site", site];
+        let own = [&own[..], &["--email", "you@example.com"], &LINEAR[4..]].concat();
+        let own: Vec<_> = own.into_iter().map(str::to_owned).collect();
+        own
+    };
+    let why = |args: &[String]| f.why(&args.iter().map(String::as_str).collect::<Vec<_>>());
+    let linear: Vec<_> = LINEAR.iter().map(|word| (*word).to_owned()).collect();
+    for (number, place, says) in [
+        (
+            401,
+            &linear,
+            "Linear does not accept the key BAD_KEY (HTTP 401). It can have ended. Make a new one and keep it with: spool vault set BAD_KEY --for api.linear.app",
+        ),
+        (403, &linear, "does not let the key"),
+        (429, &linear, "asks for a pause"),
+        (503, &linear, "Linear itself has trouble (HTTP 503)"),
+        (0, &linear, "api.linear.app gives no answer"),
+        (
+            400,
+            &jira("a.example"),
+            "Jira knows no project APP that this account can see",
+        ),
+        (
+            404,
+            &jira("a.example"),
+            "no Jira at a.example that Spool can read",
+        ),
+        (
+            401,
+            &jira("https://A.Example/jira/software"),
+            "--for a.example",
+        ),
+    ] {
+        f.write("refuses", &json!(number));
+        let why = why(place);
+        assert!(why.contains(says), "{number}: {why}");
+        assert!(!why.contains("PRIVATE"), "{why}");
+    }
 }
 
 #[test]

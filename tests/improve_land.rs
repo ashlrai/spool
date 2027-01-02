@@ -790,7 +790,12 @@ fn a_loop_says_why_none_of_its_jobs_goes_on() {
         assert!(Instant::now() < end, "{why}");
         sleep(Duration::from_millis(100));
     };
-    assert!(why.contains("bob is turned off"), "{why}");
+    // It reads as sentences, and says once that nobody can take it.
+    assert!(
+        why.contains(", so it waits. ") && why.contains(". bob: bob is turned off."),
+        "{why}"
+    );
+    assert!(!why.contains("Nobody can take this job now"), "{why}");
     f.json(&["pool", "--on", "bob"]);
     while stuck().is_some() {
         assert!(Instant::now() < end);

@@ -48,21 +48,13 @@ fn surface(tool: &str) -> &'static str {
 }
 pub(crate) fn title(id: &str) -> &str {
     match id {
-        "codex" => "Codex",
-        "claude" => "Claude Code",
-        "devin" => "Devin",
-        "grok" => "Grok Build",
-        "grok-bot" => "Grok Bot",
         "chatgpt" => "ChatGPT",
-        "claude-duet" => "Claude Duet",
         "claude-desktop" => "Claude Desktop",
         "devin-desktop" => "Devin Desktop",
         "cursor-cli" => "Cursor CLI",
-        "gemini" => "Gemini CLI",
-        "agy" => "Antigravity",
         "claude-console" => "Anthropic Console",
         "lm-studio" => "LM Studio",
-        _ => id,
+        _ => crate::agents::get(id).map_or(id, |agent| &agent.name),
     }
 }
 

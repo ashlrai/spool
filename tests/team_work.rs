@@ -2012,6 +2012,34 @@ fn a_search_looks_at_the_whole_note() {
 }
 
 #[test]
+fn a_search_finds_a_note_in_a_language_without_spaces_between_words() {
+    let f = Fixture::new();
+    f.init();
+    let notes = [
+        ("ja", "ビルドの設定はここにある。", "設定を変える方法"),
+        ("zh", "测试需要网络，所以先下载。", "如何运行测试？"),
+        ("th", "การทดสอบต้องใช้เครือข่าย", "ทดสอบอย่างไร"),
+        ("ko", "설정을 바꾸면 다시 시작한다", "설정 방법"),
+        ("hi", "सीमा शुल्क सोमवार को है", "सीमा क्या?"),
+        (
+            "mix",
+            "Spoolのキャッシュは3日で消える",
+            "how long is the spool cache kept",
+        ),
+    ];
+    let last = ("newer", "about something else", "");
+    for (id, text, _) in notes.into_iter().chain([last]) {
+        let args = ["remember", "--agent", "operator", "--id", id];
+        let child = f.child(&args, Some(json!({"text":text})));
+        Fixture::result(child.wait_with_output().unwrap(), true);
+    }
+    for (id, _, asked) in notes {
+        let brief = f.ok(&["brief", "--agent", "a", "--query", asked]);
+        assert_eq!(brief["memories"][0]["id"], id, "{asked}: {brief}");
+    }
+}
+
+#[test]
 fn stale_team_revision_reports_current_revision_and_status_command() {
     let f = Fixture::new();
     f.init();

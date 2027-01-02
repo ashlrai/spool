@@ -677,9 +677,8 @@ fn many_charges_cannot_pass_a_shared_limit() -> Result<()> {
     Ok(())
 }
 
-/// A page can take half a minute to read, and the limit starts over meanwhile.
-#[test]
-fn a_cloud_session_on_the_same_week_does_not_hold_an_early_reset() -> Result<()> {
+/// A plan, and a session in the cloud with a limit of its own that draws on the same week.
+fn beside_the_cloud() -> Result<Pool> {
     let window = json!({"kind":"observed","limit":10,"max_age_seconds":500});
     let mut p = pool(window);
     p.groups.get_mut("cpu").unwrap().billing = "subscription".into();
@@ -697,6 +696,12 @@ fn a_cloud_session_on_the_same_week_does_not_hold_an_early_reset() -> Result<()>
         }))?,
     );
     p.validate()?;
+    Ok(p)
+}
+
+#[test]
+fn a_cloud_session_on_the_same_week_does_not_hold_an_early_reset() -> Result<()> {
+    let p = beside_the_cloud()?;
     let mut u = Usage::default();
     u.observe(&p, "cap", 0, 1000, 900, 900)?;
     u.observe(&p, "cap", 10_000, 19_000, 950, 950)?;
@@ -707,6 +712,26 @@ fn a_cloud_session_on_the_same_week_does_not_hold_an_early_reset() -> Result<()>
     Ok(())
 }
 
+#[test]
+fn a_week_that_nobody_began_moves_along_beside_a_cloud_session() -> Result<()> {
+    let p = beside_the_cloud()?;
+    let mut u = Usage::default();
+    // Its page says "full, ends in 1000 seconds" at each look.
+    for at in [100, 500, 900, 1300] {
+        u.observe(&p, "cap", 10_000, at + 1000, at, at)?;
+        let week = &u.report(&p, at)["cap"];
+        assert_eq!(week["doubt"], Value::Null, "at {at}");
+        assert_eq!(week["reset_at"], at + 1000);
+    }
+    // Once a session has drawn on it, its end is fixed, and one reading does not move it.
+    u.charge(&p, "cloud", 1350)?;
+    u.observe(&p, "cap", 10_000, 2800, 1400, 1400)?;
+    assert_eq!(u.report(&p, 1400)["cap"]["doubt"], true);
+    assert_eq!(u.report(&p, 1400)["cap"]["remaining"], 9);
+    Ok(())
+}
+
+/// A page can take half a minute to read, and the limit starts over meanwhile.
 #[test]
 fn a_reading_that_was_on_its_way_at_the_reset_starts_the_next_period() -> Result<()> {
     let window = json!({"kind":"observed","limit":10,"max_age_seconds":500});
