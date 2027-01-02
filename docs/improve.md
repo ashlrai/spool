@@ -486,7 +486,9 @@ on this computer is left to GitHub.
    from `spool check`, Spool runs the checks that failed on this computer, with only some of
    the changes each time. What fails only on GitHub is looked for there, on the branch of
    the pull request. Among a hundred changes that takes about seven runs, or fewer when the
-   log names its files. That change is left out for good, the next request for its area says
+   log names its files. If a part passes all its checks on the way and is at least a quarter
+   of what waits, it is merged at once, and the search goes on with the rest in a new pull
+   request. The change that is found is left out for good, the next request for its area says
    why, and the rest ships.
 7. If no change is to blame, because the check fails without them too or the branch
    may not be overwritten, what the log says goes into the next request. The fix
