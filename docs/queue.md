@@ -423,7 +423,8 @@ them changes a line that was there, it is a conflict. So it is where both would 
 - They add steps inside a function, or one of them goes on with what stands above.
 - The own check of the later job passes without it, since the other one did the same work.
 
-At the end, the own check of a job runs once more if another one changed a file that it needs.
+At the end, the own check of a job runs once more if another one changed or deleted a file that
+it needs.
 If the two do not go together, the later one is left out, as long as all else passes without
 it. If you want that one, merge the branch and land it after that.
 

@@ -917,14 +917,19 @@ impl Tree {
         }
     }
 
-    /// What a job changed, as a patch for this branch. It is empty if only line ends differ.
+    /// What a job changed, as a patch for this commit. It is empty if only line ends differ.
     /// A job can start from a draft that nobody committed. Git needs that file to know
     /// where a change belongs. Otherwise it takes lines that look the same, which can be
     /// those of another function.
-    pub(super) fn change(&self, before: &Map<String>, after: &Map<String>) -> Result<Vec<u8>> {
+    pub(super) fn change(
+        &self,
+        on: &str,
+        before: &Map<String>,
+        after: &Map<String>,
+    ) -> Result<Vec<u8>> {
         let (mut was, mut now) = (Map::new(), Map::new());
         for (name, next) in edits_between(before, after) {
-            let there = self.git(&["cat-file", "blob", &format!("HEAD:{name}")], &[])?;
+            let there = self.git(&["cat-file", "blob", &format!("{on}:{name}")], &[])?;
             let there = there.success.then_some(there.stdout);
             let (old, next) = kept_as(there.as_deref(), before.get(&name).cloned(), next);
             // Somebody else has taken it away already.
@@ -1056,6 +1061,14 @@ impl Tree {
     pub(super) fn planned(&self, commit: &str) -> Result<bool> {
         let plan = format!("{commit}:{}", checks::FILE);
         Ok(self.git(&["cat-file", "-e", &plan], &[])?.success)
+    }
+
+    /// Whether a commit up to this one has or had this file.
+    pub(super) fn committed(&self, name: &str) -> Result<bool> {
+        let name = format!(":(literal){name}");
+        Ok(!self
+            .text(&["rev-list", "-1", "HEAD", "--", &name])?
+            .is_empty())
     }
 
     fn check_report(&self, commit: &str, choice: checks::Choice<'_>) -> Result<Value> {

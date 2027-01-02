@@ -662,6 +662,15 @@ impl Project {
         self.0.invoke(&["add", &file, "--id", id], 0);
     }
 
+    /// The job takes this file away instead.
+    fn deletes(&self, id: &str, file: &str) -> (std::path::PathBuf, Value) {
+        let reply = self.0.root().join(format!("{id}.reply"));
+        let mut answer: Value = serde_json::from_slice(&fs::read(&reply).unwrap()).unwrap();
+        answer["edits"][file] = Value::Null;
+        fs::write(&reply, answer.to_string()).unwrap();
+        (reply, answer)
+    }
+
     /// Two that go together, one that changes a line of the first another way,
     /// and one that takes away what the first relies on.
     fn four(&self) {
@@ -932,10 +941,7 @@ fn a_job_that_takes_a_file_away_lands_without_it() {
         &edits[..1],
         "assert 'AVERAGE' in open('docs/names.py').read()",
     );
-    let reply = p.0.root().join("gone.reply");
-    let mut answer: Value = serde_json::from_slice(&fs::read(&reply).unwrap()).unwrap();
-    answer["edits"]["docs/names.py"] = Value::Null;
-    fs::write(&reply, answer.to_string()).unwrap();
+    let (reply, mut answer) = p.deletes("gone", "docs/names.py");
     p.0.json(&["work"]);
     p.0.status("gone", "verified", 1);
     let told = p.0.json(&["patch", "gone", "--json"]);
@@ -959,6 +965,58 @@ fn a_job_that_takes_a_file_away_lands_without_it() {
     p.0.invoke(&["revise", "gone", "--id", "stays", "Keep the names."], 0);
     p.0.json(&["work"]);
     p.0.status("stays", "failed", 1);
+}
+
+#[test]
+fn a_deleted_file_lands_unless_another_job_needs_it() {
+    for listed in [true, false] {
+        let p = Project::new();
+        let one = "def f():\n    return 1\n";
+        p.write("old.py", one);
+        p.write("new.py", one);
+        p.write("use.py", "from old import f\n");
+        p.write("app.py", "def h():\n    return 0\n");
+        if !listed {
+            p.git(&["rm", "-qf", "checks.json"]);
+        }
+        p.commit("Add a module");
+        let moved = [
+            ("use.py", "old", "new"),
+            ("old.py", "f", "f"),
+            ("new.py", "f", "f"),
+        ];
+        let claim = "import os, use; assert use.f() == 1 and not os.path.exists('old.py')";
+        p.job("moves", "app", &moved, claim);
+        p.deletes("moves", "old.py");
+        let uses = [
+            (
+                "app.py",
+                "return 0",
+                "from old import f\n    return f() + 1",
+            ),
+            ("old.py", "f", "f"),
+        ];
+        p.job("uses", "app", &uses, "import app; assert app.h() == 2");
+        // Nothing is left of this one's files.
+        let claim = "import os; assert not os.path.exists('docs/names.py')";
+        p.job("alone", "app", &[("docs/names.py", "MEAN", "")], claim);
+        p.deletes("alone", "docs/names.py");
+        p.0.json(&["work"]);
+
+        let done = p.land(&["moves", "alone", "uses"]);
+        assert_eq!(p.on("spool/ready"), ["moves", "alone"], "{done}");
+        let left = &done["left_out_by_checks"][0];
+        assert_eq!(left["id"], "uses", "{done}");
+        assert_eq!(left["checks"], json!(["its own check"]));
+        assert_eq!(left["with"], json!(listed.then_some("moves")));
+        let files = p.git(&["ls-tree", "-r", "--name-only", "spool/ready"]);
+        assert!(!files.contains("old.py") && !files.contains("names.py"));
+
+        let done = p.land(&["uses", "moves", "--branch", "other"]);
+        assert_eq!(p.on("other"), ["uses"], "{done}");
+        let left = &done["left_out_by_checks"][0];
+        assert_eq!(left["checks"], json!(["the own check of uses"]), "{done}");
+    }
 }
 
 #[test]
