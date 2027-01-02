@@ -26,10 +26,10 @@ pub(super) struct Tree {
     pub(super) hosts: Vec<String>,
 }
 
-/// Settles each file that clashes in this index where one side only adds something that stands by
-/// itself. False if both do more in one of them, or if none clashes.
-fn keep_both(dir: &Path, index: &Path) -> Result<bool> {
-    let all = settled(dir, Some(index), land::both_fit)?;
+/// Settles each file that clashes in this index. False if `fit` cannot do that in one of them, or
+/// if none clashes.
+fn settle(dir: &Path, index: &Path, fit: Fit) -> Result<bool> {
+    let all = settled(dir, Some(index), fit)?;
     let Some(all) = all.into_iter().collect::<Option<Vec<_>>>() else {
         return Ok(false);
     };
@@ -47,13 +47,12 @@ fn put_in(dir: &Path, index: Option<&Path>, entries: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// What a file has to be, from what was there and what each side made of it.
+type Fit = fn(&str, &str, &str) -> Result<Option<String>>;
+
 /// Each file that clashes in this index, with what `fit` makes of what was there and both sides.
 /// None for one that it cannot settle, or that only one side still has.
-fn settled(
-    dir: &Path,
-    index: Option<&Path>,
-    fit: fn(&str, &str, &str) -> Result<Option<String>>,
-) -> Result<Vec<Option<String>>> {
+fn settled(dir: &Path, index: Option<&Path>, fit: Fit) -> Result<Vec<Option<String>>> {
     let said = |args: &[&str], input: &[u8]| {
         let out = transport::project_git(dir, args, input, index)?;
         ensure!(out.success, "cannot read both sides of a conflict");
@@ -635,7 +634,8 @@ impl Tree {
                     return Ok(false);
                 };
                 let rest: Vec<_> = all.difference(&clash).map(String::as_str).collect();
-                if !rest.is_empty() && !self.apply(&self.part(id, true, &rest)?)? {
+                // What others made of the file stays, and only the change itself goes.
+                if !rest.is_empty() && !self.applied(&self.part(id, true, &rest)?, land::off)? {
                     clash.extend(all.iter().cloned());
                     open.extend(all.iter().cloned());
                     self.put(base, all)?;
@@ -991,7 +991,12 @@ impl Tree {
         patch::diff_for(&before, &after, self.head()?.len() == 64)
     }
 
+    /// Where it clashes, both sides stay if one of them only adds something that stands by itself.
     pub(super) fn apply(&self, patch: &[u8]) -> Result<bool> {
+        self.applied(patch, land::both_fit)
+    }
+
+    fn applied(&self, patch: &[u8], fit: Fit) -> Result<bool> {
         let index = |how| ["apply", "--3way", how, "--whitespace=nowarn", "-"];
         // In a copy of the index and without a look at the files. Of one that is stored with
         // other line ends than `.gitattributes` asks for since then, Git says that it has changed
@@ -1008,7 +1013,7 @@ impl Tree {
         let fits = git(&index("--cached"), patch)?.success;
         // `spool queue land` keeps both itself, because it first asks the job's own check whether
         // another one has done the same in other words.
-        if fits || self.strict && keep_both(&self.dir, &copy)? {
+        if fits || self.strict && settle(&self.dir, &copy, fit)? {
             let files = git(&["write-tree"], &[])?;
             if files.success {
                 let files = String::from_utf8(files.stdout)?;
@@ -2336,6 +2341,36 @@ pub(super) mod tests {
             Ok(text.contains("def wrong"))
         })?;
         assert_eq!(found, Some(wrong));
+        Ok(())
+    }
+
+    /// The branch once had it where the lines of others stand now.
+    #[test]
+    fn a_change_goes_alone_when_others_added_at_its_place() -> Result<()> {
+        let long = Long::new()?;
+        let one = |name: &str| {
+            format!("\n\nclass T_{name}:\n    def test_it(self):\n        check(sums.{name})\n")
+        };
+        let file = |names: &[&str]| {
+            let all: String = names.iter().map(|name| one(name)).collect();
+            format!("import sums\n{all}")
+        };
+        let land = |title, names: &[&str]| long.change(title, &[("tests.py", &file(names))]);
+        let base = long.upstream(&[("tests.py", &file(&["old"]))])?;
+        long.tree.take(&base)?;
+        let wrong = land("Wrong", &["old", "wrong"])?;
+        land("Next", &["old", "wrong", "two"])?;
+        land("Last", &["old", "wrong", "two", "three"])?;
+        let all = ["old", "their_first", "their_second", "their_third"];
+        let base = long.upstream(&[("tests.py", &file(&all))])?;
+        long.tree.take(&base)?;
+        let gone = long.tree.leave_out(&base, std::slice::from_ref(&wrong))?;
+        let now = long.read("tests.py");
+        assert_eq!(gone, [wrong], "{now}");
+        for name in all.into_iter().chain(["two", "three"]) {
+            assert!(now.contains(&one(name)), "{name} in {now}");
+        }
+        assert!(!now.contains("wrong"), "{now}");
         Ok(())
     }
 
