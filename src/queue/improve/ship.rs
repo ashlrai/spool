@@ -926,7 +926,7 @@ fn missing(error: &anyhow::Error) -> bool {
 }
 
 /// What git or gh said first about a failure. An address can have a key in it.
-fn said(text: &str) -> Option<String> {
+pub(crate) fn said(text: &str) -> Option<String> {
     let plain = |line: &str| line.trim().trim_start_matches("remote:").trim().to_owned();
     let idle = |line: &str| {
         let line = line.to_ascii_lowercase();

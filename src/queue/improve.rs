@@ -37,7 +37,7 @@ pub(crate) use offer::TAKING;
 pub(crate) use offer::code;
 pub(super) use ship::shorten;
 pub(crate) use ship::verify as check_delivery;
-pub(crate) use ship::{Hub, called_test, check_lines, complete, patience};
+pub(crate) use ship::{Hub, called_test, check_lines, complete, patience, said};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},

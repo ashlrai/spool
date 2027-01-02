@@ -150,6 +150,8 @@ needs it gets it when `env` of its worker in `pool.json` names it. Spool's own r
 Z.ai plan uses only a proxy whose address begins with `http://`. What else Spool asks by
 itself, such as OpenAI's and Anthropic's APIs or a page of news, does not go through a proxy.
 `SSL_CERT_FILE` and `SSL_CERT_DIR` count there too, and for [the vault](vault.md).
+`git` does not read those two. It takes the proxy and the certificate from your
+`git config --global`, as in your terminal.
 
 ## When a tool updates itself
 

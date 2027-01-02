@@ -6,7 +6,7 @@ use crate::{
     models::name,
     prices,
     prove::beside,
-    queue::improve::{Hub, code, patience, seen, unlinked},
+    queue::improve::{Hub, code, patience, said, seen, unlinked},
     sandbox, service,
     spec::{self, Map, Pool, Reply, Request, hash},
     storage,
@@ -206,13 +206,23 @@ impl<'a> GitHub<'a> {
         )
     }
 
-    /// Their own Git settings stay out of it. A filter there would change files.
+    /// Their own Git settings stay out of it, except for how it reaches GitHub. A filter there
+    /// would change files.
     fn command(&self, argv: &[&str], failed: &'static str) -> Result<Vec<u8>> {
+        // It can hold the password of a proxy, and only this user can read such a file.
+        let mut settings = tempfile::NamedTempFile::new()?;
+        settings.write_all(transport::git_network().as_bytes())?;
         let mut cmd = Hub::command(self.cwd, argv)?;
         cmd.env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", transport::git_null());
-        let out = transport::run(cmd, &[], patience(argv, GITHUB_MS), ANSWER).context(failed)?;
-        ensure!(out.success, failed);
+            .env("GIT_CONFIG_GLOBAL", settings.path());
+        let time = patience(argv, GITHUB_MS);
+        let (out, why) = transport::heard(cmd, &[], time, ANSWER).context(failed)?;
+        if !out.success {
+            return Err(match said(&why) {
+                Some(why) => anyhow::anyhow!(why).context(failed),
+                None => anyhow::anyhow!(failed),
+            });
+        }
         Ok(out.stdout)
     }
 
@@ -296,9 +306,9 @@ impl<'a> GitHub<'a> {
             "issue", "comment", &issue, "--repo", self.repo, "--body", CLAIM,
         ];
         let link = self.gh(&args, "could not take the issue").ok();
-        let said = link.and_then(|link| claim_id(std::str::from_utf8(&link).ok()?.trim()));
-        if said.is_some() {
-            return Ok(said);
+        let claim = link.and_then(|link| claim_id(std::str::from_utf8(&link).ok()?.trim()));
+        if claim.is_some() {
+            return Ok(claim);
         }
         // Only the answer can be lost. Then it stands there, and everybody leaves the issue to
         // somebody who does not know it. Nobody had it a moment ago, so a new one is this one.

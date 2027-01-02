@@ -811,6 +811,37 @@ fn own_ssh(repo: &Path) -> Option<String> {
     own.next().map(|[_, command]| (*command).to_owned())
 }
 
+/// How Git itself reaches a server by the person's own settings, as a file with nothing else in
+/// it. In a company the proxy and the certificate can stand only there. Asked outside of every
+/// repository, because one must not be able to name them.
+pub(crate) fn git_network() -> &'static str {
+    static SAID: OnceLock<String> = OnceLock::new();
+    const WANTED: &str = r"^http\.(.*\.)?(proxy|proxyauthmethod|proxysslcainfo|sslcainfo|sslcapath|sslbackend|schannelusesslcainfo|schannelcheckrevoke)$";
+    SAID.get_or_init(|| {
+        let ask = ["git", "config", "-z", "--get-regexp", WANTED].map(String::from);
+        let told = command(&ask, &crate::storage::temp(), &CONFIGS.map(String::from));
+        let told = told.and_then(|mut git| {
+            git.env("GIT_DIR", git_null());
+            run(git, &[], 10_000, 1 << 16)
+        });
+        let told = told.ok().filter(|out| out.success);
+        let told = told.and_then(|out| String::from_utf8(out.stdout).ok());
+        let text = told.unwrap_or_default();
+        let plain = |text: &str| text.replace('\\', r"\\").replace('"', r#"\""#);
+        let rows = text.split_terminator('\0').filter_map(|row| {
+            let (name, value) = row.split_once('\n')?;
+            let (_, rest) = name.split_once('.')?;
+            let (place, name) = match rest.rsplit_once('.') {
+                Some((place, name)) => (format!("http \"{}\"", plain(place)), name),
+                None => ("http".into(), rest),
+            };
+            let value = plain(value).replace('\n', r"\n");
+            Some(format!("[{place}]\n{name} = \"{value}\"\n"))
+        });
+        rows.collect()
+    })
+}
+
 /// Git reads no folder of somebody else unless its reader trusts it. Spool keeps the
 /// person's settings out of Git, so it passes on this one. It asks outside of every
 /// repository, because one must not be able to name itself.
