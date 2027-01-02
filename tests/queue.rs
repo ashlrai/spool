@@ -6260,6 +6260,24 @@ fn a_repeated_change_is_the_reason_even_when_the_earlier_one_did_not_fit() {
 }
 
 #[test]
+fn a_taken_id_names_what_is_different() {
+    let q = Queue::new();
+    q.add("same", &["a"], 0);
+    let add = ["add", "same/m.json", "--id", "same"];
+    assert_eq!(q.json(&add)["duplicate"], true);
+    let why = |args: &[&str]| {
+        let out = q.command(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let other = why(&[&add[..], &["--priority", "3"]].concat());
+    assert!(other.contains("another mission or priority"), "{other}");
+    fs::write(q.root().join("same/code"), "changed\n").unwrap();
+    let files = why(&add);
+    assert!(files.contains("the files of same changed since"), "{files}");
+}
+
+#[test]
 #[cfg(unix)]
 fn a_taken_id_is_refused_before_the_change_is_read() {
     let q = Queue::new();
