@@ -380,7 +380,10 @@ spool prove --original ../before --test-file test_app.py -- python3 -m unittest
 ```
 
 In Rust, tests often stand in the source file. Name that file. Of what is in it, only the
-items under `#[cfg(test)]` stay, and its code is put back as it was.
+items under `#[cfg(test)]` stay, and its code is put back as it was. That the two do not build
+together proves nothing if the reason is not in the module of the tests, and nobody can tell if a
+method or a field inside the code is for tests alone and new. So keep what only tests need in
+their module. A new source comes without its code, and with the line above it that names it.
 
 The tests run without the change in a copy, so they can also fail for want of packages, of a
 submodule or of something beside the folder. Spool puts the change into that copy as well. If
@@ -389,11 +392,12 @@ they fail even then, it says so and calls nothing proven.
 `--failing` is for tests that fail before the change already: it needs no new one then.
 `--planted` is for the first tests of code that stays as it is. Spool puts small faults into
 the files of the folder, one at a time, such as a comparison turned round, and the tests have
-to fail for at least half of them. In Rust you can name the source, if only its tests are new.
-It needs `--project`.
+to fail for at least half of them. One with which a Cargo or Go project does not build does not
+count. In Rust you can name the source, if only its tests are new. It needs `--project`.
 `--shorter` in place of the test files asks for less code. It counts neither what a tool put
 into the folder, nor what Git leaves out, nor what a link names. It refuses a change to a
-test, also to one that stands beside the code, and a file of the tests that lost a line.
+test, also to one that stands beside the code, and a file of the tests that lost a line. So it
+does a change to what says which tests run, such as a `Makefile` or `conftest.py`.
 
 If the folder holds only a few files of a larger project, `--part` runs the tests without the
 change on the same few, because another test of the project can fail for reasons of its own. A job

@@ -34,15 +34,17 @@ fn told(kind: &str, name: &str, text: &str, at: usize) -> usize {
         let found = rest.get(from..).and_then(|rest| rest.find(end));
         found.map_or(rest.len(), |more| from + more + end.len())
     };
-    let [note, begins, ends] = marks(name);
+    let (marks, _) = marks(name);
     if rest.starts_with('\n') {
         return 1;
     }
-    if rest.starts_with(note) {
+    if marks.notes.iter().any(|note| rest.starts_with(note)) {
         return to(0, "\n");
     }
-    if rest.starts_with(begins) {
-        return to(begins.len(), ends);
+    for (begins, ends) in marks.long {
+        if rest.starts_with(begins) {
+            return to(begins.len(), ends);
+        }
     }
     for long in ["\"\"\"", "'''"] {
         if kind != "rs" && rest.starts_with(long) {
@@ -140,6 +142,12 @@ fn places(name: &str, text: &str, most: usize) -> Vec<Fault> {
                     && before.rsplit(|c: char| !c.is_alphabetic()).next() != Some("move")
             }
         };
+        // One case less, or one twice, does not build. Numbers can be there twice in these three.
+        let told = text[end..].trim_start();
+        let case = before.ends_with("case") && !of("ts mts cts tsx");
+        let arm = told.starts_with("=>") || told.starts_with("->");
+        let arm = arm && !(of("rs kt kts") && bytes[at].is_ascii_digit());
+        let alone = alone && !(word && of(TYPED) && (case || arm));
         let line = before.rfind('\n').map_or(0, |start| start + 1);
         let line = text[line..].lines().next().unwrap_or_default();
         // The part of a program that runs only by itself, and not in a test.
@@ -237,6 +245,18 @@ mod tests {
                 "for i := 0; i < len(a); i++ { /* 1 == 2 */ }",
                 "0:1 <:>=",
             ),
+            (
+                "a.rs",
+                "match a { true => 1 < 2, false => b } match c { 0 => 1, _ => 2 }",
+                "1:2 <:>= 2:3 0:1 1:2 2:3",
+            ),
+            ("a.go", "switch a { case 1: b = 2 }", "2:3"),
+            (
+                "a.cs",
+                "a switch { 1 => b == c, _ => true }",
+                "==:!= true:false",
+            ),
+            ("a.ts", "switch (a) { case 1: b(x => 2) }", "1:2 2:3"),
             ("a.c", "#include <a.h>\nint *p = a * 2; // 1\n", "*:/ 2:3"),
             (
                 "a.pm",

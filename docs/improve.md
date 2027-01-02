@@ -210,7 +210,8 @@ It goes out again if its change no longer fits what landed meanwhile, if the shi
 again with other options, or if an error stopped the job or no agent gave an answer that
 could be used, unless that is the third time in a row. To give an idea up, cancel its job. If
 its area gets another name or is split, the idea goes to the one that has most of its files.
-While none has any, it waits, and `waits` in `spool improve status` says so.
+While none has any, it waits, and `waits` in `spool improve status` says so. The same is true of
+each part of an idea, and if none has its files, your inbox asks what to do.
 
 Pause new requests. Work already out still finishes, and what was accepted still
 lands and ships:

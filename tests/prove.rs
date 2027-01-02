@@ -181,6 +181,43 @@ fn first_tests_can_stand_in_the_source_where_rust_has_them() {
 }
 
 #[test]
+fn a_fault_that_the_compiler_finds_says_nothing_about_the_first_tests() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git_repo(&root.join("app"));
+    // Only the comparison can be another one and still build.
+    let code = "use std::time::{Duration, Instant};\n\
+        pub fn since(a: Instant, b: Instant) -> Duration {\n    a - b\n}\n\
+        pub fn until(a: Instant, b: Instant) -> Duration {\n    b - a\n}\n\
+        pub fn word(open: bool) -> u8 {\n    match open {\n        true => 7,\n        false => 8,\n    }\n}\n\
+        pub fn low(n: u8) -> bool {\n    n < 5\n}\n";
+    let cargo = "#!/bin/sh\nrustc -A warnings --edition 2021 --test src/lib.rs -o program || exit 1\n\
+        test \"$2\" = --no-run || ./program -q\n";
+    put(root, &[("bin/cargo", cargo)]);
+    let cargo = root.join("bin/cargo");
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    for side in ["original", "changed"] {
+        put(&root.join(side), &[("src/lib.rs", code)]);
+    }
+    let says = |test: &str| {
+        let test = format!(
+            "{code}#[cfg(test)]\nmod tests {{\n    #[test]\n    fn one() {{\n        {test}\n    }}\n}}\n"
+        );
+        put(&root.join("changed"), &[("src/lib.rs", &test)]);
+        let ways = ["--test-file", "src/lib.rs", "--planted", "--"];
+        in_project(
+            root,
+            &[&ways[..], &[cargo.to_str().unwrap(), "test"]].concat(),
+        )
+    };
+    let blind = says("super::low(1);");
+    assert_eq!(blind["failed"], json!(["misses-faults"]), "{blind}");
+    let good = says("assert!(super::low(4) && !super::low(5));");
+    assert_eq!(good["status"], "proven", "{good}");
+}
+
+#[test]
 fn a_change_that_holds_only_a_test_proves_nothing_whatever_that_test_says() {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let dir = tempfile::tempdir().unwrap();
@@ -360,7 +397,13 @@ fn less_code_leaves_the_cases_and_scripts_of_its_tests_alone() {
     let root = dir.path();
     let cases = ("tests/cases.json", "[\n  [1, 2],\n  [2, 3]\n]\n");
     let script = ("tests/all.sh", "sh one\nsh two\n");
-    put(&root.join("original"), &[("code", "a\nb\n"), cases, script]);
+    let make = ("Makefile", "test:\n\tsh tests/all.sh\n");
+    let package = (
+        "package.json",
+        "{\n\"scripts\":{\"test\":\"node --test\"},\n\"dependencies\":{\"a\":\"1\"}\n}",
+    );
+    let all = [("code", "a\nb\n"), cases, script, make, package];
+    put(&root.join("original"), &all);
     for (name, text, result) in [
         (cases.0, "[\n  [1, 2]\n]\n", "changes-tests"),
         (script.0, "sh two\n", "changes-tests"),
@@ -368,9 +411,20 @@ fn less_code_leaves_the_cases_and_scripts_of_its_tests_alone() {
         (script.0, "", "changes-tests"),
         (script.0, "sh one\nsh two\n\nsh three\n", "not-shorter"),
         (script.0, "sh one\n\nsh two\n", "proven"),
+        // What says which tests run is one of them.
+        ("Makefile", "test:\n\ttrue\n", "changes-tests"),
+        ("Makefile", "", "changes-tests"),
+        ("conftest.py", "raise SystemExit(0)\n", "changes-tests"),
+        (
+            "package.json",
+            "{\"scripts\":{\"test\":\"node --test\"}}",
+            "proven",
+        ),
     ] {
         let changed = root.join("changed");
-        put(&changed, &[("code", "a\n"), cases, script, (name, text)]);
+        let _ = fs::remove_dir_all(&changed);
+        put(&changed, &all);
+        put(&changed, &[("code", "a\n"), (name, text)]);
         if text.is_empty() {
             fs::remove_file(changed.join(name)).unwrap();
         }
@@ -547,6 +601,63 @@ fn what_looks_like_a_comment_elsewhere_is_code_in_c() {
             assert_eq!(result["failed"], json!(["not-shorter"]), "{result}");
         }
     }
+}
+
+/// Each has a comment as that language writes it. The last one nobody knows.
+#[test]
+fn to_take_out_comments_makes_no_language_shorter() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, notes, code) in [
+        ("a.graphql", "# Why.\n", "type A { b: Int }"),
+        (
+            "a.tfvars",
+            "# Why.\n// And how.\n/* And\n when. */\n",
+            "a = 1",
+        ),
+        ("a.ini", "; Why.\n# And how.\n", "a=1"),
+        ("a.properties", "# Why.\n! And how.\n", "a=1"),
+        ("a.php", "# Why.\n// And how.\n", "$a = 1;"),
+        ("a.clj", ";; Why.\n", "(def a 1)"),
+        ("a.erl", "% Why.\n", "a() -> 1."),
+        ("a.f90", "! Why.\n", "a = 1"),
+        ("a.bat", "REM Why.\n:: And how.\n", "set a=1"),
+        ("a.ml", "(* Why\n   and how. *)\n", "let a = 1"),
+        (
+            "a.vue",
+            "<!-- Why.\n And how. -->\n/* When. */\n",
+            "<p>1</p>",
+        ),
+        ("a.rst", ".. Why it is so.\n", "A"),
+        ("a.dockerfile", "# Why.\n", "FROM a"),
+        ("a.odd", "# Why.\n; How.\n% When.\n-- Who.\n", "a = 1"),
+    ] {
+        let line = code.replace('a', "b");
+        let more = format!("{code}\n{line}\n");
+        for (was, is, result) in [
+            (format!("{notes}{code}\n"), format!("{code}\n"), false),
+            (format!("{notes}{more}"), format!("{notes}{code}\n"), true),
+        ] {
+            let _ = fs::remove_dir_all(dir.path().join("original"));
+            let _ = fs::remove_dir_all(dir.path().join("changed"));
+            put(&dir.path().join("original"), &[(name, &was)]);
+            put(&dir.path().join("changed"), &[(name, &is)]);
+            let args = ["--original", "../original", "--shorter", "--", "true"];
+            let out = prove(&dir.path().join("changed"), &args);
+            assert_eq!(out.status.success(), result, "{name}: {was}");
+        }
+    }
+    // An attribute is code.
+    put(
+        &dir.path().join("original"),
+        &[("a.php", "#[A]\n$a = 1;\n")],
+    );
+    put(&dir.path().join("changed"), &[("a.php", "$a = 1;\n")]);
+    for side in ["original", "changed"] {
+        fs::remove_file(dir.path().join(side).join("a.odd")).unwrap();
+    }
+    let args = ["--original", "../original", "--shorter", "--", "true"];
+    let said = said(&prove(&dir.path().join("changed"), &args));
+    assert_eq!(said["status"], "proven", "{said}");
 }
 
 fn spool() -> Command {
@@ -976,6 +1087,229 @@ fn a_rust_test_in_the_source_file_is_tried_on_the_code_from_before() {
             assert_eq!(said(&prove(&changed, &args)), result, "{project:?}");
         }
         fs::remove_dir_all(&changed).unwrap();
+    }
+}
+
+/// The code goes back and what the tests need in there would go with it. No reason but this one
+/// is true, and whoever hears it can do better.
+#[test]
+fn what_only_tests_need_among_the_code_is_refused_with_that_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = |body: &str, inside: &str, tests: &str| {
+        format!(
+            "struct A(u8);\nimpl A {{\n    fn a(&self) -> u8 {{ {body} }}\n{inside}}}\n\
+             #[cfg(test)]\nmod tests {{\n{tests}}}\n"
+        )
+    };
+    let help = "    #[cfg(test)]\n    fn none() -> Self { A(0) }\n";
+    let test = "    #[test]\n    fn two() {}\n";
+    // What runs fails here, so the last reason says that it got that far.
+    for (was, is, other, failing, why) in [
+        ("", help, "", false, "tests-in-code"),
+        ("", help, "more", false, "tests-in-code"),
+        (help, "", "more", false, "tests-in-code"),
+        (help, help, "", false, "tests-fail"),
+        ("", "", "", false, "tests-fail"),
+        // That one fails before the change, whatever stands where.
+        ("", help, "", true, "tests-in-code"),
+        ("", help, "more", true, "tests-fail"),
+    ] {
+        let (was, is) = (source("1", was, ""), source("2", is, test));
+        let _ = fs::remove_dir_all(root.join("changed"));
+        put(&root.join("original"), &[("src/a.rs", &was), ("read", "")]);
+        put(&root.join("changed"), &[("src/a.rs", &is), ("read", other)]);
+        let mut args = vec!["--original", "../original", "--test-file", "src/a.rs"];
+        args.extend(failing.then_some("--failing"));
+        args.extend(["--", "false"]);
+        let said = said(&prove(&root.join("changed"), &args));
+        assert_eq!(said["failed"], json!([why]), "{is} {other} {failing}");
+    }
+}
+
+/// Without the change nothing names the new file, so its tests would not even run.
+#[test]
+fn a_new_module_in_rust_is_proven_by_the_tests_that_it_holds() {
+    let lib = "pub fn size(text: &str) -> usize {\n    text.len()\n}\n";
+    let slug = "pub fn slug(text: &str) -> String {\n    text.to_lowercase()\n}\n";
+    let within = |says: &str| {
+        format!(
+            "#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn one() {{\n        {says}\n    }}\n}}\n"
+        )
+    };
+    let (good, blind) = ("assert_eq!(slug(\"A\"), \"a\");", "assert_eq!(1, 1);");
+    let all = |says: &str| format!("{slug}{}", within(says));
+    let named = |line: &str| format!("{line}\n{lib}");
+    let apart = |says: &str| format!("#[test]\nfn one() {{\n    {says}\n}}\n");
+    for (files, tests, result) in [
+        (
+            vec![
+                ("src/lib.rs", named("pub mod slug;")),
+                ("src/slug.rs", all(good)),
+            ],
+            &["src/slug.rs"][..],
+            "proven",
+        ),
+        (
+            vec![
+                ("src/lib.rs", named("pub mod slug;")),
+                ("src/slug.rs", all(good)),
+            ],
+            &["src/slug.rs", "src/lib.rs"],
+            "proven",
+        ),
+        (
+            vec![
+                ("src/lib.rs", named("pub mod slug;")),
+                ("src/slug.rs", all(blind)),
+            ],
+            &["src/slug.rs"],
+            "test-proves-nothing",
+        ),
+        // The folder that it is in is new as well.
+        (
+            vec![
+                ("src/lib.rs", named("pub mod text;")),
+                (
+                    "src/text/mod.rs",
+                    "pub mod slug;\npub use slug::slug;\n".into(),
+                ),
+                ("src/text/slug.rs", all(good)),
+            ],
+            &["src/text/slug.rs"],
+            "proven",
+        ),
+        // It is for tests alone.
+        (
+            vec![
+                ("src/lib.rs", named("#[cfg(test)]\nmod more;") + slug),
+                (
+                    "src/more.rs",
+                    apart("assert_eq!(crate::slug(\"A\"), \"a\");"),
+                ),
+            ],
+            &["src/more.rs"],
+            "proven",
+        ),
+        (
+            vec![
+                ("src/lib.rs", named("#[cfg(test)]\nmod more;") + slug),
+                ("src/more.rs", apart("assert_eq!(crate::size(\"A\"), 1);")),
+            ],
+            &["src/more.rs"],
+            "test-proves-nothing",
+        ),
+        // Nobody named the file that holds them, and without it nothing builds.
+        (
+            vec![
+                ("src/lib.rs", named("#[cfg(test)]\nmod more;") + slug),
+                ("src/more.rs", apart(blind)),
+            ],
+            &["src/lib.rs"],
+            "tests-in-code",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git_repo(&root.join("app"));
+        put(&root.join("original"), &[("src/lib.rs", lib)]);
+        for (name, text) in &files {
+            put(&root.join("changed"), &[(name, text)]);
+        }
+        let build = "rustc -A warnings --edition 2021 --test src/lib.rs -o program && ./program -q";
+        let mut check: Vec<_> = tests
+            .iter()
+            .flat_map(|name| ["--test-file", name])
+            .collect();
+        check.extend(["--", "sh", "-c", build]);
+        let alone = [&["--original", "../original"][..], &check].concat();
+        for said in [
+            in_project(root, &check),
+            said(&prove(&root.join("changed"), &alone)),
+        ] {
+            let why = said["failed"][0].as_str();
+            let why = why.or(said["status"].as_str());
+            assert_eq!(why, Some(result), "{tests:?} {files:?}: {said}");
+        }
+    }
+}
+
+/// A build that fails is no answer of a test. Each of these passes on the code from before, or
+/// nobody can tell.
+#[test]
+fn a_rust_test_that_only_does_not_build_with_the_code_from_before_proves_nothing() {
+    const NOTHING: &str = "test-proves-nothing";
+    let size = |body: &str| format!("pub fn size(text: &str) -> usize {{\n    {body}\n}}\n");
+    let tests = |more: &str| {
+        format!(
+            "#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn one() {{\n        \
+             assert_eq!(size(\"a\"), 1)\n    }}\n{more}}}\n"
+        )
+    };
+    let test = |says: &str| format!("    #[test]\n    fn two() {{\n        {says}\n    }}\n");
+    let same = test("assert_eq!(size(\"ab\"), 2)");
+    let other = test("assert_eq!(size(\"\u{fc}\"), 1)");
+    let old = size("text.len()");
+    let new = size("text.chars().count()");
+    let set = "use std::collections::BTreeSet;\n";
+    let within = "pub fn twice(n: usize) -> usize {\n    n * 2\n}\n";
+    for (was, code, more, result) in [
+        // The code imports a name that the test has through `super`.
+        (
+            old.clone(),
+            format!(
+                "{set}{}",
+                size("BTreeSet::from_iter(text.char_indices()).len()")
+            ),
+            test("assert_eq!(size(\"ab\"), BTreeSet::from([1, 2]).len())"),
+            NOTHING,
+        ),
+        // Only the tests need it now.
+        (
+            format!("{within}{}", size("twice(text.len()) / 2")),
+            format!("#[cfg(test)]\n{within}{new}"),
+            test("assert_eq!(size(\"ab\"), twice(1))"),
+            NOTHING,
+        ),
+        // It is for tests alone, needs the new code and stands beside it.
+        (
+            old.clone(),
+            format!("{new}pub fn none() {{}}\n#[cfg(test)]\nfn help() {{\n    none()\n}}\n"),
+            same.clone(),
+            "tests-in-code",
+        ),
+        // In the module of the tests it says something.
+        (
+            old.clone(),
+            format!("{set}{new}pub fn of(all: BTreeSet<u8>) -> usize {{\n    all.len()\n}}\n"),
+            format!("    fn help() -> usize {{\n        of(BTreeSet::from([1]))\n    }}\n{other}"),
+            "proven",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git_repo(&root.join("app"));
+        put(
+            &root.join("original"),
+            &[("src/lib.rs", &(was + &tests("")))],
+        );
+        put(
+            &root.join("changed"),
+            &[("src/lib.rs", &(code + &tests(&more)))],
+        );
+        let build = "rustc -A warnings --edition 2021 --test src/lib.rs -o program && ./program -q";
+        let check = ["--test-file", "src/lib.rs", "--", "sh", "-c", build];
+        let alone = [&["--original", "../original"][..], &check].concat();
+        let side_by_side = [&["--parallel", "--seconds", "60"][..], &check].concat();
+        for said in [
+            in_project(root, &check),
+            in_project(root, &side_by_side),
+            said(&prove(&root.join("changed"), &alone)),
+        ] {
+            let why = said["failed"][0].as_str();
+            let why = why.or(said["status"].as_str());
+            assert_eq!(why, Some(result), "{more}: {said}");
+        }
     }
 }
 
