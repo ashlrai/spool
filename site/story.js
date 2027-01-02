@@ -1,5 +1,5 @@
 'use strict'
-const {PI, cos, sin, min, max, hypot, floor} = Math
+const {PI, cos, sin, min, max, hypot, floor, sqrt} = Math
 const clamp = v => min(1, max(0, v))
 const ease = v => v * v * (3 - 2 * v)
 const mix = (a, b, p) => a + (b - a) * p
@@ -364,53 +364,37 @@ function story(canvas) {
     return {kind: 'map', hub, at, line, width: 2, alpha: .8, own: 1}
   }
 
-function authorLanding(encoded){
- const raw=atob(encoded),events=[];let p=0,t=0
- const v=()=>{let n=0,s=1;for(let i=0;i<4;i++){if(p===raw.length)throw Error('Invalid receipt');const b=raw.charCodeAt(p++);n+=(b&127)*s;if(b<128)return n;s*=128}throw Error('Invalid receipt')}
- while(p<raw.length){
-  const h=v(),n=h&15,multi=h>>4&1,groups=[];t+=h>>5
-  if(t>=43200)throw Error('Invalid receipt')
-  for(let i=0;i<n;i++){
-   const g=v(),lane=g&15,count=(g>>4)+1,first=t-v()
-   if(lane>8||first<-86400||groups.some(g=>g[0]===lane&&(g[2]<0)===(first<0)))throw Error('Invalid receipt')
-   groups.push([lane,count,first])
+function observedWork(encoded){
+ const raw=atob(encoded),jobs=[];let i=0,p=0,l=0,n=0
+ const v=()=>{let value=0;for(let k=0;k<28;k+=7){if(i===raw.length)throw Error('Invalid receipt');const b=raw.charCodeAt(i++);value+=(b&127)*2**k;if(b<128)return value}throw Error('Invalid receipt')}
+ while(i<raw.length){
+  const h=v(),calls=[];p+=h>>1;l+=v()
+  for(let j=0;j<1+(h&1);j++){
+   const f=v(),end=p-v(),start=end-v();if(f>=15||start<0||start>=end||p>l)throw Error('Invalid receipt')
+   calls.push([floor(f/3),f%3,start,end]);n++
   }
-  const distinct=groups.reduce((a,g)=>a+g[1],0)-multi
-  if(distinct<0||multi>distinct)throw Error('Invalid receipt')
-  events.push([t,distinct,multi,groups])
+  jobs.push([p,l,calls])
  }
- if(events.length!==301||events.reduce((a,e)=>a+e[1],0)!==1423||events.flatMap(e=>e[3]).reduce((a,g)=>a+(g[2]<0?g[1]:0),0)!==114)throw Error('Invalid receipt')
- return events
+ if(jobs.length!==362||n!==385||l!==41577)throw Error('Invalid receipt')
+ return jobs
+}
+const observedReceipt=observedWork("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")
+// Each sublane is a real non-overlapping interval, not an agent identity.
+function observedLayout(jobs,width,height,down){
+ const time=down?height*6:width-150,cross=down?width:height,begin=down?38:48,land=cross-(down?15:30),pass=land-(down?31:32),stride=(pass-begin-12)/5
+ const centers=Array.from({length:5},(_,i)=>begin+(i+.5)*stride),p=t=>t/41577*time
+ const calls=centers.flatMap((q,lane)=>{
+  const tracks=[],rows=jobs.flatMap(([passed,landed,cs])=>cs.filter(c=>c[0]===lane).map(c=>({out:c[1],a:p(c[2]),b:p(c[3]),p:p(passed),l:p(landed)}))).sort((a,b)=>a.a-b.a||a.b-b.b)
+  for(const a of rows){let k=tracks.findIndex(t=>t<=a.a);if(k<0)k=tracks.length;tracks[k]=a.b;a.k=k}
+  const pitch=min(7,(stride-4)/max(1,tracks.length))
+  return rows.map(a=>({...a,q:q+(a.k-(tracks.length-1)/2)*pitch,w:max(1.3,pitch*.68)}))
+ })
+ const outcomes=at=>{const groups=new Map();for(const j of jobs)groups.set(j[at],(groups.get(j[at])||0)+1);return [...groups].map(([t,n])=>[p(t),n])}
+ return {time,centers,pass,land,calls,passed:outcomes(0),landed:outcomes(1)}
 }
 
-// Immutable author/landing timestamps: p is fixed; q separates glyphs.
-function authorLayout(events,width,height,down){
- const time=down?height*6:width-150,cross=down?width:height,begin=down?38:48,end=cross-(down?20:58),stride=(end-begin-17)/9
- const centers=Array.from({length:9},(_,i)=>begin+(i+.5)*stride),p=t=>t/43200*time
- const pack=(pts,center,band,max)=>{
-  const placed=[],offsets=[0]
-  for(let j=2.5;j<=band/2-1;j+=2.5)offsets.push(-j,j)
-  for(const a of pts.sort((a,b)=>a.p-b.p||a.i-b.i)){
-   const desired=Math.min(max,1.5+Math.log2(a.n+1)*.35);let found
-   for(const r of [desired,Math.min(desired,2),Math.min(desired,1.45),.9,.65]){
-    const outer=r+(a.extra||0)
-    for(const d of offsets)if(Math.abs(d)+outer<=band/2&&placed.every(b=>Math.hypot(center+d-b.q,a.p-b.p)>=outer+b.outer+.15)){found={...a,q:center+d,r,outer};break}
-    if(found)break
-   }
-   if(!found)throw Error('too dense at this view')
-   placed.push(found)
-  }
-  return placed
- }
- const outcomes=pack(events.map(([at,distinct,multi],i)=>({i,p:p(at),n:Math.max(1,distinct),distinct,multi,extra:multi?.8:0})),end,down?29:46,down?3.1:3.5)
- const lookup=new Map(outcomes.map(o=>[o.i,o]))
- const sources=centers.flatMap((center,lane)=>pack(events.flatMap(([at,distinct,multi,groups],i)=>groups.filter(g=>g[0]===lane).map(([_,n,first])=>({i,p:p(first),n,lane,pre:first<0,to:lookup.get(i)}))),center,stride-3,down?2.7:3.5))
- return {time,centers,end,outcomes,sources,marks:[...sources,...outcomes]}
-}
-
-const landingReceipt=authorLanding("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")
 function nightScroll(distance, span, h) {
-  const extra = 5 * h / .552
+  const extra = 3 * h / .552
   const u = extra ? clamp((distance - span * 2 / 3) / extra) : 0
   const s = u && u < 1 ? 2 : 3 * clamp((distance - extra * u) / span)
   return {s, u, extra}
@@ -423,26 +407,24 @@ function nightCamera(t, h, u) {
   const y = (t - t / z) * pan, scale = h * z / t
   return {y, scale, at: p => (p - y) * scale}
 }
-  const laneMarks = ['claude-code','antigravity','devin','grok','cursor','instinct','anthropic','zai','']
-  const laneNames = ['Claude Code','Antigravity','Devin','Grok Build','Cursor','Instinct','Anthropic','GLM','Unnamed']
-  const laneTotals=Array(9).fill(0)
-  for(const e of landingReceipt)for(const [i,n] of e[3])laneTotals[i]+=n
-  const laneShort = ['CC','AG','DV','GB','CU','IN','AN','GLM','?']
+  const laneMarks = ['antigravity','codex','devin','zai','']
+  const laneNames = ['Antigravity','Codex','Devin','GLM','Unidentified']
+  const laneTotals=[151,143,68,10,13]
   function night(box) {
     const down = !wide && (continuous || box.h > box.w)
     const h = down ? max(1, box.h - 107) : box.h
     const ww = down ? max(W,320) : max(box.w,840), hh = max(h,down?230:610)
-    const layout=authorLayout(landingReceipt,ww,hh,down)
+    const layout=observedLayout(observedReceipt,ww,hh,down)
     const sx=down?W/ww:box.w/ww,sy=down?1:box.h/hh
     const cross=q=>down?q*sx:box.y+q*sy
     const top=down?box.y+89:box.y, bottom=top+h
     const x0=box.x+135*sx,x1=box.x+box.w-15*sx
-    const lanes=layout.centers.map(cross), end=cross(layout.end)
-    const rails=[...lanes,end], label = i => laneMarks.indexOf(tools[i].mark)
-    return {kind:'night',time:{box,layout,down,h,top,bottom,x0,x1,cross,lanes,end,sx,sy},
+    const lanes=layout.centers.map(cross), pass=cross(layout.pass),land=cross(layout.land)
+    const rails=[...lanes,pass,land], label = i => laneMarks.indexOf(tools[i].mark)
+    return {kind:'night',time:{box,layout,down,h,top,bottom,x0,x1,cross,lanes,pass,land,sx,sy},
       at:tools.map((_,i)=>{
         const l=label(i), first=l>=0&&tools.findIndex(t=>t.mark===laneMarks[l])===i
-        return first?(down?[lanes[l],box.y+34,min(23,W/14),0,1]:[box.x+18*sx,lanes[l],29*sx,0,1]):
+        return first?(down?[lanes[l],box.y+34,min(30,W/10),0,1]:[box.x+18*sx,lanes[l],29*sx,0,1]):
         down?[rails[i%rails.length],top,6,0,0]:[mix(x0,x1,(i+.5)/tools.length),rails[i%rails.length],6,0,0]
       }),
       line:tools.map((_,i)=>thread(t=>down?[rails[i%rails.length],mix(top,bottom,t)]:[mix(x0,x1,t),rails[i%rails.length]])),
@@ -658,64 +640,41 @@ function nightCamera(t, h, u) {
     }
   }
 
-  function hours({layout,down,h,top,bottom,x0,x1,cross,lanes,end,box,sx,sy},alpha) {
+  function hours({layout,down,h,top,bottom,x0,x1,cross,lanes,pass,land,box,sx,sy},alpha) {
     const lens=nightCamera(layout.time,h,down&&continuous?scan:0)
     const position=(p,q)=>down?[cross(q),top+lens.at(p)]:[mix(x0,x1,p/layout.time),cross(q)]
-    const scale=down?min(sx,lens.scale):min(sx,sy), start=down?lens.y:0, stop=start+(down?h/lens.scale:layout.time)
-    const line=(a,b,c,d,tone=color.line,width=1)=>{
-      ctx.beginPath();ctx.moveTo(a,b);ctx.lineTo(c,d);stroke(width,tone)
-    }
-    ctx.globalAlpha=alpha
-    ctx.fillStyle=color.soft;type(11)
-    const clock=t=>{const m=(1140+floor(t/60))%1440;return (floor(m/60)%12||12)+':'+String(m%60).padStart(2,'0')+' '+(m<720?'AM':'PM')}
-    for(let t=0;t<=43200;t+=down&&lens.scale>.5?1800:7200){
-      const p=layout.time*t/43200
-      if(p<start||p>stop)continue
+    const start=down?lens.y:0, stop=start+(down?h/lens.scale:layout.time),scale=down?sx:sy
+    const line=(a,b,c,d,tone=color.line,width=1)=>{ctx.beginPath();ctx.moveTo(a,b);ctx.lineTo(c,d);stroke(width,tone)}
+    const curve=(a,b,c,d)=>{const m=max(0,(down?d-b:c-a)*.45);ctx.beginPath();ctx.moveTo(a,b);down?ctx.bezierCurveTo(a,b+m,c,d-m,c,d):ctx.bezierCurveTo(a+m,b,c-m,d,c,d);stroke(.8,color.behind)}
+    ctx.globalAlpha=alpha;ctx.fillStyle=color.soft;type(11)
+    const clock=t=>{const m=(floor(t/60))%1440;return (floor(m/60)%12||12)+':'+String(m%60).padStart(2,'0')+' '+(m<720?'AM':'PM')}
+    for(let t=50400;t<=91546;t+=down&&lens.scale>.5?1800:7200){
+      const p=layout.time*(t-49969)/41577;if(p<start||p>stop)continue
       if(down){const y=top+lens.at(p);line(36,y,W-4,y);const [a,b]=clock(t).split(' ');labelText(a,4,y-2);labelText(b,4,y+10)}
-      else{const x=mix(x0,x1,p/layout.time);line(x,box.y+15,x,end+10);ctx.textAlign=t===43200?'right':'center';labelText(clock(t),x,end+min(27,34*sy));ctx.textAlign='left'}
+      else{const x=mix(x0,x1,p/layout.time);line(x,box.y+15,x,land+10);ctx.textAlign='center';labelText(clock(t),x,land+min(24,30*sy));ctx.textAlign='left'}
     }
-    for(const q of lanes) down?line(q,top,q,bottom):line(x0,q,x1,q)
-    down?line(end,top,end,bottom,color.behind,1.5):line(x0,end,x1,end,color.behind,1.5)
+    for(const q of [...lanes,pass,land])down?line(q,top,q,bottom):line(x0,q,x1,q)
     ctx.save();ctx.beginPath();down?ctx.rect(0,top,W,h):ctx.rect(x0,box.y,x1-x0,box.h);ctx.clip()
-    for(const a of layout.sources){
-      if(a.to.p<start||a.p>stop)continue
-      const [x,y]=position(a.p,a.q),[u,v]=position(a.to.p,a.to.q),m=max(0,(down?v-y:u-x)*.45)
-      ctx.globalAlpha=alpha*.55
-      ctx.beginPath();ctx.moveTo(x,y)
-      down?ctx.bezierCurveTo(x,y+m,u,v-m,u,v):ctx.bezierCurveTo(x+m,y,u-m,v,u,v)
-      if(a.pre)ctx.setLineDash([3,3])
-      stroke(.65+min(1.4,Math.log2(a.n+1)*.22),color.behind)
-      if(a.pre)ctx.setLineDash([])
+    ctx.globalAlpha=alpha*.5
+    for(const [passed,landed] of observedReceipt){const p=passed/41577*layout.time,l=landed/41577*layout.time;if(l<start||p>stop)continue;curve(...position(p,layout.pass),...position(l,layout.land))}
+    let count=0
+    for(const a of layout.calls){
+      if(a.p<start||a.a>stop)continue
+      const from=position(a.a,a.q),to=position(a.b,a.q)
+      ctx.globalAlpha=alpha*.58;curve(...to,...position(a.p,layout.pass))
+      if(a.b<start||a.a>stop)continue
+      count++;ctx.globalAlpha=alpha;ctx.lineCap='round';line(...from,...to,a.out?color.soft:color.dye,a.w*scale)
     }
     ctx.globalAlpha=alpha
-    let count=0
-    for(const a of layout.marks){
-      if(a.p<start||a.p>stop)continue
-      if(!a.to&&a.p<stop)count+=a.distinct
-      const [x,y]=position(a.p,a.q),r=max(.6,a.r*scale)
-      dot(x,y,r,a.to?(a.lane===8?color.paper:color.dye):a.distinct?color.ink:color.paper)
-      if(a.lane===8||a.multi||a.distinct===0){ctx.beginPath();ctx.arc(x,y,r+(a.multi?.7*scale:0),0,2*PI);stroke(.7,color.behind)}
-    }
-    ctx.restore()
-    ctx.fillStyle=color.ink;type(down?min(11,W/30):wide?13:9,600)
+    for(const [rows,q,tone] of [[layout.passed,layout.pass,'#52b79c'],[layout.landed,layout.land,color.ink]])for(const [p,n] of rows){if(p>=start&&p<=stop)dot(...position(p,q),min(5,1.6+sqrt(n)*.65),tone)}
+    ctx.restore();ctx.fillStyle=color.ink;type(wide?13:10,600)
     for(let i=0;i<lanes.length;i++){
-      const cell=marks.findIndex(el=>el.dataset.mark===laneMarks[i]),inTools=tools.some(t=>t.mark===laneMarks[i])
-      if(down){
-        if(!inTools&&cell>=0)bead(cell,lanes[i],box.y+34,min(23,W/14),0,alpha)
-        ctx.textAlign='center';labelText(laneShort[i],lanes[i],box.y+61)
-      }else{
-        if(!inTools&&cell>=0)bead(cell,box.x+18*sx,lanes[i],29*sx,0,alpha)
-        ctx.textAlign='left';labelText(wide?laneNames[i]:laneShort[i],box.x+38*sx,lanes[i]-2);type(9);labelText(String(laneTotals[i]),box.x+38*sx,lanes[i]+9);type(wide?13:9,600)
-      }
+      const cell=marks.findIndex(el=>el.dataset.mark===laneMarks[i]),inTools=tools.some(t=>t.mark===laneMarks[i]),d=down?min(30,W/10):29*sx,x=down?lanes[i]:box.x+18*sx,y=down?box.y+34:lanes[i]
+      if(!inTools){if(cell>=0)bead(cell,x,y,d,0,alpha);else{dot(x,y,d/2,color.bead);dot(x,y,3,color.soft)}}
+      if(wide){labelText(laneNames[i],box.x+38*sx,y-2);type(9);labelText(String(laneTotals[i]),box.x+38*sx,y+9);type(13,600)}
     }
-    if(down){
-      ctx.fillStyle=color.ink;ctx.textAlign='left';type(12,600)
-      labelText('Spool graph',box.x,box.y+12)
-      ctx.textAlign='right';labelText(count.toLocaleString('en-US')+' commits',W-6,box.y+12)
-      ctx.textAlign='center';type(10,600);labelText('Step',end,box.y+61)
-      ctx.textAlign='left';type(10);ctx.fillStyle=color.soft
-      if(start===0)labelText('114 author times before window',40,box.y+74)
-    }else{ctx.textAlign='left';labelText('Landed',box.x+38*sx,end+4);type(11);ctx.fillStyle=color.soft;labelText('← 114 earlier author timestamps',x0,box.y+5)}
+    if(down){ctx.textAlign='left';type(12,600);labelText('Spool graph',box.x,box.y+12);ctx.textAlign='right';labelText(count+' calls',W-6,box.y+12);ctx.textAlign='center';type(10,600);labelText('Pass',pass,box.y+38);labelText('Land',land,box.y+38)}
+    else{labelText('Local pass',box.x+38*sx,pass+4);labelText('Local land',box.x+38*sx,land+4)}
     ctx.textAlign='left';ctx.globalAlpha=1
   }
 
@@ -860,11 +819,11 @@ function revealSections() {
       }
 
       if (target === tools) {
-        for (const mark of all('li img', tools)) entering.observe(mark)
+        for (const mark of all('li img,li i', tools)) entering.observe(mark)
         continue
       }
-      target.animate([{ opacity: .5, transform: 'translateY(6px) scale(.9)' }, { opacity: 1, transform: 'none' }],
-        { id: 'tool-in', duration: 360, delay: order++ % 4 * 40, easing, fill: 'backwards' })
+      target.animate([{ opacity: .5, transform: 'translateY(10px) scale(.92)' }, { opacity: 1, transform: 'none' }],
+        { id: 'tool-in', duration: 460, delay: order++ % 6 * 55, easing, fill: 'backwards' })
     }
   })
   for (const heading of all('main h2')) if (!heading.closest('.stage-caption')) entering.observe(heading)

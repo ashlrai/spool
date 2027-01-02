@@ -5,6 +5,7 @@ No test uses the network, a real account or anything outside a temporary folder.
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -71,6 +72,9 @@ class Repairs(unittest.TestCase):
         return path
 
     def ask(self, *argv, stdin=None, ok=True):
+        return json.loads(self.run_it(*argv, stdin=stdin, ok=ok).stdout)
+
+    def run_it(self, *argv, stdin=None, ok=True):
         env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}",
                    HOME=str(self.home))
         done = subprocess.run([sys.executable, "-I", "-S", "-B", str(ADAPTER), *argv],
@@ -79,7 +83,7 @@ class Repairs(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr)
         else:
             self.assertNotEqual(done.returncode, 0)
-        return json.loads(done.stdout)
+        return done
 
     def calls(self, name="calls"):
         path = self.home / name
@@ -89,6 +93,18 @@ class Repairs(unittest.TestCase):
         logs = ("calls", "stdin", "gh-calls")
         return {p.name: p.read_bytes() for p in self.home.iterdir()
                 if p.is_file() and p.name not in logs}
+
+    def test_the_command_below_the_draft_hands_it_in(self):
+        path = self.save(pull("a" * 40, [thread("T1", "mean.py", 12, [comment(101, "keeper", "Rename it.")])]))
+        seen = self.run_it("job", "--threads", str(path))
+        below = shlex.split(seen.stderr.decode().splitlines()[-1])
+        sha = json.loads(seen.stdout)["sha256"]
+        self.assertEqual(below, ["python3", str(ADAPTER), "job", "--threads", str(path), "--submit", sha])
+        sent = self.run_it(*below[2:])
+        self.assertEqual((json.loads(sent.stdout)["state"], sent.stderr), ("submitted", b""))
+        # Alone, as the page's other programs take it, it says what has to stand behind it.
+        self.assertEqual(self.ask("job", "--threads", str(path), "--submit", ok=False)["why"],
+                         "submit_needs_the_sha256_of_the_draft")
 
     def test_made_up_threads_give_one_stable_revision_id_and_one_draft(self):
         doc = pull("a" * 40, [

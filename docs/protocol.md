@@ -153,8 +153,10 @@ after the time that the call had. This is `timeout_ms`, or the `--timeout` of th
 worker if that is longer. An agent on this computer that still works then is ended. If
 the shift is gone, every worker elsewhere said `ends` and none here still runs, the
 next shift ends a leftover `ssh` and the place comes back a minute later. Where it
-cannot tell which `ssh` that was, the call keeps its time. `until` in
-`spool status RUN` is that moment, in seconds since 1970.
+cannot tell which `ssh` that was, the call keeps its time. It also does if the `ssh` is
+gone already, as after a power cut: nobody told the worker that, so it may go on. The
+job stays `uncertain` meanwhile, and its place is kept until the moment that
+`spool queue status ID` and `spool status RUN` name as `until`, in seconds since 1970.
 The units of the call stay spent.
 
 To free the account sooner, look at the computer and at the provider and end the

@@ -97,7 +97,8 @@ that you saved as `.eml` files.
 ## Go on with a finished change
 
 Each of these makes a [revision](queue.md) of the job that made the change, with its files,
-its check and its workers. Without `--submit` you only see it.
+its check and its workers. As they stand here you only see it, and below it the whole command
+that hands it in.
 
 | When | Command |
 | --- | --- |
@@ -123,8 +124,17 @@ request the program stops and says so.
 | See the factories of all your computers in one list | `python3 $A/remote_factories.py --config remote-factories.json` |
 
 For a working copy or a pack, the preview shows the commands and files and makes
-nothing. To go ahead, repeat the command with the hash it printed. The pack goes
-into `factory/pack`.
+nothing. To go ahead, repeat the command with the hash it printed.
+
+A pack is a folder with a `pack.json`. It names each mission file of the pack, and the files
+of its check, if the pack brings some:
+
+```json
+{"name": "math", "version": "1.0.0", "author": "Ada", "license": "MIT",
+ "missions": [{"mission": "mean.json", "checks": ["check.py"]}]}
+```
+
+The pack goes into `factory/pack`.
 
 ```sh
 spool init factory --pack ../pack
@@ -141,13 +151,35 @@ spool queue add ../my-project/mission.json --id try --workspace ../try --expect-
 It reads `.spool-workspace.json` from that commit, for example
 `{"setup": ["npm", "ci"], "copy": ["fixtures"]}`.
 
-A change over several repositories is only planned. `--results` says whether
-every mission was verified on the base commit the change named. Nothing is
-added and nothing is merged:
+A change over several repositories is only planned. `base` is the commit or the branch that a
+repository starts from, `after` names those that have to land before it, and the paths of a
+[mission](protocol.md#the-mission) begin in its repository. `--results` says whether
+every mission was verified on the base commit the change named. That file names each mission
+by its repository and its place there, as in
+`{"library/1": {"state": "verified", "base": "4f1c2d9"}}`. Nothing is added and nothing is
+merged:
 
 ```sh
+cat > change.json <<'JSON'
+{"version": 1, "repositories": [
+  {"name": "library", "path": "../library", "base": "main", "missions": [
+    {"goal": "Return the name, too.", "files": ["user.py"], "writable": ["user.py"],
+     "verify": ["python3", "test_user.py"]}]},
+  {"name": "site", "path": "../site", "base": "main", "after": ["library"], "missions": [
+    {"goal": "Show the name.", "files": ["page.py"], "writable": ["page.py"],
+     "verify": ["python3", "test_page.py"]}]}]}
+JSON
 spool queue add --group change.json
 spool queue add --group change.json --results results.json
+```
+
+For the list of all your computers, `host` is a name with which `ssh` gets there without a
+question, and `pool` is the folder of the factory there:
+
+```sh
+cat > remote-factories.json <<'JSON'
+{"factories": [{"host": "mini", "pool": "~/spool-home"}]}
+JSON
 ```
 
 ## Answers for a plan

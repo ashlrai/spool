@@ -4,7 +4,7 @@
 mod seen;
 mod talk;
 use seen::{Seen, Sign, page, page_of};
-pub(crate) use talk::{TAKEN_BACK, claims, stops};
+pub(crate) use talk::{MESSAGES, TAKEN_BACK, claims, stops};
 
 use crate::{
     accounts::Whose,

@@ -71,7 +71,8 @@ class Requests(unittest.TestCase):
     def test_allowed_person_and_template_give_one_draft(self):
         report = sr.process([row(mention("the login link is old"))], self.cfg,
                             self.state, self.drafts)
-        name = "C0000000000-1700000000-000001.json"
+        # `spool queue add --id` takes this name as it is, and that has no capital letters.
+        name = "c0000000000-1700000000-000001.json"
         self.assertEqual(report["drafts"], [name])
         item = self.origin(name)
         self.assertEqual(item["kind"], "slack_request")
@@ -83,6 +84,21 @@ class Requests(unittest.TestCase):
         self.assertEqual(item["request"], "the login link is old")
         mission = dict(TEMPLATE, goal='Fix it.\n\n"the login link is old"', root="../templates")
         self.assertEqual(json.loads((self.drafts / name).read_text()), mission)
+
+    def test_a_draft_that_waits_follows_its_template_and_any_other_stays(self):
+        rows = [row(mention("the export"), ts=ts) for ts in (TS1, TS2)]
+        names = sr.process(rows, self.cfg, self.state, self.drafts)["drafts"]
+        self.assertEqual(sr.renew(self.cfg, names), 0)
+        mine = json.loads((self.drafts / names[1]).read_text())
+        (self.drafts / names[1]).write_text(json.dumps(dict(mine, budget=7)))
+        at = (self.drafts / "from" / names[0]).stat().st_mtime_ns
+        for budget in (3, 4):
+            self.cfg.templates["fix-bug"] = dict(TEMPLATE, goal="Repair it.", budget=budget)
+            self.assertEqual(sr.renew(self.cfg, names), 1)
+            new = json.loads((self.drafts / names[0]).read_text())
+            self.assertEqual((new["goal"], new["budget"]), ('Repair it.\n\n"the export"', budget))
+        self.assertEqual((self.drafts / "from" / names[0]).stat().st_mtime_ns, at)
+        self.assertEqual(json.loads((self.drafts / names[1]).read_text())["budget"], 7)
 
     def test_a_draft_names_the_project_of_its_template(self):
         for root in (".", "../app", str(self.drafts.parent / "far")):

@@ -151,7 +151,7 @@ const QUOTES: [&str; 9] = [
     "maintainer",
 ];
 /// Nothing begins or lands before a person takes care of one of these.
-const STOPS: [&str; 5] = ["red", "loop", "disk", "paused", "start"];
+const STOPS: [&str; 6] = ["red", "loop", "disk", "moved", "paused", "start"];
 /// Before when the leader spoke first.
 const TURNS: &str = "spoke-";
 /// The kinds that a person can leave to Spool, and what it does then. With all-in
@@ -760,6 +760,12 @@ impl Book {
 
 fn tried_itself() -> String {
     format!(" Spool tried {} times by itself.", PAUSES.len())
+}
+
+/// What a person let go.
+pub(crate) fn gone(state: &Path) -> BTreeSet<String> {
+    let book = Book::load(state).unwrap_or_default();
+    book.gone.into_keys().collect()
 }
 
 /// What waits for a person, as a part of the status.

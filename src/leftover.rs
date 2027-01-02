@@ -867,10 +867,14 @@ impl<'a> View<'a> {
         forecast(levels, length, held, opens)
     }
 
-    fn early(&self) -> BTreeSet<String> {
+    /// The accounts whose plan is used up before it starts over. If only `sure` ones count, the
+    /// last hours have to say so too. For who goes first the pace since the plan started over is
+    /// enough, as long as nobody read those hours yet.
+    fn early(&self, sure: bool) -> BTreeSet<String> {
         let gone = |id: &String| {
             let longest = self.chain(id).first().and_then(|id| self.forecast(id));
-            longest.is_some_and(|f| f.sure() && f.used_up_at.is_some())
+            let counts = |f: &Forecast| f.sure() || !sure && f.lately.is_none();
+            longest.is_some_and(|f| counts(&f) && f.used_up_at.is_some())
         };
         let groups = self.pool.groups.iter();
         let early = groups.filter(|(_, group)| group.windows.first().is_some_and(gone));
@@ -958,7 +962,7 @@ impl<'a> View<'a> {
 /// The accounts whose plan is used up before it starts over, if it goes on like this.
 pub(crate) fn early(pool: &Pool, state: &Path, ledger: &Ledger, at: u64) -> BTreeSet<String> {
     let data = json!({"windows":ledger.balances(pool, at)});
-    View::new(pool, load(state), &data, at).early()
+    View::new(pool, load(state), &data, at).early(true)
 }
 
 /// How the accounts stand, for a shift that asks for all of it in every round.
@@ -980,7 +984,7 @@ pub(crate) struct Standing {
 pub(crate) fn standing(pool: &Pool, state: &Path, ledger: &Ledger, at: u64) -> Standing {
     let data = json!({"windows":ledger.balances(pool, at)});
     let view = View::new(pool, load(state), &data, at);
-    let early = view.early();
+    let early = view.early(false);
     let last = |id: &&String| {
         let longest = view
             .chain(pool.groups[*id].windows.first()?)
@@ -991,7 +995,8 @@ pub(crate) fn standing(pool: &Pool, state: &Path, ledger: &Ledger, at: u64) -> S
         Some(left > 0 && left < FULL / 10)
     };
     Standing {
-        last: early
+        last: view
+            .early(true)
             .iter()
             .filter(|id| last(id) == Some(true))
             .cloned()

@@ -684,11 +684,10 @@ fn app(cli: Cli) -> Result<Value> {
         return Ok(Value::Null);
     }
     let path = cli.pool.canonicalize().with_context(|| {
-        let name = cli.pool.display();
-        let make = help::command().unwrap_or("spool init FOLDER".into());
         format!(
-            "cannot open {name}. Make a factory with `{make}`, or name yours with --pool. \
-             `spool factories` lists the ones you have"
+            "cannot open {}. {}",
+            cli.pool.display(),
+            factories::instead()
         )
     })?;
     ensure!(path.is_file(), "expected a pool file");
@@ -1121,7 +1120,7 @@ fn app(cli: Cli) -> Result<Value> {
             let workers:Map<_>=pool.resources.iter().map(|(id,r)| (id.clone(),
                 json!({"group":r.group,"units":r.units,"context_bytes":r.context_bytes,"host":r.host,
                     "windows":r.windows,"disabled":r.disabled,"probe":r.probe,"capabilities":r.capabilities,
-                    "cloud":hosted::is(r)}))).collect();
+                    "cloud":hosted::is(r),"own_bill":r.own_settings() && r.windows.is_empty()}))).collect();
             return Ok(
                 json!({"version":1,"pool_sha256":hash(&pool)?,"groups":pool.groups,"windows":pool.windows,
                 "resources":workers,"actions":pool.actions,"default":pool.default,"may_use":l.for_all(at),"accounts":uses,"strays":l.strays(&pool, at),"ledger":l}),

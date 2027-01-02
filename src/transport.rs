@@ -1338,6 +1338,8 @@ enum Look<'a> {
     Memory(u64),
 }
 
+/// Also what any other command says that took more than half of all memory when nearly nothing was
+/// left. An agent is none of these, because whoever asked it cannot tell what it runs.
 pub(crate) const HUGE: &str = "it took too much memory";
 pub(crate) const ENDLESS: &str = "it printed more than 100 MB";
 
@@ -1477,6 +1479,29 @@ mod tests {
         assert!(run(small, 200 << 20).unwrap());
         // It does count this one.
         assert!(run(small, 1 << 20).is_err());
+    }
+
+    #[test]
+    fn a_command_has_to_leave_memory_only_when_that_is_short() {
+        use std::{io::Read, os::unix::process::CommandExt};
+        let script = "a = b'x' * 50_000_000; print('.', end='', flush=True); input()";
+        let mut child = Command::new("python3")
+            .args(["-c", script])
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdout.as_mut().unwrap().read_exact(&mut [0]).unwrap();
+        let id = child.id() as i32;
+        let [small, large] = [10 << 20, 1 << 30];
+        assert!(unix::greedy(id, None, || true, small));
+        assert!(!unix::greedy(id, None, || false, small));
+        assert!(!unix::greedy(id, None, || true, large));
+        // One with a limit of its own has no more, however much is left.
+        assert!(unix::greedy(id, Some(small), || false, large));
+        drop(child.stdin.take());
+        child.wait().unwrap();
     }
 
     #[test]

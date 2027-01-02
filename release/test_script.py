@@ -446,6 +446,33 @@ function Move-Item {
         self.assertIn(f"{self.program} is a folder", done.stderr)
         self.assertEqual((list(self.program.iterdir()), self.requests), ([], []))
 
+    @unittest.skipIf(WINDOWS, "uses a Unix checksum tool")
+    def test_a_missing_checksum_tool_is_named_rather_than_blamed_on_the_download(self):
+        self.release("v9.8.7")
+        tools = self.root / "plain"
+        tools.mkdir()
+        needed = (
+            "sh", "curl", "gzip", "mktemp", "mkdir", "rm", "mv", "cp", "chmod", "uname",
+            "sed", "grep", "sort", "tail", "cat", "id", "python3", "[", "sysctl",
+        )
+        for name in needed:
+            found = next((Path(folder) / name for folder in ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
+                          if (Path(folder) / name).exists()), None)
+            if found:
+                (tools / name).symlink_to(found)
+        self.assertFalse((tools / "sha256sum").exists() or (tools / "shasum").exists())
+        script = (SITE / "install.sh").read_text(encoding="utf-8")
+        env = dict(os.environ, HOME=str(self.root), SPOOL_RELEASES=self.url, SPOOL_INSTALL_DIR=str(self.to),
+                   PATH=str(tools), SHELL="/bin/sh")
+        done = subprocess.run(["sh"], input=script, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True, timeout=60, check=False)
+        self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+        text = " ".join((done.stdout + done.stderr).split())
+        self.assertNotIn("does not match its checksum", text)
+        self.assertRegex(text, r"sha256sum|shasum")
+        self.assertFalse(self.program.exists())
+        self.assertEqual(self.requests, [])
+
     @unittest.skipIf(WINDOWS, "the Windows installer has other words")
     def test_a_page_in_place_of_the_release_is_not_a_missing_file(self):
         self.release("v9.8.7")

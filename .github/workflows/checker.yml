@@ -1,0 +1,55 @@
+name: Checker
+# Spool checks Spool, and each runner takes the build of the checker that `main` has. `ci.yml`
+# makes one too, but its run on `main` waits for the one before it. Until then every request
+# built the same again, on each of its runners.
+on:
+  push:
+    branches: [main]
+    paths: [Cargo.lock, src/checks.rs, src/checks/**, src/spec.rs, src/store.rs, src/transport.rs]
+permissions:
+  contents: read
+concurrency:
+  group: checker
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: command -v rustc >/dev/null || (rustup toolchain install stable --profile minimal && rustup default stable)
+      - id: checker
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/debug/spool
+          key: checker-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'src/checks.rs', 'src/checks/**', 'src/spec.rs', 'src/store.rs', 'src/transport.rs') }}
+          lookup-only: true
+      # The same paths as in `ci.yml`, or the cache is not found.
+      - if: steps.checker.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.npm
+            ${{ runner.temp }}/checks/built
+          key: built-${{ runner.os }}-engine-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'desktop/src-tauri/Cargo.*', 'desktop/package-lock.json') }}-${{ github.sha }}
+          restore-keys: |
+            built-${{ runner.os }}-engine-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'desktop/src-tauri/Cargo.*', 'desktop/package-lock.json') }}-
+            built-${{ runner.os }}-engine-
+      - if: steps.checker.outputs.cache-hit != 'true'
+        run: |
+          built="$RUNNER_TEMP/checks/built/engine/0/target"
+          cargo build --locked --target-dir "$built"
+          mkdir -p target/debug
+          cp "$built/debug/spool" target/debug/spool
+      - if: steps.checker.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/debug/spool
+          key: ${{ steps.checker.outputs.cache-primary-key }}
