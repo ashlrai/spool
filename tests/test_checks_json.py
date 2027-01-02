@@ -206,6 +206,9 @@ class ChecksJsonTests(unittest.TestCase):
         self.assertEqual([name for name in slow if name not in here], [])
         ways = [*range(runners), *reversed(range(runners))]
         goes = {name: ways[at % len(ways)] for at, name in enumerate(slow)}
+        # Only the first runner saves what it built. Whoever makes these without that builds all of Spool from
+        # nothing, a minute longer.
+        self.assertEqual({name: goes.get(name) for name in ("lint", "unit")}, {"lint": 0, "unit": 0})
         # The tests of `improve_ship` are in `tests/support`.
         files = [*(ROOT / "tests").glob("improve*.rs"), ROOT / "tests/support/improve_ship.rs"]
         tests = {f"engine/{path.stem}": path.read_text(encoding="utf-8").count("#[test]") for path in files}
