@@ -209,6 +209,22 @@ fn each_source_with_a_test_of_its_own_becomes_an_area() {
             "bundle exec rspec",
             &["mean: lib/mean.rb | spec/mean_spec.rb | bundle exec rspec spec/mean_spec.rb"],
         ),
+        // Perl runs them by their names, so a number can come first.
+        (
+            &[
+                "Makefile.PL",
+                "lib/Rows/Mean.pm",
+                "lib/Rows.pm",
+                "t/01-rows.t",
+                "t/mean.t",
+                "t/00_load.t",
+            ],
+            "prove -lr t",
+            &[
+                "rows: lib/Rows.pm | t/01-rows.t | prove -lr t/01-rows.t",
+                "mean: lib/Rows/Mean.pm | t/mean.t | prove -lr t/mean.t",
+            ],
+        ),
         (
             &[
                 "pom.xml",

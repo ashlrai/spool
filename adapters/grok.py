@@ -399,7 +399,10 @@ def exchange(path):
         conn.close()
 
     def send():
-        conn = http.client.HTTPSConnection(BUILD, timeout=12, context=trust())
+        address, proxy = way_to(BUILD)
+        conn = http.client.HTTPSConnection(address, timeout=12, context=trust())
+        if proxy is not None:
+            conn.set_tunnel(BUILD, headers=proxy)
         connections.append(conn)
         try:
             require(not expired, "timeout")

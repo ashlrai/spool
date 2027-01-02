@@ -18,10 +18,20 @@ def draw(width, height, down, dark):
     x0,y0,x1,y1 = (36,100,width-12,height-24) if down else (144,30,width-20,height-34)
     cross=width if down else height
     begin=38 if down else 48
-    land=cross-(15 if down else 30)
-    passed=land-(31 if down else 32)
-    stride=(passed-begin-12)/5
-    centers=[begin+(i+.5)*stride for i in range(5)]
+    land=cross-(17 if down else 30)
+    passed=land-(10 if down else 12)
+    groups=[]
+    for lane in FAMILIES:
+        rows=sorted([(a['start_s'],a['end_s'],a['outcome'],j['local_passed_s']) for j in jobs for a in j['calls'] if a['family']==lane])
+        tracks=[];assigned=[]
+        for a,b,out,p in rows:
+            k=next((i for i,e in enumerate(tracks) if e<=a),len(tracks))
+            if k==len(tracks):tracks.append(b)
+            else:tracks[k]=b
+            assigned.append((a,b,out,p,k))
+        groups.append((lane,assigned,len(tracks),max(4,len(tracks)+1)))
+    pitch=(passed-begin-9)/sum(g[3] for g in groups)
+    thick=min(9 if down else 13,pitch*.82)
     def pos(t,q): return (q,y0+(y1-y0)*t/T) if down else (x0+(x1-x0)*t/T,q)
     def f(v): return f'{v:.1f}'
     def xy(point):return ' '.join(map(f,point))
@@ -32,31 +42,29 @@ def draw(width, height, down, dark):
     def text(x,y,msg,size=11,align='start',tone=soft):return f'<text x="{f(x)}" y="{f(y)}" fill="{tone}" font-size="{size}" text-anchor="{align}">{msg}</text>'
     parts=[f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" font-family="Arial,sans-serif"><rect width="{width}" height="{height}" fill="{paper}"/>']
     parts.append(text(14,20,'Observed Spool work',15,tone=ink))
-    for i,lane in enumerate(FAMILIES):
-        q=centers[i]
-        parts.append(text(q,56,lane,8,'middle',ink) if down else text(10,q+4,lane,12,tone=ink))
-        rows=sorted([(a['start_s'],a['end_s'],a['outcome'],j['local_passed_s']) for j in jobs for a in j['calls'] if a['family']==lane])
-        tracks=[]; assigned=[]
-        for a,b,out,p in rows:
-            k=next((i for i,e in enumerate(tracks) if e<=a),len(tracks))
-            if k==len(tracks):tracks.append(b)
-            else:tracks[k]=b
-            assigned.append((a,b,out,p,k))
-        pitch=min(7,(stride-4)/max(1,len(tracks)))
-        paths=collections.defaultdict(list)
+    edge=begin;bars=[]
+    for lane,assigned,n,size in groups:
+        q=edge+size*pitch/2;edge+=size*pitch
+        parts.append(text(q,56,'Unknown' if lane=='Unidentified' else lane,8,'middle',ink) if down else text(10,q+4,lane,12,tone=ink))
+        for k in range(n):
+            rail=q+(k-(n-1)/2)*pitch
+            parts.append(f'<path d="{path(pos(0,rail),pos(T,rail))}" stroke="{line}" stroke-opacity=".48" fill="none"/>')
+        threads=[]
         for a,b,out,p,k in assigned:
-            q2=q+(k-(len(tracks)-1)/2)*pitch
-            paths['bar'+out].append(path(pos(a,q2),pos(b,q2)))
-            paths['thread'].append(curve(pos(b,q2),pos(p,passed)))
-        parts.append(f'<path d="{"".join(paths["thread"])}" stroke="{behind}" stroke-opacity=".55" stroke-width=".8" fill="none"/>')
-        for out in ['replied','stopped','rejected']:
-            if paths['bar'+out]:parts.append(f'<path d="{"".join(paths["bar"+out])}" stroke="{dye if out=="replied" else soft}" stroke-width="{f(max(1.3,pitch*.68))}" stroke-linecap="round" fill="none"/>')
-    for q,name in [(passed,'Pass'),(land,'Land')]:
-        parts.append(text(q,56,name,8,'middle',ink)if down else text(10,q+4,'Local '+name.lower(),12,tone=ink))
-    parts.append(f'<path d="{"".join(curve(pos(j["local_passed_s"],passed),pos(j["local_landed_s"],land))for j in jobs)}" stroke="{behind}" stroke-opacity=".5" stroke-width=".8" fill="none"/>')
+            q2=q+(k-(n-1)/2)*pitch
+            start,end=pos(a,q2),pos(b,q2)
+            threads.append(curve(end,pos(p,passed)))
+            length=(end[1]-start[1]) if down else (end[0]-start[0])
+            x,y,w,h=(start[0]-thick/2,start[1],thick,length) if down else (start[0],start[1]-thick/2,length,thick)
+            bars.append(f'<rect x="{f(x)}" y="{f(y)}" width="{f(w)}" height="{f(h)}" rx="{f(min(thick,length)/2)}" fill="{dye if out=="replied" else paper}" stroke="{dye if out=="replied" else ink if out=="stopped" else behind}"/>')
+        parts.append(f'<path d="{"".join(threads)}" stroke="{behind}" stroke-opacity=".83" stroke-width="1.2" fill="none"/>')
+    parts.append(f'<path d="{path(pos(0,land),pos(T,land))}" stroke="{behind}" stroke-width="1.5" fill="none"/>')
+    parts.append(text(land-3,77,'Landed',8,'middle',ink) if down else text(10,land+4,'Local land',12,tone=ink))
+    parts.append(f'<path d="{"".join(curve(pos(j["local_passed_s"],passed),pos(j["local_landed_s"],land))for j in jobs)}" stroke="{behind}" stroke-opacity=".7" stroke-width="1.2" fill="none"/>')
+    parts.extend(bars)
     for key,q,tone in [('local_passed_s',passed,'#52b79c'),('local_landed_s',land,ink)]:
         for t,n in collections.Counter(j[key] for j in jobs).items():
-            x,y=pos(t,q);parts.append(f'<circle cx="{f(x)}" cy="{f(y)}" r="{f(min(5,1.6+math.sqrt(n)*.65))}" fill="{tone}"/>')
+            x,y=pos(t,q);parts.append(f'<circle cx="{f(x)}" cy="{f(y)}" r="{f(min(5,1.4+math.sqrt(n)*.7))}" fill="{tone}"/>')
     for t in range(50400,91547,3600 if down else 7200):
         sec=t-49969;x,y=pos(sec,begin);m=t//60%1440;clock=f'{m//60%12 or 12}:{m%60:02} '+('AM' if m<720 else 'PM')
         parts.append(text(3,y,clock,8) if down else text(x,height-4,clock,10,'middle'))

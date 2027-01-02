@@ -7,6 +7,7 @@ mod support;
 use serde_json::{Value, json};
 use std::{
     fs::{self, File},
+    net::TcpListener,
     os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
@@ -247,6 +248,10 @@ impl Place {
             .env("HOME", root.join("home"))
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("XDG_CACHE_HOME")
+            .env_remove("HTTPS_PROXY")
+            .env_remove("https_proxy")
+            .env_remove("ALL_PROXY")
+            .env_remove("all_proxy")
             .env("PLAIN_PATH", &path)
             .env(
                 "PATH",
@@ -401,11 +406,14 @@ impl Place {
     }
     /// Lets the time pass that a command has to wait.
     fn hurry(&self) {
+        self.long_ago("next_at");
+    }
+    fn long_ago(&self, what: &str) {
         let lock = File::open(self.at(".spool/service-edit.lock")).unwrap();
         lock.lock().unwrap();
         let mut book = self.record();
         for kept in book["commands"].as_object_mut().unwrap().values_mut() {
-            kept["next_at"] = json!(1);
+            kept[what] = json!(1);
         }
         // The supervisor reads it at any moment, and half of it says nothing.
         let (new, file) = (self.at(".spool/new.json"), self.at(".spool/service.json"));
@@ -1124,6 +1132,54 @@ fn a_kept_shift_whose_agents_moved_says_how_it_finds_them() {
     place.end();
 }
 
+/// As when somebody goes home from an office with a proxy.
+#[test]
+fn a_kept_shift_whose_proxy_is_gone_says_so() {
+    let place = Place::new();
+    let door = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = door.local_addr().unwrap().to_string();
+    let mut start = place.command(
+        &place.program(),
+        &["service", "start", "queue", "work", "--all-in"],
+    );
+    start.env("HTTPS_PROXY", format!("http://ann:hunter2@{proxy}/"));
+    assert!(place.output(start).status.success());
+    assert!(!says(&place.status(), "summary", "proxy"));
+    let entries = |kind: &str| {
+        let inbox = place.json(&["inbox"]);
+        let mut all = inbox["entries"].as_array().unwrap().clone();
+        all.retain(|entry| entry["kind"] == kind);
+        all
+    };
+    drop(door);
+    let status = place.status();
+    let told = format!("queue reaches the internet through the proxy {proxy}, and that gives no");
+    assert!(says(&status, "summary", &told), "{status}");
+    assert_eq!(status["commands"]["queue"]["cannot_reach"], json!(proxy));
+    let again = "spool service start --name queue queue work --all-in";
+    assert!(says(&status, "summary", again), "{status}");
+    assert!(!status.to_string().contains("hunter2"));
+    // Nobody is asked before a call broke off.
+    assert!(entries("proxy").is_empty());
+    let helper = place.0.path().join("agents/helper");
+    executable(
+        &helper,
+        &HELPER.replace("json.load(sys.stdin)\n", "sys.exit(68)\n"),
+    );
+    place.json(&["queue", "add", "m.json", "--id", "job"]);
+    place.until("the end of its calls", || place.job() == "held");
+    let entry = entries("proxy").remove(0);
+    assert!(says(&entry, "why", again), "{entry}");
+
+    // This terminal has none, and then the shift has none either.
+    place.json(&[
+        "service", "start", "--name", "queue", "queue", "work", "--all-in",
+    ]);
+    assert!(!says(&place.status(), "summary", "proxy"));
+    assert!(entries("proxy").is_empty());
+    place.end();
+}
+
 /// The next round, or the next version, gives out jobs while the last one ends its call.
 #[test]
 fn the_next_round_does_not_wait_for_a_call_that_runs() {
@@ -1505,6 +1561,41 @@ fn what_people_ask_for_elsewhere_is_looked_for_again() {
         row["command"], "spool requests github o/r --mention m.json",
         "{row}"
     );
+    place.json(&["service", "stop"]);
+}
+
+/// It is said where a person looks, and only for as long as it is so.
+#[test]
+fn a_kept_reader_that_cannot_look_says_so_until_it_can() {
+    let place = Place::new();
+    let open = place.0.path().join("open");
+    let gh =
+        "#!/bin/sh\n[ -e \"$HOME/../open\" ] || { echo 'no such host' >&2; exit 1; }\necho '[]'\n";
+    executable(&place.0.path().join("bin/gh"), gh);
+    let args = "service start --name wishes requests github o/r --mention m.json";
+    let out = place.run(&args.split(' ').collect::<Vec<_>>());
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let asks = || {
+        let inbox = place.json(&["inbox"]);
+        let asks = inbox["entries"].as_array().unwrap().iter();
+        asks.filter(|entry| entry["ask"] == "Look at why wishes cannot run.")
+            .count()
+    };
+    place.hurry();
+    place.until("a second failure", || {
+        place.status()["commands"]["wishes"]["failed_in_a_row"] == 2
+    });
+    let row = place.status()["commands"]["wishes"].take();
+    let why = row["error"].as_str().unwrap();
+    assert!(why.contains("could not read the repository"), "{row}");
+    assert_eq!(asks(), 1);
+
+    fs::write(&open, "").unwrap();
+    place.hurry();
+    place.until_status("wishes", "running");
+    // A look ends within this minute.
+    place.long_ago("since");
+    assert_eq!(asks(), 0);
     place.json(&["service", "stop"]);
 }
 

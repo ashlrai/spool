@@ -424,6 +424,8 @@ fn what_does_not_go_out_says_why_and_since_when() {
     let there = "https://op:hunter2@github.com/acme/app/";
     let none = format!("fatal: unable to access '{there}': Could not resolve host: github.com");
     let denied = "Warning: Permanently added a host.\nremote: Permission to acme/app.git denied.";
+    let slow = "error: RPC failed; curl 28 Operation too slow. Less than 1 bytes/sec transferred the last \
+                120 seconds";
     for (tool, script, says) in [
         (
             "git",
@@ -435,6 +437,11 @@ fn what_does_not_go_out_says_why_and_since_when() {
             "git",
             refused("push", denied),
             "`git push` failed: Permission to acme/app.git denied.",
+        ),
+        (
+            "git",
+            refused("push", slow),
+            "GitHub gives no answer.",
         ),
         (
             "gh",
@@ -457,6 +464,9 @@ fn what_does_not_go_out_says_why_and_since_when() {
         f.before(tool, &script);
         let done = f.pass();
         assert_eq!(done["delivery"]["why"], says);
+        // It goes on without a person only where a connection is all that is missing.
+        let waits = says.contains("resolve host") || says.contains("no answer");
+        assert_eq!(done["status"] == "working", waits, "{done}");
         let inbox = f.json(&["inbox"]);
         let mut all = inbox["entries"].as_array().unwrap().iter();
         let entry = all.find(|e| e["ask"] == "Look at why nothing goes out to GitHub.");

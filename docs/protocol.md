@@ -85,8 +85,8 @@ The check has to fail before anyone starts. If it already passes, the job ends a
 `already_passing` and costs nothing.
 
 A check is a program with your rights. It gets `PATH`, a temp folder and fresh files
-it must not change, no other variables, and no sandbox unless
-[your pool names one](sandbox.md). In [a loop of improvements](improve.md#checks) the tests
+it must not change, [the way to the internet](providers.md#behind-a-web-proxy), no other
+variables, and no sandbox unless [your pool names one](sandbox.md). In [a loop of improvements](improve.md#checks) the tests
 also get what the project's `checks.json` names.
 
 ## The pool
@@ -153,8 +153,10 @@ after the time that the call had. This is `timeout_ms`, or the `--timeout` of th
 worker if that is longer. An agent on this computer that still works then is ended. If
 the shift is gone, every worker elsewhere said `ends` and none here still runs, the
 next shift ends a leftover `ssh` and the place comes back a minute later. Where it
-cannot tell which `ssh` that was, the call keeps its time. `until` in
-`spool status RUN` is that moment, in seconds since 1970.
+cannot tell which `ssh` that was, the call keeps its time. It also does if the `ssh` is
+gone already, as after a power cut: nobody told the worker that, so it may go on. The
+job stays `uncertain` meanwhile, and its place is kept until the moment that
+`spool queue status ID` and `spool status RUN` name as `until`, in seconds since 1970.
 The units of the call stay spent.
 
 To free the account sooner, look at the computer and at the provider and end the
@@ -230,14 +232,16 @@ agent answers again, or after ten minutes, and each further wait is twice as lon
 hours. `until` in its status is that moment. A job in the queue does so by itself, sooner with
 `spool queue retry ID`. While somebody else could be back sooner, it is `paused` instead, and
 goes on with whoever comes first. Continue a single run with `spool resume MISSION --id RUN`
-from then on. The units of each call stay spent. Only a call that ended with 75 before its agent
-had used anything takes nothing of the `budget` of its job.
+from then on. The units of each call stay spent, except where nothing was sent, see
+`no_connection` below. A call that ended with 75 before its agent had used anything takes
+nothing of the `budget` of its job.
 
 - `stage` is optional and tells people where it got stuck: `deadline`, `setup`,
   `transport`, `session`, `usage`, `reply_size`, `signed_out`, when somebody has to sign in
   again or change the key, `no_model`, when the provider does not offer the model to this
-  account, or `no_answer`, when a model ended its turn without a word, or without a look at
-  the project that it was to work on. With 66 it says why there is no proposal:
+  account, `no_connection`, when the request never got out, or `no_answer`, when a model
+  ended its turn without a word, or without a look at the project that it was to work on.
+  With 66 it says why there is no proposal:
   `reply_size`, when the answer was cut off at the limit of its length, `context`, when the
   request and the answer did not fit into the context of the model, or `refused`, when the
   model did not want to answer. The next attempt is told so.
@@ -256,6 +260,11 @@ had used anything takes nothing of the `budget` of its job.
   from then on Spool tries it once an hour.
 - With 68 and `no_model` nobody worked on the job either, so that call takes nothing of the
   `budget`. Name another model in the command of the worker.
+- With 68 and `no_connection` nobody has the request. So that call takes nothing of the
+  `budget` and nothing of the `limit` and the windows of its account. The job waits like one
+  whose call broke off, and its status says why. Say it only when you connect to the server
+  yourself and that failed. A connection that breaks later is `transport`, because somebody
+  may have read the request and be paid for it.
 - Any other end counts like 68, and a reply that cannot be used, such as one without
   edits, like 66. `why` in the trace names the exit code or what was wrong.
 - A worker that starts its agent on another computer has to say 70 whenever it cannot

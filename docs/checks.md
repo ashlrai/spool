@@ -106,7 +106,7 @@ One check for each of four languages:
 | `first_needs` | The files that `first` is made from, such as a lock file. While they stay the same, `first` [does not run again](#install-packages-once). |
 | `keep` | Folders to hold on to between runs, such as `target`. |
 | `from` | Another group whose build these checks use, such as the program in it. `needs` then lists only what they read themselves. |
-| `env` | Variables to pass on. Only `PATH`, `SPOOL_CORES` and a temp folder are there by themselves. |
+| `env` | Variables to pass on. Only `PATH`, `SPOOL_CORES` and a temp folder are there by themselves. Behind a [web proxy](providers.md#behind-a-web-proxy), name `HTTPS_PROXY` and what else your terminal has for it. |
 | `on` | The systems it is for: `linux`, `macos` or `windows`. |
 | `cores`, `seconds` | How many cores one of them keeps busy, and how long it may take. |
 | `tools` | Commands that tell which version is installed. A new one means that every pass is earned again. |

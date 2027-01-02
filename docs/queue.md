@@ -225,7 +225,8 @@ and the app stop for good too. They end every kept `queue` and `improve`.
   Spool keeps `PATH`, where your settings are, as in `XDG_CONFIG_HOME`, and [how this computer
   reaches the internet](providers.md#behind-a-web-proxy). If a version manager puts your agents
   into another folder later, `spool service status` in a terminal that finds them names the
-  command that tells it. Put keys for workers in [the vault](vault.md#one-vault-for-everything).
+  command that tells it. It does the same when the proxy gives no answer any more, as on a
+  laptop that left the office, and your inbox says so once calls to agents broke off. Put keys for workers in [the vault](vault.md#one-vault-for-everything).
 - **Sleep.** A queue that never ends [keeps computers awake](#keep-computers-awake) day and
   night. If they may sleep, begin with `spool service start --allow-sleep queue work`.
 - **Mac.** If your files are on the Desktop, in Documents or in Downloads, macOS asks whether
@@ -475,7 +476,7 @@ What only you can change is also in [your inbox](inbox.md), with a button for ea
 | `unanswered` | No agent gave an answer that could be used to a job of the family `review`, `changelog` or `news`, which Spool adds for itself | Nothing. It asks you nothing and changed no file. `spool trace q-ID` says what came |
 | `held` | The check itself broke, or a file changed | `spool queue status ID` says what broke, and `spool queue describe ID` which file changed. Repair that, then `spool queue retry ID`. An answer with which the check breaks again, and without which it works, has not passed |
 | `held` with `asked` | Its agent has a question | [Answer it](inbox.md) |
-| `held` with `lost_calls` | The calls to its agents broke off, and nobody is left to ask | It goes on when an agent answers again, or at `until`. If you have repaired its agent, `spool queue retry ID` tries it at once |
+| `held` with `lost_calls` | The calls to its agents broke off, and nobody is left to ask. `spool queue status ID` says so if there was no connection at all. Such a call takes nothing from its budget | It goes on when an agent answers again, or at `until`. If you have repaired its agent, `spool queue retry ID` tries it at once |
 | `uncertain` | A call broke off, and its agent may still work | The same as for `paused`. It goes on once [that agent has ended](protocol.md#settle-an-uncertain-call) |
 | `interrupted` | `queue work` ended in the middle | Start it again |
 | `queued`, but `queue work` answers `pool_changed` under **Skipped** | It is a step of a plan, a find or a message of a team. Those are approved for the pool as it was. A find still goes on if the edit [allows it no more](discovery.md#many-checks-again-and-again) | Undo the edit, or cancel it with `spool queue cancel ID` and approve it again |
