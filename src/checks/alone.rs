@@ -193,8 +193,7 @@ fn script(
 
 /// The commands that run these test files of the project, as few others with them as the tool
 /// allows. What installs packages goes before them. They come from its `checks.json`.
-pub(crate) fn alone(plan: &[u8], tests: &[&str], repo: &Path) -> Result<Option<Vec<Vec<String>>>> {
-    let plan = Plan::parse(plan)?;
+pub(crate) fn alone(plan: &Plan, tests: &[&str], repo: &Path) -> Option<Vec<Vec<String>>> {
     let named = |test: &&str| ((*test).to_owned(), (String::new(), String::new()));
     let files: Files = tests.iter().map(named).collect();
     let groups = plan
@@ -241,7 +240,7 @@ pub(crate) fn alone(plan: &[u8], tests: &[&str], repo: &Path) -> Result<Option<V
         let group = group.or_else(|| first(&|run| says(run) && !starts(run, false)))?;
         Some((*group, vec![group.run.clone()]))
     });
-    Ok(found.map(|(group, mut runs)| {
+    found.map(|(group, mut runs)| {
         // Its build can be that of another check. Cargo and Go make one by themselves.
         let other = |id: &String| plan.groups.iter().find(|g| g.id == *id);
         let first = group.from.as_ref().and_then(other).unwrap_or(group);
@@ -253,5 +252,5 @@ pub(crate) fn alone(plan: &[u8], tests: &[&str], repo: &Path) -> Result<Option<V
             runs.insert(0, first.first.clone());
         }
         runs
-    }))
+    })
 }
