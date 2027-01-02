@@ -222,8 +222,8 @@ impl Tree {
     }
 
     /// `whole` without what the branch did between two commits. The rest stays, such as the
-    /// project's newest commits. Where both changed the same lines, it stays there, too: what the
-    /// branch did there was left out already.
+    /// project's newest commits. Where both changed the same lines, only what is plain to find
+    /// goes, and the rest stays there, too: what the branch did was left out already.
     fn undo(&self, whole: &str, from: &str, to: &str) -> Result<String> {
         if from == to {
             return Ok(whole.to_owned());
@@ -240,11 +240,20 @@ impl Tree {
         let ours = commit(&format!("{whole}^{{tree}}"), from)?;
         let theirs = commit(&format!("{to}^{{tree}}"), from)?;
         let beside = self.beside("searching", &ours)?;
-        let merge = ["merge", "--no-commit", "--no-ff", "-X", "ours", &theirs];
-        if !beside.git(&merge, &[])?.success {
-            // Only one of them still has the file.
-            let left = beside.listed(&["diff", "--name-only", "-z", "--diff-filter=U"])?;
-            beside.put(&ours, &left.into_iter().collect())?;
+        let merge = |how: &[&str]| {
+            let args = [&["merge", "--no-commit", "--no-ff"], how, &[&theirs]].concat();
+            Ok::<_, anyhow::Error>(beside.git(&args, &[])?.success)
+        };
+        if !merge(&[])? {
+            let found = settled(&beside.dir, None, land::back)?;
+            beside.clear(&ours)?;
+            if !merge(&["-X", "ours"])? {
+                // Only one of them still has the file.
+                let left = beside.listed(&["diff", "--name-only", "-z", "--diff-filter=U"])?;
+                beside.put(&ours, &left.into_iter().collect())?;
+            }
+            let found: Vec<_> = found.into_iter().flatten().collect();
+            put_in(&beside.dir, None, &found)?;
         }
         commit(&beside.text(&["write-tree"])?, whole)
     }
