@@ -808,6 +808,15 @@ class KeepTests(unittest.TestCase):
         self.now += 86401
         self.assertEqual(self.row(self.keep("due"), tool)["version"], "1.1.0")
         self.assertEqual(updater.here("desktop", app, self.target), "1.0.0")
+        # A look while the clock is ahead makes it no longer than that.
+        self.github.publish("v1.2.0")
+        right = self.now
+        self.now += 30 * 86400
+        self.assertEqual(self.row(self.keep("due"), tool)["reason"], "with_app")
+        self.now = right + 7 * 3600
+        self.assertEqual(self.row(self.keep("due"), tool)["reason"], "with_app")
+        self.now += 86401
+        self.assertEqual(self.row(self.keep("due"), tool)["version"], "1.2.0")
 
     def test_the_app_that_ends_is_exchanged_together_with_the_command_line(self):
         tool, app = self.tool(), self.bundle()

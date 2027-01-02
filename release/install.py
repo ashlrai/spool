@@ -1851,7 +1851,8 @@ class Keeper:
             same = old if old.get("to") == latest else {}
             since = same.get("since", now)
             tries = same.get("tries", 0)
-            if tries >= 2 and (now < since or now - since >= 86400):
+            # It lies ahead if the clock was ahead when this was written.
+            if now < since or tries >= 2 and now - since >= 86400:
                 since, tries = now, 0
             row.update(to=latest, since=since, tries=tries)
 
