@@ -151,11 +151,17 @@ project it is the first command for tests that `spool check --write --list` find
 `python3 -m unittest` or `bundle exec rake test`, and then `make check`. Or it is what you write
 after `--`. It has no network and 30 minutes.
 
-What Cargo and Go need for it is loaded before, into a folder of its own that goes away again
-afterwards. It comes only from crates.io or through the usual proxy of Go. That happens away from
-the settings of the project, and starts nothing of it or of a package. A project that takes
-something straight from a repository gets none of this. Whoever said yes to `--weekly` before
-Spool could do it says so again to allow it.
+What Cargo, Go and npm need for it is loaded before, into a folder of its own that goes away again
+afterwards. It comes only from crates.io, the registry of npm or through the usual proxy of Go.
+That happens away from the settings of the project, and starts nothing of it or of a package. A
+project that takes something straight from a repository gets none of this. A yes to `--weekly`
+covers only the tools that Spool named then. Say it again to allow the others.
+
+A project in Node needs the lock file of npm, with a SHA-512 hash of each package, which npm
+compares. Neither that file nor a manifest may name another registry or a folder outside the
+project. Spool looks at what was loaded too. It uses that only if no link in it leads out of the
+project, and nothing in it takes the place of a file there. A change to a `package.json` or to the
+lock file gets none of it, because what was loaded belongs to the old ones.
 
 A check says less if the change also changed what it runs. So the pull request names each file
 in which it did that, such as `package.json` or `pytest.ini`, and each test that was there and

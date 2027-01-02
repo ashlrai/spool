@@ -8,6 +8,8 @@
 use super::*;
 use crate::prove;
 
+mod npm;
+
 /// Where it lies in a copy. Cargo, Go and pytest look into no folder with a dot before its name.
 const FOLDER: &str = ".spool-packages";
 const GET_MS: u64 = 10 * 60_000;
@@ -17,43 +19,116 @@ const CRATES: [&str; 2] = [
     "sparse+https://index.crates.io/",
 ];
 
+/// The tools beside Cargo and Go whose packages Spool can load. A yes names each of them, and
+/// one from before Spool knew a tool does not cover it.
+pub(super) const MORE: [&str; 1] = ["npm"];
+
 pub(super) struct Packages {
     dir: tempfile::TempDir,
-    /// A file that the project leaves out, such as its lock file, and that its check wants.
-    file: Option<&'static str>,
+    /// Whether a file of this name says which ones they are. Cargo and Go read theirs again in
+    /// the check, and end if one is not there. Node takes what lies there.
+    of: fn(&str) -> bool,
     /// What tells its tool where they are, in the words of a shell.
     env: &'static str,
 }
 
+/// In the folder of these packages: what goes over each copy of the project.
+const OVER: &str = "over";
+
 impl Packages {
     /// What this check needs, if it needs something and all of it could be loaded.
-    pub(super) fn get(clone: &Path, names: &[String], check: &[String]) -> Result<Option<Self>> {
-        let inside = Path::new(FOLDER);
-        if names.iter().any(|name| Path::new(name).starts_with(inside)) {
+    pub(super) fn get(
+        clone: &Path,
+        names: &[String],
+        check: &[String],
+        never: &[&str],
+    ) -> Result<Option<Self>> {
+        let tool = match check.first().map_or("", String::as_str) {
+            "npx" | "node" => "npm",
+            tool => tool,
+        };
+        let here = names.iter().any(|name| Path::new(name).starts_with(FOLDER));
+        if here || never.contains(&tool) {
             return Ok(None);
         }
         let dir = tempfile::tempdir()?;
-        let found = match check.first().map(String::as_str) {
-            Some("cargo") => cargo(dir.path(), clone, names)?,
-            Some("go") => go(dir.path(), clone, names)?,
-            _ => None,
+        let (of, env): (fn(&str) -> bool, _) = match tool {
+            "cargo" => (|_| false, cargo(dir.path(), clone, names)?),
+            "go" => (|_| false, go(dir.path(), clone, names)?),
+            "npm" => (npm::says, npm::load(dir.path(), clone, names)?),
+            _ => return Ok(None),
         };
-        Ok(found.map(|(file, env)| Self { dir, file, env }))
+        let fine = env.is_some() && stays(&dir.path().join(OVER), names)?;
+        Ok(env.filter(|_| fine).map(|env| Self { dir, of, env }))
+    }
+
+    /// Whether they are also the ones of the project with this change.
+    pub(super) fn fit(&self, edits: &Map<Option<String>>) -> bool {
+        let file = |name: &str| (self.of)(name.rsplit('/').next().unwrap_or(name));
+        !edits.keys().any(|name| file(name))
     }
 
     /// Put them into a copy of the project. Returns the command that has the check use them.
     pub(super) fn put(&self, copy: &Path, check: &[String]) -> Result<Vec<String>> {
-        prove::copy(&self.dir.path().join(FOLDER), &copy.join(FOLDER))?;
-        if let Some(file) = self.file {
-            fs::copy(self.dir.path().join("project").join(file), copy.join(file))?;
-        }
+        prove::copy(&self.dir.path().join(OVER), copy)?;
         let script = format!("{}; exec \"$@\"", self.env);
         let start = ["sh", "-c", &script, "spool-packages"].map(str::to_owned);
         Ok(start.into_iter().chain(check.iter().cloned()).collect())
     }
 }
 
-type Found = Option<(Option<&'static str>, &'static str)>;
+type Found = Option<&'static str>;
+
+/// The tools that a yes leaves out.
+pub(super) fn never(cargo_and_go: bool, loads: &[String]) -> Vec<&'static str> {
+    let more = MORE.into_iter();
+    let more = more.filter(|tool| !loads.iter().any(|one| one == tool));
+    let first = ["cargo", "go"].into_iter().filter(|_| !cargo_and_go);
+    first.chain(more).collect()
+}
+
+/// Whether all that was loaded lies in folders of its own, in which the project has nothing, and
+/// each link there stays in the project.
+fn stays(over: &Path, names: &[String]) -> Result<bool> {
+    let mut look = vec![(PathBuf::new(), false)];
+    while let Some((folder, own)) = look.pop() {
+        for item in fs::read_dir(over.join(&folder))? {
+            let item = item?;
+            let (kind, at) = (item.file_type()?, folder.join(item.file_name()));
+            let first = !own && (at.ends_with("node_modules") || at == Path::new(FOLDER));
+            let fine = if kind.is_dir() {
+                look.push((at.clone(), own || first));
+                !first || !names.iter().any(|name| Path::new(name).starts_with(&at))
+            } else if kind.is_symlink() {
+                own && leads_inside(&folder, &fs::read_link(item.path())?)
+            } else {
+                own || at == Path::new("Cargo.lock")
+            };
+            if !fine {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Whether a link in this folder of the project leads to something in the project. The way up
+/// has to come first: behind the name of another link, nobody knows where it goes.
+fn leads_inside(folder: &Path, to: &Path) -> bool {
+    use std::path::Component;
+    let (mut above, mut down) = (folder.components().count(), false);
+    to.components().all(|part| match part {
+        Component::ParentDir if !down && above > 0 => {
+            above -= 1;
+            true
+        }
+        Component::Normal(_) => {
+            down = true;
+            true
+        }
+        _ => false,
+    })
+}
 
 /// Each file of the project with such a name, and what is in it.
 fn texts(clone: &Path, names: &[String], file: &str) -> Result<Vec<String>> {
@@ -100,15 +175,23 @@ fn cargo(dir: &Path, clone: &Path, names: &[String]) -> Result<Found> {
     let manifest = manifest.to_str().context("Cargo needs a UTF-8 path")?;
     let mut run = vec!["cargo", "fetch", "--manifest-path", manifest];
     run.extend(lock.then_some("--locked"));
-    let home = dir.join(FOLDER).join("cargo");
+    let over = dir.join(OVER);
+    let home = over.join(FOLDER).join("cargo");
     let env = [("CARGO_HOME", home.as_path())];
     let env = env.map(|(name, value)| (name, value.as_os_str()));
     let got = load(dir, &run, &env)?;
-    let got = got && fs::read_to_string(project.join(LOCK)).is_ok_and(|lock| only_crates(&lock));
-    Ok(got.then_some((
-        (!lock).then_some(LOCK),
+    let made = project.join(LOCK);
+    if !got || !fs::read_to_string(&made).is_ok_and(|lock| only_crates(&lock)) {
+        return Ok(None);
+    }
+    if !lock {
+        // The check wants one, and many libraries leave theirs out.
+        fs::create_dir_all(&over)?;
+        fs::rename(made, over.join(LOCK))?;
+    }
+    Ok(Some(
         "export CARGO_HOME=\"$PWD/.spool-packages/cargo\" CARGO_NET_OFFLINE=true",
-    )))
+    ))
 }
 
 fn go(dir: &Path, clone: &Path, names: &[String]) -> Result<Found> {
@@ -124,7 +207,7 @@ fn go(dir: &Path, clone: &Path, names: &[String]) -> Result<Found> {
     let own: Vec<_> = names.iter().filter(own).cloned().collect();
     let project = dir.join("project");
     lay(clone, &own, &project)?;
-    let (kept, made) = (dir.join(FOLDER).join("go"), dir.join("built"));
+    let (kept, made) = (dir.join(OVER).join(FOLDER).join("go"), dir.join("built"));
     let env = [
         ("GOMODCACHE", kept.as_os_str()),
         ("GOCACHE", made.as_os_str()),
@@ -136,10 +219,7 @@ fn go(dir: &Path, clone: &Path, names: &[String]) -> Result<Found> {
         ("GOENV", "off".as_ref()),
     ];
     let got = load(&project, &["go", "mod", "download"], &env)?;
-    Ok(got.then_some((
-        None,
-        "export GOMODCACHE=\"$PWD/.spool-packages/go\" GOPROXY=off",
-    )))
+    Ok(got.then_some("export GOMODCACHE=\"$PWD/.spool-packages/go\" GOPROXY=off"))
 }
 
 /// Run a package manager there. Whether it got everything.
@@ -171,6 +251,38 @@ mod tests {
         assert!(only_crates("[[package]]\nname = \"own\"\n"));
         for other in ["git+https://x#1", "registry+https://x/index"] {
             assert!(!only_crates(&(lock(CRATES[0]) + &lock(other))), "{other}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_was_loaded_stays_in_its_own_folders() {
+        use std::os::unix::fs::symlink;
+        let names = ["libs/a/package.json", "libs/b/node_modules/own.js"].map(str::to_owned);
+        for (at, to, fine) in [
+            ("node_modules/left/index.js", "", true),
+            ("libs/a/node_modules/left/index.js", "", true),
+            (".spool-packages/go/left", "", true),
+            ("Cargo.lock", "", true),
+            ("node_modules/a", "../libs/a", true),
+            ("node_modules/.bin/a", "../a/cli.js", true),
+            ("libs/a/index.js", "", false),
+            ("index.js", "", false),
+            ("libs/b/node_modules/left.js", "", false),
+            ("a", "libs/a", false),
+            ("node_modules/a", "../../a", false),
+            ("node_modules/a", "/usr", false),
+            ("node_modules/.bin/a", "../a/../../x", false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join(at);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            if to.is_empty() {
+                fs::write(file, "").unwrap();
+            } else {
+                symlink(to, file).unwrap();
+            }
+            assert_eq!(stays(dir.path(), &names).unwrap(), fine, "{at} {to}");
         }
     }
 }

@@ -104,9 +104,9 @@ pub struct Options {
     for_seconds: Option<u64>,
     #[arg(skip)]
     standing: bool,
-    /// The yes to this is from before Spool could load packages.
+    /// The tools whose packages the yes to this does not cover.
     #[arg(skip)]
-    no_packages: bool,
+    never: Vec<&'static str>,
     /// Take at most so many jobs.
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
     limit: u32,
@@ -1445,8 +1445,8 @@ fn consent(
     }
     writeln!(
         out,
-        "- loads the packages that the project's check needs from their registry, and runs nothing\n\
-         \x20 of them,\n\
+        "- loads the packages that the project's check needs with Cargo, Go or npm from their\n\
+         \x20 registry, and runs nothing of them,\n\
          - runs that check in the sandbox of your pool,\n\
          - opens a pull request in your name, from a fork if you cannot write to the project.\n\
          Nobody reads the change before it is public. While {} of your requests are open in a project,\n\
@@ -1594,8 +1594,9 @@ impl<'a> Site<'a> {
     }
 
     fn passes(&self, edits: &Map<Option<String>>) -> Result<bool> {
-        if self.packages.get().is_none() && !self.options.no_packages {
-            let packages = Packages::get(&self.clone, &self.names, &self.check.argv)?;
+        if self.packages.get().is_none() {
+            let (argv, never) = (&self.check.argv, &self.options.never);
+            let packages = Packages::get(&self.clone, &self.names, argv, never)?;
             _ = self.packages.set(packages);
         }
         passes(
@@ -1604,7 +1605,10 @@ impl<'a> Site<'a> {
             &self.clone,
             &self.names,
             &self.check,
-            self.packages.get().and_then(Option::as_ref),
+            self.packages
+                .get()
+                .and_then(Option::as_ref)
+                .filter(|packages| packages.fit(edits)),
             edits,
         )
     }
