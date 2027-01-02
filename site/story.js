@@ -8,18 +8,18 @@ CanvasRenderingContext2D.prototype.roundRect ??= function (...box) { this.rect(.
 
 /* The story of the front page. One picture, four shapes: a tangle, a map, a night and a
    loop. Every tool keeps its bead and its piece of thread from one shape to the next.
-   On a wide window the picture stays and the words pass beside it. On a phone each part has
-   a window on the same sequence above its words. Each begins where the last ends;
-   the thumb drives the transitions in both directions. */
+   On a wide window the picture stays and the words pass beside it. On a phone the picture follows the thumb. */
 function story(canvas) {
   const root = one('.story'), steps = all('.step'), holes = all('.hole'), marks = all('[data-mark]')
   const still = matchMedia('(prefers-reduced-motion: reduce)'), dark = matchMedia('(prefers-color-scheme: dark)'), small = matchMedia('(max-width: 900px)')
+  const portrait = matchMedia('(orientation:portrait)')
   const POINTS = 24, CELL = 128, ROW = 8
   const sprite = new Image(), logo = new Image(), beads = document.createElement('canvas')
-  // Each film is a canvas with its size and the shapes it goes through. There is one, or one for each part.
   let films = [], fresh = [], ctx = canvas.getContext('2d'), W, H, wide, whole, color, tools, groups, spots = [], hot = -1, asked = 0, seed
-  let calm = still.matches, mapVisible = false
+  let calm = still.matches, mapVisible = false, continuous = false
   const seen = new Set()
+  const caption = document.createElement('p'); caption.className='stage-caption'; caption.hidden=true; canvas.after(caption)
+  Object.assign(caption.style,{position:'absolute',top:'100%',width:'100%',padding:'8px',background:'var(--paper)',textAlign:'center'})
 
   const random = () => (seed = seed * 16807 % 2147483647) / 2147483647
   const thread = at => Float64Array.from({length: POINTS * 2}, (_, j) => at((j >> 1) / (POINTS - 1))[j & 1])
@@ -73,7 +73,20 @@ function story(canvas) {
     wide = !small.matches
     steps[1].parentElement.classList.toggle('moving', still.matches && !calm)
     seed = 11
-    if (wide) {
+    continuous = !wide && portrait.matches && !still.matches
+    root.classList.toggle('continuous', continuous)
+    caption.hidden=true
+    for (const hole of holes) hole.style.visibility=continuous?'hidden':''
+    for (const control of all('.story a,.story summary,.story button')) control.style.scrollMarginTop=continuous?'54svh':''
+    const track=one('.track'), stage=one('.stage')
+    Object.assign(track.style,{display:continuous?'block':'',top:continuous?`${holes[0].getBoundingClientRect().top-root.getBoundingClientRect().top}px`:'',zIndex:continuous?'2':'',pointerEvents:continuous?'none':''})
+    Object.assign(stage.style,{height:continuous?'54svh':'',background:continuous?'var(--paper)':'',overflow:continuous?'visible':''})
+    if (continuous) {
+      size(canvas)
+      const box = {x:16,y:8,w:W-32,h:H-16}
+      tell(box)
+      films = [{el:canvas,W,H,tools,shapes:[tangle(box),map(box),night(box),loop(box)]}]
+    } else if (wide) {
       size(canvas)
       const left = max(...steps.slice(1).map(s => s.getBoundingClientRect().left + 480)) + 46, box = {x: left, y: 96, w: W - left - 48, h: H - 140}
       tell(box)
@@ -92,7 +105,6 @@ function story(canvas) {
     ask()
   }
 
-  // The wrapper scrolls past while the map itself stays put.
   function placePictures() {
     for (const film of films) if (film.hole) {
       if (film === films[1] && !calm) {
@@ -106,7 +118,6 @@ function story(canvas) {
   const progressAt = film => film === films[0] ? 1 : film === films[1] ? mapAt(film) :
     clamp((scrollY + innerHeight - film.top) / (innerHeight * .75))
 
-  /* Paint the current frame before attaching the canvas, including after a jump down the page. */
   function fit(film) {
     const {el, hole, W, H} = film, dpr = min(2, devicePixelRatio || 1)
     el.addEventListener('contextrestored', restorePicture)
@@ -122,7 +133,6 @@ function story(canvas) {
     watch.observe(el)
   }
 
-  /* Who is in the picture. A small one has half of each group. */
   function tell(box) {
     whole = wide || min(box.w, box.h) > 600
     groups = all('.tools section').map(el => {
@@ -228,7 +238,7 @@ function story(canvas) {
       if (r.row < 0) r.row = r.lane.rows.length
       r.lane.rows[r.row] = r.to
     }
-    if (!wide && box.h > box.w) return nightDown(box, lanes, runs, kept)
+    if (!wide && (continuous || box.h > box.w)) return nightDown(box, lanes, runs, kept)
     // On a phone in landscape everything is closer together.
     const top = box.y, room = box.h, foot = wide ? 40 : 26
     const start = min(...runs.map(r => r.from)) - 3e5, stop = max(...runs.map(r => r.to)) + 1e5
@@ -307,7 +317,7 @@ function story(canvas) {
 
   /* The thread round two reels, as in the name, starting with the part behind. */
   function loop(box) {
-    const upright = !wide && box.h > box.w, long = upright ? min(box.h, box.w * 1.9) : min(box.w, box.h * 1.9)
+    const upright = !wide && !continuous && box.h > box.w, long = upright ? min(box.h, box.w * 1.9) : min(box.w, box.h * 1.9)
     const r = long / 205 * 39, half = r * 47 / 39, lean = Math.acos(r / half), reach = Math.sqrt(half * half - r * r)
     const turn = (x, a, b) => ({long: Math.abs(b - a) * r, at: t => [x + r * cos(mix(a, b, t)), r * sin(mix(a, b, t))]})
     const across = way => ({long: 2 * reach, at: t => [way * mix(-1, 1, t) * (half - r * cos(lean)), mix(-1, 1, t) * r * sin(lean)]})
@@ -351,6 +361,14 @@ function story(canvas) {
     return 2 + clamp(-away[2] / (away[3] - away[2]))
   }
 
+  function phoneWhere() {
+    if (root.getBoundingClientRect().bottom <= 0) return null
+    const positions = holes.map(hole => hole.getBoundingClientRect().top + scrollY)
+    for (let i=1;i<positions.length;i++) if (scrollY < positions[i])
+      return i-1+clamp((scrollY-positions[i-1])/(positions[i]-positions[i-1]))
+    return 3
+  }
+
   function trace(line) {
     ctx.beginPath()
     ctx.moveTo(line[0], line[1])
@@ -386,10 +404,14 @@ function story(canvas) {
     if (painted !== round) return
     if (fresh.length) fit(fresh.shift()) // One for each frame, because a phone is slow.
     let alive = fresh.length > 0
-    if (wide) {
-      const position = where()
+    if (wide || continuous) {
+      const position = continuous ? phoneWhere() : where()
       if (position === null) return
       const s = calm ? max(1, Math.round(position)) : position
+      if (continuous) {
+        caption.hidden = !(s%1>.12 && s%1<.88)
+        if (!caption.hidden) caption.textContent=['Organize the tools','Turn work into proof','Carry proof into the next loop'][floor(s)]
+      }
       alive = show(films[0], s, calm ? 0 : now / 1000, clamp((s - 1.55) / .42)) && !calm && seen.has(canvas)
       if (!root.classList.contains('ready')) root.classList.add('ready')
     } else if (!calm) {
@@ -453,12 +475,23 @@ function story(canvas) {
     } else {
       pieces.forEach(pull)
       if (shown('map') > .98) jobs(t, pieces)
-      if (shown('map')) center(hub, shown('map') ** 3)
-      if (shown('night')) hours(time, shown('night') ** 3, play)
+      const label = v => continuous ? clamp((v-.5)*2) : v
+      if (label(shown('map'))) center(hub, label(shown('map')) ** 3)
+      if (label(shown('night'))) hours(time, label(shown('night')) ** 3, play)
     }
     spots.forEach(place)
     name(spots[hot])
     return shown('night') < .98
+  }
+
+  // On the small pinned drawing the geometry morphs; text appears only when
+  // its own shape has settled enough to be readable. Never ghost two labels.
+  function labelText(...args) {
+    const alpha=ctx.globalAlpha
+    if (continuous && alpha<.65) return
+    if (continuous) ctx.globalAlpha=1
+    ctx.fillText(...args)
+    ctx.globalAlpha=alpha
   }
 
   function center(hub, alpha) {
@@ -466,7 +499,7 @@ function story(canvas) {
     if (logo.naturalWidth) ctx.drawImage(logo, hub.x - hub.size / 2, hub.y - hub.size / 2, hub.size, hub.size)
     ctx.fillStyle = color.ink
     type(wide ? 15 : 12, 600)
-    for (const label of hub.labels) ctx.fillText(...label)
+    for (const label of hub.labels) labelText(...label)
     ctx.globalAlpha = 1
   }
 
@@ -542,8 +575,8 @@ function story(canvas) {
     type(11)
     for (const [h, at] of clock) {
       line(box.x + 34, at, merge + 13, at, color.line)
-      ctx.fillText(`${floor(h / 36e5) % 12 || 12}:${h % 36e5 ? '30' : '00'}`, box.x, at - 2)
-      ctx.fillText(h / 36e5 % 24 < 12 ? 'AM' : 'PM', box.x, at + 10)
+      labelText(`${floor(h / 36e5) % 12 || 12}:${h % 36e5 ? '30' : '00'}`, box.x, at - 2)
+      labelText(h / 36e5 % 24 < 12 ? 'AM' : 'PM', box.x, at + 10)
     }
     for (const l of lanes) for (let row = 0; row < l.rows.length; row++) {
       const u = l.left + (row + 1) * l.step
@@ -577,16 +610,16 @@ function story(canvas) {
     for (const l of lanes) if (tools[l.tool] && lanes.find(o => o.tool === l.tool) !== l) bead(tools[l.tool].cell, l.middle, box.y + 32, 30, 0, alpha)
     ctx.fillStyle = color.ink
     type(14, 600)
-    ctx.fillText('Spool graph', box.x, box.y + 12)
+    labelText('Spool graph', box.x, box.y + 12)
     if (logo.naturalWidth) ctx.drawImage(logo, merge - 14, box.y + 18, 28, 28)
     ctx.textAlign = 'center'
     type(labelSize, 600)
     for (const {label} of lanes) {
-      ctx.fillText(label.main, label.x, box.y + 60)
-      if (label.other) ctx.fillText(label.other, label.x, box.y + 75)
+      labelText(label.main, label.x, box.y + 60)
+      if (label.other) labelText(label.other, label.x, box.y + 75)
     }
-    ctx.fillText(String(done.length), merge, box.y + 60)
-    ctx.fillText('merged', merge, box.y + 75)
+    labelText(String(done.length), merge, box.y + 60)
+    labelText('merged', merge, box.y + 75)
     ctx.textAlign = 'left'
     ctx.globalAlpha = 1
   }
@@ -691,6 +724,7 @@ function story(canvas) {
     for (const el of [canvas, ...holes, ...all('.step > :not(details)')]) size.observe(el)
     watch.observe(canvas)
     addEventListener('scroll', () => { wind(); ask() }, {passive: true})
+    portrait.addEventListener('change', measure)
     root.addEventListener('pointermove', point)
     // After a history-cache restore, detached bitmaps may no longer contain what was painted.
     // Start a new round; any painting that was suspended in the previous round stops.

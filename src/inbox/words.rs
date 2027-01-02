@@ -635,6 +635,14 @@ pub(super) const WORDS: &[Words] = &[
         ],
         best: "",
         nothing: "If you do nothing, it stays open and does not land." },
+    Words { of: "stranger.astray", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "The change on GitHub. Revert is at the end of its page.", ""),
+            way("go", "", "It stays in that branch.", "You left it where it landed."),
+        ],
+        best: "",
+        nothing: "If you do nothing, it stays in that branch." },
     Words { of: "maintainer", several: "",
         ask: "", why: "",
         answers: &[
