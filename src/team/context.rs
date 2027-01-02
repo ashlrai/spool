@@ -165,12 +165,13 @@ impl Team {
             .collect()
     }
 
-    /// Messages that were done before this moment. One stays while another one that stays
+    /// Messages that were done so many seconds ago. One stays while another one that stays
     /// answers it or is a copy of it, or while a job knows it. What went out through a channel
     /// stays, because its thread hangs on it. Of what came back the channel keeps the ID.
-    pub fn done(&self, before: u64) -> BTreeSet<String> {
+    pub fn done(&self, seconds: u64, now: u64) -> BTreeSet<String> {
         let done = |id: &str, m: &Message| {
-            m.acknowledged_at.is_some_and(|at| at < before)
+            m.acknowledged_at
+                .is_some_and(|at| crate::store::went_by(at, seconds, now))
                 && !self.bus.outgoing(id)
                 && !self.promoted.contains_key(id)
         };

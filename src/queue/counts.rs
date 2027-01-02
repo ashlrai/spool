@@ -372,7 +372,7 @@ impl Queue<'_> {
             let mut unreadable = Vec::new();
             let mut stale = false;
             for id in self.active_ids(false)? {
-                match self.get_at(&id, Some(ledger)) {
+                match self.usable(&id, Some(ledger)) {
                     Ok(e) if e.open() => entries.push(e),
                     Ok(_) => stale = true,
                     Err(_) if self.has_job(&id)? => unreadable.push(id),
@@ -438,7 +438,7 @@ impl Queue<'_> {
         let (mut entries, mut unreadable) = (vec![], vec![]);
         let active = self.active_ids(false).ok()?;
         for id in &active {
-            match self.get_at(id, Some(ledger)) {
+            match self.usable(id, Some(ledger)) {
                 // The run of one that is open can say that it was given up.
                 Ok(e) if !e.status.finished() || e.status == Status::Abandoned => entries.push(e),
                 Ok(_) => return None,

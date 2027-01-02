@@ -435,6 +435,45 @@ class UpdateTests(unittest.TestCase):
         self.assertFalse(back["verified"])
         self.assertEqual(back["local_sha256"], identity["checksum"])
 
+    def test_adopting_an_existing_cli_hashes_its_backup_once(self):
+        app = self.app(self.tag[1:])
+        path = app.destination
+        path.parent.mkdir(parents=True)
+        path.write_bytes(self.files[self.asset])
+        path.chmod(0o700)
+        identity = dict(running=str(path), checksum=updater.digest(path))
+        with patch.object(updater.shutil, "copyfile", side_effect=lambda src, dst: dst.write_bytes(b"changed")):
+            with self.assertRaisesRegex(updater.Stop, "digest_mismatch"):
+                app.run("adopt", None, **identity)
+        with patch.object(updater, "digest", wraps=updater.digest) as hashed:
+            app.run("adopt", None, **identity)
+        row = json.loads(app.record.read_bytes())["installed"]
+        backup = app.paths(row)[0]
+        self.assertEqual(sum(call.args[0] == backup for call in hashed.call_args_list), 1)
+        self.assertEqual(row["asset"], identity["checksum"])
+        self.assertEqual(backup.read_bytes(), self.files[self.asset])
+
+    def test_adopt_refuses_a_cli_changed_after_its_first_check(self):
+        app = self.app()
+        identity = self.developer_build(app.current)
+        path = app.destination
+        path.parent.mkdir(parents=True)
+        path.write_bytes(Path(identity["running"]).read_bytes())
+        path.chmod(0o700)
+        digest = updater.digest
+
+        def changed(file):
+            result = digest(file)
+            if file == path and result == identity["checksum"]:
+                path.write_bytes(b"operator data")
+            return result
+
+        with patch.object(updater, "digest", side_effect=changed):
+            with self.assertRaisesRegex(updater.Stop, "destination_changed"):
+                app.run("adopt", None, **identity)
+        self.assertEqual(path.read_bytes(), b"operator data")
+        self.assertFalse(app.record.exists())
+
     def test_adopt_drops_a_staged_release_that_is_not_newer(self):
         staged = self.app().run("stage", self.tag)
         adopted = self.app("1.0.0").run("adopt", None, **self.developer_build("1.0.0"))
@@ -827,6 +866,23 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(result["local_sha256"], updater.digest(Path(result["path"])))
         return result
 
+    def test_install_reports_the_staged_source_mode_on_mismatch(self):
+        staged = self.local_build("v1.0.0")
+        args = ["install.py", "install", "--kind", self.kind, "--current", "0.9.0", "--tag", self.tag]
+        updater.fetch.reset_mock()
+        with patch.object(sys, "argv", args), patch.object(Path, "home", return_value=self.home), \
+             patch.object(updater, "host", return_value=self.target):
+            reply = updater.main()
+            self.assertEqual((reply["status"], reply["reason"], reply["tag"], reply["source"]),
+                             ("error", "source_mode_mismatch", self.tag, True))
+            self.assertFalse(reply["verified"])
+            self.assertFalse(self.app().destination.exists())
+            args.append("--source")
+            installed = updater.main()
+        self.assertEqual(installed["status"], "installed")
+        self.assertEqual(installed["local_sha256"], staged["local_sha256"])
+        updater.fetch.assert_not_called()
+
     def test_local_source_is_explicit_and_rollback_binds_the_prior_product(self):
         first = self.local_build("v1.0.0")
         self.assertFalse(self.app().destination.exists())
@@ -944,6 +1000,35 @@ class UpdateTests(unittest.TestCase):
             builder.assert_not_called()
         self.assertEqual(updater.fetch.call_count, 6)
 
+    def test_repeated_staging_writes_one_receipt_and_checks_every_proof(self):
+        with patch.object(updater, "write", wraps=updater.write) as saved:
+            first = self.app().run("stage", self.tag)
+            for _ in range(19):
+                self.assertEqual(self.app().run("stage", self.tag), first)
+            self.assertEqual(saved.call_count, 1)
+            self.assertEqual(sum(c[1:3] == ("attestation", "verify") for c in self.calls), 20)
+            self.bad_subject = True
+            with self.assertRaisesRegex(updater.Stop, "subject_mismatch"):
+                self.app().run("stage", self.tag)
+            self.assertEqual(saved.call_count, 1)
+        self.assertEqual(self.app().run("status", None)["path"], first["path"])
+
+    def test_restaging_skips_hashing_files_of_the_wrong_size(self):
+        app = self.app()
+        staged = app.run("stage", self.tag)
+        for name, checks in ((self.asset, 3), (self.bundle, 1)):
+            with self.subTest(name=name):
+                old = Path(staged["path"]).with_name(name)
+                data = self.files[name]
+                old.write_bytes(data * 32)
+                with patch.object(updater, "digest", wraps=updater.digest) as hashed:
+                    staged = app.run("stage", self.tag)
+                paths = (call.args[0] for call in hashed.call_args_list)
+                self.assertEqual(sum(path.stat().st_size for path in paths if path.name == name),
+                                 checks * len(data))
+                self.assertEqual(Path(staged["path"]).with_name(name).read_bytes(), data)
+                self.assertEqual(old.read_bytes(), data * 32)
+
     def test_cached_bytes_are_reverified_before_install(self):
         stage = self.app().run("stage", None)
         self.assertFalse(self.app().destination.exists())
@@ -951,6 +1036,43 @@ class UpdateTests(unittest.TestCase):
         with self.assertRaisesRegex(updater.Stop, "digest_mismatch"):
             self.app().run("install", self.tag)
         self.assertFalse(self.app().destination.exists())
+
+    def test_install_rejects_a_cli_changed_during_backup(self):
+        self.install("v1.0.0")
+        app = self.app("1.0.0")
+        before = app.destination.read_bytes()
+        self.release("v1.1.0")
+        app.run("stage", self.tag)
+        link = updater.os.link
+
+        def changed(source, backup):
+            link(source, backup)
+            if source == app.destination:
+                # The version check ignores trailing whitespace.
+                backup.with_name(source.name).write_bytes(self.files[self.asset] + b"\n")
+
+        self.calls.clear()
+        with patch.object(updater.os, "link", side_effect=changed):
+            with self.assertRaisesRegex(updater.Stop, "digest_mismatch"):
+                app.run("install", self.tag)
+        self.assertFalse(any(c[1:] == ("--version",) and isinstance(c[0], Path) for c in self.calls))
+        self.assertEqual(app.destination.read_bytes(), before)
+        self.assertEqual(app.run("install", self.tag)["previous"], "1.0.0")
+        self.assertEqual(app.destination.read_bytes(), self.files[self.asset])
+
+    def test_install_checks_the_final_digest_before_running_the_cli(self):
+        app = self.app()
+        app.run("stage", self.tag)
+        digest = updater.digest
+
+        def changed(path):
+            return "0" * 64 if path == app.destination else digest(path)
+
+        with patch.object(updater, "digest", side_effect=changed):
+            with self.assertRaisesRegex(updater.Stop, "recovery_conflict"):
+                app.run("install", self.tag)
+        self.assertNotIn((app.destination, "--version"), self.calls)
+        self.assertTrue(self.app().run("status", None)["pending"])
 
     def test_the_new_sidecar_can_finish_an_older_managed_cli(self):
         self.install("v1.0.0")
@@ -993,6 +1115,22 @@ class UpdateTests(unittest.TestCase):
             self.app().run("install", self.tag)
         self.assertEqual(app.destination.read_bytes(), b"operator modified")
         self.assertFalse(self.app().run("status", None)["managed"])
+
+    def test_install_reports_a_full_disk_and_can_retry_without_staging_again(self):
+        self.install("v1.0.0")
+        app = self.app("1.0.0")
+        before = app.destination.read_bytes()
+        self.release("v1.1.0")
+        app.run("stage", self.tag)
+        args = ["install.py", "install", "--kind", "cli", "--current", app.current, "--tag", self.tag]
+        with patch.object(sys, "argv", args), patch.object(Path, "home", return_value=self.home), \
+             patch.object(updater, "host", return_value=self.target), \
+             patch.object(updater.os, "fsync", side_effect=OSError(errno.ENOSPC, "no space")):
+            reply = updater.main()
+        self.assertEqual((reply["status"], reply["reason"]), ("error", "disk_full"))
+        self.assertEqual(app.destination.read_bytes(), before)
+        app.run("install", self.tag)
+        self.assertEqual(app.destination.read_bytes(), self.files[self.asset])
 
     def test_steady_cli_path_and_explicit_rollback(self):
         first = self.install("v1.0.0")
@@ -1064,6 +1202,47 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(app.destination.read_bytes(), native_binary(self.target, b"spool 1.0.0\n"))
         self.assertEqual(self.app().run("install", self.tag)["installed"], "1.1.0")
 
+    def test_keeper_waits_for_workers_before_recovery(self):
+        path = self.interrupt(PowerLoss())
+        app = self.app()
+        journal = app.record.read_bytes()
+        pending = path.read_bytes()
+        self.release("v1.0.0")  # The interrupted release was withdrawn.
+        state = self.home / ".spool"
+        (state / "queue").mkdir(parents=True)
+        keeper = updater.Keeper(self.home, self.target, state=state)
+        keeper.BRIEF = 0
+        env = {"XDG_CONFIG_HOME": str(self.home / "config"), "DISABLE_UPDATES": "0"}
+        with patch.dict(os.environ, env):
+            with updater.exclusive(state / "queue/worker.lock"):
+                report = keeper.run("due")
+            self.assertEqual(app.record.read_bytes(), journal)
+            self.assertEqual(path.read_bytes(), pending)
+            row = report["places"][str(path)]
+            self.assertEqual((row["state"], row["reason"]), ("waiting", "at_work"))
+            with patch.object(updater.time, "time", return_value=report["next_at"]):
+                keeper.run("due")
+        self.assertFalse(app.run("status", None)["pending"])
+        self.assertEqual(path.read_bytes(), self.files[self.asset])
+
+    def test_keeper_preserves_recovery_when_the_backup_is_missing(self):
+        path = self.interrupt(PowerLoss())
+        app = self.app()
+        before = app.record.read_bytes()
+        backup = app.transaction(json.loads(before)["pending"]["slot"]) / "previous"
+        saved = backup.rename(self.home / "previous")
+        env = {"XDG_CONFIG_HOME": str(self.home / "config"), "DISABLE_UPDATES": "0"}
+        with patch.dict(os.environ, env):
+            report = updater.Keeper(self.home, self.target).run("due")
+        row = report["places"][str(path)]
+        self.assertEqual(row["state"], "waiting")
+        self.assertEqual(row["reason"], "recovery_conflict")
+        self.assertEqual(app.record.read_bytes(), before)
+        self.assertEqual(path.read_bytes(), self.files[self.asset])
+        saved.rename(backup)
+        self.assertEqual(app.run("recover", None)["status"], "recovered")
+        self.assertEqual(path.read_bytes(), native_binary(self.target, b"spool 1.0.0\n"))
+
     def test_recovery_refuses_a_foreign_replacement(self):
         path = self.interrupt(PowerLoss())
         path.write_bytes(b"unexpected")
@@ -1071,6 +1250,95 @@ class UpdateTests(unittest.TestCase):
             self.app().run("recover", None)
         self.assertEqual(path.read_bytes(), b"unexpected")
         self.assertTrue(self.app().run("status", None)["pending"])
+
+    def test_unsupported_keeper_uses_the_shared_update_lock(self):
+        keeper = updater.Keeper(self.home, None)
+        updater.tree(self.home, keeper.base, create=True)
+        updater.Keeper(self.home, self.target).hold(self.app().destination, "1.0.0", "1.1.0", None)
+        before = keeper.record.read_bytes()
+        with patch.dict(os.environ, {"DISABLE_UPDATES": "0"}):
+            with updater.exclusive(keeper.base / "auto.lock"), self.assertRaisesRegex(updater.Stop, "update_busy"):
+                keeper.run("due")
+            self.assertEqual(keeper.record.read_bytes(), before)
+            report = keeper.run("due")
+        self.assertEqual(report["status"], "unsupported")
+        saved = json.loads(keeper.record.read_bytes())
+        self.assertEqual((saved["reason"], saved["held"]), ("unsupported_platform", "1.1.0"))
+
+    def test_keeper_leaves_unrelated_fields_out_of_update_reports(self):
+        keeper = updater.Keeper(self.home, self.target)
+        updater.tree(self.home, keeper.base, create=True)
+        saved = b'{"version":1,"held":"1.1.0","next_at":101,"private":"other job"}'
+        keeper.record.write_bytes(saved)
+        with patch.dict(os.environ, {"DISABLE_UPDATES": "0"}), patch.object(updater.time, "time", return_value=100):
+            report = keeper.run("due")
+        self.assertEqual(report, {"version": 1, "status": "not_due", "places": {}, "held": "1.1.0", "next_at": 101})
+        self.assertEqual(keeper.record.read_bytes(), saved)
+
+    def test_keeper_rejects_linked_update_records(self):
+        keeper = updater.Keeper(self.home, self.target)
+        updater.tree(self.home, keeper.base, create=True)
+        other = self.home / "other.json"
+        other.write_bytes(b'{"private":"other job"}')
+        links = (os.link,) if os.name == "nt" else (os.link, os.symlink)
+        for link in links:
+            link(other, keeper.record)
+            with self.subTest(link=link.__name__), patch.dict(os.environ, {"DISABLE_UPDATES": "0"}):
+                with self.assertRaisesRegex(updater.Stop, "unsafe_file"):
+                    keeper.run("due")
+                self.assertTrue(keeper.record.samefile(other))
+                self.assertNotIn("private", keeper.data)
+            keeper.record.unlink()
+        self.assertFalse(self.calls)
+
+    def test_keeper_preserves_a_rollback_hold_when_it_cannot_read_auto_json(self):
+        path = Path(self.install("v1.0.0")["path"])
+        before = path.read_bytes()
+        self.install("v1.1.0")
+        self.app().run("rollback", None)
+        keeper = updater.Keeper(self.home, self.target)
+        saved = keeper.record.read_bytes()
+        read = Path.read_bytes
+
+        def unreadable(file):
+            if file == keeper.record:
+                raise PermissionError
+            return read(file)
+
+        env = {"XDG_CONFIG_HOME": str(self.home / "config"), "DISABLE_UPDATES": "0"}
+        with patch.dict(os.environ, env):
+            with patch.object(Path, "read_bytes", unreadable), self.assertRaises(PermissionError):
+                keeper.run("due")
+            self.assertEqual(keeper.record.read_bytes(), saved)
+            self.calls.clear()
+            for broken, reason in ((saved[:-1], "invalid_metadata"),
+                                   (saved[:-1] + b',"held":null}', "invalid_metadata"),
+                                   (b"[]", "invalid_state")):
+                with self.subTest(broken=broken):
+                    keeper.record.write_bytes(broken)
+                    with self.assertRaisesRegex(updater.Stop, reason):
+                        keeper.run("due")
+                    self.assertEqual(keeper.record.read_bytes(), broken)
+                    self.assertEqual(path.read_bytes(), before)
+            self.assertFalse(self.calls)
+            keeper.record.write_bytes(saved)
+            report = keeper.run("due")
+        self.assertEqual(report["places"][str(path)]["state"], "held")
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_rollback_keeps_the_prior_hold_if_the_mac_app_reopens(self):
+        self.kind, self.target = "desktop", updater.MAC
+        self.install("v1.0.0")
+        current = self.install("v1.1.0")
+        app = self.app()
+        keeper = updater.Keeper(self.home, self.target)
+        keeper.hold(app.destination, "1.1.0", "1.2.0", None)
+        with patch.object(updater, "in_use", side_effect=[False, True]):
+            with self.assertRaisesRegex(updater.Stop, "desktop_running"):
+                app.run("rollback", None)
+        keeper.load()
+        self.assertEqual(keeper.data["held"], "1.2.0")
+        self.assertEqual(updater.fingerprint(app.destination), current["installed_sha256"])
 
     def test_macos_swap_waits_for_exit_and_restores_the_complete_bundle(self):
         self.kind, self.target = "desktop", updater.MAC
@@ -1129,6 +1397,22 @@ class UpdateTests(unittest.TestCase):
                 with self.assertRaisesRegex(updater.Stop, "invalid_app"):
                     self.app().run("stage", self.tag)
                 self.assertFalse(self.app().record.exists())
+
+    def test_mac_package_looks_up_each_required_file_once(self):
+        path = self.home / "Spool.app.zip"
+        with zipfile.ZipFile(path, "w") as package:
+            for i in range(32):
+                package.writestr(f"Spool.app/Contents/Resources/{i}", b"")
+        with self.assertRaisesRegex(updater.Stop, "invalid_app"):
+            updater.inspect_package(path, updater.MAC, self.tag[1:])
+        with zipfile.ZipFile(path, "a") as package, zipfile.ZipFile(io.BytesIO(archive(self.tag))) as app:
+            for entry in app.infolist():
+                package.writestr(entry.filename, app.read(entry))
+        with patch.object(zipfile.ZipFile, "namelist", autospec=True, side_effect=zipfile.ZipFile.namelist) as listed, \
+             patch.object(zipfile.ZipFile, "getinfo", autospec=True, side_effect=zipfile.ZipFile.getinfo) as found:
+            updater.inspect_package(path, updater.MAC, self.tag[1:])
+        listed.assert_not_called()
+        self.assertEqual(found.call_count, 3)
 
     def test_corrupt_mac_archive_reports_invalid_app(self):
         self.kind, self.target = "desktop", updater.MAC
@@ -1379,6 +1663,32 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(self.app().run("adopt", None, **identity)["status"], "adopted")
         self.assertEqual(len(list(app.base.glob("cache-*"))), 1)
 
+    def test_install_without_a_tag_reports_tag_required(self):
+        app = self.app()
+        with self.assertRaisesRegex(updater.Stop, "tag_required"):
+            app.run("install", None)
+        with self.assertRaisesRegex(updater.Stop, "not_staged"):
+            app.run("install", self.tag)
+        app.run("stage", self.tag)
+        with updater.exclusive(app.base / "lock"), self.assertRaisesRegex(updater.Stop, "tag_required"):
+            app.run("install", None)
+        self.assertFalse(app.destination.exists())
+
+    def test_install_reports_a_different_staged_tag(self):
+        app = self.app()
+        app.run("stage", self.tag)
+        updater.fetch.reset_mock()
+        args = ["install.py", "install", "--kind", "cli", "--current", app.current, "--tag", "v1.1.0"]
+        with patch.object(sys, "argv", args), patch.object(Path, "home", return_value=self.home), \
+             patch.object(updater, "host", return_value=self.target):
+            reply = updater.main()
+        self.assertEqual((reply["status"], reply["reason"], reply["staged"]),
+                         ("error", "tag_mismatch", "1.0.0"))
+        self.assertFalse(app.destination.exists())
+        app.run("install", "v" + reply["staged"])
+        self.assertEqual(app.destination.read_bytes(), self.files[self.asset])
+        updater.fetch.assert_not_called()
+
     def test_duplicate_activation_is_serialized(self):
         app = self.app()
         app.run("stage", None)
@@ -1468,6 +1778,23 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual(load(updater.MIB), 17 * updater.MIB)
             self.assertGreater(clock, 1200)
 
+    def test_release_downloads_share_one_tls_context(self):
+        class Reply(io.BytesIO):
+            status = 200
+            headers = {}
+
+        with patch.object(updater, "build_opener") as opener, \
+             patch.object(updater, "HTTPSHandler", wraps=updater.HTTPSHandler) as https:
+            for i in range(20):
+                opener.return_value.open.return_value = Reply(str(i).encode())
+                self.assertEqual(self.download(f"https://api.github.com/releases/{i}", updater.MIB), i)
+        self.assertEqual(opener.return_value.open.call_count, 20)
+        contexts = {call.kwargs["context"] for call in https.call_args_list}
+        self.assertEqual(len(contexts), 1)
+        context = contexts.pop()
+        self.assertEqual(context.verify_mode, updater.ssl.CERT_REQUIRED)
+        self.assertTrue(context.check_hostname)
+
     def test_a_dropped_download_connection_is_a_network_error(self):
         class Dropped:
             status = 200
@@ -1508,6 +1835,30 @@ class UpdateTests(unittest.TestCase):
                 with self.assertRaisesRegex(updater.Stop, reason):
                     self.download("https://github.com/example", updater.MIB, Full())
 
+    def test_a_null_release_reply_keeps_the_staged_update(self):
+        self.install("v1.0.0")
+        self.release("v1.1.0")
+        staged = Path(self.app().run("stage", self.tag)["path"])
+        url = f"https://api.github.com/repos/{updater.REPO}/releases/latest"
+
+        class Reply(io.BytesIO):
+            status = 200
+            headers = {}
+
+        def api(path):
+            return self.download(url, 2 * updater.MIB) if path == "/releases/latest" else self.api(path)
+
+        with patch.dict(os.environ, {"DISABLE_UPDATES": "0"}), \
+             patch.object(updater, "api", side_effect=api), patch.object(updater, "build_opener") as opener:
+            opener.return_value.open.side_effect = lambda *args, **kwargs: Reply(b"null")
+            report = updater.Keeper(self.home, self.target).run("due")
+            self.assertEqual(report["reason"], "invalid_metadata")
+            self.assertEqual(self.app().run("status", None)["staged"], "1.1.0")
+            self.assertEqual(staged.read_bytes(), self.files[self.asset])
+            opener.return_value.open.side_effect = updater.HTTPError(url, 404, "Not Found", {}, None)
+            updater.Keeper(self.home, self.target).run("check")
+        self.assertFalse(staged.exists())
+
     def test_a_cut_off_api_answer_is_a_network_error(self):
         class Socket:
             def __init__(self, body):
@@ -1541,6 +1892,125 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(reply["status"], "error")
         self.assertNotIn("PRIVATE_RAW_DATA", json.dumps(reply))
 
+    def test_broken_off_skips_metadata_reads_for_cache_folders(self):
+        caches = {self.home / f"cache-{i:032x}" for i in range(32)}
+        for folder in caches:
+            folder.mkdir()
+        old = self.home / "tmp12345678"
+        old.write_bytes(b"partial")
+        os.utime(old, (1, 1))
+        with patch.object(Path, "lstat", autospec=True, side_effect=Path.lstat) as checked:
+            updater.broken_off(self.home)
+        self.assertEqual(sum(call.args[0] in caches for call in checked.call_args_list), 0)
+        self.assertEqual(set(self.home.iterdir()), caches)
+
+    @unittest.skipIf(os.name == "nt", "Windows symlinks require extra user privileges")
+    def test_tidy_skips_linked_parcel_folders_and_files(self):
+        keeper = updater.Keeper(self.home, self.target)
+        keeper.base.mkdir(parents=True)
+        parcels = keeper.base / "parcels"
+        other = self.home / "elsewhere"
+        other.mkdir()
+        saved = other / "asset"
+        saved.write_bytes(b"saved")
+        os.utime(saved, (1, 1))
+        parcels.symlink_to(other, target_is_directory=True)
+        keeper.tidy()
+        self.assertTrue(saved.is_file())
+        parcels.unlink()
+        parcels.mkdir()
+        link = parcels / "link"
+        link.symlink_to(saved)
+        old = parcels / "old"
+        old.touch()
+        os.utime(old, (1, 1))
+        keeper.tidy()
+        self.assertEqual(list(parcels.iterdir()), [link])
+        self.assertEqual(saved.read_bytes(), b"saved")
+
+    def test_sweep_only_removes_old_caches_and_transactions_in_their_own_folders(self):
+        app = self.app()
+        beside = app.destination.parent
+        cache = "cache-" + "a" * 32
+        transaction = ".spool-update-" + "b" * 32
+        for parent in (app.base, beside):
+            for name in (cache, transaction):
+                folder = parent / name
+                folder.mkdir(parents=True)
+                (folder / "data").write_bytes(b"saved")
+                os.utime(folder, (1, 1))
+        updater.Keeper(self.home, self.target).sweep(app)
+        self.assertFalse((app.base / cache).exists())
+        self.assertFalse((beside / transaction).exists())
+        self.assertEqual((beside / cache / "data").read_bytes(), b"saved")
+        self.assertEqual((app.base / transaction / "data").read_bytes(), b"saved")
+
+    def test_keeper_does_not_repeat_an_install_that_finished_before_the_lock(self):
+        path = Path(self.install("v1.0.0")["path"])
+        before = path.read_bytes()
+        self.release("v1.1.0")
+        self.app().run("stage", self.tag)
+        updater.fetch.reset_mock()
+        here = updater.here
+
+        def finish_install(kind, path, target):
+            found = here(kind, path, target)
+            if found == "1.0.0":
+                self.app().run("install", self.tag)
+            return found
+
+        env = {"XDG_CONFIG_HOME": str(self.home / "config"), "DISABLE_UPDATES": "0"}
+        with patch.dict(os.environ, env), patch.object(updater, "here", side_effect=finish_install):
+            updater.Keeper(self.home, self.target).run("due")
+        self.assertEqual(path.read_bytes(), self.files[self.asset])
+        updater.fetch.assert_not_called()
+        self.app().run("rollback", None)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_keeper_replaces_a_staged_update_that_lost_its_proof(self):
+        path = Path(self.install("v1.0.0")["path"])
+        self.release("v1.1.0")
+        env = {"XDG_CONFIG_HOME": str(self.home / "config"), "DISABLE_UPDATES": "0"}
+        with patch.dict(os.environ, env), patch.object(updater, "worker_active", return_value=False):
+            with patch.object(updater, "in_use", return_value=True):
+                updater.Keeper(self.home, self.target).run("due")
+            staged = Path(self.app().run("status", None)["path"])
+            keeper = updater.Keeper(self.home, self.target)
+            self.assertTrue(keeper.look("1.1.0")["places"][0]["staged"])
+            staged.with_name(self.bundle).unlink()
+            self.assertFalse(keeper.look("1.1.0")["places"][0]["staged"])
+            keeper.run("pause")
+        self.assertEqual(path.read_bytes(), self.files[self.asset])
+
+    def test_a_damaged_staged_update_is_downloaded_again_on_retry(self):
+        path = Path(self.install("v1.0.0")["path"])
+        before = path.read_bytes()
+        self.release("v1.1.0")
+        env = {"XDG_CONFIG_HOME": str(self.home / "config"), "DISABLE_UPDATES": "0"}
+        with patch.dict(os.environ, env):
+            with patch.object(updater, "in_use", return_value=True):
+                updater.Keeper(self.home, self.target).run("due")
+            staged = Path(self.app().run("status", None)["path"])
+            staged.write_bytes(b"x" * staged.stat().st_size)
+            failed = updater.Keeper(self.home, self.target).run("pause")
+            self.assertEqual(failed["places"][str(path)]["reason"], "digest_mismatch")
+            self.assertEqual(path.read_bytes(), before)
+            with patch.object(updater.time, "time", return_value=failed["next_at"]):
+                updater.Keeper(self.home, self.target).run("due")
+        self.assertEqual(path.read_bytes(), self.files[self.asset])
+
+    def test_a_failed_update_retries_after_the_clock_moves_back(self):
+        path = self.install("v1.0.0")["path"]
+        self.release("v1.1.0")
+        keeper = updater.Keeper(self.home, self.target)
+        now = 100000
+        old = {"version": "1.0.0", "to": "1.1.0", "since": now + 86400, "tries": 2, "state": "failed"}
+        keeper.save(places={path: old}, next_at=old["since"] + keeper.EVERY)
+        env = {"XDG_CONFIG_HOME": str(self.home / "config"), "DISABLE_UPDATES": "0"}
+        with patch.dict(os.environ, env), patch.object(updater.time, "time", return_value=now):
+            keeper.run("due")
+        self.assertEqual(Path(path).read_bytes(), self.files[self.asset])
+
     def test_a_failed_update_is_retried_after_a_day_without_manual_intervention(self):
         self.release("v1.1.0")
         folder = self.home / ".local/bin"
@@ -1566,6 +2036,48 @@ class UpdateTests(unittest.TestCase):
             patches.enter_context(patch.object(app, "activate", return_value={"status": "installed"}))
             result = keeper.renew(app, path, row, old, now)
         self.assertEqual((result["state"], result["version"]), ("current", "1.1.0"))
+
+    def test_rest_holds_both_factory_locks_until_the_update_finishes(self):
+        state = self.home / ".spool"
+        locks = (state / "software.lock", state / "queue/worker.lock")
+        keeper = updater.Keeper(self.home, self.target, state=state)
+        with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.home / "config")}):
+            self.assertFalse(keeper.works())
+            self.assertFalse(state.exists())
+            (state / "queue").mkdir(parents=True)
+            for _ in range(2):  # The first pass creates the locks. The next finds them there.
+                with keeper.rest(0):
+                    for lock in locks:
+                        with self.assertRaisesRegex(updater.Stop, "update_busy"), updater.exclusive(lock):
+                            pass
+                self.assertFalse(keeper.works())
+
+    def test_places_resolves_each_cli_path_once(self):
+        paths = [self.app().destination, self.home / ".local/bin/spool"]
+        for path in paths:
+            path.parent.mkdir(parents=True)
+            path.touch()
+        other = self.home / "spool"
+        other.touch()
+        for running, expected in ((paths[0], paths), (other, [*paths, other])):
+            keeper = updater.Keeper(self.home, self.target, running)
+            with patch.object(Path, "resolve", autospec=True, side_effect=Path.resolve) as resolved:
+                places = keeper.places()
+            self.assertEqual(resolved.call_count, len(expected))
+            self.assertEqual(places, [(path, "cli") for path in expected])
+
+    def test_look_respects_a_rollback_before_the_first_automatic_check(self):
+        self.install("v1.0.0")
+        self.install("v1.2.0")
+        self.app().run("rollback", None)
+        keeper = updater.Keeper(self.home, self.target)
+        env = {"XDG_CONFIG_HOME": str(self.home / "config"), "DISABLE_UPDATES": "0"}
+        with patch.dict(os.environ, env), patch.object(updater, "worker_active", return_value=False):
+            for number in ("1.1.0", "1.2.0"):
+                row = keeper.look(number)["places"][0]
+                self.assertFalse(row["behind"])
+                self.assertEqual((row["state"], row["to"]), ("held", number))
+            self.assertTrue(keeper.look("1.3.0")["places"][0]["behind"])
 
     def test_look_checks_factory_locks_at_most_once_across_places(self):
         for folder in (self.home / ".local/share/spool/bin", self.home / ".local/bin"):
@@ -1614,7 +2126,15 @@ class UpdateTests(unittest.TestCase):
             binary.write_bytes(native_binary(self.target, b"spool 1.0.0\n"))
             binary.chmod(0o700)
         self.release("v1.1.0")
-        self.assertEqual(self.app("1.0.0").run("stage", self.tag)["status"], "manual")
+        staged = self.app("1.0.0").run("stage", self.tag)
+        self.assertEqual(staged["status"], "manual")
+        args = ["install.py", "status", "--kind", self.kind, "--current", "1.0.0",
+                "--running-cli", str(folder / "spool.exe")]
+        with patch.object(sys, "argv", args), patch.object(Path, "home", return_value=self.home), \
+             patch.object(updater, "host", return_value=self.target):
+            status = updater.main()
+        self.assertEqual((status["staged"], status["path"]), ("1.1.0", staged["path"]))
+        self.assertIsNone(status["destination"])
         keeper = updater.Keeper(self.home, self.target)
         with patch.object(updater, "worker_active", return_value=False), \
              patch.object(keeper, "works", return_value=False):
@@ -1622,6 +2142,14 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(len(report["places"]), 1)
         self.assertEqual(report["places"][0]["kind"], "desktop")
         self.assertTrue(report["places"][0]["staged"])
+
+    def test_changes_formats_only_the_first_40_bullets(self):
+        body = "".join(f"Heading\n- **Change {i}** details\n  * [Fix {i}](url)\n" for i in range(400))
+        with patch.object(updater, "api", return_value={"body": body}), \
+             patch.object(updater.re, "sub", wraps=updater.re.sub) as sub:
+            notes = updater.changes("latest")
+        self.assertEqual(notes, [line for i in range(20) for line in (f"Change {i}", f"Fix {i}")])
+        self.assertLessEqual(sub.call_count, 80)
 
     def test_parcel_notes_keep_the_same_plain_text_limits_as_release_notes(self):
         keeper = updater.Keeper(self.home, self.target)
@@ -1662,6 +2190,35 @@ class UpdateTests(unittest.TestCase):
         with patch.object(updater, "PARCEL", {"rows": {"cli v1.0.0": row}}):
             with self.assertRaisesRegex(updater.Stop, "tag_mismatch"):
                 updater.published("cli", self.target, "v1.0.0")
+
+    def test_download_reads_only_one_byte_past_the_limit(self):
+        class Reply(io.BytesIO):
+            status = 200
+
+        with patch.object(updater, "build_opener") as opener, patch.object(Path, "open") as opened:
+            for parcel, source in ((None, opener.return_value.open), ({"folder": self.home}, opened)):
+                for prefix in (0, updater.MIB):
+                    with self.subTest(parcel=bool(parcel), prefix=prefix), patch.object(updater, "PARCEL", parcel):
+                        reply = Reply(b"x" * (prefix + updater.MIB))
+                        source.return_value.__enter__.return_value = reply
+                        out = io.BytesIO()
+                        with self.assertRaisesRegex(updater.Stop, "download_limit"):
+                            self.download("https://github.com/asset.bin", prefix + 8191, out)
+                        self.assertEqual(reply.tell(), prefix + 8192)
+                        self.assertEqual(out.getvalue(), b"x" * prefix)
+
+    def test_parcel_download_never_writes_past_the_limit(self):
+        data = b"x" * updater.MIB + b"y"
+        (self.home / "asset.bin").write_bytes(data)
+        url = "https://github.com/asset.bin"
+        with patch.object(updater, "PARCEL", {"folder": self.home}):
+            out = io.BytesIO()
+            with self.assertRaisesRegex(updater.Stop, "download_limit"):
+                self.download(url, updater.MIB, out)
+            self.assertLessEqual(len(out.getvalue()), updater.MIB)
+            out = io.BytesIO()
+            self.assertEqual(self.download(url, len(data), out), len(data))
+            self.assertEqual(out.getvalue(), data)
 
     def test_receive_rejects_an_oversized_parcel_header(self):
         folder = self.home / "parcel"
@@ -1724,6 +2281,24 @@ class UpdateTests(unittest.TestCase):
                     updater.receive(folder)
         self.assertEqual(list(folder.iterdir()), [])
 
+    def test_worker_active_searches_command_lines_without_rewriting_them(self):
+        class Command(bytes):
+            rewrites = 0
+
+            def replace(self, *args):
+                Command.rewrites += 1
+                return super().replace(*args)
+
+        commands = [Command(b"python3\0/home/spool-home/\0worker.py\0")] * 31
+        commands.append(Command(b"python3\0/home/spool-home/worker.py\0"))
+        entries = [self.home / f"cmdline-{i}" for i in range(len(commands))]
+        with patch.object(updater.sys, "platform", "linux"), \
+             patch.object(Path, "glob", return_value=iter(entries)), \
+             patch.object(Path, "read_bytes", side_effect=commands) as read:
+            self.assertTrue(updater.worker_active())
+        self.assertEqual(read.call_count, 32)
+        self.assertEqual(Command.rewrites, 0)
+
     def test_worker_active_stops_scanning_proc_once_a_worker_is_found(self):
         entries = []
         for index, content in enumerate((b"python3\0/home/spool-home/worker.py\0", b"sleep\060\0", b"sh\0")):
@@ -1785,6 +2360,40 @@ class UpdateTests(unittest.TestCase):
                 with self.assertRaisesRegex(updater.Stop, "invalid_metadata"):
                     self.app().run("stage", None)
         self.assertIsNone(self.app().run("status", None)["staged"])
+
+    def test_pack_skips_reading_cached_files_of_the_wrong_size(self):
+        def api(path):
+            return self.api("/releases/latest" if path == "/releases/tags/" + self.tag else path)
+
+        self.enterContext(patch.object(updater, "api", side_effect=api))
+        request = self.home, self.target, ["cli"], self.tag[1:]
+        first = updater.pack(*request)
+        asset, bundle = map(Path, first["paths"])
+        data = self.files[self.asset]
+        asset.write_bytes(data * 32)
+        bundle.write_bytes(b"x" * len(self.files[self.bundle]))
+        sizes = []
+        original = Path.open
+
+        class Reader(io.BufferedReader):
+            def read(self, size=-1):
+                chunk = super().read(size)
+                sizes.append(len(chunk))
+                return chunk
+
+        def observe(path, mode="r", *args, **kwargs):
+            if path == asset and mode == "rb":
+                return Reader(io.FileIO(path, mode))
+            return original(path, mode, *args, **kwargs)
+
+        with patch.object(Path, "open", observe):
+            self.assertEqual(updater.pack(*request), first)
+        self.assertEqual(sum(sizes), 2 * len(data))
+        self.assertEqual(asset.read_bytes(), data)
+        self.assertEqual(bundle.read_bytes(), self.files[self.bundle])
+        updater.fetch.reset_mock()
+        self.assertEqual(updater.pack(*request), first)
+        updater.fetch.assert_not_called()
 
     def test_pack_verifies_each_needed_release_once(self):
         def api(path):

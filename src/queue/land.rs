@@ -2,7 +2,7 @@
 //! are checked together. What does not go with the others is left out, and the
 //! answer says why.
 use super::{
-    improve::{line, title, unlinked},
+    improve::{below, title, unlinked},
     tree::{Landing, Tree, Trial, as_kept, kept_as},
     *,
 };
@@ -108,7 +108,7 @@ impl Queue<'_> {
 pub(super) fn both_add(base: &str, one: &str, two: &str) -> Result<Option<String>> {
     // No line of a file begins like this, so none is taken for one of these marks.
     const WIDTH: usize = 77;
-    let dir = tempfile::tempdir()?;
+    let dir = crate::storage::Folder::new()?;
     let mut args = vec!["merge-file".to_owned(), "-p".into(), "--diff3".into()];
     args.push(format!("--marker-size={WIDTH}"));
     for (name, text) in [("one", one), ("base", base), ("two", two)] {
@@ -277,9 +277,10 @@ impl Job {
 
     fn message(&self) -> Result<String> {
         let (id, writer) = (&self.entry.id, self.entry.writer.as_deref());
-        let said = match line(&self.brief, 1200) {
-            brief if brief.is_empty() => format!("Land {id}"),
-            brief => unlinked(&format!("{}\n\n{brief}", title(&self.brief))),
+        let title = title(&self.brief);
+        let said = match below(&title, &self.brief) {
+            _ if title.is_empty() => format!("Land {id}"),
+            more => unlinked(format!("{title}\n\n{more}").trim_end()),
         };
         let (writer, mark) = (writer.unwrap_or("unknown"), self.mark()?);
         Ok(format!(

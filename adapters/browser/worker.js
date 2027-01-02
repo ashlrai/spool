@@ -62,7 +62,10 @@ function waitForTab(id, ms) {
 
 chrome.tabs.onActivated.addListener(({ tabId }) => release(tabId));
 chrome.tabs.onRemoved.addListener(id => {
-  if (!owned.get(id)?.closing) release(id);
+  const state = owned.get(id);
+  // Chrome has confirmed the tab is gone. No need to ask again after capture.
+  if (state) state.lease.id = undefined;
+  if (!state?.closing) release(id);
 });
 chrome.tabs.onMoved.addListener(id => release(id));
 chrome.tabs.onDetached.addListener(id => release(id));
@@ -71,8 +74,10 @@ chrome.tabs.onUpdated.addListener((id, change, tab) => {
   const state = owned.get(id);
   if (!state) return;
   const loading = !state.loaded;
+  // A fragment change can arrive without a loading event.
+  const page = state.url;
   if ("groupId" in change || "pinned" in change || "mutedInfo" in change || !inspect(state, tab)) release(id);
-  else if (loading && state.loaded) wake(id);
+  else if (state.loaded && (loading || state.url !== page)) wake(id);
 });
 
 async function current(state) {
@@ -109,10 +114,14 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
     return null;
   }
   lease.id = tab.id;
-  const state = { id: tab.id, windowId: tab.windowId, source, url };
+  const state = { id: tab.id, windowId: tab.windowId, source, url, lease };
   owned.set(tab.id, state);
   try {
-    if (!inspect(state, tab)) return null;
+    if (!inspect(state, tab) || ticket !== generation) return null;
+    // Name the tab at once. If Chrome kills this worker during the read, the
+    // pause ends once that tab is closed.
+    await chrome.storage.session.set({ [marker(source)]: tab.id });
+    if (owned.get(tab.id) !== state) return null;
     let previous, documentId, documentPage, waits = 0, same = 0;
     const deadline = Date.now() + 15000;
     for (let attempt = 0; attempt < 24; attempt++) {
@@ -147,7 +156,10 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
         wake(tab.id);
       }
       if (ticket !== generation || !await current(state) || ticket !== generation) return null;
-      if (!state.loaded || state.url !== page) continue;
+      if (!state.loaded || state.url !== page) {
+        previous = undefined;
+        continue;
+      }
       if (!result) {
         if (!await chrome.permissions.contains({ origins })) {
           lease.denied = true;
@@ -162,8 +174,7 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
         owned.delete(tab.id);
         return null;
       }
-      const offer = offers && source === 'claude' ? entry.result?.offer : undefined;
-      const rows = offers ? entry.result?.rows : entry.result;
+      const { rows, offer } = offers ? entry.result ?? {} : { rows: entry.result };
       if (rows == null) {
         previous = undefined;
         continue;
@@ -176,7 +187,7 @@ async function capture({ source, account, labels, offers }, ticket, lease) {
         list.every(row => Array.isArray(row) && row.length === width &&
           // Claude names no end for a limit that nobody has used yet.
           row.every((v, i) => printable(v, source === "claude" && i === 2)));
-      if (!grid(rows) || (!rows.length && !offer)) return null;
+      if (!grid(rows) || (!rows.length && source === "claude" && !offer)) return null;
       // The host gets the known fields of an offer and nothing else from the page.
       if (offer && (!grid(offer.rows) ||
           Object.keys(offer).sort().join() !== "boost_until,claim_by,rows,weekly_reset" ||
@@ -213,33 +224,42 @@ async function sample(profile, ticket) {
   // changes, a later alarm cannot accumulate unattended tabs for this source.
   // Session storage ends with Chrome, so quitting during a read pauses nothing.
   const key = marker(profile.source);
-  if ((await chrome.storage.session.get(key))[key]) return paused;
+  const tabExists = id => chrome.tabs.get(id).then(() => true, () => false);
+  const prior = (await chrome.storage.session.get(key))[key];
+  if (prior === true) return paused;
+  if (Number.isInteger(prior) && await tabExists(prior)) {
+    return "paused. The last read left a dashboard tab open. Close it to resume on the next poll.";
+  }
   if (generation !== ticket) return "off";
   await chrome.storage.session.set({ [key]: true });
   const lease = {};
   const reading = await capture(profile, ticket, lease).catch(() => null);
   // The tab may also be gone because the person closed it or its window.
-  const open = lease.id !== undefined && await chrome.tabs.get(lease.id).then(() => true, () => false);
+  const open = lease.id !== undefined && await tabExists(lease.id);
   if (generation !== ticket) return "off";
-  if (!open) await chrome.storage.session.remove(key);
+  if (open) await chrome.storage.session.set({ [key]: true });
+  else await chrome.storage.session.remove(key);
   if (generation !== ticket) return "off";
   const payload = {
     version: 1, source: profile.source,
     observed_at: reading?.observed_at ?? Math.floor(Date.now() / 1000),
-    rows: reading?.rows ?? null,
+    rows: (reading?.rows?.length || reading?.offer) ? reading.rows : null,
   };
-  if (reading?.offer && profile.offers && profile.source === "claude") payload.offer = reading.offer;
+  if (reading?.offer) payload.offer = reading.offer;
   try {
     const reply = await bounded(chrome.runtime.sendNativeMessage("ai.ashlr.spool", payload), 13000);
     if (open) return paused;
     if (lease.denied) return "dashboard unavailable. Site access is off. Allow it in chrome://extensions.";
-    if (lease.unopened) return "dashboard unavailable. Chrome did not open a tab. It retries automatically.";
+    if (lease.unopened) return "dashboard unavailable. Chrome did not open a tab. It retries automatically. If it continues, restart Chrome.";
     if (!reading) {
       const setting = profile.source === "claude" ? "the time zone" :
         profile.source === "grok" ? "the account text" : "the account text and time zone";
       return "dashboard unavailable. It retries automatically. If it continues, check " + setting +
         " in browser.json, and that the page is in English" +
         (profile.source === "grok" ? "." : " with US dollars.");
+    }
+    if (!reading.rows.length && !reading.offer) {
+      return "no credit to use now. The page is right. The next poll looks again.";
     }
     return reply?.ok === true ? "accepted" : "reading rejected. Run spool browser status and check browser.json.";
   } catch {

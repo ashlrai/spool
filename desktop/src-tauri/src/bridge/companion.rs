@@ -37,6 +37,10 @@ pub(super) fn threads(look: &Look, report: &Value) -> Vec<Thread> {
             "failed" => Some(false),
             _ => continue,
         };
+        // The whole job passes its check or fails it. A piece only shows that it changed something.
+        if passed.is_some() && !job["piece"].is_null() {
+            continue;
+        }
         let (id, at) = (text(&job["id"]), number(&job["updated_at"]));
         // Whoever saw it at work sees its end, also after an edit of the pool.
         let known = look.threads.iter().any(|t| t.id == id);
@@ -352,6 +356,17 @@ mod tests {
         assert_eq!(see(report(2_002, "two", jobs)), [own("d", None)]);
         let jobs = json!([job("d", "verified", 2_010)]);
         assert_eq!(see(report(2_011, "two", jobs)), [own("d", Some(true))]);
+        // A piece of a split job has a thread while an agent is at work on it, and no end.
+        let piece = |id: &str, status: &str| {
+            let mut job = job(id, status, 3_000);
+            job["piece"] = json!({"of":"e"});
+            job
+        };
+        let jobs = json!([piece("e-s1", "verified"), piece("e-s2", "running")]);
+        assert_eq!(see(report(3_001, "one", jobs)), [own("e-s2", None)]);
+        let (left, right) = (piece("e-s1", "verified"), piece("e-s2", "failed"));
+        let jobs = json!([left, right, job("e", "failed", 3_002)]);
+        assert_eq!(see(report(3_003, "one", jobs)), [own("e", Some(false))]);
         let thread = &threads(
             &Look::default(),
             &report(1, "one", json!([job("a", "running", 1)])),

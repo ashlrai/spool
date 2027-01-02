@@ -110,6 +110,7 @@ may warn about an unfamiliar file.
 [Smart App Control](https://support.microsoft.com/en-us/windows/smart-app-control-frequently-asked-questions-285ea03d-fa88-4d56-882e-6698afdb7003)
 can block it. Leave these protections on. Stop if Edge or Windows blocks the file or you
 can’t [verify its source](#check-a-download-before-you-run-it).
+[WinGet readiness](winget.md) says why the Windows installer is not yet a WinGet package.
 
 ## Check a download before you run it
 

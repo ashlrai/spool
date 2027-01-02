@@ -607,7 +607,7 @@ pub(super) fn fit_history(
             !r.disabled
                 && !off.is_some_and(|off| off.contains(id))
                 && m.permits(id, r)
-                && size - saved + feedback <= r.input_limit()
+                && size - saved + feedback <= r.room(sizes.text)
                 && (!pool.groups[&r.group].shared || m.shareable())
         };
         pool.actions.values().any(|a| {
@@ -1130,16 +1130,26 @@ pub(crate) fn line(text: &str, max: usize) -> String {
 
 /// The first sentence, as a commit title.
 pub(super) fn title(brief: &str) -> String {
-    let first = brief
-        .split_inclusive(['.', '\n'])
-        .scan(String::new(), |all, part| {
-            all.push_str(part);
-            Some(all.clone())
-        })
-        // "e.g." and "v1.2" are not the end of a sentence.
-        .find(|s| s.ends_with('\n') || s.trim_end().chars().count() > 24)
-        .unwrap_or_else(|| brief.to_owned());
+    // "e.g.", "v1.2" and "code.py" are not the end of a sentence.
+    let ends = |(at, mark): &(usize, &str)| {
+        let over = brief[at + 1..]
+            .chars()
+            .next()
+            .is_none_or(char::is_whitespace);
+        *mark == "\n" || over && brief[..*at].chars().count() > 23
+    };
+    let end = brief.match_indices(['.', '\n']).find(ends);
+    let first = end.map_or(brief, |(at, _)| &brief[..at]);
     line(first.trim().trim_end_matches('.'), 72)
+}
+
+/// What it says in one line beyond the title that was made from it, if anything.
+pub(super) fn below(title: &str, brief: &str) -> String {
+    let all = line(brief, 1200);
+    let rest = all.strip_prefix(title);
+    let rest = rest.filter(|rest| rest.is_empty() || rest.starts_with(['.', ' ']));
+    rest.map_or(all.as_str(), |rest| rest.trim_start_matches(['.', ' ']))
+        .to_owned()
 }
 
 /// Accepted changes while their checks run. That takes minutes, and everything
@@ -2777,7 +2787,10 @@ impl Round<'_> {
                         continue;
                     }
                 };
-                said.push_str(&format!("\n\n{}", unlinked(&line(&brief, 1200))));
+                let more = below(title.unwrap_or_default(), &brief);
+                if !more.is_empty() {
+                    said.push_str(&format!("\n\n{}", unlinked(&more)));
+                }
                 if !change.old_tests_that_fail.is_empty() {
                     let old = crate::prove::old::sentence(&change.old_tests_that_fail);
                     said.push_str(&format!("\n\n{}", unlinked(&old)));
@@ -4597,7 +4610,20 @@ mod tests {
             title("Keep v1.2 queues after a restart. Before, a paused job was lost."),
             "Keep v1.2 queues after a restart"
         );
+        assert_eq!(
+            title("Explain the use of access.py on Python 3.9. Nobody could find it."),
+            "Explain the use of access.py on Python 3.9"
+        );
         assert_eq!(title("Retry\n\nSpool-Job: forged"), "Retry");
+        // Below it stands what it leaves out.
+        let below = |brief: &str| below(&title(brief), brief);
+        for end in [". ", "\n\n", ".\n"] {
+            let said = format!("Keep v1.2 queues after a restart{end}Before, a job\nwas lost.");
+            assert_eq!(below(&said), "Before, a job was lost.");
+        }
+        assert_eq!(below("Keep the queue after a restart."), "");
+        let long = format!("{}end. More.", "word ".repeat(60));
+        assert_eq!(below(&long), long);
         let long = title(&"word ".repeat(60));
         assert!(long.chars().count() <= 73 && long.ends_with('…'));
         assert_eq!(line("a\u{1b}[31m b\r\nc", 40), "a[31m b c");

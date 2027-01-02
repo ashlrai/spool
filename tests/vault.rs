@@ -416,6 +416,35 @@ print(out.decode())
 }
 
 #[test]
+fn a_key_stays_hidden_after_ctrl_z() {
+    let dir = tempfile::tempdir().unwrap();
+    // A shell takes the terminal back when its command stops, and shows what is typed again.
+    let script = r#"
+import os, pty, sys, termios, time
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv("/bin/sh", ["sh", "-c", 'set -m; "$0" vault set A_KEY --open; stty echo icanon; fg', sys.argv[1]])
+out = b""
+while b"Return: " not in out: out += os.read(fd, 4096)
+while termios.tcgetattr(fd)[3] & termios.ECHO: time.sleep(0.01)
+for part in (b"\x1a", b"TOPSECRET\n"):
+    os.write(fd, part)
+    time.sleep(1)
+try:
+    while got := os.read(fd, 4096): out += got
+except OSError: pass
+os.waitpid(pid, 0)
+print(out.decode())
+"#;
+    let mut run = Command::new("python3");
+    run.args(["-c", script, env!("CARGO_BIN_EXE_spool")])
+        .env("XDG_CONFIG_HOME", dir.path().join("config"));
+    let shown = text(run.output().unwrap());
+    assert!(!shown.contains("TOPSECRET"), "{shown}");
+    assert_eq!(holding(dir.path(), "TOPSECRET"), ["A_KEY"], "{shown}");
+}
+
+#[test]
 fn a_change_that_fails_half_way_mixes_nothing_up() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();

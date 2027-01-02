@@ -206,6 +206,9 @@ def main(room):
         line = f"| [{row['name']}]({row['docs']}) | `{row['folder']}` |"
         if line not in told["docs/providers.md"]:
             wrong.append(f"docs/providers.md: add this to the table of apps: {line}")
+    winget = (ROOT / "docs/winget.md").read_text(encoding="utf-8")
+    if "not qualified" not in winget:
+        wrong.append("docs/winget.md: say that the Windows installer is not qualified")
     print(*wrong, f"{len(pages)} pages, {count} commands, {len(wrong)} wrong", sep="\n")
     return bool(wrong) or not count
 

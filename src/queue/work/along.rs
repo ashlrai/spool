@@ -35,31 +35,48 @@ impl Queue<'_> {
                 && (rec.batch_sha256 == before || rec.batch_sha256 == after)
         };
         // Whatever else is there, the shift holds the job for it and says so.
-        if let Some(mut rec) = rec.filter(own) {
-            if rec.units == 0 {
-                fs::remove_dir_all(&dir)?;
-                (next.binding, next.action, next.why) = (None, None, None);
-                next.learned = false;
-                next.set(Status::Queued, None);
-            } else if old.binding.is_some() {
-                let mut detail = json!({"pool_sha256":digest});
-                if !pool.actions.contains_key(&rec.action) {
-                    let Some(name) = successor(self, old, pool, opts)? else {
-                        return Ok(None);
-                    };
-                    detail["original_action"] = json!(rec.action);
-                    rec.action.clone_from(name);
-                }
-                next.action = Some(rec.action.clone());
-                if rec.pool_sha256 != digest {
-                    rec.pool_sha256 = digest.into();
-                    rec.batch_sha256 = after;
-                    rec.event(&dir, "pool_changed", detail)?;
-                }
+        let rec = rec.filter(own);
+        if self.lost_its_run(&next) || rec.as_ref().is_some_and(|rec| rec.units == 0) {
+            if dir.try_exists()? {
+                // All of it goes at once. Whoever is killed now leaves no half of a run.
+                let away = tempfile::tempdir_in(self.state.join("runs"))?;
+                rename(&dir, &away.path().join("run"))?;
+            }
+            (next.binding, next.action, next.why) = (None, None, None);
+            next.learned = false;
+            next.set(Status::Queued, None);
+        } else if old.binding.is_some()
+            && let Some(mut rec) = rec
+        {
+            let mut detail = json!({"pool_sha256":digest});
+            if !pool.actions.contains_key(&rec.action) {
+                let Some(name) = successor(self, old, pool, opts)? else {
+                    return Ok(None);
+                };
+                detail["original_action"] = json!(rec.action);
+                rec.action.clone_from(name);
+            }
+            next.action = Some(rec.action.clone());
+            if rec.pool_sha256 != digest {
+                rec.pool_sha256 = digest.into();
+                rec.batch_sha256 = after;
+                rec.event(&dir, "pool_changed", detail)?;
             }
         }
         save(&self.receipt(&old.id), &next)?;
         Ok(Some(next))
+    }
+
+    /// Whether this job began, had no call yet, and nothing is left of its run but at most the
+    /// lock. A shift that is killed while it takes the folder away leaves that.
+    pub(super) fn lost_its_run(&self, e: &Entry) -> bool {
+        let lock =
+            |item: std::io::Result<fs::DirEntry>| item.is_ok_and(|i| i.file_name() == "lock");
+        let gone = |dir: PathBuf| match fs::read_dir(dir) {
+            Ok(mut items) => items.all(lock),
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        };
+        e.binding.is_some() && e.units == 0 && run_dir(self.state, &e.run).is_ok_and(gone)
     }
 }
 

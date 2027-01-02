@@ -1669,7 +1669,7 @@ describe('site pages', { concurrency: 6 }, () => {
   }, async page => {
     const night = page.locator('#change'), proof = night.locator('details')
     await expect(night.locator('.beside h2')).toHaveText('1,423 verified changes overnight')
-    await expect(night.locator('.lede')).toHaveText(/7 PM on December 22 to 7 AM on December 23, 2026 \(EST\).*1,495/)
+    await expect(night.locator('.lede')).toHaveText(/Dec 22 to 23, 2026, 7 PM to 7 AM EST: 1,495/)
     await expect(night.locator('[data-latest-total], [data-latest-label], [data-latest-at]')).toHaveCount(0)
     assert.doesNotMatch(await page.locator('main').textContent(), /nobody was (awake|looking)/i)
     const earlier = page.locator('#night tbody')
@@ -1753,7 +1753,7 @@ describe('site pages', { concurrency: 6 }, () => {
     assert.ok(await night.evaluate(el => el.scrollWidth <= innerWidth))
   }))
 
-  for (const width of [320, 393]) test(`The portrait Spool graph follows the recorded clock at ${width}px`, () => withPage({
+  for (const width of [320, 390, 393, 430]) test(`The portrait Spool graph follows the recorded clock at ${width}px`, () => withPage({
     viewport: { width, height: width === 320 ? 568 : 844 }, reducedMotion: 'reduce', colorScheme: width === 320 ? 'light' : 'dark',
   }, async page => {
     const hole = page.locator('.hole.night'), heading = page.getByRole('heading', { name: 'A good night’s work' })
@@ -1795,6 +1795,7 @@ describe('site pages', { concurrency: 6 }, () => {
     await table.locator('summary').press('Enter')
     await expect(table).toHaveAttribute('open', '')
     await expect(table.locator('tbody tr')).toHaveCount(35)
+    await expect(table.getByRole('link',{name:'Later: 1,423 checked commits.'})).toHaveAttribute('href','#change')
   }, `
     const proto = CanvasRenderingContext2D.prototype, frames = new WeakMap()
     window.nightFrame = () => frames.get(document.querySelector('.hole.night canvas'))

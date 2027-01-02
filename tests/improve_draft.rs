@@ -317,6 +317,56 @@ fn each_source_with_a_test_of_its_own_becomes_an_area() {
             "flutter test",
             &["mean: lib/mean.dart | test/mean_test.dart | flutter test test/mean_test.dart"],
         ),
+        // A package of many runs its own tests, and builds what it needs.
+        (
+            &[
+                "libs/core/pyproject.toml",
+                "libs/core/src/core/mean.py",
+                "libs/core/tests/test_mean.py",
+                "libs/testkit/pyproject.toml",
+                "libs/testkit/src/testkit/rows.py",
+                "libs/testkit/tests/test_rows.py",
+            ],
+            "python3 -m pytest -c libs/testkit/pyproject.toml libs/testkit -o pythonpath=src",
+            &[
+                "rows: libs/testkit/src/testkit/rows.py | libs/testkit/tests/test_rows.py | \
+                 python3 -m pytest -c libs/testkit/pyproject.toml -o pythonpath=src \
+                 libs/testkit/tests/test_rows.py",
+            ],
+        ),
+        (
+            &[
+                "Cargo.toml",
+                "crates/b/Cargo.toml",
+                "crates/b/src/mean.rs",
+                "crates/b/src/rows.rs=#[cfg(test)]",
+                "crates/b/tests/mean.rs",
+            ],
+            "cargo test --workspace --locked",
+            &[
+                "mean: crates/b/src/mean.rs | crates/b/tests/mean.rs | \
+                 cargo test --manifest-path crates/b/Cargo.toml --test mean --locked",
+                "rows: crates/b/src/rows.rs | crates/b/src/rows.rs | \
+                 cargo test --manifest-path crates/b/Cargo.toml rows:: --locked",
+            ],
+        ),
+        (
+            &[
+                "package.json={\"scripts\":{\"test\":\"npm test --workspaces\"}}",
+                "packages/a/package.json={\"scripts\":{\"test\":\"node --test\"}}",
+                "packages/a/mean.mjs",
+                "packages/a/test/mean.mjs",
+                "packages/b/package.json={\"scripts\":{\"test\":\"node a.js && node b.js\"}}",
+                "packages/b/rows.mjs",
+                "packages/b/test/rows.mjs",
+            ],
+            "npm run test",
+            &[
+                "mean: packages/a/mean.mjs | packages/a/test/mean.mjs | \
+                 npm --prefix packages/a run test -- test/mean.mjs",
+                "rows: packages/b/rows.mjs | packages/b/test/rows.mjs | npm run test",
+            ],
+        ),
         (
             &["lib/mean.rb", "test/mean_test.rb"],
             "rake test",

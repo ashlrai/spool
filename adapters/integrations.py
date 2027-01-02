@@ -11,7 +11,6 @@ diagnostics, argv, arbitrary names, server URLs, credentials or tool schemas.
 from concurrent.futures import FIRST_COMPLETED, TimeoutError as FutureTimeout, wait
 from contextlib import suppress
 from functools import cache
-import io
 import json
 import os
 from pathlib import Path
@@ -43,7 +42,6 @@ if not globals().get("READY"):
 
 LIMIT = 16 * 1024 * 1024
 MAX_ITEMS = 128
-MAX_LABEL_LENGTH = 128
 MAX_ROWS = 1024
 MAX_PAGES = 16
 LIVE_TIMEOUT = 72
@@ -96,6 +94,8 @@ ALIASES.update(
     if name.startswith(("google-", "microsoft-"))
 )
 NORMALIZE = str.maketrans(" _ABCDEFGHIJKLMNOPQRSTUVWXYZ", "--abcdefghijklmnopqrstuvwxyz")
+# Normalization preserves length, so longer names cannot match any alias.
+MAX_LABEL_LENGTH = min(128, max(map(len, ALIASES)))
 PYTHON = {
     "anthropic": "anthropic",
     "claude_agent_sdk": "claude-agent",
@@ -211,29 +211,37 @@ def collect(rows, project):
 
 
 def app(row):
-    require(isinstance(row["id"], str))
-    key, name = label(row["id"]), label(row.get("runtimeName"))
+    app_id = row.get("id")
+    if not isinstance(app_id, str):
+        return None
+    runtime = row.get("runtimeName")
+    key = label(app_id)
+    name = label(runtime) if runtime and runtime != app_id else None
     if key is None and name is None:
         return None
-    require(type(row["enabled"]) is bool and type(row["callable"]) is bool)
-    require(row["enabled"] or not row["callable"])
+    enabled = row["enabled"]
+    require(type(enabled) is bool)
+    can_call = row["callable"]
+    require(type(can_call) is bool and (enabled or not can_call))
     if name and key and key != name:
         return None
-    return item(key or name, enabled=row["enabled"], callable=row["callable"])
+    return item(key or name, enabled=enabled, callable=can_call)
 
 
 def mcp(row):
-    require(isinstance(row, dict) and isinstance(row["name"], str))
-    key = label(row["name"])
+    require(isinstance(row, dict))
+    key = label(row.get("name"))
     if key is None:
         return None
-    require(row.get("toolsError") is not None or isinstance(row.get("tools"), dict))
+    tools_error = row.get("toolsError")
+    tools = row.get("tools") if tools_error is None else None
+    require(tools_error is not None or isinstance(tools, dict))
     state = row.get("runtimeStatus")
     # OAuth or bearer-token presence alone does not attest to a valid login.
     auth = "signed_out" if row.get("authStatus") == "notLoggedIn" else "unknown"
     reachable = {"connected": True, "failed": False}.get(state) if isinstance(state, str) else None
     # The tool list may be cached, including while offline.
-    tools = len(row["tools"]) if row.get("toolsError") is None else None
+    tools = len(tools) if tools_error is None else None
     return item(
         key,
         enabled=False if state == "disabled" else None,
@@ -247,23 +255,28 @@ def plugin(name, row):
     key = label(name)
     if key is None:
         return None
-    require(type(row.get("enabled")) is bool)
-    return item(key, enabled=row["enabled"])
+    enabled = row.get("enabled")
+    require(type(enabled) is bool)
+    return item(key, enabled=enabled)
 
 
 def claude_plugins(raw):
-    def project(row):
-        name = row["id"]
-        require(isinstance(name, str))
+    rows = decode(raw)
+    require(isinstance(rows, list) and len(rows) <= MAX_ROWS)
+    known, other = {}, 0
+    for row in rows:
+        require(isinstance(row, dict))
+        name = row.get("id")
+        if not isinstance(name, str):
+            other += 1
+            continue
+        # A Claude Code without any plugin lists its own parts too.
+        if name.endswith("@builtin"):
+            continue
         # A longer prefix cannot match a public label.
         end = name.find("@", 0, MAX_LABEL_LENGTH + 1)
-        return plugin(name[:end] if end >= 0 else name, row)
-
-    rows = decode(raw)
-    require(isinstance(rows, list) and all(isinstance(row, dict) for row in rows))
-    # A Claude Code without any plugin lists its own parts too.
-    own = [row for row in rows if not str(row.get("id")).endswith("@builtin")]
-    return collect(own, project)
+        other += merge(known, plugin(name[:end] if end >= 0 else name, row))
+    return finish(known, other)
 
 
 def codex_plugins(result):
@@ -276,48 +289,64 @@ def codex_plugins(result):
         require(isinstance(plugins, list))
         total += len(plugins)
         require(total <= MAX_ROWS)
-    rows = markets[0]["plugins"] if len(markets) == 1 else [
-        row for market in markets for row in market["plugins"]
-    ]
-
     def project(row):
-        require(row["installed"] is True and isinstance(row["name"], str))
-        return plugin(row["name"], row)
+        require(row["installed"] is True)
+        return plugin(row.get("name"), row)
 
-    return collect(rows, project)
+    if len(markets) <= 1:
+        return collect(markets[0]["plugins"] if markets else [], project)
+
+    known, other = {}, 0
+    for market in markets:
+        for row in market["plugins"]:
+            require(isinstance(row, dict))
+            other += merge(known, project(row))
+    return finish(known, other)
 
 
 def sdks(labels):
     return dict(state="ok", items=[item(name) for name in sorted(set(labels))], other=0)
 
 
-def real_directory(path):
+def real_entry(path, check):
     try:
         info = os.stat(path, follow_symlinks=False)
-        # Windows reparse points can still have directory mode.
-        tag = getattr(info, "st_reparse_tag", 0)
-        if tag:
+        # Windows reparse points can still have directory or regular file mode.
+        if getattr(info, "st_reparse_tag", 0):
             return False
-        return stat.S_ISDIR(info.st_mode)
     except (FileNotFoundError, NotADirectoryError):
         return False
+    return check(info.st_mode)
+
+
+def real_directory(path):
+    return real_entry(path, stat.S_ISDIR)
 
 
 def real_file(path):
+    return real_entry(path, stat.S_ISREG)
+
+
+def isolated_user_site():
+    override = os.environ.pop("PYTHONUSERBASE", None)
+    user_base, user_site = site.USER_BASE, site.USER_SITE
+    site.USER_BASE = site.USER_SITE = None
     try:
-        return stat.S_ISREG(os.stat(path, follow_symlinks=False).st_mode)
-    except (FileNotFoundError, NotADirectoryError):
-        return False
+        return site.getusersitepackages()
+    finally:
+        site.USER_BASE, site.USER_SITE = user_base, user_site
+        if override is not None:
+            os.environ["PYTHONUSERBASE"] = override
 
 
-def python_sdks():
+def python_sdks(deadline=None):
     # -S skips site initialization. Resolve the interpreter's own standard
     # locations without adding them to sys.path, processing .pth or importing SDKs.
     roots = set()
     for root in (
         sysconfig.get_path("purelib"),
         sysconfig.get_path("platlib"),
-        site.getusersitepackages(),
+        isolated_user_site(),
         *(site.getsitepackages() or ()), 
     ):
         root = Path(root or "")
@@ -326,12 +355,16 @@ def python_sdks():
             roots.add(str(root))
 
     def scan(root):
+        if deadline is not None:
+            require(time.monotonic() < deadline)
         try:
             entries = os.scandir(root)
-        except (FileNotFoundError, NotADirectoryError):
+        except FileNotFoundError:
             return
         with entries:
             for entry in entries:
+                if deadline is not None:
+                    require(time.monotonic() < deadline)
                 if entry.name[-10:].lower() != ".dist-info":
                     continue
                 lower = entry.name.lower()
@@ -344,6 +377,7 @@ def python_sdks():
                         break
                 else:
                     continue
+                # Each prefix is a known SDK spelling followed by a hyphen and a digit.
                 version = re.search(r"-[0-9]", lower)
                 name = lower[:version.start()].replace("-", "_")
                 sdk = PYTHON[name]
@@ -355,33 +389,39 @@ def python_sdks():
                     ):
                         yield sdk
 
+    def site_directory(mode):
+        if stat.S_ISREG(mode):
+            raise NotADirectoryError()
+        return stat.S_ISDIR(mode)
+
     return sdks(
         label
         for root in roots
-        if (real_directory(root) if WINDOWS else not os.path.islink(root))
+        if (real_entry(root, site_directory) if WINDOWS else not os.path.islink(root))
         for label in scan(root)
     )
+
+
+def absolute(entry):
+    # Before Python 3.13, Windows isabs accepted \bin on the current drive.
+    return os.path.isabs(entry) and (not WINDOWS or Path(entry).is_absolute())
 
 
 def search_path():
     path = os.environ.get("PATH")
     entries = dict.fromkeys(path.split(os.pathsep)) if path is not None else ()
-
-    def absolute(entry):
-        # Before Python 3.13, Windows isabs accepted \bin on the current drive.
-        return os.path.isabs(entry) and (not WINDOWS or Path(entry).is_absolute())
-
     filtered = os.pathsep.join(filter(absolute, entries))
     return filtered or os.pathsep.join(filter(absolute, os.defpath.split(os.pathsep)))
 
 
 def executable(name, path=None):
-    path = shutil.which(name + (".exe" if WINDOWS else ""), path=path or search_path())
-    if path and os.path.isabs(path):
+    path = shutil.which(
+        name + (".exe" if WINDOWS else ""), path=search_path() if path is None else path
+    )
+    if path and absolute(path):
         if WINDOWS:
             path = os.path.realpath(path)
-            if not path.lower().endswith(".exe"):
-                return None
+            return path if path.lower().endswith(".exe") else None
         return path
     return None
 
@@ -432,6 +472,8 @@ def server(child, found):
             require(isinstance(frame, dict))
             if "id" not in frame and isinstance(frame.get("method"), str):
                 require(budget > 0)
+                # Release both copies of the notification before the next read.
+                del raw, frame
                 continue
             require(type(frame.get("id")) is int and frame["id"] == index)
             require("method" not in frame)
@@ -462,6 +504,7 @@ def server(child, found):
                 found[key] = project(result)
             except (KeyError, TypeError, ValueError):
                 found[key] = source("failed")
+            del result
 
     params = dict(detail="toolsAndAuthOnly", limit=160)
     known, other, total, seen = {}, 0, 0, set()
@@ -488,6 +531,8 @@ def server(child, found):
             return
         seen.add(cursor)
         params["cursor"] = cursor
+        # The last row can retain tool schemas even after the page is gone.
+        page = row = None
     raise ValueError()
 
 
@@ -511,16 +556,16 @@ def run_cli(command, cwd, env, deadline, found=None):
                 with child.stdin:
                     return server(child, found)
             # Buffered reads reserve the requested size even for short help text.
-            output, budget = io.BytesIO(), LIMIT
+            output, budget = bytearray(), LIMIT
             while True:
                 raw = child.stdout.read(min(64 * 1024, budget + 1))
                 if not raw:
                     break
                 budget -= len(raw)
                 require(budget >= 0)
-                output.write(raw)
+                output.extend(raw)
             require(exited.result(timeout=1) == 0)
-            return output.getvalue()
+            return bytes(output)
 
     def kill():
         with suppress(OSError):
@@ -552,7 +597,9 @@ def scan(cli, binary, keys, deadline, path=None):
     found, fallback = {}, "failed"
     try:
         # Background services may start without HOME; use the account's own.
-        home = os.environ.get("HOME", os.path.expanduser("~"))
+        home = os.environ.get("HOME")
+        if home is None:
+            home = os.path.expanduser("~")
         if not home or not Path(home).is_absolute():
             if WINDOWS:
                 home = os.environ.get("USERPROFILE")
@@ -562,37 +609,41 @@ def scan(cli, binary, keys, deadline, path=None):
                 home = pwd.getpwuid(os.getuid()).pw_dir
             require(home and Path(home).is_absolute())
         # Relative or empty entries resolve against the scratch directory below.
-        env = {"HOME": home, "PATH": path or search_path()}
+        env = {"HOME": home, "PATH": search_path() if path is None else path}
         if WINDOWS:
             env.update(USERPROFILE=home, SYSTEMROOT=os.environ["SYSTEMROOT"])
             require(Path(env["SYSTEMROOT"]).is_absolute())
-        with tempfile.TemporaryDirectory(prefix="spool-integrations-") as cwd:
-            # Scratch files must not land in the shared system temp directory.
-            cwd = os.path.abspath(cwd)
-            env.update(TMPDIR=cwd, TEMP=cwd, TMP=cwd)
-            # Older CLIs can mistake an unknown subcommand for a prompt.
-            help_text = run_cli([binary, "--help"], cwd, env, deadline)
-            command = rb"app-server" if rpc else rb"plugin(?:\|plugins)?"
-            if not re.search(rb"(?m)^[ \t]+" + command + rb"(?=\s|$)", help_text):
-                raise Unsupported()
-            if rpc:
-                run_cli([binary, "app-server"], cwd, env, deadline, found)
-            else:
-                cmd = [binary, "plugin", "list"]
-                try:
-                    raw = run_cli([*cmd, "--json"], cwd, env, deadline)
-                except (OSError, FutureTimeout):
-                    raise
-                except Exception:
-                    # Only a failure needs the option list, to tell a CLI without
-                    # --json from a broken one. Each start of the CLI is the slow step.
-                    help_text = run_cli([*cmd, "--help"], cwd, env, deadline)
-                    if not re.search(
-                        rb"(?m)^[ \t]+(?:-[a-zA-Z][, \t]+)?--json(?:[ \t,]|\r?$)", help_text
-                    ):
-                        raise Unsupported()
-                    raise
-                found[keys[0]] = claude_plugins(raw)
+
+        def run(command, **extra):
+            # Files left by one command must not affect the next.
+            with tempfile.TemporaryDirectory(prefix="spool-integrations-") as cwd:
+                cwd = os.path.abspath(cwd)
+                child_env = dict(env, TMPDIR=cwd, TEMP=cwd, TMP=cwd)
+                return run_cli(command, cwd, child_env, deadline, **extra)
+
+        # Older CLIs can mistake an unknown subcommand for a prompt.
+        # Nothing reads the help again, so free it before the next reply.
+        command = rb"app-server" if rpc else rb"plugin(?:\|plugins)?"
+        if not re.search(rb"(?m)^[ \t]+" + command + rb"(?=\s|$)", run([binary, "--help"])):
+            raise Unsupported()
+        if rpc:
+            run([binary, "app-server"], found=found)
+        else:
+            cmd = [binary, "plugin", "list"]
+            try:
+                raw = run([*cmd, "--json"])
+            except (OSError, FutureTimeout):
+                raise
+            except Exception:
+                # Only a failure needs the option list, to tell a CLI without
+                # --json from a broken one. Each start of the CLI is the slow step.
+                help_text = run([*cmd, "--help"])
+                if not re.search(
+                    rb"(?m)^[ \t]+(?:-[a-zA-Z][, \t]+)?--json(?:[ \t,]|\r?$)", help_text
+                ):
+                    raise Unsupported()
+                raise
+            found[keys[0]] = claude_plugins(raw)
     except Unsupported:
         fallback = "unsupported"
     except FileNotFoundError:
@@ -615,7 +666,7 @@ def inventory(refresh):
 
     sources = {}
     jobs = {
-        ("python_sdks",): background(lambda: {"python_sdks": python_sdks()}),
+        ("python_sdks",): background(lambda: {"python_sdks": python_sdks(deadline)}),
         ("node_sdks",): background(lambda: {"node_sdks": node_sdks(path)}),
     }
     for cli, keys in (
@@ -655,7 +706,11 @@ def main(args):
             "Redirect stdout to a writable file and retry.",
         )
 
-    if sys.stdout is None:
+    try:
+        require(sys.stdout is not None and not getattr(sys.stdout, "closed", False))
+        writable = getattr(sys.stdout, "writable", None)
+        require(writable is None or writable())
+    except Exception:
         return write_error()
     try:
         result = json.dumps(inventory(bool(args)), separators=(",", ":"), sort_keys=True)
@@ -668,7 +723,9 @@ def main(args):
         )
         return fail(1, "Integration inventory unavailable. " + hint)
     try:
-        print(result, flush=True)
+        result += "\n"
+        require(sys.stdout.write(result) == len(result))
+        sys.stdout.flush()
         return 0
     except Exception:
         return write_error()

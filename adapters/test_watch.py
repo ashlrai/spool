@@ -203,6 +203,257 @@ class WatchTests(unittest.TestCase):
             ),
         )
 
+    def test_unreadable_source_says_how_to_fix_it(self):
+        mode = self.source.stat().st_mode & 0o777
+        self.source.chmod(0o000)
+        try:
+            (failure,) = self.once(code=1)
+        finally:
+            self.source.chmod(mode)
+        self.assertEqual(
+            failure,
+            dict(
+                version=1,
+                event="unstable",
+                mission=1,
+                code=1,
+                reason="input_unreadable",
+                action="make the listed files readable, then run watch again",
+            ),
+        )
+        self.assertFalse(self.calls.exists())
+
+    def test_directory_as_source_says_how_to_fix_it(self):
+        self.source.unlink()
+        self.source.mkdir()
+        (failure,) = self.once(code=1)
+        self.assertEqual(
+            failure,
+            dict(
+                version=1,
+                event="unstable",
+                mission=1,
+                code=1,
+                reason="input_not_regular",
+                action="make the listed paths regular files, then run watch again",
+            ),
+        )
+        self.assertFalse(self.calls.exists())
+
+    def test_oversized_sources_are_not_reported_as_unstable(self):
+        self.source.write_bytes(b"a" * (watch.MAX + 1))
+        (failure,) = self.once(code=1)
+        self.assertEqual(
+            failure,
+            dict(
+                version=1,
+                event="unstable",
+                mission=1,
+                code=1,
+                reason="input_too_large",
+                action="shrink the listed files to at most 2 MiB in total, then restart watch",
+            ),
+        )
+        self.assertFalse(self.calls.exists())
+
+    def test_continuous_oversized_sources_do_not_ask_to_restart_watch(self):
+        self.source.write_bytes(b"a" * (watch.MAX + 1))
+        ticks = iter(range(1, 4))
+
+        def shrink(_):
+            if next(ticks) == 2:
+                self.source.write_text("small")
+
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", SimpleNamespace(sleep=shrink)):
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        first, second = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual(
+            first,
+            dict(
+                version=1,
+                event="unstable",
+                mission=1,
+                code=1,
+                reason="input_too_large",
+                action="shrink the listed files to at most 2 MiB in total; watch retries on the next tick",
+            ),
+        )
+        self.assertEqual(second["event"], "queued")
+
+    def test_oversized_check_does_not_follow_symlinked_dir_or_hardlink(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        large = outside / "a b"
+        large.write_bytes(b"a" * (watch.MAX + 1))
+        self.source.unlink()
+        os.link(large, self.source)
+        (failure,) = self.once(code=1)
+        self.assertEqual(failure["reason"], "input_unstable")
+        # Leave one link so the hardlink check cannot mask a symlinked folder.
+        self.source.unlink()
+        pkg = self.source.parent / "pkg"
+        pkg.symlink_to(outside)
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, files=["pkg/a b"])))
+        (failure,) = self.once(code=1)
+        self.assertEqual(failure["reason"], "input_unstable")
+
+        # Simulate pkg becoming a symlink just after poll checks the folder.
+        pins = watch.Pins()
+        mission = watch.Mission(self.mission, pins, {})
+        checks = [
+            watch.directory(self.source.parent, False),
+            watch.directory(outside),
+            watch.directory(self.source.parent, False),
+            watch.directory(pkg, False),
+        ]
+        with patch.object(mission, "sample", return_value=None), patch.object(
+            watch, "directory", side_effect=checks
+        ):
+            result = mission.poll(SimpleNamespace(once=True), pins, 1, {})
+        self.assertEqual(result, ("unstable", 1, "input_unstable"))
+        self.assertFalse(self.calls.exists())
+
+    def test_source_root_symlink_race_during_size_check_is_rejected(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "a b").write_bytes(b"a" * (watch.MAX + 1))
+        pins = watch.Pins()
+        mission = watch.Mission(self.mission, pins, {})
+        real_stamp = watch.stamp
+        swapped = False
+
+        def swap(path):
+            nonlocal swapped
+            if path == self.source and not swapped:
+                swapped = True
+                self.source.parent.rename(self.root / "moved")
+                self.source.parent.symlink_to(outside)
+            return real_stamp(path)
+
+        with patch.object(mission, "sample", return_value=None), patch.object(
+            watch, "stamp", swap
+        ):
+            result = mission.poll(SimpleNamespace(once=True), pins, 1, {})
+        self.assertEqual(result, ("unstable", 1, "input_unstable"))
+        self.assertFalse(self.calls.exists())
+
+    def test_source_root_replacement_race_during_size_check_is_rejected(self):
+        replacement = self.root / "replacement"
+        replacement.mkdir()
+        (replacement / "a b").write_bytes(b"a" * (watch.MAX + 1))
+        pins = watch.Pins()
+        mission = watch.Mission(self.mission, pins, {})
+        real_stamp = watch.stamp
+        swapped = False
+
+        def swap(path):
+            nonlocal swapped
+            if path == self.source and not swapped:
+                swapped = True
+                self.source.parent.rename(self.root / "moved")
+                replacement.rename(self.source.parent)
+            return real_stamp(path)
+
+        with patch.object(mission, "sample", return_value=None), patch.object(
+            watch, "stamp", swap
+        ):
+            result = mission.poll(SimpleNamespace(once=True), pins, 1, {})
+        self.assertEqual(result, ("unstable", 1, "input_unstable"))
+        self.assertFalse(self.calls.exists())
+
+    def test_nested_folder_replaced_during_sampling_is_not_sized(self):
+        pkg = self.source.parent / "pkg"
+        pkg.mkdir()
+        target = pkg / "a b"
+        target.write_text("ok")
+        replacement = self.root / "replacement"
+        replacement.mkdir()
+        (replacement / "a b").write_bytes(b"a" * (watch.MAX + 1))
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, files=["pkg/a b"])))
+        pins = watch.Pins()
+        mission = watch.Mission(self.mission, pins, {})
+        real_stamp = watch.stamp
+        swapped = False
+
+        def swap(path):
+            nonlocal swapped
+            if path == target and not swapped:
+                swapped = True
+                pkg.rename(self.root / "moved")
+                replacement.rename(pkg)
+            return real_stamp(path)
+
+        with patch.object(watch, "stamp", swap):
+            result = mission.poll(SimpleNamespace(once=True), pins, 1, {})
+        self.assertEqual(result, ("unstable", 1, "input_unstable"))
+        self.assertFalse(self.calls.exists())
+
+    def test_source_root_restored_after_size_measurement_is_rejected(self):
+        replacement = self.root / "replacement"
+        replacement.mkdir()
+        (replacement / "a b").write_bytes(b"a" * (watch.MAX + 1))
+        moved = self.root / "moved"
+        pins = watch.Pins()
+        mission = watch.Mission(self.mission, pins, {})
+        real_stamp = watch.stamp
+        swapped = False
+
+        def swap(path):
+            nonlocal swapped
+            if path != self.source or swapped:
+                return real_stamp(path)
+            swapped = True
+            self.source.parent.rename(moved)
+            replacement.rename(self.source.parent)
+            try:
+                return real_stamp(path)
+            finally:
+                self.source.parent.rename(replacement)
+                moved.rename(self.source.parent)
+
+        with patch.object(mission, "sample", return_value=None), patch.object(
+            watch, "stamp", swap
+        ):
+            result = mission.poll(SimpleNamespace(once=True), pins, 1, {})
+        self.assertEqual(result, ("unstable", 1, "input_unstable"))
+        self.assertFalse(self.calls.exists())
+
+    def test_once_compares_content_between_samples(self):
+        for edit, code, event in (
+            (lambda _: os.utime(self.source, (1, 1)), 0, "queued"),
+            (lambda _: self.source.write_text("PRIVATE edit"), 1, "unstable"),
+        ):
+            with self.subTest(event=event):
+                output = io.StringIO()
+                argv = self.command("--once")
+                with patch.object(sys, "argv", argv), contextlib.redirect_stdout(output):
+                    with patch.object(watch, "time", SimpleNamespace(sleep=edit)):
+                        self.assertEqual(watch.main(), code)
+                self.assertEqual(json.loads(output.getvalue())["event"], event)
+
+    def test_edit_during_inspection_queues_on_next_stable_tick(self):
+        self.mock_spool(
+            after="if action == 'inspect' and source.read_text() != 'edit':\n"
+            "    source.write_text('edit')"
+        )
+        ticks = iter(range(2))
+        clock = SimpleNamespace(sleep=lambda _: next(ticks))
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", clock):
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        self.assertEqual(self.calls.read_text().count("inspect"), 2)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()],
+            ["unstable", "queued"],
+        )
+
     def test_touch_during_inspection_still_submits(self):
         self.mock_spool(after="if action == 'inspect': source.touch()")
         (first,) = self.once()
@@ -369,6 +620,26 @@ class WatchTests(unittest.TestCase):
                     )
         self.assertFalse(self.calls.exists())
 
+    def test_nul_in_startup_input_is_named(self):
+        for option, kind in (
+            ("--spool", "spool"),
+            ("--pool", "pool"),
+            ("--mission", "mission"),
+        ):
+            with self.subTest(kind=kind):
+                with patch.object(sys, "argv", self.command("--once", option, "bad\x00")):
+                    with self.assertRaises(watch.Refused) as raised:
+                        watch.main()
+                self.assertEqual(
+                    raised.exception.fields,
+                    dict(
+                        reason="missing",
+                        component=kind,
+                        action="restore it or correct its path, then restart watch",
+                    ),
+                )
+        self.assertFalse(self.calls.exists())
+
     def test_non_executable_spool_is_named(self):
         self.controller.chmod(0o600)
         (refusal,) = self.once(code=2)
@@ -400,6 +671,24 @@ class WatchTests(unittest.TestCase):
             ),
         )
         self.assertNotIn("add ", self.calls.read_text())
+
+    def test_spool_execute_permission_error_is_named(self):
+        def run(*args, **kwargs):
+            raise PermissionError(errno.EACCES, "PRIVATE")
+
+        with patch.object(sys, "argv", self.command("--once")):
+            with patch.object(subprocess, "run", run):
+                with self.assertRaises(watch.Refused) as raised:
+                    watch.main()
+        self.assertEqual(
+            raised.exception.fields,
+            dict(
+                reason="not_executable",
+                component="spool",
+                action="make it executable or point --spool at a spool executable, then restart watch",
+            ),
+        )
+        self.assertFalse(self.calls.exists())
 
     @unittest.skipUnless(os.name == "posix", "POSIX execute permission")
     def test_spool_execute_permission_is_refused_until_restored(self):
@@ -475,8 +764,47 @@ class WatchTests(unittest.TestCase):
                 )
         self.assertFalse(self.calls.exists())
 
+    def test_oversized_mission_names_the_size_limit(self):
+        raw = self.mission.read_bytes().ljust(watch.MAX)
+        self.mission.write_bytes(raw + b" ")
+        (refusal,) = self.once(code=2)
+        self.assertEqual(
+            refusal,
+            dict(
+                version=1,
+                event="refused",
+                reason="invalid",
+                component="mission",
+                action="shrink the mission file to at most 2 MiB, then restart watch",
+            ),
+        )
+        self.assertFalse(self.calls.exists())
+        self.mission.write_bytes(raw)
+        self.assertEqual(self.once()[0]["event"], "queued")
+
+    def test_oversized_mission_is_refused_without_being_opened(self):
+        self.mission.write_bytes(b" " * (watch.MAX + 1))
+        target = self.mission.resolve()
+        real_open = os.open
+        opened = []
+
+        def count(path, flags, *args, **kwargs):
+            if Path(path) == target:
+                opened.append(path)
+            return real_open(path, flags, *args, **kwargs)
+
+        with patch.object(sys, "argv", self.command("--once")), patch.object(
+            watch.os, "open", count
+        ):
+            with self.assertRaises(watch.Refused) as raised:
+                watch.main()
+        self.assertEqual(raised.exception.fields["reason"], "invalid")
+        self.assertEqual(opened, [])
+
     def test_undecodable_mission_is_named(self):
-        for text in ('{"version": 1,', "[]", '{"version": 2}', '{"PRIVATE": 1}'):
+        spec = json.loads(self.mission.read_text())
+        bad_budget = json.dumps(dict(spec, budget=float("nan")))
+        for text in ('{"version": 1,', "[]", '{"version": 2}', '{"PRIVATE": 1}', bad_budget):
             with self.subTest(text=text):
                 self.mission.write_text(text)
                 (refusal,) = self.once(code=2)
@@ -604,6 +932,8 @@ class WatchTests(unittest.TestCase):
         for after in (
             "reply['input_sha256'] = 'PRIVATE'",
             "if action == 'add': reply['duplicate'] = 1",
+            "reply['other'] = float('inf')",
+            "if action == 'add': reply['other'] = float('-inf')",
         ):
             with self.subTest(after=after):
                 self.mock_spool(after=after)
@@ -804,7 +1134,7 @@ class WatchTests(unittest.TestCase):
             (errno.ENOMEM, StopIteration, ["inspect_failed", "queued"]),
             (errno.EMFILE, StopIteration, ["inspect_failed", "duplicate"]),
             (errno.ENFILE, StopIteration, ["inspect_failed", "duplicate"]),
-            (errno.EACCES, OSError, []),
+            (errno.EACCES, watch.Refused, []),
         ):
             with self.subTest(number=number):
                 # Fail only the first inspect.
@@ -825,6 +1155,19 @@ class WatchTests(unittest.TestCase):
                 self.assertEqual(
                     [json.loads(x)["event"] for x in output.getvalue().splitlines()], expected
                 )
+
+    def test_queue_environment_is_built_once(self):
+        second = self.root / "second.json"
+        second.write_bytes(self.mission.read_bytes())
+        argv = self.command("--once", "--mission", second)
+        output = io.StringIO()
+        with patch.object(sys, "argv", argv), contextlib.redirect_stdout(output):
+            with patch.object(watch, "shell", wraps=watch.shell) as build:
+                self.assertEqual(watch.main(), 0)
+        self.assertEqual(build.call_count, 1)
+        self.assertEqual(
+            [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"] * 2
+        )
 
     def test_the_queue_gets_the_programs_and_the_home_of_the_person_and_no_secret(self):
         # A mission for a public project asks GitHub whether that is true, as this person.
@@ -878,6 +1221,19 @@ class WatchTests(unittest.TestCase):
             os.close(writer)
         self.assertEqual((result.returncode, result.stderr), (141, b""))
 
+    def test_missing_source_does_not_force_rereads_of_earlier_files(self):
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, files=["a b", "later"])))
+        pins = watch.Pins()
+        with patch.object(watch, "fingerprint", wraps=watch.fingerprint) as read:
+            mission = watch.Mission(self.mission, pins, {})
+            self.assertIsNone(mission.previous)
+            for _ in range(5):
+                self.assertIsNone(mission.sample({}))
+            (self.source.parent / "later").write_text("ok")
+            self.assertEqual(len(mission.sample({})), 2)
+        self.assertEqual([c.args[0] for c in read.call_args_list].count(self.source), 1)
+
     def test_missions_sharing_a_source_read_it_once(self):
         second = self.root / "second.json"
         second.write_bytes(self.mission.read_bytes())
@@ -889,6 +1245,38 @@ class WatchTests(unittest.TestCase):
         self.assertEqual([c.args[0] for c in read.call_args_list].count(self.source), 1)
         self.assertEqual(
             [json.loads(x)["event"] for x in output.getvalue().splitlines()], ["queued"] * 2
+        )
+
+    def test_missing_shared_source_does_not_resize_every_file(self):
+        names = ["a b", *(f"f{i}" for i in range(19))]
+        for name in names[1:]:
+            (self.source.parent / name).write_text("ok")
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, files=[*names, "gone"])))
+        extra = []
+        for i in range(14):
+            mission = self.root / f"mission-{i}.json"
+            mission.write_bytes(self.mission.read_bytes())
+            extra.extend(["--mission", mission])
+        ticks = iter(range(2))
+
+        def tick(_):
+            next(ticks)
+            stat.reset_mock()
+
+        output = io.StringIO()
+        with patch.object(sys, "argv", self.command(*extra)), contextlib.redirect_stdout(output):
+            with patch.object(watch, "time", SimpleNamespace(sleep=tick)), patch.object(
+                watch, "stamp", wraps=watch.stamp
+            ) as stat:
+                with self.assertRaises(StopIteration):
+                    watch.main()
+        # One tick: 20 present files once, then the missing file once per mission.
+        read = [c for c in stat.call_args_list if c.args[0].parent == self.source.parent]
+        self.assertEqual(len(read), 35)
+        self.assertEqual(
+            [json.loads(x)["reason"] for x in output.getvalue().splitlines()],
+            ["input_unstable"] * 15,
         )
 
     def test_missions_sharing_a_source_stat_it_once_per_tick(self):
@@ -919,9 +1307,11 @@ class WatchTests(unittest.TestCase):
         with patch.object(sys, "argv", self.command()), contextlib.redirect_stdout(output):
             with patch.object(watch, "time", clock), patch.object(
                 watch.hashlib, "sha256", wraps=watch.hashlib.sha256
-            ) as digest:
+            ) as digest, patch.object(watch, "same_content", wraps=watch.same_content) as compare:
                 with self.assertRaises(StopIteration):
                     watch.main()
+        # Only the first tick compares content before and after inspection.
+        self.assertEqual(compare.call_count, 2)
         # 5 startup fingerprints + 1 content hash + 1 job id; idle ticks add none.
         self.assertEqual(digest.call_count, 7)
         self.assertEqual(
@@ -1048,11 +1438,57 @@ class WatchTests(unittest.TestCase):
         ):
             with patch.object(subprocess, "run", run), patch.object(Path, "resolve", count):
                 self.assertEqual(watch.main(), 0)
-        self.assertEqual(resolves, 623)
+        self.assertEqual(resolves, 84)
         self.assertEqual(
             [json.loads(x)["event"] for x in output.getvalue().splitlines()],
             ["queued"] * 50,
         )
+
+    def test_shared_verify_files_are_not_resolved_for_every_mission(self):
+        checks = []
+        for i in range(32):
+            name = f"v{i}.py"
+            (self.root / name).write_text("ok")
+            checks.append(name)
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, verify_files=checks)))
+        second = self.root / "second.json"
+        second.write_bytes(self.mission.read_bytes())
+        pins = watch.Pins()
+        seen = {}
+        watch.Mission(self.mission, pins, seen)
+        real_resolve = Path.resolve
+        resolves = 0
+
+        def count(path, strict=False):
+            nonlocal resolves
+            resolves += 1
+            return real_resolve(path, strict=strict)
+
+        with patch.object(Path, "resolve", count):
+            watch.Mission(second, pins, seen)
+        self.assertEqual(resolves, 1)
+
+    def test_moved_cached_verify_file_is_resolved_again(self):
+        nested = self.root / "nested"
+        (nested / "src").mkdir(parents=True)
+        (nested / "src" / "a b").write_text("ok")
+        guard = nested / "guard.py"
+        guard.write_text("ok")
+        mission = nested / "mission.json"
+        mission.write_bytes(self.mission.read_bytes())
+        second = nested / "second.json"
+        second.write_bytes(self.mission.read_bytes())
+        outside = self.root / "outside"
+        outside.mkdir()
+        pins = watch.Pins()
+        seen = {}
+        watch.Mission(mission, pins, seen)
+        moved = outside / "guard.py"
+        guard.rename(moved)
+        guard.symlink_to(moved)
+        with self.assertRaises(ValueError):
+            watch.Mission(second, pins, seen)
 
     def test_verify_file_containment_is_checked_for_every_mission(self):
         nested = self.root / "nested"
@@ -1083,6 +1519,44 @@ class WatchTests(unittest.TestCase):
             watch.Mission(mission, pins, {})
             with self.assertRaises(ValueError):
                 watch.Mission(second, pins, {})
+
+    def test_verify_file_retargeted_after_containment_is_rejected(self):
+        nested = self.root / "nested"
+        (nested / "src").mkdir(parents=True)
+        (nested / "src" / "a b").write_text("ok")
+        guard = nested / "guard.py"
+        guard.write_text("ok")
+        mission = nested / "mission.json"
+        spec = json.loads(self.mission.read_text())
+        mission.write_text(json.dumps(dict(spec, verify_files=["guard_link.py"])))
+        link = nested / "guard_link.py"
+        link.symlink_to(guard)
+        outside = self.root / "outside.py"
+        outside.write_text("PRIVATE")
+        real_contained = watch.contained
+        swapped = False
+
+        def swap(parent, name, kind, cache):
+            nonlocal swapped
+            result = real_contained(parent, name, kind, cache)
+            if kind == "verify_file" and not swapped:
+                swapped = True
+                link.unlink()
+                link.symlink_to(outside)
+            return result
+
+        pins = watch.Pins()
+        with patch.object(watch, "contained", swap):
+            with self.assertRaises(watch.Refused) as raised:
+                watch.Mission(mission, pins, {})
+        self.assertEqual(
+            raised.exception.fields,
+            dict(
+                reason="trusted_input_changed",
+                component="verify_file",
+                action="review or revert the change, then restart watch",
+            ),
+        )
 
     @unittest.skipUnless(os.name == "posix", "POSIX metadata timestamps")
     def test_idle_ticks_do_not_recheck_spool_executable(self):
@@ -1205,6 +1679,22 @@ class WatchTests(unittest.TestCase):
                         moved.rename(self.source.parent)
                 self.assertEqual(raised.exception.fields["component"], "source_root")
                 self.assertFalse(self.calls.exists())
+
+    def test_second_mission_cannot_repin_a_replaced_source_root(self):
+        second = self.root / "second.json"
+        second.write_bytes(self.mission.read_bytes())
+        pins = watch.Pins()
+        seen = {}
+        watch.Mission(self.mission, pins, seen)
+        before = pins.roots.copy()
+        self.source.parent.rename(self.root / "moved")
+        self.source.parent.mkdir()
+        self.source.write_text("replacement")
+        with self.assertRaises(watch.Refused) as raised:
+            watch.Mission(second, pins, seen)
+        self.assertEqual(raised.exception.fields["reason"], "trusted_input_changed")
+        self.assertEqual(raised.exception.fields["component"], "source_root")
+        self.assertEqual(pins.roots, before)
 
     def test_replaced_source_root_is_refused_before_submission(self):
         ticks = iter(range(1))
@@ -1371,6 +1861,49 @@ class WatchTests(unittest.TestCase):
             mission = watch.Mission(self.mission, pins, {})
         self.assertIsNone(mission.previous)
         self.assertNotIn(target, pins.cache)
+
+    def test_source_root_replacement_race_during_sampling_is_rejected(self):
+        replacement = self.root / "replacement"
+        replacement.mkdir()
+        (replacement / "a b").write_text("PRIVATE")
+        moved = self.root / "moved"
+        real_fingerprint = watch.fingerprint
+        swapped = False
+
+        def swap(path, *args):
+            nonlocal swapped
+            if path == self.source and not swapped:
+                swapped = True
+                self.source.parent.rename(moved)
+                replacement.rename(self.source.parent)
+            return real_fingerprint(path, *args)
+
+        with patch.object(watch, "fingerprint", swap):
+            pins = watch.Pins()
+            mission = watch.Mission(self.mission, pins, {})
+        self.assertIsNone(mission.previous)
+        self.assertNotIn(self.source, pins.cache)
+
+    def test_source_root_symlink_race_during_sampling_is_rejected(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "a b").write_text("PRIVATE")
+        real_fingerprint = watch.fingerprint
+        swapped = False
+
+        def swap(path, *args):
+            nonlocal swapped
+            if path == self.source and not swapped:
+                swapped = True
+                self.source.parent.rename(self.root / "moved")
+                self.source.parent.symlink_to(outside)
+            return real_fingerprint(path, *args)
+
+        with patch.object(watch, "fingerprint", swap):
+            pins = watch.Pins()
+            mission = watch.Mission(self.mission, pins, {})
+        self.assertIsNone(mission.previous)
+        self.assertNotIn(self.source, pins.cache)
 
     def test_no_symlink_escape_or_undeclared_reads(self):
         self.source.unlink()
@@ -1556,9 +2089,10 @@ class WatchTests(unittest.TestCase):
             self.assertEqual(watch.open_flags(), 0x8000)
 
     def test_fingerprint_counts_bytes_without_seeking(self):
-        self.source.write_bytes(b"a" * (131072 * 3))
+        self.source.write_bytes(b"a" * watch.MAX)
         real_fdopen = os.fdopen
         tells = 0
+        reads = 0
 
         class CountingStream:
             def __init__(self, stream):
@@ -1572,6 +2106,8 @@ class WatchTests(unittest.TestCase):
                 return self._stream.__exit__(*args)
 
             def read(self, size=-1):
+                nonlocal reads
+                reads += 1
                 return self._stream.read(size)
 
             def tell(self):
@@ -1584,7 +2120,8 @@ class WatchTests(unittest.TestCase):
         ):
             mark, digest = watch.fingerprint(self.source)
         self.assertEqual(tells, 0)
-        self.assertEqual(mark[2], 131072 * 3)
+        self.assertEqual(mark[2], watch.MAX)
+        self.assertEqual(reads, 1)
         self.assertEqual(len(digest), 32)
 
     def test_mission_is_read_once_at_startup(self):
@@ -1631,6 +2168,27 @@ class WatchTests(unittest.TestCase):
                 self.assertEqual(watch.main(), 0)
         self.assertEqual(sum(reads), mission_size)
 
+    def test_startup_caches_only_one_mission_body_at_a_time(self):
+        raw = self.mission.read_bytes()
+        pins = watch.Pins()
+        seen = {}
+        pin = pins.pin
+        sizes = []
+
+        def count(path, kind="input"):
+            target = pin(path, kind)
+            if kind == "mission":
+                sizes.append(sum(len(body) for body in pins.contents.values()))
+            return target
+
+        with patch.object(pins, "pin", count):
+            for i in range(32):
+                path = self.root / f"mission-{i}.json"
+                path.write_bytes(raw)
+                watch.Mission(path, pins, seen)
+        self.assertEqual(sizes, [len(raw)] * 32)
+        self.assertFalse(pins.contents)
+
     def test_mission_already_pinned_as_verify_file_is_still_loaded(self):
         second = self.root / "second.json"
         second.write_bytes(self.mission.read_bytes())
@@ -1638,6 +2196,51 @@ class WatchTests(unittest.TestCase):
         self.mission.write_text(json.dumps(dict(spec, verify_files=["guard.py", "second.json"])))
         events = self.once("--mission", second)
         self.assertEqual([e["event"] for e in events], ["queued", "queued"])
+
+    def test_mission_rewrite_after_pinning_is_named(self):
+        real_pin = watch.Pins.pin
+
+        def rewrite(pins, path, kind="input"):
+            target = real_pin(pins, path, kind)
+            if kind == "mission":
+                target.write_text("changed")
+            return target
+
+        with patch.object(watch.Pins, "pin", rewrite):
+            with self.assertRaises(watch.Refused) as raised:
+                watch.Mission(self.mission, watch.Pins(), {})
+        self.assertEqual(
+            raised.exception.fields,
+            dict(
+                reason="trusted_input_changed",
+                component="mission",
+                action="review or revert the change, then restart watch",
+            ),
+        )
+
+    def test_mission_rewrite_during_pinning_is_named(self):
+        real_stamp = watch.stamp
+        rewritten = False
+
+        def rewrite(path):
+            nonlocal rewritten
+            mark = real_stamp(path)
+            if path == self.mission and not rewritten:
+                rewritten = True
+                self.mission.write_text("changed")
+            return mark
+
+        with patch.object(watch, "stamp", rewrite):
+            with self.assertRaises(watch.Refused) as raised:
+                watch.Mission(self.mission, watch.Pins(), {})
+        self.assertEqual(
+            raised.exception.fields,
+            dict(
+                reason="trusted_input_changed",
+                component="mission",
+                action="review or revert the change, then restart watch",
+            ),
+        )
 
     def test_mission_swap_after_pinning_cannot_read_another_file(self):
         outside = self.root / "outside.json"
@@ -1655,7 +2258,7 @@ class WatchTests(unittest.TestCase):
             io.StringIO()
         ):
             with patch.object(watch.Pins, "pin", swap):
-                with self.assertRaises(OSError):
+                with self.assertRaises(watch.Refused):
                     watch.main()
         self.assertFalse(self.calls.exists())
 
@@ -1670,6 +2273,121 @@ class WatchTests(unittest.TestCase):
         job = self.root / ".spool" / "queue" / "jobs" / first["id"]
         self.assertEqual((job / "source" / "a b").read_text(), "PRIVATE text")
         self.assertEqual(json.loads((job / "receipt.json").read_text())["status"], "queued")
+
+    def test_shared_source_root_is_checked_once_per_tick(self):
+        spec = json.loads(self.mission.read_text())
+        pins = watch.Pins()
+        seen = {}
+        watch.Mission(self.mission, pins, seen)
+        for i in range(9):
+            name = f"link-{i}"
+            (self.root / name).symlink_to(self.source.parent)
+            mission = self.root / f"mission-{i}.json"
+            mission.write_text(json.dumps(dict(spec, root=name)))
+            watch.Mission(mission, pins, seen)
+        with patch.object(watch, "directory", wraps=watch.directory) as check:
+            for _ in range(10):
+                pins.check()
+        direct = [
+            c for c in check.call_args_list
+            if c.args == (self.source.parent,) and c.kwargs == {"follow": False}
+        ]
+        self.assertEqual(len(direct), 10)
+
+    def test_shared_verify_file_is_checked_once_per_tick(self):
+        spec = json.loads(self.mission.read_text())
+        pins = watch.Pins()
+        seen = {}
+        watch.Mission(self.mission, pins, seen)
+        for i in range(9):
+            name = f"guard-{i}.py"
+            (self.root / name).symlink_to(self.guard)
+            mission = self.root / f"mission-{i}.json"
+            mission.write_text(json.dumps(dict(spec, verify_files=[name])))
+            watch.Mission(mission, pins, seen)
+        with patch.object(watch, "unchanged", wraps=watch.unchanged) as check:
+            for _ in range(10):
+                pins.check()
+        direct = [c for c in check.call_args_list if c.args[0] == self.guard]
+        self.assertEqual(len(direct), 10)
+
+    def test_touched_shared_verify_file_is_hashed_once_per_check(self):
+        spec = json.loads(self.mission.read_text())
+        pins = watch.Pins()
+        seen = {}
+        watch.Mission(self.mission, pins, seen)
+        for i in range(9):
+            name = f"guard-{i}.py"
+            (self.root / name).symlink_to(self.guard)
+            mission = self.root / f"mission-{i}.json"
+            mission.write_text(json.dumps(dict(spec, verify_files=[name])))
+            watch.Mission(mission, pins, seen)
+        with patch.object(watch, "fingerprint", wraps=watch.fingerprint) as read:
+            for count in range(1, 6):
+                os.utime(self.guard, (count, count))
+                pins.check()
+        direct = [c for c in read.call_args_list if c.args[0] == self.guard]
+        self.assertEqual(len(direct), 5)
+
+    def test_source_root_symlink_race_at_startup_is_refused(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "a b").write_text("PRIVATE")
+        real_contained = watch.contained
+        swapped = False
+
+        def swap(parent, name, kind, cache):
+            nonlocal swapped
+            result = real_contained(parent, name, kind, cache)
+            if kind == "source_root" and not swapped:
+                swapped = True
+                self.source.parent.rename(self.root / "moved")
+                self.source.parent.symlink_to(outside)
+            return result
+
+        pins = watch.Pins()
+        with patch.object(watch, "contained", swap):
+            with self.assertRaises(watch.Refused) as raised:
+                watch.Mission(self.mission, pins, {})
+        self.assertEqual(raised.exception.fields["reason"], "missing")
+        self.assertEqual(raised.exception.fields["component"], "source_root")
+        self.assertFalse(pins.roots)
+        self.assertFalse(pins.cache)
+
+    def test_replaced_source_root_is_not_read_during_sampling(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "a b").write_text("PRIVATE")
+        pins = watch.Pins()
+        mission = watch.Mission(self.mission, pins, {})
+        self.source.parent.rename(self.root / "moved")
+        self.source.parent.symlink_to(outside)
+        with patch.object(watch, "fingerprint", wraps=watch.fingerprint) as read:
+            self.assertIsNone(mission.sample({}))
+        self.assertEqual(read.call_count, 0)
+
+    def test_replaced_shared_source_folder_is_not_read_during_sampling(self):
+        pkg = self.source.parent / "pkg"
+        pkg.mkdir()
+        (pkg / "a b").write_text("ok")
+        (pkg / "other").write_text("ok")
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "other").write_text("PRIVATE")
+        spec = json.loads(self.mission.read_text())
+        self.mission.write_text(json.dumps(dict(spec, files=["pkg/a b"])))
+        second = self.root / "second.json"
+        second.write_text(json.dumps(dict(spec, files=["pkg/other"])))
+        pins = watch.Pins()
+        first_mission = watch.Mission(self.mission, pins, {})
+        second_mission = watch.Mission(second, pins, {})
+        seen = {}
+        self.assertIsNotNone(first_mission.sample(seen))
+        pkg.rename(self.root / "moved")
+        pkg.symlink_to(outside)
+        with patch.object(watch, "fingerprint", wraps=watch.fingerprint) as read:
+            self.assertIsNone(second_mission.sample(seen))
+        self.assertEqual(read.call_count, 0)
 
 
 if __name__ == "__main__":
