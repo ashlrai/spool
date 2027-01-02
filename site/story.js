@@ -21,10 +21,68 @@ function story(canvas) {
   const seen = new Set()
   const caption=document.createElement('div'), title=document.createElement('h2'), copy=document.createElement('p')
   caption.className='stage-caption'; caption.hidden=true; caption.append(title,copy); canvas.after(caption)
+  const scene=document.createElement('div');scene.className='stage-visual';scene.style.display='contents';canvas.before(scene);scene.append(canvas)
+  let fullStage=0,fullRail=0,fullScene=0,fullCard=0
   Object.assign(caption.style,{padding:'0 20px 12px',background:'var(--paper)'})
-  Object.assign(title.style,{fontSize:'clamp(24px,6.5vw,36px)',lineHeight:'1.05',marginBottom:'6px'})
-  Object.assign(copy.style,{fontSize:'15px',lineHeight:'1.35'})
+  Object.assign(title.style,{fontSize:'clamp(26px,7.1vw,36px)',lineHeight:'1.08',marginBottom:'8px'})
+  Object.assign(copy.style,{fontSize:'clamp(16px,4.25vw,19px)',lineHeight:'1.4'})
   const words=steps.map(step=>[one('h1,h2',step),one('p',step)])
+  const mapDetails=one('details',steps[1]), nightDetails=one('details',steps[2])
+  const evidence=[...all(':scope > p',steps[2]).slice(1),one('.key',steps[2])]
+  const detailsTitle=document.createElement('h3')
+  detailsTitle.textContent='Story details';detailsTitle.hidden=true
+  Object.assign(detailsTitle.style,{fontSize:'21px',margin:'0 0 8px'})
+  mapDetails.before(detailsTitle)
+  let compact=false, compactExtra=0
+  function compactChapters(active) {
+    if (compact===active) return
+    const before=root.getBoundingClientRect().height, focus=document.activeElement
+    // Keep the real, accessible narrative once in the DOM. Active mobile
+    // readers already saw its visual captions; the evidence remains at hand.
+    for (const row of words.slice(1)) for (const el of row)
+      Object.assign(el.style,{position:active?'absolute':'',width:active?'1px':'',height:active?'1px':'',overflow:active?'hidden':'',clipPath:active?'inset(50%)':'',whiteSpace:active?'nowrap':'',margin:active?'0':''})
+    detailsTitle.hidden=!active
+    for (const [i,step] of steps.slice(1).entries()) step.style.marginTop=active?`${[24,8,0][i]}px`:''
+    for (const details of [mapDetails,nightDetails]) {
+      const summary=one('summary',details)
+      Object.assign(summary.style,{margin:active?'0':'',padding:active?'12px 14px':'',border:active?'1px solid var(--line)':'',borderRadius:active?'12px':'',background:active?'var(--wash)':'',color:active?'var(--ink)':''})
+    }
+    const destination=active?one('.wide',nightDetails):nightDetails
+    destination.before(...evidence)
+    for (const el of evidence) el.style.margin=active?'12px 0':''
+    if (focus!==document.activeElement && evidence.some(el=>el.contains(focus))) focus.focus({preventScroll:true})
+    compact=active
+    compactExtra=active?before-root.getBoundingClientRect().height:0
+  }
+
+  function captionWords(heading,body) {
+    for (const [line,original] of [[title,heading],[copy,body]]) {
+      line.replaceChildren()
+      for (const token of original.textContent.match(/\S+|\s+/g)??[]) {
+        if (/^\s+$/.test(token)) line.append(token)
+        else {
+          const word=document.createElement('span')
+          word.style.display='inline-block'
+          word.textContent=token
+          line.append(word)
+        }
+      }
+    }
+  }
+
+  function closeTheLoop(s) {
+    // The graph needs its tall drawing, but the horizontal loop does not.
+    // Crop only its already-empty outer space once the winding has finished.
+    // Shrink rail and sticky stage together so the scrub travel stays constant
+    // and the evidence cards naturally enter while the final loop is visible.
+    const compact=ease(clamp((s-2.75)/.25))
+    const trim=compact*max(0,fullScene-min(fullScene,canvas.clientWidth*.66))
+    const slack=ease(clamp((s-2.6)/.4))*max(0,fullStage-fullScene-fullCard-24)
+    stage.style.height=`${fullStage-trim-slack}px`
+    track.style.height=`${fullRail-trim-slack}px`
+    scene.style.height=`${fullScene-trim}px`
+    canvas.style.top=`${-trim/2}px`
+  }
 
 
   const random = () => (seed = seed * 16807 % 2147483647) / 2147483647
@@ -82,34 +140,42 @@ function story(canvas) {
     seed = 11
     continuous = !wide && portrait.matches && !still.matches
     root.classList.toggle('continuous', continuous)
+    if (!continuous) compactChapters(false)
     caption.hidden=!continuous
     // The pinned visual gets its own scroll lane after the hero. The real
     // chapter controls remain in normal document flow, below that lane.
     Object.assign(header.style,{position:continuous?'fixed':'',background:continuous?'var(--paper)':'',paddingTop:continuous?'max(12px,env(safe-area-inset-top))':'',paddingBottom:continuous?'12px':''})
     const top=header.getBoundingClientRect().height, view=CSS.supports('height','100dvh')?'100dvh':'100svh'
     document.documentElement.style.scrollPaddingTop=continuous?`${top}px`:''
+    document.documentElement.style.overflowAnchor=continuous?'none':''
     for (const [i,hole] of holes.entries()) hole.style.display=continuous&&i?'none':''
     one('.pin').style.setProperty('--tail',continuous?'0px':'')
-    Object.assign(track.style,{display:continuous?'block':'',position:continuous?'relative':'',inset:continuous?'auto':'',height:continuous?'calc(246svh + 42px)':'',pointerEvents:continuous?'none':''})
+    Object.assign(track.style,{display:continuous?'block':'',position:continuous?'relative':'',inset:continuous?'auto':'',height:continuous?'calc(246svh + 42px)':'',pointerEvents:continuous?'none':'',overflowAnchor:continuous?'none':''})
+    compactChapters(continuous)
+    if (continuous) track.style.height=`calc(246svh + ${42+compactExtra}px)`
     Object.assign(stage.style,{top:continuous?`${top}px`:'',height:continuous?`calc(${view} - ${top}px)`:'',display:continuous?'flex':'',flexDirection:continuous?'column':'',justifyContent:continuous?'center':'',background:continuous?'var(--paper)':'',overflow:continuous?'visible':''})
-    Object.assign(canvas.style,{height:continuous?`min(54svh,calc(${view} - ${top+150}px))`:'',flexShrink:continuous?'0':''})
-    Object.assign(caption.style,{textAlign:continuous?'center':'',background:continuous?'var(--wash)':'var(--paper)',margin:continuous?'0 16px 12px':'',padding:continuous?'14px 16px':'0 20px 12px',borderRadius:continuous?'20px':'',minHeight:'',display:continuous?'grid':'',alignContent:continuous?'center':''})
+    Object.assign(scene.style,{display:continuous?'block':'contents',position:continuous?'relative':'',overflow:continuous?'hidden':'',width:continuous?'100%':'',height:''})
+    Object.assign(canvas.style,{position:continuous?'absolute':'',top:continuous?'0':'',height:continuous?`min(54svh,calc(${view} - ${top+150}px))`:'',flexShrink:continuous?'0':''})
+    Object.assign(caption.style,{textAlign:continuous?'center':'',background:continuous?'var(--wash)':'var(--paper)',margin:continuous?'0 12px 8px':'',padding:continuous?'18px 14px':'0 20px 12px',borderRadius:continuous?'22px':'',minHeight:'',display:continuous?'grid':'',alignContent:continuous?'center':'',overflow:continuous?'hidden':''})
     if (continuous) {
       // Reserve the tallest chapter once, so a text change cannot move the
       // picture under the reader's eyes at the crossing.
       let tallest=0
       for (const [heading,body] of words) {
-        title.textContent=heading.textContent;copy.textContent=body.textContent
+        captionWords(heading,body)
         tallest=max(tallest,Math.ceil(caption.getBoundingClientRect().height))
       }
       caption.style.minHeight=`${tallest}px`
       const [heading,body]=words[Math.round(phoneWhere()??0)]
-      title.textContent=heading.textContent;copy.textContent=body.textContent
+      captionWords(heading,body)
       canvas.style.height=`min(54svh,${max(1,stage.clientHeight-tallest-20)}px)`
+      fullStage=stage.clientHeight;fullRail=track.clientHeight;fullScene=canvas.clientHeight;fullCard=tallest
+      scene.style.height=`${fullScene}px`
       size(canvas)
       const box = {x:16,y:8,w:W-32,h:H-16}
       tell(box)
       films = [{el:canvas,W,H,tools,shapes:[tangle(box),map(box),night(box),loop(box)]}]
+      closeTheLoop(phoneWhere()??3)
       if (marksReady) {
         const hole=holes[0]
         size(hole)
@@ -396,7 +462,7 @@ function story(canvas) {
     if (root.getBoundingClientRect().bottom <= 0) return null
     const {top,bottom,height}=track.getBoundingClientRect(), head=header.getBoundingClientRect().bottom
     if (bottom<=head) return null
-    return 3*clamp((head-top)/max(1,height-stage.clientHeight))
+    return 3*clamp((head-top)/max(1,fullRail-fullStage||height-stage.clientHeight))
   }
 
   function trace(line) {
@@ -447,17 +513,21 @@ function story(canvas) {
         const chapter=Math.round(s), [heading,body]=words[chapter], offset=s-chapter
         caption.hidden=false
         if (title.textContent!==heading.textContent) {
-          title.textContent=heading.textContent
-          copy.textContent=body.textContent
+          captionWords(heading,body)
         }
-        // One readable caption: its outgoing words soften and rise, the new
-        // words settle in from below. Scrubbing backwards follows the same
-        // curve; there is no timer, blank frame, or second text layer.
-        const settled=ease(clamp((.5-Math.abs(offset))/.28))
-        for (const line of [title,copy]) {
-          line.style.opacity=.68+.32*settled
-          line.style.transform=`translateY(${-Math.sign(offset)*(1-settled)*6}px)`
+        // A single masked card with individually staggered words. Earlier
+        // words settle before later ones; old words rise first in reverse
+        // order. All words remain readable even at the exact crossing.
+        const reach=.5-Math.abs(offset)
+        for (const [line,delay,spread] of [[title,0,.1],[copy,.06,.14]]) {
+          const children=[...line.children], last=max(1,children.length-1)
+          for (const [i,word] of children.entries()) {
+            const settled=ease(clamp((reach-delay-spread*i/last)/.30))
+            word.style.opacity=.68+.32*settled
+            word.style.transform=`translateY(${-Math.sign(offset)*(1-settled)*8}px)`
+          }
         }
+        closeTheLoop(s)
       }
       const film=films[0]
       if (!continuous || film.at!==s || seen.has(canvas)) {
@@ -485,7 +555,7 @@ function story(canvas) {
     const n = tools.length, k = min(film.shapes.length - 2, floor(s))
     let [a, b] = film.shapes.slice(k, k + 2), p = s - k - .2
     const apart = a.kind === 'loop', winding = apart || b.kind === 'loop'
-    p = clamp(p / (winding ? .7 : .6))
+    p = clamp(p / (winding ? continuous && film.el===canvas && b.kind==='loop' ? .55 : .7 : .6))
     if (apart) [a, b, p] = [b, a, 1 - p] // It unwinds as it was wound.
     ctx = film.el.getContext('2d')
     const {hub, time, ring} = {...a, ...b}, loose = a.kind === 'tangle'
@@ -773,10 +843,12 @@ function story(canvas) {
     if (calm) steps[0].append(play)
     paint()
     let sizeFrame=0
-    const size = new ResizeObserver(()=>{sizeFrame ||= requestAnimationFrame(()=>{sizeFrame=0;measure()})})
+    const sizeAgain=()=>{sizeFrame ||= requestAnimationFrame(()=>{sizeFrame=0;measure()})}
+    const size = new ResizeObserver(sizeAgain)
     for (const el of [canvas, ...holes, ...all('.step > :not(details)')]) size.observe(el)
     size.observe(header)
-    size.observe(stage)
+    addEventListener('resize',sizeAgain,{passive:true})
+    window.visualViewport?.addEventListener('resize',sizeAgain,{passive:true})
     watch.observe(canvas)
     addEventListener('scroll', () => { wind(); ask() }, {passive: true})
     portrait.addEventListener('change', measure)
