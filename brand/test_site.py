@@ -575,6 +575,26 @@ class Site(unittest.TestCase):
             self.assertEqual([words in text for words in ("Unzip it", "drag Spool")], [ending == ".app.zip", ending == ".dmg"])
             self.assertIn(f'<p class="small">{first}', text)
 
+    def test_the_app_says_what_it_needs_where_it_is_offered(self):
+        mac = json.loads((ROOT / "desktop/src-tauri/tauri.conf.json").read_text())["bundle"]["macOS"]["minimumSystemVersion"]
+        # The oldest of each Linux that gets the app in the run of the install line.
+        oldest = {}
+        for system, (_, image, app) in newcomer.SYSTEMS.items():
+            if image and app:
+                name, version = system.split(" on ")[0].split()
+                oldest[name] = min(int(version.split(".")[0]), oldest.get(name, (99,))[0]), version
+        ubuntu, debian = oldest["Ubuntu"][1], oldest["Debian"][1]
+        linux = f"Ubuntu {ubuntu}, Debian {debian} or newer"
+        text = " ".join(HOME.source.split())
+        # The page is short on room, so it says "or newer" with a plus.
+        for system, words in (("Mac", f"Needs macOS {mac}+."), ("Linux", f"Ubuntu {ubuntu}+, Debian {debian}+.")):
+            self.assertIn(words, re.search(f'<div data-system="{system}">(.*?)</div>', text)[1])
+        readme = " ".join((ROOT / "README.md").read_text().split()).partition("## Install")[2]
+        self.assertIn(f"needs macOS {mac} or newer on a Mac, and {linux} on Linux.", readme)
+        guide = " ".join("".join(PAGES["/docs/releases"].text).split())
+        self.assertIn(f"needs macOS {mac}.", guide)
+        self.assertIn(linux.replace(" or newer", " and newer"), guide)
+
     def test_only_a_computer_that_runs_the_app_is_offered_it(self):
         code = re.search(r"^function system.*?^}$", (SITE / "site.js").read_text(), re.S | re.M)[0]
         apple, touch = "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0", {"maxTouchPoints": 5}
