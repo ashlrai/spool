@@ -783,19 +783,46 @@ fn two_changes_that_fail_the_same_check_are_both_found() {
     assert_eq!((&done["landed"], &done["broke"]), (&json!(2), &json!(2)));
 }
 
-/// `b` fails a check only beside `a`, and no log says so. Meanwhile somebody merged what no longer
-/// fits with `d`.
+/// The four are out, and no log says with which of them `slow` fails. Meanwhile somebody merged
+/// what no longer fits with `d`.
+#[cfg(unix)]
+fn a_merge_clashes(slow: &str) -> Factory {
+    let log = "12:00:00.1Z ✗ slow 1.0 s\n12:00:00.2Z ✓ whole 0.1 s\nKeyError: 'nt'";
+    let f = four_are_ready("b.py", "return 1", log);
+    f.slow(&format!("import a, b\n{slow}\n"));
+    assert_eq!(f.pass()["landed"], 4);
+    fs::write(f.root().join("app/d.py"), "def value():\n    return 2\n").unwrap();
+    f.commit("By somebody else");
+    f.git(&["push", "-q", "origin", "main"]);
+    f
+}
+
+/// Here `b` fails it only beside `a`.
+#[cfg(unix)]
+const TOGETHER: &str = "assert a.value() + b.value() < 2";
+
+/// A busy computer can make a call of Git end too early.
+#[cfg(unix)]
+#[test]
+fn a_search_that_an_error_ended_is_made_again() {
+    let f = a_merge_clashes(TOGETHER);
+    let broke = f.root().join("broke");
+    f.before(
+        "git",
+        &format!(
+            "case \"$*\" in *'Look for the cause'*) [ -e {broke:?} ] || {{ : > {broke:?}; exit 1; }};; esac"
+        ),
+    );
+    let done = f.until("merged", json!(1));
+    assert!(broke.exists());
+    assert_eq!(count(&done), [2, 0, 1], "{done}");
+}
+
 #[cfg(unix)]
 #[test]
 fn what_fails_only_together_is_found_also_when_a_merge_clashes_with_another_change() {
-    let log = "12:00:00.1Z ✗ slow 1.0 s\n12:00:00.2Z ✓ whole 0.1 s\nKeyError: 'nt'";
-    for (slow, merged) in [("assert a.value() + b.value() < 2", 1), ("raise SystemExit(1)", 0)] {
-        let f = four_are_ready("b.py", "return 1", log);
-        f.slow(&format!("import a, b\n{slow}\n"));
-        assert_eq!(f.pass()["landed"], 4);
-        fs::write(f.root().join("app/d.py"), "def value():\n    return 2\n").unwrap();
-        f.commit("By somebody else");
-        f.git(&["push", "-q", "origin", "main"]);
+    for (slow, merged) in [(TOGETHER, 1), ("raise SystemExit(1)", 0)] {
+        let f = a_merge_clashes(slow);
         let mut done = f.pass();
         for _ in 0..8 {
             if done["delivery"]["merged"] == merged && done["delivery"]["stage"] != "checking" {

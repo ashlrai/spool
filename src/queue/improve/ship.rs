@@ -1786,13 +1786,14 @@ impl<'a> Hub<'a> {
                 let mut hidden = None;
                 let state = state(&head)?;
                 let new = known.as_ref() != Some(&state);
-                d.unsent = Some((store::now(), state));
                 for (id, said) in failing.iter().filter(|_| new) {
                     if let Some(change) = self.culprit(&base, &head, id)? {
                         hidden = Some((id, said, change));
                         break;
                     }
                 }
+                // A search that an error ended says nothing, so the next try makes it again.
+                d.unsent = Some((store::now(), state));
                 if let Some((id, said, change)) = hidden {
                     d.exclude(Out::found(change, id, said));
                 }
