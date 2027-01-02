@@ -680,7 +680,7 @@ function nightCamera(t, h, u) {
       if(!inTools){if(cell>=0)bead(cell,x,y,d,0,alpha);else{dot(x,y,d/2,color.bead);dot(x,y,3,color.soft)}}
       if(wide){labelText(laneNames[i],box.x+38*sx,y-2);type(9);labelText(String(laneTotals[i]),box.x+38*sx,y+9);type(13,600)}
     }
-    if(down){ctx.textAlign='left';type(12,600);labelText('Spool graph',box.x,box.y+12);ctx.textAlign='right';labelText(count+' calls',W-6,box.y+12);ctx.textAlign='center';type(10,600);if(logo.naturalWidth)ctx.drawImage(logo,land-12,box.y+22,24,24);labelText('Landed',land-4,box.y+64)}
+    if(down){ctx.textAlign='left';type(12,600);labelText('Spool graph',box.x,box.y+12);ctx.textAlign='right';labelText(count+' calls',W-6,box.y+12);type(10,600);if(logo.naturalWidth)ctx.drawImage(logo,min(land,W-16)-12,box.y+22,24,24);labelText('Landed',W-6,box.y+64)}
     else{labelText('Local land',box.x+38*sx,land+4)}
     ctx.textAlign='left';ctx.globalAlpha=1
   }

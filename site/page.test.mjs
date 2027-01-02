@@ -443,6 +443,21 @@ describe('site pages', { concurrency: 6 }, () => {
     }))
   }
 
+  for(const [width,height] of [[320,568],[375,548],[390,664],[430,932],[820,1180]]) test(`The ${width}px graph landing label stays inside with a wider system typeface`, () => withPage({ viewport:{width,height}, reducedMotion:'reduce' }, async page => {
+    const canvas=page.locator('.hole.night canvas')
+    await expect(canvas).toBeVisible()
+    await expect.poll(()=>canvas.evaluate(el=>el.landingLabel?.right)).toBeGreaterThan(0)
+    const result=await canvas.evaluate(el=>({right:el.landingLabel.right,width:el.width,cut:el.getContext('2d').getImageData(el.width-2,0,2,el.height).data.some(Boolean)}))
+    assert.ok(result.right<=result.width-4,JSON.stringify(result))
+    assert.equal(result.cut,false)
+  }, `const original=CanvasRenderingContext2D.prototype.fillText;CanvasRenderingContext2D.prototype.fillText=function(text,x,y,...rest){
+    if(text!=='Landed')return original.call(this,text,x,y,...rest)
+    // Exercise a wider platform font in a real raster; the alignment must not rely on its width.
+    this.save();this.font='600 14px monospace';
+    const metrics=this.measureText(text);this.canvas.landingLabel={right:x+metrics.actualBoundingBoxRight};
+    original.call(this,text,x,y,...rest);this.restore()
+  }`))
+
   // Read the actual drawing, including the first frame painted before a canvas is attached.
   const providerFrames = `
     const proto = CanvasRenderingContext2D.prototype
