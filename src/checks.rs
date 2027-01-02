@@ -686,7 +686,7 @@ impl Source<'_> {
         // also those that a sparse checkout left out, and which did not change. Each look
         // has a copy to itself, so none waits for another or sees its files.
         fs::create_dir_all(self.memory.join("objects"))?;
-        let dir = tempfile::tempdir()?;
+        let dir = Folder::new()?;
         let index = dir.path().join("index");
         self.copy_index(&index)?;
         let mut set = vec![
@@ -824,7 +824,7 @@ impl Source<'_> {
         if !self.contents(lists)?.values().any(odd) {
             return Ok(files);
         }
-        let room = tempfile::tempdir()?;
+        let room = Folder::new()?;
         let index = room.path().join("index");
         self.git_on(&index, &[], &["read-tree", tree], &[], 1 << 16)?;
         let own = self.in_another_form(&files, Some(&index))?;

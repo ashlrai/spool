@@ -819,7 +819,7 @@ fn advance(p: &mut Round<'_>, held: bool, theirs: bool) -> Result<bool> {
         let why = format!("Delivery repair request exceeds the {limit}-byte context limit.");
         return nobody(p, d, theirs, Some(why));
     };
-    let input = tempfile::tempdir()?;
+    let input = crate::storage::Folder::new()?;
     materialize(input.path(), &files)?;
     let mission = Mission {
         version: 1,

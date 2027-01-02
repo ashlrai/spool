@@ -1410,7 +1410,8 @@ pub(crate) fn on_base(
     // Do not wait for the cores door. The loop holds it while the computer is
     // full, and pick() still has to decide where the next job goes.
     let limit = timeout_ms.clamp(1000, 3_600_000);
-    let log = tempfile::NamedTempFile::new()?;
+    let folder = Folder::new()?;
+    let log = folder.path().join("log");
     let run = |log| {
         let mut run = match env {
             Some(env) => transport::command(command, dir, env)?,
@@ -1419,13 +1420,12 @@ pub(crate) fn on_base(
         run.envs(transport::own_python(dir));
         transport::run_check(run, limit, log)
     };
-    let once = || match in_time(run(log.reopen()?)) {
+    let once = || match in_time(run(fs::File::create(&log)?)) {
         Err(error) if format!("{error:#}").contains(transport::ENDLESS) => Ok(Some(false)),
         said => said,
     };
     let mut passed = once()?;
     if twice && passed == Some(false) {
-        log.as_file().set_len(0)?;
         passed = once()?;
     }
     if passed == Some(true) {
@@ -1435,7 +1435,7 @@ pub(crate) fn on_base(
         });
     }
     // These are files of the project. A receipt never has what their tests say.
-    let said = checks::last_line(log.path())?;
+    let said = checks::last_line(&log)?;
     let lacks = |name: &str| dir.join("package.json").is_file() && !dir.join(name).exists();
     let installs = |word: &String| word.contains("install") || word.contains(" ci");
     let said = if passed.is_none() {

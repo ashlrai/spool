@@ -139,7 +139,9 @@ until the next one, and your [inbox](inbox.md) says so. With [`ship`](#give-it-f
 
 `budget` counts units, one for each call unless the pool says more. A change sets
 aside one for each of its `attempts`, usually two, and a call that judges sets aside
-two. When none are left, the loop asks for nothing new until you raise it.
+two. When too few are left, the loop says so and asks for nothing new. Raise it and start the
+loop again to go on. `stuck` in `spool improve status` says so too, and your
+[inbox](inbox.md) if an issue or an idea of yours waits for it.
 
 Three changes are under way at once. While places of your plans stay empty, more start.
 They come from your ideas and issues first, then from areas where at least half of the
@@ -442,7 +444,7 @@ on this computer is left to GitHub.
    what each says about itself. Paths of this computer are taken out of all that goes
    there. More can land meanwhile. The next request begins after the merge, and at the
    earliest `every_minutes` after this one. Only a repair of your main branch does not wait
-   for that.
+   for that, and what landed last, once the loop has nothing else left to do.
 2. Once all its checks there have passed, also those that wait for others, that exact
    commit is merged. A merge queue is fine: if it gives the request back, Spool takes in
    what landed before it, and the checks run once more on both together. So it is where the

@@ -41,6 +41,37 @@ fn the_loop_goes_on_as_soon_as_a_job_ends() {
     assert!(landed && stopped == [true, true], "{landed} {stopped:?}");
 }
 
+#[test]
+fn a_loop_that_is_stopped_while_it_starts_asks_for_nothing() {
+    let f = Factory::new();
+    let (began, go) = (f.root().join("began"), f.root().join("go"));
+    let whole = format!(
+        "import os, time\nopen({began:?}, 'w').close()\nwhile not os.path.exists({go:?}):\n    time.sleep(0.01)\n"
+    );
+    fs::write(f.root().join("app/whole.py"), whole).unwrap();
+    f.commit("A check that waits");
+    let args = ["--for-seconds", "600", "--interval-seconds", "1"];
+    let mut run = f.spool(&[&["improve", "run", "improve.json"], &args[..]].concat());
+    let mut run = run.stdout(Stdio::piped()).spawn().unwrap();
+    while !began.exists() {
+        assert!(run.try_wait().unwrap().is_none());
+        sleep(Duration::from_millis(20));
+    }
+    f.json(&["queue", "stop"]);
+    fs::write(go, "").unwrap();
+    while run.try_wait().unwrap().is_none() {
+        if f.json(&["improve", "status"])["open"] != json!([]) {
+            let _ = run.kill();
+            let _ = run.wait();
+            panic!("it asked for a change after the stop");
+        }
+        sleep(Duration::from_millis(40));
+    }
+    let done = run.wait_with_output().unwrap();
+    let done: Value = serde_json::from_slice(&done.stdout).unwrap();
+    assert_eq!(done["status"], "stopped");
+}
+
 #[cfg(unix)]
 #[test]
 fn the_loop_asks_git_for_all_parts_and_commits_at_once() {
@@ -2038,6 +2069,47 @@ fn landed(f: &Factory, changes: &[(&str, &str, usize)], at: u64) {
     });
 }
 
+/// One call reads only what the same workers may judge, so three accounts that write need three.
+#[test]
+fn a_small_budget_keeps_enough_to_judge_what_each_account_wrote() {
+    // A third change on a third account would leave only one unit for its judge.
+    small_budget(["ann", "bob", "cid"], (2, 6));
+    small_budget(["ann", "bob", "ann"], (3, 7));
+}
+
+fn small_budget(names: [&str; 3], landed_and_granted: (u64, u64)) {
+    let f = four_parts("import a, b, c, d");
+    edit(&f.root().join("pool.json"), |pool| {
+        for name in names {
+            let mut worker = pool["resources"]["ann"].clone();
+            worker["group"] = json!(name);
+            worker["capabilities"] = json!([name]);
+            worker["command"] = json!(worker::command(&f.root().join("worker.py"), &[name]));
+            pool["resources"][name] = worker;
+            pool["groups"][name] = pool["groups"]["ann"].clone();
+            pool["actions"][name] = json!({"writer":name});
+        }
+    });
+    edit(&f.root().join("improve.json"), |program| {
+        for (n, name) in names.iter().enumerate() {
+            program["areas"][n]["requires"] = json!([name]);
+        }
+        program["areas"].as_array_mut().unwrap().pop();
+        (program["attempts"], program["budget"]) = (json!(1), json!(7));
+    });
+    f.lands_first();
+    f.turns(4);
+    let done = f.pass();
+    let count = |key: &str| done[key].as_u64().unwrap();
+    assert_eq!(
+        (count("landed"), count("granted_units")),
+        landed_and_granted,
+        "{done}"
+    );
+    assert_eq!(done["unread"]["changes"], 0, "{done}");
+    assert_eq!(f.requests("faults").len(), 2);
+}
+
 #[test]
 fn a_judge_reads_the_largest_changes_first_and_only_what_fits() {
     let f = Factory::new();
@@ -2485,4 +2557,24 @@ fn what_fails_with_the_newest_commits_is_found_without_making_a_long_branch_agai
     assert!(said.contains("fail its own checks: whole"), "{said}");
     assert!(objects() - before < 10);
     assert_eq!(f.git(&["rev-parse", "spool/improve"]), head);
+}
+
+/// So nothing stays for good when the loop is killed while they run.
+#[cfg(unix)]
+#[test]
+fn what_tests_print_without_a_change_lies_only_where_a_sweep_finds_it() {
+    let f = Factory::new();
+    let (temp, seen) = (f.root().join("temp"), f.root().join("seen"));
+    fs::create_dir(&temp).unwrap();
+    let look = format!("ls -A {temp:?} >> {seen:?}; {PYTHON} -B check.py");
+    edit(&f.root().join("improve.json"), |program| {
+        program["areas"][0]["test"] = json!(["sh", "-c", look]);
+    });
+    let mut run = f.spool(&["improve", "run", "improve.json"]);
+    assert!(run.env("TMPDIR", &temp).output().unwrap().status.success());
+    let seen = fs::read_to_string(&seen).unwrap();
+    assert!(
+        !seen.is_empty() && seen.lines().all(|name| name.starts_with("spool-")),
+        "{seen}"
+    );
 }

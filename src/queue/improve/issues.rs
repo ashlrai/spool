@@ -1470,7 +1470,7 @@ pub fn step(p: &mut Round, watch: &mut Watch, held: bool) -> Result<bool> {
     if let Some(of) = unsorted
         && !held
         && !p.progress.tracker.sorting()
-        && p.affords(u64::from(p.program.attempts) + 4)
+        && p.affords_with(u64::from(p.program.attempts) + 2, 1)
         && match of {
             Of::Issue(number) => begin(p, watch, number, false)?,
             Of::Wish(_) => true,

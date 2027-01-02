@@ -2188,6 +2188,51 @@ fn an_issue_waits_when_its_area_is_gone() {
     assert_eq!(f.waits(12), "It fits no area. Add a label that names one.");
 }
 
+/// With `issues` the loop goes on when its budget is used up, because that is no reason to end it.
+#[cfg(unix)]
+#[test]
+fn a_loop_that_goes_on_without_a_budget_says_why_nothing_begins() {
+    let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
+    let budget = |units: u64| {
+        let file = f.root().join("improve.json");
+        edit(&file, |program| program["budget"] = json!(units));
+    };
+    budget(2);
+    let said = "0 of 2 units are granted, and one more needs 3. Raise `budget`";
+    let log = f.root().join("said");
+    let args = ["--for-seconds", "600", "--interval-seconds", "1"];
+    let mut run = f.spool(&[&["improve", "run", "improve.json"], &args[..]].concat());
+    let mut run = run.stderr(fs::File::create(&log).unwrap()).spawn().unwrap();
+    let end = Instant::now() + Duration::from_secs(180);
+    while !fs::read_to_string(&log).unwrap().contains(said) {
+        if Instant::now() > end || run.try_wait().unwrap().is_some() {
+            let _ = run.kill();
+            panic!("{}", fs::read_to_string(&log).unwrap());
+        }
+        sleep(Duration::from_millis(40));
+    }
+    // It looks again each second.
+    sleep(Duration::from_secs(3));
+    f.json(&["queue", "stop"]);
+    assert!(run.wait().unwrap().success());
+    let all = fs::read_to_string(&log).unwrap();
+    assert_eq!(all.matches(said).count(), 1, "{all}");
+
+    let inbox = || f.json(&["inbox"])["entries"].to_string();
+    let status = f.json(&["improve", "status"]);
+    assert_eq!(f.waits(12), "In line for mean.");
+    for why in [&status["issues"]["why"], &status["stuck"]] {
+        assert!(why.as_str().unwrap().contains(said), "{status}");
+    }
+    assert!(inbox().contains(said), "{}", inbox());
+    // With more it goes on, and nobody hears of it any more.
+    budget(90);
+    f.pass();
+    let status = f.json(&["improve", "status"]);
+    assert_eq!(status["issues"]["why"], Value::Null);
+    assert!(!status.to_string().contains(said) && !inbox().contains(said));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_worker_cannot_name_an_area_that_was_not_offered() {

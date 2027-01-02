@@ -222,7 +222,7 @@ pub struct Ship {
     #[serde(default = "into")]
     pub(super) into: String,
     /// Begin a request at most this often, and only once the last one is merged.
-    /// Changes in between go out together.
+    /// Changes in between go out together. Once nothing else is left to do, they wait no longer.
     #[serde(default = "often")]
     #[schemars(range(max = 10080))]
     every_minutes: u64,
@@ -735,6 +735,18 @@ impl Delivery {
         self.held.is_some()
     }
 
+    /// Whether something landed here that no request has had yet.
+    fn more(&self, tree: &Tree) -> Result<bool> {
+        let made = tree.made(&format!("{}..HEAD", self.there))?;
+        Ok(!made.is_empty() && !tree.within("HEAD", &self.commit)?)
+    }
+
+    /// Whether that goes out by itself, if only later. What failed for more than the lack of a
+    /// connection needs a person first.
+    pub(super) fn later(&self, tree: &Tree) -> bool {
+        !self.there.is_empty() && !self.held() && !self.stuck && self.more(tree).unwrap_or(false)
+    }
+
     /// The record, and in the words of its commits what waits and what went
     /// out last, or only how many those are.
     pub(super) fn view(&self, tree: &Tree, words: bool) -> Value {
@@ -863,6 +875,8 @@ pub struct Watch {
     mend: Option<(String, Option<Mending>)>,
     /// When the checks of the branch that requests go to are looked at again.
     there: Option<Instant>,
+    /// The next request does not wait for `every_minutes`.
+    hurry: bool,
 }
 type Mending = JoinHandle<Result<Vec<u8>>>;
 
@@ -1050,6 +1064,15 @@ pub struct Seen<'a> {
 }
 
 impl Watch {
+    /// Nothing else is left to do, so what waits goes out now. False if it was told already.
+    pub fn hurry(&mut self) -> bool {
+        if self.hurry {
+            return false;
+        }
+        (self.hurry, self.next) = (true, None);
+        true
+    }
+
     /// Whether nothing of it runs now.
     pub fn quiet(&self) -> bool {
         self.then.is_none()
@@ -3845,8 +3868,7 @@ pub fn step(
                 return Ok(None);
             }
             let head = tree.head()?;
-            let made = tree.made(&format!("{}..{head}", hub.there()))?;
-            let new = !made.is_empty() && !hub.within(&head, &d.commit)?;
+            let new = d.more(tree)?;
             let behind = !hub.within(&hub.there(), &head)?;
             let failing = d.stage == Stage::Failing;
             // A pending repair still owns its retry and timeout path. If a
@@ -3882,7 +3904,8 @@ pub fn step(
                 || old
                 || failing && (new || behind)
                 || new && d.theirs.as_ref().is_some_and(Red::mended)
-                || new && store::went_by(d.at, ship.every_minutes * 60, store::now())
+                || new
+                    && (watch.hurry || store::went_by(d.at, ship.every_minutes * 60, store::now()))
             {
                 hub.send(&mut d)?;
             } else if failing {
@@ -3982,6 +4005,7 @@ pub fn step(
     if d.at != progress.delivery.at {
         d.sent.push(d.at);
         (d.queued_seconds, d.queued_at) = (None, None);
+        watch.hurry = false;
     }
     // A repair that nobody waits for any more is not begun.
     let had = [&progress.delivery.red, &progress.delivery.theirs];
