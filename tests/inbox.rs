@@ -731,7 +731,7 @@ fn what_most_jobs_wait_for_comes_first_and_an_answer_lets_them_go_on() {
     let only = f.refused(&["inbox", "answer", allow["id"].as_str().unwrap(), "1"]);
     assert_eq!(
         only,
-        "only you can do this, with `spool queue work --all-in --live`"
+        "only you can do this, with `spool queue work --all-in --allow api --live`"
     );
 
     let off = f.entry("off");
@@ -743,13 +743,73 @@ fn what_most_jobs_wait_for_comes_first_and_an_answer_lets_them_go_on() {
             .all(|id| f.job(id)["status"] == "verified")
     });
     drop(shift);
-    // Nobody works any more, so it is one question for all that is left.
+    // Nobody works any more. A usual start helps one of those that are left.
     f.answer(&f.entry("question"), "quiet");
     let start = f.entry("start");
-    assert_eq!(start["waiting"], 2);
-    assert_eq!(f.kinds(), ["start"]);
+    assert_eq!(start["waiting"], 1);
     f.answer(&start, "go");
+    assert_eq!(f.kinds(), ["allow"]);
+    f.answer(&f.entry("allow"), "go");
     assert_eq!(f.kinds(), [""; 0]);
+}
+
+/// Nobody sees who pays for an agent of its own settings. A start with --all-in leaves it out.
+#[test]
+fn an_agent_that_may_cost_money_is_not_offered_the_same_start_for_ever() {
+    // These stand-ins have no check of their own, so a start with --live would not ask them.
+    let f = Factory::new(&["paid", "a"]);
+    f.change("pool.json", |pool| {
+        for part in ["groups", "resources", "actions"] {
+            pool[part]["crush"] = pool[part]["paid"].clone();
+        }
+        pool["resources"]["crush"]["group"] = json!("crush");
+        pool["actions"]["crush"]["writer"] = json!("crush");
+    });
+    f.add("one", json!({"allow_resources":["crush"]}));
+    f.add("two", json!({"allow_resources":["paid"]}));
+    f.json(&["queue", "work", "--all-in"]);
+    assert_eq!(f.job("one")["reason"], "no_agent_allowed");
+
+    let all = f.inbox();
+    let kinds: Vec<_> = all.iter().map(|e| (&e["kind"], &e["waiting"])).collect();
+    assert_eq!(kinds, [(&json!("allow"), &json!(1)); 2]);
+    let of = |label: &str| all.iter().find(|e| labels(e)[0] == label).unwrap();
+    let start = of("Choose who may work");
+    assert_eq!(labels(start), ["Choose who may work", "Not now"]);
+    let crush = of("Let Crush work");
+    assert_eq!(
+        labels(crush),
+        ["Let Crush work", "Choose who may work", "Not now"]
+    );
+    for entry in [start, crush] {
+        let ask = &entry["ask"];
+        assert_eq!(ask, "Let an agent work that can cost money?");
+    }
+
+    f.answer(crush, "1");
+    assert_eq!(
+        f.read("pool.json")["groups"]["crush"]["billing"],
+        "subscription"
+    );
+    // Now the usual start helps.
+    let start = f.entry("start");
+    assert_eq!(start["waiting"], 1);
+    f.json(&["queue", "work", "--all-in"]);
+    assert_eq!(f.job("one")["status"], "verified", "{}", f.job("one"));
+    assert_eq!(f.job("two")["status"], "blocked");
+    f.json(&["queue", "work", "--all-in", "--allow", "api"]);
+    assert_eq!(f.job("two")["status"], "verified");
+
+    // While the agents work, they hear of it too.
+    f.change("pool.json", |pool| {
+        pool["groups"]["crush"]["billing"] = json!("api")
+    });
+    f.add("three", json!({"allow_resources":["crush"]}));
+    let shift = f.shift();
+    f.until("the question", || f.kinds() == ["allow"]);
+    f.answer(&f.entry("allow"), "crush");
+    f.until("work of crush", || f.job("three")["status"] == "verified");
+    drop(shift);
 }
 
 #[test]
