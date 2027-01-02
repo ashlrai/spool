@@ -1504,6 +1504,20 @@ impl Record {
         self.worker_answers(ledger) || self.again_at().is_some_and(|at| at <= now())
     }
 
+    /// When it stopped last because a program did not start, and for which worker that was.
+    pub(crate) fn not_started(&self) -> Option<(u64, &str)> {
+        let over = |e: &&Value| {
+            let what = e["event"].as_str();
+            what.is_some_and(|what| ["held", "joined", "pool_changed"].contains(&what))
+        };
+        let last = self.events.iter().rev().find(|e| !over(e))?;
+        let detail = (last["event"] == "worker_stopped").then_some(&last["detail"])?;
+        let worker = detail["worker"]
+            .as_str()
+            .filter(|_| detail["stage"] == "not_started")?;
+        Some((last["at"].as_u64()?, worker))
+    }
+
     /// Who was signed out or out of reach when they were asked last, if nobody has gone on
     /// with the run since.
     pub(crate) fn away(&self) -> BTreeSet<String> {

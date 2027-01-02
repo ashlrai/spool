@@ -1644,6 +1644,15 @@ fn step_aside(
     Ok(kept)
 }
 
+/// Whether the program of this worker is here now.
+fn finds(worker: &Resource) -> bool {
+    let program = worker.command.first().filter(|_| worker.host.is_none());
+    program.is_some_and(|name| match name.contains(['/', '\\']) {
+        true => Path::new(name).exists(),
+        false => crate::transport::program(name).is_some(),
+    })
+}
+
 fn consume(
     queue: &Queue,
     mut source: Source,
@@ -1655,7 +1664,7 @@ fn consume(
     let cancelled = &signals.cancelled;
     let pool_path = source.path;
     let mut pool = *signals.pool.lock().expect("pool of the shift");
-    let began = Instant::now();
+    let (began, began_at) = (Instant::now(), now());
     let (mut stopping, mut pause) = (false, false);
     let primary = queue.dir.join("primary.lock");
     let mode_path = queue.dir.join("primary-mode.json");
@@ -2140,7 +2149,12 @@ fn consume(
                         let Some(rec) = queue.record(&e).filter(|_| other.is_none()) else {
                             continue;
                         };
-                        if !rec.worker_answers(&calls) {
+                        // Its agent did not start in an earlier shift. This one may find it,
+                        // so the job need not wait for that to be over.
+                        let found = rec.not_started().is_some_and(|(at, id)| {
+                            at <= began_at && pool.resources.get(id).is_some_and(finds)
+                        });
+                        if !found && !rec.worker_answers(&calls) {
                             // If all agents are out of reach, one job is enough to see
                             // when that is over. Its answer brings the others back.
                             let pause = Duration::from_secs(crate::rests::pause(0));
