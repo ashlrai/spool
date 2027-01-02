@@ -817,7 +817,7 @@ function composer(id, name, label, hint) {
 }
 // Each try at a job, and what its check said.
 const tried = t => t.passed ? 'Its check passed' : t.passed === false ? 'Its check failed' : t.outcome === 'working' ? 'At work' :
-  { runs: 'Its check runs', broke: 'Its check broke', asked: 'It asked something', cut: 'Spool stopped before its check had ended' }[t.check] ??
+  { runs: 'Its check runs', broke: 'Its check broke', asked: 'It asked something', cut: 'Its check was cut off' }[t.check] ??
   'It gave no answer' + (t.why ? ': ' + t.why.replace(/\.$/, '') : '')
 const noteState = { waiting: 'Waiting for the next agent call', too_large: 'Too large for this agent', unread: 'The job ended before any agent read it' }
 function job(e, id) {

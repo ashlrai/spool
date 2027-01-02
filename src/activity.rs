@@ -467,7 +467,7 @@ fn scan_records<T: Send>(
 
 /// Each try of the agents who wrote in one run, the first one first, and whether its check
 /// passed. Nobody knows that where the agent `asked` something, or where the check still `runs`,
-/// `broke` or ended with the shift before it said anything (`cut`).
+/// `broke` or was `cut` off, as when the shift ends while it runs.
 pub(crate) fn tries(dir: &Path) -> Vec<Value> {
     let read = |dir: &Path, record: Record, live: bool| tries_of(&record, dir, live);
     let (rows, ..) = scan_dirs(&[dir.to_owned()], 0, 1, read);
