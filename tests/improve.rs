@@ -1406,6 +1406,72 @@ fn the_repair_of_what_broke_waits_for_no_other_job_in_its_part() {
     assert_eq!(open(&f), 2);
 }
 
+#[test]
+fn a_running_loop_sees_what_is_committed_meanwhile() {
+    let f = four_parts("");
+    edit(&f.root().join("improve.json"), |p| p["at_once"] = json!(1));
+    f.fails("Nothing here helps.");
+    f.turns(4);
+    let app = f.root().join("app");
+    let breaks = |part: &str| {
+        let text = "def value():\n    return 2\n";
+        fs::write(app.join(format!("{part}.py")), text).unwrap();
+        f.commit("Return two");
+    };
+    let has = |commit: &str| {
+        let args = ["merge-base", "--is-ancestor", commit, "spool/improve"];
+        let mut git = Command::new("git");
+        git.current_dir(&app).args(args).status().unwrap().success()
+    };
+    let soon = |what: &dyn Fn() -> bool| {
+        let end = Instant::now() + Duration::from_secs(40);
+        while !what() && Instant::now() < end {
+            sleep(Duration::from_millis(100));
+        }
+        assert!(what());
+    };
+
+    let log = f.root().join("log");
+    let run = "improve run improve.json --for-seconds 90 --interval-seconds 1";
+    let mut running = f.spool(&run.split(' ').collect::<Vec<_>>());
+    running.stdout(Stdio::null());
+    running.stderr(fs::File::create(&log).unwrap());
+    let mut running = running.spawn().unwrap();
+    let open = || f.json(&["improve", "status", "--all"])["open"].clone();
+    // The one place there is has an agent that takes long.
+    soon(&|| open()[0]["area"] == "a");
+
+    // Somebody tries something on another branch. That is not for the loop.
+    f.git(&["checkout", "-qb", "aside"]);
+    breaks("c");
+    sleep(Duration::from_secs(3));
+    f.git(&["checkout", "-q", "main"]);
+
+    // A commit that fails the checks of the project is left alone, and said once.
+    let whole = fs::read(app.join("whole.py")).unwrap();
+    fs::write(app.join("whole.py"), "raise SystemExit(1)\n").unwrap();
+    f.commit("Broken");
+    let said = || fs::read_to_string(&log).unwrap();
+    soon(&|| said().contains("goes on without the last commit"));
+    assert!(!has("main"));
+    sleep(Duration::from_secs(3));
+    assert_eq!(said().matches("goes on without the last commit").count(), 1);
+
+    fs::write(app.join("whole.py"), whole).unwrap();
+    breaks("b");
+    soon(&|| open().as_array().unwrap().len() == 2);
+    running.kill().unwrap();
+    running.wait().unwrap();
+    let parts = open()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|job| job["area"].clone())
+        .collect();
+    assert_eq!(Value::Array(parts), json!(["a", "b"]));
+    assert!(has("main") && !has("aside"));
+}
+
 /// The part that each open job is for.
 fn at_work(f: &Factory) -> Value {
     let open = f.pass()["open"].clone();

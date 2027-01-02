@@ -12,6 +12,7 @@
 mod areas;
 mod cloud;
 pub(crate) mod draft;
+mod follow;
 mod issues;
 mod longest;
 mod look;
@@ -3782,6 +3783,10 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let mut tree = Tree::open(dir.join("tree"), &repo, &program.branch, "HEAD", true)?;
     tree.elsewhere = ship::checked(&program, &progress);
     tree.hosts = crate::fleet::checkers(pool);
+    let mut follow = match program.ship {
+        Some(_) => None,
+        None => follow::Follow::new(&repo)?,
+    };
     tree.follow(&repo)?;
     look::missing(&tree, &mut progress.log, program.ship.is_none())?;
     let listed = program.areas.clone();
@@ -3975,6 +3980,10 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         p.keep_ideas()?;
         // A pause finishes what is already out and asks for nothing new.
         let held = p.paused()?;
+        // What is tried just now would come on top of a branch that moved.
+        if let Some(follow) = follow.as_mut().filter(|_| !held && p.flight.is_none()) {
+            moved |= follow.step(&mut p, &repo)?;
+        }
         let repair_active = !stopped && !held && next_repair.is_some() && !queue.paused()?;
         let start = Instant::now();
         if repair_active
