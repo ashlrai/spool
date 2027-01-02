@@ -27,3 +27,4 @@ jobs:
           for i in 1 2 3 4; do python -B try/junction.py > out$i 2>&1 & done
           wait
           tail -n 60 out1 out2 out3 out4
+      - run: python -B -m unittest discover -s adapters -p test_storage.py

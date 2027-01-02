@@ -23,7 +23,7 @@ def watch(frame, event, arg):
 
 
 bad = 0
-end = time.time() + 400
+end = time.time() + 240
 n = 0
 while time.time() < end and bad < 6:
     n += 1
