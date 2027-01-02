@@ -312,15 +312,9 @@ class Site(unittest.TestCase):
         rows = ElementTree.parse(OUT / "sitemap.xml").getroot()
         self.assertEqual(sum(row[0].text == OURS + address for row in rows), 1)
 
-    def test_the_scripts_table_previews_the_plan_and_the_working_copy(self):
+    def test_the_scripts_table_previews_the_working_copy(self):
         guide = PAGES["/docs/scripts"].source.replace("<wbr>", "")
         table, text = guide.split('id="projects-and-computers"')[1].split("</table>", 1)
-        (example,) = re.findall(r"<code>([^<]*plan_graph\.py [^<]+)</code>", table)
-        self.assertIn("--step", example.split())
-        self.assertNotIn("--submit", example.split())
-        self.assertIn("<code>would_add</code>", text)
-        self.assertIn("<code>--submit</code>", text)
-
         (workspace,) = re.findall(r"<code>(spool queue add [^<]+ --workspace [^<]+)</code>", table)
         examples = re.sub(r"</?span>", "", text)
         self.assertIn(f"<pre><code>{workspace}\n", examples)

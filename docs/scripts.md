@@ -122,9 +122,6 @@ request the program stops and says so.
 | Bring the notes of an Orca project over, and see its worktrees | `python3 $A/orca_import.py --repository ../my-project --note ../my-project/MEMORY.md` |
 | See the factories of all your computers in one list | `python3 $A/remote_factories.py --config remote-factories.json` |
 
-For a plan, `--step` reads the queue and lists ready jobs under `would_add` without
-adding them. Repeat the command with `--submit` to add all jobs that are ready then.
-
 For a working copy or a pack, the preview shows the commands and files and makes
 nothing. To go ahead, repeat the command with the hash it printed. The pack goes
 into `factory/pack`.
