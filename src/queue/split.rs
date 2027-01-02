@@ -1138,7 +1138,7 @@ fn fits(
         }
         let allowed = |key: &String, bytes| {
             let r = &pool.resources[key];
-            r.input_limit() >= bytes
+            r.room(sizes.text) >= bytes
                 && health::authorize(pool, permissions, key).is_ok()
                 && (!live || r.probe)
         };

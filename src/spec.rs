@@ -276,6 +276,18 @@ impl Resource {
         self.context_bytes.min(MAX)
     }
 
+    /// Whether it gets a copy of the project and opens the files of a job there itself.
+    pub fn opens_files(&self) -> bool {
+        self.tool().is_some() && self.own().iter().any(|a| a == "--project")
+    }
+
+    /// How large a request may be in which the files hold this much. Whoever opens them
+    /// itself is only told their names.
+    pub fn room(&self, text: usize) -> usize {
+        let more = if self.opens_files() { text } else { 0 };
+        self.input_limit().saturating_add(more).min(MAX)
+    }
+
     /// The computer it works on. None when that is a service in the cloud, or one
     /// that only an `ssh` in its command names.
     pub fn computer(&self) -> Option<&str> {
@@ -1025,9 +1037,17 @@ impl<'a> Request<'a> {
 pub(crate) struct InputSizes {
     pub reader: usize,
     pub writer: usize,
+    /// What the contents of the files take up of each.
+    pub text: usize,
 }
 
 impl InputSizes {
+    /// What the contents of the files take up in a request.
+    pub fn text(files: &Map<String>) -> usize {
+        let held = |text| serde_json::to_vec(text).map_or(0, |encoded| encoded.len() - 2);
+        files.values().map(held).sum()
+    }
+
     pub fn minimum(m: &Mission, files: &Map<String>) -> Result<Self> {
         let goal = m.asked(false);
         let size = |role| {
@@ -1037,7 +1057,14 @@ impl InputSizes {
         Ok(Self {
             reader: size("reader")?,
             writer: size("writer")?,
+            text: Self::text(files),
         })
+    }
+
+    /// How much of a request of this size counts for a worker, and how much of it may.
+    pub fn told(self, r: &Resource, request: usize) -> (usize, usize) {
+        let known = if r.opens_files() { self.text } else { 0 };
+        (request - known, r.room(self.text).saturating_sub(known))
     }
 
     /// When every allowed route is too small, name the job, the largest allowed
@@ -1049,38 +1076,38 @@ impl InputSizes {
         files: &Map<String>,
     ) -> Result<Option<String>> {
         let sizes = Self::minimum(mission, files)?;
-        let mut largest: Option<(&str, usize)> = None;
+        let mut largest: Option<(&str, RouteRoom)> = None;
         for (name, action) in &pool.actions {
-            let Some(room) = route_room(pool, mission, action) else {
+            let Some(room) = route_room(pool, mission, action, sizes) else {
                 continue;
             };
-            if room.writer >= sizes.writer && room.reader >= sizes.reader {
+            if room.fits {
                 return Ok(None);
             }
-            if largest.is_none_or(|(_, size)| room.limit > size) {
-                largest = Some((name, room.limit));
+            if largest.as_ref().is_none_or(|(_, r)| room.limit > r.limit) {
+                largest = Some((name, room));
             }
         }
-        let needed = sizes.writer.max(sizes.reader);
         let files = if mission.files.len() > 1 {
             "more than one file"
         } else {
             "one file"
         };
         Ok(Some(match largest {
-            Some((route, limit)) => format!(
+            Some((route, RouteRoom { needed, limit, .. })) => format!(
                 "This job needs {needed} bytes. The largest allowed route {route} holds {limit} bytes. It has {files}."
             ),
             None => format!(
-                "This job needs {needed} bytes. No allowed route can take it. It has {files}."
+                "This job needs {} bytes. No allowed route can take it. It has {files}.",
+                sizes.writer.max(sizes.reader)
             ),
         }))
     }
 }
 
 struct RouteRoom {
-    writer: usize,
-    reader: usize,
+    fits: bool,
+    needed: usize,
     limit: usize,
 }
 
@@ -1089,23 +1116,26 @@ fn allowed_worker<'a>(pool: &'a Pool, mission: &Mission, id: &str) -> Option<&'a
     (!resource.disabled && mission.permits(id, resource)).then_some(resource)
 }
 
-fn route_room(pool: &Pool, mission: &Mission, action: &Action) -> Option<RouteRoom> {
+fn route_room(
+    pool: &Pool,
+    mission: &Mission,
+    action: &Action,
+    sizes: InputSizes,
+) -> Option<RouteRoom> {
     let writer = allowed_worker(pool, mission, &action.writer)?;
-    let mut reader = usize::MAX;
-    for id in &action.readers {
-        reader = reader.min(allowed_worker(pool, mission, id)?.input_limit());
-    }
-    let writer_limit = writer.input_limit();
-    let reader_limit = if action.readers.is_empty() {
-        usize::MAX
-    } else {
-        reader
+    let (needed, limit) = sizes.told(writer, sizes.writer);
+    let mut room = RouteRoom {
+        fits: needed <= limit,
+        needed,
+        limit,
     };
-    Some(RouteRoom {
-        writer: writer_limit,
-        reader: reader_limit,
-        limit: writer_limit.min(reader_limit),
-    })
+    for id in &action.readers {
+        let (needed, limit) = sizes.told(allowed_worker(pool, mission, id)?, sizes.reader);
+        room.fits &= needed <= limit;
+        room.needed = room.needed.max(needed);
+        room.limit = room.limit.min(limit);
+    }
+    Some(room)
 }
 
 // Keep duplicate labels from silently replacing stricter limits or source bindings.

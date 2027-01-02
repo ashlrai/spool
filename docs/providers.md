@@ -783,7 +783,9 @@ app's settings works as well. The [guide to apps for many agents](apps-many-agen
 ## Give a worker more room
 
 A new worker takes 32 KB of input. For larger files, raise its `context_bytes` in
-`pool.json`. A local model also needs a context with room for them and for the answer. Spool
+`pool.json`. An agent with [`--project`](#let-an-agent-use-its-own-tools) opens the files
+itself, so for it only the goal, the notes of others and what the checks said count.
+A local model also needs a context with room for them and for the answer. Spool
 tells Ollama how much. Any other server has an option for it, such as `-c` of llama-server.
 When it is too little, `spool trace` says so. How long an answer may take is up to the job, in its
 [`timeout_ms`](protocol.md#the-mission). An agent that fails or takes longer is ended.

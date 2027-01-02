@@ -599,7 +599,7 @@ pub(super) fn fit_history(
             !r.disabled
                 && !off.is_some_and(|off| off.contains(id))
                 && m.permits(id, r)
-                && size - saved + feedback <= r.input_limit()
+                && size - saved + feedback <= r.room(sizes.text)
                 && (!pool.groups[&r.group].shared || m.shareable())
         };
         pool.actions.values().any(|a| {
