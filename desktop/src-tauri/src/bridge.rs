@@ -84,6 +84,8 @@ struct Current {
     before: Vec<String>,
     /// The disk had no room for what `record` says of it.
     unwritten: bool,
+    /// The engine could not read its file, see `hold`.
+    held: bool,
     draft: Option<Draft>,
     checked_case: Option<Value>,
 }
@@ -196,6 +198,7 @@ impl Bridge {
                 pool: None,
                 before: vec![],
                 unwritten: false,
+                held: false,
                 draft: None,
                 checked_case: None,
             }),
@@ -276,6 +279,7 @@ impl Bridge {
         if said {
             written?;
         }
+        state.held = false;
         state.draft = None;
         state.checked_case = None;
         let before = state.pool.replace(ws.clone());

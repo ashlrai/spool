@@ -8,6 +8,8 @@ import type { App } from './useSpool'
 /** What the engine says about Spool itself. The app tells it to the page each minute. */
 export type Renewal={
   answer:string; on:boolean|null; version:string; latest:string|null; notes:string[]
+  /** The version of this window. On Linux the system puts a new engine beside an old window. */
+  window?:string
   /** `works` if agents are at work, so what is `ready` has to wait for them. */
   ready:string|null; works:boolean
   /** macOS will ask what a new version may read, so it only comes once a person said yes. */
@@ -26,12 +28,13 @@ export function useRenewal(loading:boolean,settled:boolean,tell:(text:string)=>v
   const [spool,setSpool]=useState<Renewal|null>(null)
   const [renewed,setRenewed]=useState(false)
   const touched=useRef(Date.now()),going=useRef(false),latest=useRef<Renewal|null>(null)
-  const hear=useCallback((next:Renewal)=>{
+  const hear=useCallback((told:Renewal)=>{
+    const next={...told,window:told.window??latest.current?.window}
     latest.current=next
     setSpool(next)
-    const before=localStorage.getItem('spool.version')
-    if(before&&before!==next.version)setRenewed(true)
-    localStorage.setItem('spool.version',next.version)
+    const before=localStorage.getItem('spool.version'),own=next.window??next.version
+    if(before&&before!==own)setRenewed(true)
+    localStorage.setItem('spool.version',own)
   },[])
   /** Without `may` a person asked for it. What is half done holds it up for some seconds at most. */
   const restart=useCallback(async(may?:()=>boolean)=>{
@@ -108,6 +111,9 @@ export const UpdateFor=({app,why}:{app:App;why:string})=>why.includes('spool upk
 /** Above every page but Updates, which says more. */
 export function RenewalLine({app}:{app:App}){
   const {spool,renewed,seeRenewed}=app
+  if(spool?.window&&spool.window!==spool.version)return <div className="renewal" role="status">
+    <span>Spool {spool.version} is installed, and this window is still {spool.window}. Quit Spool and open it again.</span>
+  </div>
   if(!spool||app.page==='updates'||!spool.ready&&!renewed)return null
   const [first]=spool.latest===spool.version?spool.notes:[]
   return <div className="renewal" role="status">{spool.ready?<>
