@@ -381,16 +381,18 @@ function observedWork(encoded){
 const observedReceipt=observedWork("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")
 // Each sublane is a real non-overlapping interval, not an agent identity.
 function observedLayout(jobs,width,height,down){
- const time=down?height*6:width-150,cross=down?width:height,begin=down?38:48,land=cross-(down?15:30),pass=land-(down?31:32),stride=(pass-begin-12)/5
- const centers=Array.from({length:5},(_,i)=>begin+(i+.5)*stride),p=t=>t/41577*time
- const calls=centers.flatMap((q,lane)=>{
+ const time=down?height*6:width-150,cross=down?width:height,begin=down?39:48,land=cross-(down?17:30),pass=land-(down?10:12),p=t=>t/41577*time
+ const groups=Array.from({length:5},(_,lane)=>{
   const tracks=[],rows=jobs.flatMap(([passed,landed,cs])=>cs.filter(c=>c[0]===lane).map(c=>({out:c[1],a:p(c[2]),b:p(c[3]),p:p(passed),l:p(landed)}))).sort((a,b)=>a.a-b.a||a.b-b.b)
   for(const a of rows){let k=tracks.findIndex(t=>t<=a.a);if(k<0)k=tracks.length;tracks[k]=a.b;a.k=k}
-  const pitch=min(7,(stride-4)/max(1,tracks.length))
-  return rows.map(a=>({...a,q:q+(a.k-(tracks.length-1)/2)*pitch,w:max(1.3,pitch*.68)}))
+  return {rows,n:tracks.length,size:max(4,tracks.length+1)}
  })
+ const pitch=(pass-begin-9)/groups.reduce((sum,g)=>sum+g.size,0),centers=[],rails=[];let edge=begin
+ const calls=groups.flatMap(g=>{const q=edge+g.size*pitch/2;edge+=g.size*pitch;centers.push(q)
+  const at=k=>q+(k-(g.n-1)/2)*pitch;for(let k=0;k<g.n;k++)rails.push(at(k))
+  return g.rows.map(a=>({...a,q:at(a.k),w:min(down?9:13,pitch*.82)}))})
  const outcomes=at=>{const groups=new Map();for(const j of jobs)groups.set(j[at],(groups.get(j[at])||0)+1);return [...groups].map(([t,n])=>[p(t),n])}
- return {time,centers,pass,land,calls,passed:outcomes(0),landed:outcomes(1)}
+ return {time,centers,rails,pass,land,calls,passed:outcomes(0),landed:outcomes(1)}
 }
 
 function nightScroll(distance, span, h) {
@@ -401,7 +403,7 @@ function nightScroll(distance, span, h) {
 }
 
 function nightCamera(t, h, u) {
-  const z = 6 ** (ease(clamp((u - .04) / .15)) - ease(clamp((u - .84) / .15)))
+  const z = 8 ** (ease(clamp((u - .04) / .15)) - ease(clamp((u - .84) / .15)))
   const v = clamp((u - .21) / .6)
   const pan = (v < .08 ? v * v / .16 : v > .92 ? .92 - (1 - v) ** 2 / .16 : v - .04) / .92
   const y = (t - t / z) * pan, scale = h * z / t
@@ -420,11 +422,11 @@ function nightCamera(t, h, u) {
     const top=down?box.y+89:box.y, bottom=top+h
     const x0=box.x+135*sx,x1=box.x+box.w-15*sx
     const lanes=layout.centers.map(cross), pass=cross(layout.pass),land=cross(layout.land)
-    const rails=[...lanes,pass,land], label = i => laneMarks.indexOf(tools[i].mark)
+    const rails=[...layout.rails.map(cross),land], label = i => laneMarks.indexOf(tools[i].mark)
     return {kind:'night',time:{box,layout,down,h,top,bottom,x0,x1,cross,lanes,pass,land,sx,sy},
       at:tools.map((_,i)=>{
         const l=label(i), first=l>=0&&tools.findIndex(t=>t.mark===laneMarks[l])===i
-        return first?(down?[lanes[l],box.y+34,min(30,W/10),0,1]:[box.x+18*sx,lanes[l],29*sx,0,1]):
+        return first?(down?[lanes[l],box.y+34,min(28,W/12),0,1]:[box.x+18*sx,lanes[l],29*sx,0,1]):
         down?[rails[i%rails.length],top,6,0,0]:[mix(x0,x1,(i+.5)/tools.length),rails[i%rails.length],6,0,0]
       }),
       line:tools.map((_,i)=>thread(t=>down?[rails[i%rails.length],mix(top,bottom,t)]:[mix(x0,x1,t),rails[i%rails.length]])),
@@ -645,7 +647,7 @@ function nightCamera(t, h, u) {
     const position=(p,q)=>down?[cross(q),top+lens.at(p)]:[mix(x0,x1,p/layout.time),cross(q)]
     const start=down?lens.y:0, stop=start+(down?h/lens.scale:layout.time),scale=down?sx:sy
     const line=(a,b,c,d,tone=color.line,width=1)=>{ctx.beginPath();ctx.moveTo(a,b);ctx.lineTo(c,d);stroke(width,tone)}
-    const curve=(a,b,c,d)=>{const m=max(0,(down?d-b:c-a)*.45);ctx.beginPath();ctx.moveTo(a,b);down?ctx.bezierCurveTo(a,b+m,c,d-m,c,d):ctx.bezierCurveTo(a+m,b,c-m,d,c,d);stroke(.8,color.behind)}
+    const curve=(a,b,c,d)=>{const m=max(0,(down?d-b:c-a)*.45);ctx.beginPath();ctx.moveTo(a,b);down?ctx.bezierCurveTo(a,b+m,c,d-m,c,d):ctx.bezierCurveTo(a+m,b,c-m,d,c,d);stroke(1.2,color.behind)}
     ctx.globalAlpha=alpha;ctx.fillStyle=color.soft;type(11)
     const clock=t=>{const m=(floor(t/60))%1440;return (floor(m/60)%12||12)+':'+String(m%60).padStart(2,'0')+' '+(m<720?'AM':'PM')}
     for(let t=50400;t<=91546;t+=down&&lens.scale>.5?1800:7200){
@@ -653,28 +655,33 @@ function nightCamera(t, h, u) {
       if(down){const y=top+lens.at(p);line(36,y,W-4,y);const [a,b]=clock(t).split(' ');labelText(a,4,y-2);labelText(b,4,y+10)}
       else{const x=mix(x0,x1,p/layout.time);line(x,box.y+15,x,land+10);ctx.textAlign='center';labelText(clock(t),x,land+min(24,30*sy));ctx.textAlign='left'}
     }
-    for(const q of [...lanes,pass,land])down?line(q,top,q,bottom):line(x0,q,x1,q)
+    const active=new Set(layout.calls.filter(a=>a.b>=start&&a.a<=stop).map(a=>a.q))
+    for(const rail of layout.rails){const q=cross(rail);ctx.globalAlpha=alpha*(active.has(rail)?.48:.12);down?line(q,top,q,bottom):line(x0,q,x1,q)}
+    ctx.globalAlpha=alpha;down?line(land,top,land,bottom,color.behind,1.5):line(x0,land,x1,land,color.behind,1.5)
     ctx.save();ctx.beginPath();down?ctx.rect(0,top,W,h):ctx.rect(x0,box.y,x1-x0,box.h);ctx.clip()
-    ctx.globalAlpha=alpha*.5
+    ctx.globalAlpha=alpha*.7
     for(const [passed,landed] of observedReceipt){const p=passed/41577*layout.time,l=landed/41577*layout.time;if(l<start||p>stop)continue;curve(...position(p,layout.pass),...position(l,layout.land))}
     let count=0
     for(const a of layout.calls){
       if(a.p<start||a.a>stop)continue
       const from=position(a.a,a.q),to=position(a.b,a.q)
-      ctx.globalAlpha=alpha*.58;curve(...to,...position(a.p,layout.pass))
+      ctx.globalAlpha=alpha*.83;curve(...to,...position(a.p,layout.pass))
       if(a.b<start||a.a>stop)continue
-      count++;ctx.globalAlpha=alpha;ctx.lineCap='round';line(...from,...to,a.out?color.soft:color.dye,a.w*scale)
+      count++;ctx.globalAlpha=alpha
+      const thick=a.w*scale,x=from[0],y=from[1],length=down?to[1]-y:to[0]-x
+      ctx.beginPath();down?ctx.roundRect(x-thick/2,y,thick,length,min(thick,length)/2):ctx.roundRect(x,y-thick/2,length,thick,min(thick,length)/2)
+      ctx.fillStyle=a.out?color.paper:color.dye;ctx.fill();stroke(1,a.out===1?color.ink:a.out?color.behind:color.dye)
     }
     ctx.globalAlpha=alpha
-    for(const [rows,q,tone] of [[layout.passed,layout.pass,'#52b79c'],[layout.landed,layout.land,color.ink]])for(const [p,n] of rows){if(p>=start&&p<=stop)dot(...position(p,q),min(5,1.6+sqrt(n)*.65),tone)}
+    for(const [rows,q,tone] of [[layout.passed,layout.pass,'#52b79c'],[layout.landed,layout.land,color.ink]])for(const [p,n] of rows){if(p>=start&&p<=stop)dot(...position(p,q),min(5,1.4+sqrt(n)*.7),tone)}
     ctx.restore();ctx.fillStyle=color.ink;type(wide?13:10,600)
     for(let i=0;i<lanes.length;i++){
-      const cell=marks.findIndex(el=>el.dataset.mark===laneMarks[i]),inTools=tools.some(t=>t.mark===laneMarks[i]),d=down?min(30,W/10):29*sx,x=down?lanes[i]:box.x+18*sx,y=down?box.y+34:lanes[i]
+      const cell=marks.findIndex(el=>el.dataset.mark===laneMarks[i]),inTools=tools.some(t=>t.mark===laneMarks[i]),d=down?min(28,W/12):29*sx,x=down?lanes[i]:box.x+18*sx,y=down?box.y+34:lanes[i]
       if(!inTools){if(cell>=0)bead(cell,x,y,d,0,alpha);else{dot(x,y,d/2,color.bead);dot(x,y,3,color.soft)}}
       if(wide){labelText(laneNames[i],box.x+38*sx,y-2);type(9);labelText(String(laneTotals[i]),box.x+38*sx,y+9);type(13,600)}
     }
-    if(down){ctx.textAlign='left';type(12,600);labelText('Spool graph',box.x,box.y+12);ctx.textAlign='right';labelText(count+' calls',W-6,box.y+12);ctx.textAlign='center';type(10,600);labelText('Pass',pass,box.y+38);labelText('Land',land,box.y+38)}
-    else{labelText('Local pass',box.x+38*sx,pass+4);labelText('Local land',box.x+38*sx,land+4)}
+    if(down){ctx.textAlign='left';type(12,600);labelText('Spool graph',box.x,box.y+12);ctx.textAlign='right';labelText(count+' calls',W-6,box.y+12);ctx.textAlign='center';type(10,600);if(logo.naturalWidth)ctx.drawImage(logo,land-12,box.y+22,24,24);labelText('Landed',land-4,box.y+64)}
+    else{labelText('Local land',box.x+38*sx,land+4)}
     ctx.textAlign='left';ctx.globalAlpha=1
   }
 

@@ -1799,12 +1799,12 @@ describe('site pages', { concurrency: 6 }, () => {
   const authorFrames=`
     const proto=CanvasRenderingContext2D.prototype, frames=new WeakMap()
     window.authorFrame = el=>frames.get(el)
-    const {clearRect,beginPath,moveTo,lineTo,bezierCurveTo,stroke,arc,fill,fillText}=proto
+    const {clearRect,beginPath,moveTo,lineTo,bezierCurveTo,roundRect,arc,fill,fillText}=proto
     proto.clearRect=function(...a){frames.set(this.canvas,{links:[],bars:[],dots:[],words:[]});return clearRect.apply(this,a)}
     proto.beginPath=function(...a){this.lastPoint=this.lastArc=this.lastLine=null;return beginPath.apply(this,a)}
     proto.moveTo=function(...a){this.lastPoint=a;return moveTo.apply(this,a)}
     proto.lineTo=function(...a){this.lastLine=this.lastPoint&&!this.lastLine?[...this.lastPoint,...a]:null;return lineTo.apply(this,a)}
-    proto.stroke=function(...a){const f=frames.get(this.canvas);if(f&&this.lastLine&&this.lineCap==='round'&&this.lineWidth>=1.25)f.bars.push(this.lastLine);return stroke.apply(this,a)}
+    proto.roundRect=function(...a){frames.get(this.canvas)?.bars.push(a);return roundRect.apply(this,a)}
     proto.bezierCurveTo=function(...a){const f=frames.get(this.canvas);if(f&&this.lastPoint)f.links.push([this.lastPoint[0],this.lastPoint[1],a[4],a[5]]);return bezierCurveTo.apply(this,a)}
     proto.arc=function(...a){this.lastArc=a.slice(0,3);return arc.apply(this,a)}
     proto.fill=function(...a){const f=frames.get(this.canvas);if(f&&this.lastArc)f.dots.push(this.lastArc);return fill.apply(this,a)}
@@ -1823,11 +1823,15 @@ describe('site pages', { concurrency: 6 }, () => {
     const key=a=>a[0]*10000+a[1]
     function exact(got,want){got.sort((a,b)=>key(a)-key(b));want.sort((a,b)=>key(a)-key(b));assert.equal(got.length,want.length);got.forEach((a,i)=>assert.ok(Math.abs(a[0]-want[i][0])<.02&&Math.abs(a[1]-want[i][1])<.02,JSON.stringify([a,want[i]])))}
     exact(frame.links.map(a=>[a[1],a[3]]),links)
-    exact(frame.bars.filter(a=>a[0]===a[2]&&a[1]<a[3]).map(a=>[a[1],a[3]]),durations)
+    exact(frame.bars.map(a=>[a[1],a[1]+a[3]]),durations)
+    assert.ok(frame.bars.every(a=>a[2]>0&&a[3]>0&&a[4]>0&&a[4]<=Math.min(a[2],a[3])/2+.001),'bars preserve true start/end and rounded geometry')
+    const [pass,land]=[frame.links[0][0],frame.links[0][2]]
+    assert.ok(land>pass&&land-pass<=14,'one landing rail with nearby pass knots')
+    assert.ok(frame.links.slice(0,362).every(a=>a[0]===pass&&a[2]===land),'every local outcome reaches the same landing rail')
     const marks=[...new Set(observedRows.map(j=>j[0])),...new Set(observedRows.map(j=>j[1]))].map(project).sort((a,b)=>a-b)
     const dots=frame.dots.filter(a=>a[1]>=97&&a[1]<=97+plot).map(a=>a[1]).sort((a,b)=>a-b)
     assert.equal(dots.length,marks.length);dots.forEach((n,i)=>assert.ok(Math.abs(n-marks[i])<.02))
-    assert.ok(frame.words.includes('385 calls')&&frame.words.includes('Spool graph')&&frame.words.includes('Pass')&&frame.words.includes('Land'))
+    assert.ok(frame.words.includes('385 calls')&&frame.words.includes('Spool graph')&&frame.words.includes('Landed'))
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
     const table=page.locator('details[aria-label="Spool graph"]');await table.locator('summary').press('Enter')
     await expect(table.locator('tbody tr')).toHaveCount(35)
