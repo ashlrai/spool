@@ -140,7 +140,10 @@ pub(super) fn remember(
         let same = |m: &&Model| m.name == model.name && m.keeper == model.keeper;
         let before = old.as_ref().and_then(|old| old.models.iter().find(same));
         model.memory_bytes = model.memory_bytes.or(before.and_then(|m| m.memory_bytes));
-        model.used_at = model.used_at.max(before.and_then(|m| m.used_at));
+        // A time after this look is from a clock that was ahead, so it tells nothing.
+        let used = [model.used_at, before.and_then(|m| m.used_at)];
+        let come = used.into_iter().flatten().filter(|at| *at <= observed_at);
+        model.used_at = come.max();
     }
     let shelf = Shelf {
         version: 1,
