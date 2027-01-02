@@ -209,11 +209,18 @@ pub fn connect(
             readers: vec![],
             writer: id.clone(),
         };
+        let later = match pool.groups.get(id) {
+            Some(group) if group.billing == "api" => format!(
+                ". `spool pool --connect {id} --may-cost-money` lets it work although that can \
+                 cost money"
+            ),
+            _ => String::new(),
+        };
         ensure!(
             !pool.resources.contains_key(id)
                 && !pool.groups.contains_key(id)
                 && !pool.actions.contains_key(id),
-            "{id} is already in the pool"
+            "{id} is already in the pool{later}"
         );
         pool.groups.insert(id.clone(), group);
         pool.resources.insert(id.clone(), resource);
@@ -229,18 +236,15 @@ pub fn connect(
         .filter(|agent| agent.tried.is_none())
         .collect();
     let mut text = String::from("Their own settings decide who pays.");
+    let ids: Vec<_> = paid.iter().map(|agent| agent.id.as_str()).collect();
+    let later = format!(
+        " only with --allow api, because Spool cannot see who pays for it. To let it work \
+         although that can cost money: spool pool --connect {} --may-cost-money",
+        ids.join(",")
+    );
     for (some, before, after) in [
-        (
-            free,
-            "Work goes to ",
-            " until its provider refuses it. That can cost money.",
-        ),
-        (
-            paid,
-            "Work goes to ",
-            " only with --allow api, because Spool cannot see who pays for it. If that may \
-             cost money, write \"subscription\" as its billing in pool.json.",
-        ),
+        (free, "Work goes to ", FREE),
+        (paid, "Work goes to ", &later),
         (
             read,
             "Work goes to ",
@@ -258,6 +262,8 @@ pub fn connect(
     }
     Ok(text)
 }
+
+const FREE: &str = " until its provider refuses it. That can cost money.";
 
 fn list(agents: &[&&Agent]) -> String {
     let names: Vec<_> = agents.iter().map(|agent| agent.name.as_str()).collect();
@@ -284,6 +290,51 @@ fn asked(names: &str) -> Result<bool> {
 pub(crate) fn one_edit(state: &Path) -> Result<std::fs::File> {
     std::fs::create_dir_all(state)?;
     crate::store::wait(&state.join("pool.lock"))
+}
+
+/// Let agents that are there already work although that can cost money.
+pub fn allow_cost(path: &Path, state: &Path, ids: &[String]) -> Result<Value> {
+    let agents = described(ids);
+    if let Some(own) = ids.iter().find(|id| !agents.iter().any(|a| a.id == **id)) {
+        bail!("--may-cost-money is for agents whose bill nobody can see, not for {own}");
+    }
+    let _one = one_edit(state)?;
+    let read =
+        || fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()));
+    let text = loop {
+        let before = read()?;
+        let pool: Pool = crate::spec::read(path)?;
+        let mut text = before.clone();
+        for id in ids {
+            let worker = pool.resources.get(id).with_context(|| {
+                format!("{id} is not in the pool yet, so name its --project too")
+            })?;
+            let group = &worker.group;
+            let mut others = pool.resources.iter();
+            let other = others.find(|(other, r)| r.group == *group && !ids.contains(other));
+            if let Some((other, _)) = other {
+                bail!(
+                    "the account of {id} is that of {other} too, so this is for both: name {other}"
+                );
+            }
+            if pool.groups[group].billing == "api" {
+                let at = ["groups", group, "billing"];
+                text = crate::spec::written::set(&text, at, &json!("subscription"))?;
+            }
+        }
+        // An editor holds no lock. Whatever it saved meanwhile stays.
+        if read()? == before {
+            break text;
+        }
+    };
+    crate::store::write(path, text.as_bytes())?;
+    let agents: Vec<_> = agents.iter().collect();
+    Ok(json!({
+        "may_cost_money": ids,
+        "pool": path,
+        "contacted": false,
+        "summary": format!("Work goes to {}{FREE}", list(&agents)),
+    }))
 }
 
 /// Connect agents to a pool that is already there.
@@ -330,6 +381,6 @@ pub fn add(
         "connected": ids,
         "pool": path,
         "contacted": false,
-        "summary": format!("{told}\nStart a running `spool queue work` again."),
+        "summary": format!("{told}\nA running `spool queue work` takes it up by itself."),
     }))
 }

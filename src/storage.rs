@@ -207,6 +207,9 @@ struct Look {
     /// They have a file of their own, which every look renews.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     models: Vec<models::Model>,
+    /// How many there are beside these.
+    #[serde(skip)]
+    more_models: usize,
 }
 
 impl Snapshot for Look {
@@ -329,14 +332,14 @@ fn pass(pool: &Pool, state: &Path, host: &str, free: Option<&str>, seconds: u64)
         look.kinds.insert(kept::KEPT.into(), kept::measure(state));
     }
     let models = std::mem::take(&mut look.models);
-    let models = models::remember(pool, state, host, look.observed_at, models)?;
+    let (models, more) = models::remember(pool, state, host, look.observed_at, models);
     if look.complete && !look.busy {
         if let Ok(Some(old)) = Look::cached(state, pool, host) {
             look.compare(old);
         }
         let _ = look.store(state, pool, host);
     }
-    look.models = models;
+    (look.models, look.more_models) = (models, more);
     Ok(look)
 }
 
@@ -431,7 +434,10 @@ pub fn run(pool: &Pool, state: &Path, opts: Options) -> Result<Value> {
             out["since"] = json!(look.before.as_ref().map(|(at, _)| at));
             let kept = out["look"].as_object_mut().unwrap();
             kept.retain(|key, _| !matches!(key.as_str(), "before" | "models"));
-            (out["models"], words) = models::told(pool, &host, &look.models);
+            (out["models"], words) = models::told(pool, &host, look);
+            if look.more_models > 0 {
+                out["more_models"] = json!(look.more_models);
+            }
         }
         pages.push(page(&host, &out, look.as_ref(), opts.free)? + &words);
         machines.insert(host, out);

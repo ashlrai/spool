@@ -151,14 +151,16 @@ function PoolComputers({app}:{app:App}){
       // Show only simple aliases. Addresses and connection strings stay out of the rail.
       const name=id==='local'?'Here':/^[a-z][a-z0-9_-]*$/i.test(id)?id:'Remote '+(i+1)
       const s=m.sample,status=app.readError?'Read failed':m.scan_failed?'Check failed':!s?'Not read':
-        s.observed_at>now||report.as_of>now?'Clock ahead':!shareNow(m,report.as_of,now,false)?'Last reading':null
+        s.observed_at>now||report.as_of>now?'Clock ahead':null
       const age=s&&s.observed_at<=now?'Read '+elapsed(s.observed_at,now).toLowerCase():undefined
       const busy=computeValue(s,'cpu'),ram=bytes(s?.ram_total_bytes)
       return <dl key={id}><dt title={age}>{name}</dt>
         {status||!s?<dd className="unreadComputer">{status}</dd>:<>
           <dd title="CPU threads">{s.cpu_threads??'—'}</dd>
-          <dd title={s.cpu_busy_bps==null?'CPU busy unknown':'CPU busy'}>{busy}</dd>
-          <dd title={'Installed RAM, '+(s.ram_available_bytes==null?'available memory unknown':bytes(s.ram_available_bytes)+' available')}>{ram}</dd>
+          {/* No page reads the computers all the time. How busy one is changes by then, and what is built in does not. */}
+          {shareNow(m,report.as_of,now,false)?<><dd title={s.cpu_busy_bps==null?'CPU busy unknown':'CPU busy'}>{busy}</dd>
+            <dd title={'Installed RAM, '+(s.ram_available_bytes==null?'available memory unknown':bytes(s.ram_available_bytes)+' available')}>{ram}</dd></>:<>
+            <dd title="Age of the last reading">{roughly(now-s.observed_at)+' ago'}</dd><dd title="Installed RAM">{ram}</dd></>}
         </>}
       </dl>
     })}
