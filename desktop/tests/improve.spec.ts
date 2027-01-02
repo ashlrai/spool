@@ -94,6 +94,7 @@ test('an untrusted pool asks for review before the loop can be steered',async({p
 test('a project that is chosen here improves without a command',async({page,native})=>{
   plant(native.root)
   rmSync(join(native.root,'improve.json'))
+  rmSync(join(native.root,'app','check.py')) // Its name does not say that it is a test.
   const app=join(native.root,'app'), unit='import unittest\nfrom code_ import mean\nclass Mean(unittest.TestCase):\n    def test_two(self):\n        self.assertEqual(mean([1, 3]), 2)\n'
   writeFileSync(join(app,'test_code_.py'),unit)
   writeFileSync(join(app,'names.py'),'from code_ import mean\n')
@@ -112,7 +113,7 @@ test('a project that is chosen here improves without a command',async({page,nati
     await page.getByRole('button',{name:'Choose a project'}).click()
     const start=page.getByRole('form',{name:'Start improving'})
     await expect(start).toContainText('Agents may change 1 part of app')
-    await expect(start).toContainText('3 files stayed out')
+    await expect(start).toContainText('2 files stayed out')
     await expect(page.getByText('Nothing has started yet')).toBeVisible()
     await shot(page,'improve-ready')
     const program=JSON.parse(readFileSync(join(native.root,'improve.json'),'utf8'))
