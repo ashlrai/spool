@@ -3664,8 +3664,10 @@ mod tests {
         }
         assert_eq!(waits, [20, 20, 40, 80, 160, 300, 300, 300]);
 
-        let mut d = Delivery::default();
-        d.stage = Stage::Checking;
+        let mut d = Delivery {
+            stage: Stage::Checking,
+            ..Delivery::default()
+        };
         let run = thread::spawn(|| bail!("the disk is full"));
         let mut watch = Watch {
             all: Some((d.commit.clone(), run)),
