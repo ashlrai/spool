@@ -2278,9 +2278,20 @@ ThreadingHTTPServer((host, int(port)), Handler).serve_forever()
         told = dict(version=1, stage="retry", hints=[], previous_diff="-old\n+bad\n", message="It was unchanged.")
         shown = json.loads(worker.task_text(dict(REQUEST, feedback=json.dumps(told))))["feedback"]
         self.assertEqual((shown["rejected_diff"], shown["message"]), ("-old\n+bad\n", "It was unchanged."))
+        # What failed before that, in each of its forms, and what the files were like at first.
+        earlier = [{"x.py": None}, "-old\n+worse\n", {"earlier_failed_files": ["x.py"]}]
+        long = dict(version=1, stage="retry", hints=[], previous_edits_omitted=["x.py"], earlier_edits=earlier,
+                    hints_for_original_files=["Handle zero."])
+        for role in ("reader", "writer"):
+            shown = json.loads(worker.task_text(dict(REQUEST, role=role, feedback=json.dumps(long))))["feedback"]
+            self.assertEqual(shown.pop("verifier_hints_for_original_files"), ["Handle zero."])
+            edits = dict(rejected_files=["x.py"], earlier_rejected_edits=earlier) if role == "writer" else {}
+            self.assertEqual(shown, dict(stage="retry", verifier_hints=[], **edits))
         for bad in (
             dict(previous_edits={"other": "bad"}), dict(previous_diff=["bad"]),
-            dict(message=1), dict(proposal_rejections=["valid", 1]),
+            dict(message=1), dict(proposal_rejections=["valid", 1]), dict(previous_edits_omitted="x.py"),
+            dict(earlier_edits={"x.py": "bad"}), dict(earlier_edits=[{"other": "bad"}]), dict(earlier_edits=[1]),
+            dict(earlier_edits=[{"earlier_failed_files": ["x.py", 1]}]), dict(hints_for_original_files=[1]),
         ):
             with self.assertRaises(worker.Refusal):
                 worker.task_text(dict(REQUEST, feedback=json.dumps(dict(feedback, **bad))))
