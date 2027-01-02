@@ -32,7 +32,7 @@ impl Options {
     /// Why there is no patch, or why nobody but the queue goes on with a plan.
     fn not_yet(&self, producer: &Producer) -> String {
         let id = &self.id;
-        if let Some(why) = inbox::waits_for_files(producer.queue, id) {
+        if let Some(why) = inbox::waits(producer.queue, id, &producer.suite.pool_sha256) {
             return format!("{id} waits. {why}");
         }
         if self.patch && inbox::passed(producer) {
@@ -319,8 +319,12 @@ fn cost(step: &Entry, done: &Entry) -> u64 {
 fn candidate(queue: &Queue, e: &Entry, job: &Snapshot) -> Result<Map<String>> {
     queue.check_verified(e)?;
     let mut identity = e.identity.clone();
-    // What somebody said when they sent it back changes neither its files nor its checks.
-    (identity.revises, identity.revision_sha256) = Default::default();
+    // What somebody said when they sent it back changes neither its files nor its checks, and
+    // no more does the pool of that day.
+    if identity.revises.take().is_some() {
+        identity.revision_sha256 = None;
+        identity.pool_sha256.clone_from(&job.identity.pool_sha256);
+    }
     ensure!(
         identity == job.identity && e.counted() <= u64::from(job.mission.budget),
         "job or cost changed"

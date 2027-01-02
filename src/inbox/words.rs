@@ -114,7 +114,7 @@ pub(super) const WORDS: &[Words] = &[
     Words { of: "plan.files", several: "",
         ask: "", why: "",
         answers: &[
-            way("open", "", "Which steps passed, and which files changed.", ""),
+            way("open", "", "Which steps passed, and what changed.", ""),
             way("cancel", "Drop the plan", "Nobody does the rest. What passed can still land.", "You dropped the plan."),
         ],
         best: "It comes first because dropping the plan is not the only way.",

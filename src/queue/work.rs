@@ -1380,7 +1380,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         let _ = fs::remove_file(speaks);
         drop(consumer);
     }
-    let mut summary = queue.summary(false)?;
+    let mut summary = queue.summary(false, pool_path)?;
     summary["skipped"] = json!(report.skipped);
     if report.skipped.values().any(|why| why == "pool_changed") {
         summary["note"] = json!(OTHER_POOL);
