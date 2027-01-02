@@ -498,7 +498,9 @@ pub(crate) fn take(state: &Path, pool: &Path, bytes: &[u8], over: Option<u64>) -
         store::sync_directory(&staged)?;
         store::rename(&staged, &jobs)?;
     } else {
-        for job in checkpoint.jobs.iter().filter(taken) {
+        // The pieces of a job come before it, as their names begin with its own. If this is cut
+        // off, the next try still sees from which side the whole comes.
+        for job in checkpoint.jobs.iter().rev().filter(taken) {
             let path = jobs.join(&job.id);
             if mine(&job.id) {
                 store::rename(&path, &stage.path().join(format!("before-{}", job.id)))?;
@@ -506,6 +508,10 @@ pub(crate) fn take(state: &Path, pool: &Path, bytes: &[u8], over: Option<u64>) -
             store::rename(&staged.join(&job.id), &path)?;
         }
         store::sync_directory(&jobs)?;
+    }
+    for id in &choice.vain {
+        // One that cannot be dropped costs a call at most. Nothing else here waits for that.
+        let _ = queue.drop_piece(id);
     }
     store::save(&dir.join(COMMON), &marks)?;
     Ok(json!({

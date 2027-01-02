@@ -90,6 +90,8 @@ pub struct Choice {
     pub taken: BTreeSet<String>,
     /// Jobs that both have done something for.
     pub both: Vec<String>,
+    /// Pieces here that nobody needs any more.
+    pub vain: Vec<String>,
     /// What both had spent when they last had the same.
     pub spent: BTreeMap<String, u64>,
     /// What both had used of each limit then.
@@ -126,22 +128,56 @@ pub fn choose(
     };
     let mut jobs = None;
     let index = || (by_id(&ours.jobs), by_id(&theirs.jobs));
+    // The jobs there that are a piece of another one and not the same here, each with the whole.
+    let mut pieces = HashMap::new();
+    let mut wholes: HashMap<String, Pieces> = HashMap::new();
+    for (key, new) in &there.marks {
+        let own = here.marks.get(key);
+        let Some(id) = key.strip_prefix("jobs/").filter(|_| own != Some(new)) else {
+            continue;
+        };
+        let (ours, theirs) = jobs.get_or_insert_with(index);
+        // A job that somebody added here can have the same name.
+        if let Some(whole) = whole_of(id, theirs)
+            && (own.is_none() || whole_of(id, ours).as_ref() == Some(&whole))
+        {
+            let all = wholes.entry(whole.clone()).or_default();
+            all.torn |= own.is_some_and(|own| !old(key, own) && !old(key, new));
+            all.ahead += far(id, theirs) - far(id, ours);
+            pieces.insert(id, whole);
+        }
+    }
     let mut taken = BTreeSet::new();
     let mut both = Vec::new();
     // Each step of a plan builds on the words of the one before. So where a plan is not the same
     // on both, all of its jobs come from where the plan does.
     let mut plans = HashMap::new();
-    let all = there.marks.iter();
-    let (first, rest): (Vec<_>, Vec<_>) = all.partition(|(key, _)| key.starts_with(PLANS));
-    for (key, new) in first.into_iter().chain(rest) {
+    // The last piece of a job that was split is made of what the others wrote. So where both went
+    // on with them, all come from where the whole does. Once that has ended here, it needs no more.
+    let mut sides = HashMap::new();
+    let mut all: Vec<_> = there.marks.iter().collect();
+    all.sort_by_key(|(key, _)| match key.strip_prefix("jobs/") {
+        Some(id) => 1 + u8::from(pieces.contains_key(id)),
+        None => u8::from(!key.starts_with(PLANS)),
+    });
+    for (key, new) in all {
         let own = here.marks.get(key);
         let job = key.strip_prefix("jobs/");
-        let with_plan = job.filter(|_| !plans.is_empty() && own != Some(new));
-        let with_plan = with_plan.and_then(|id| {
+        let with = job.filter(|_| own != Some(new)).and_then(|id| {
+            if let Some(whole) = pieces.get(id) {
+                let (ours, theirs) = jobs.get_or_insert_with(index);
+                // Once nothing here can use it any more, one that ended comes along as it is.
+                let past = || own.is_none() && over(whole, ours) && over(id, theirs);
+                return sides.get(&**whole).map(|side| *side || past());
+            }
+            if plans.is_empty() {
+                return None;
+            }
             let (_, theirs) = jobs.get_or_insert_with(index);
             let plan = receipt(theirs.get(id)?).ok()?.plan?;
             plans.get(&*plan).copied()
         });
+        let mut twice = false;
         let better = match own {
             None => true,
             Some(own) if own == new => false,
@@ -159,22 +195,47 @@ pub fn choose(
             Some(_) => match job {
                 // Only a job can be better there after it changed here.
                 Some(id) if !old(key, new) => {
+                    twice = true;
                     both.push(id.to_owned());
                     let (ours, theirs) = jobs.get_or_insert_with(index);
-                    with_plan.map_or_else(|| further(id, ours, theirs), Ok)?
+                    with.map_or_else(|| further(id, ours, theirs), Ok)?
                 }
                 _ => false,
             },
         };
+        let better = with.unwrap_or(better);
         if let (Some(plan), Some(own)) = (key.strip_prefix(PLANS), own)
             && own != new
         {
             plans.insert(plan, better);
         }
-        if with_plan.unwrap_or(better) {
+        if let Some((id, all)) = job.and_then(|id| Some((id, wholes.get(id)?))) {
+            let (ours, _) = jobs.get_or_insert_with(index);
+            let ended = !better && over(id, ours);
+            let side = match own == Some(new) {
+                true if !ended => all.torn.then_some(all.ahead > 0),
+                _ => (twice || all.torn || with.is_some() || ended).then_some(better),
+            };
+            sides.extend(side.map(|side| (id, side)));
+        }
+        if better {
             taken.insert(key.clone());
         }
     }
+    both.sort();
+    // What only this side still has to do for a job whose end comes from there.
+    let vain = ours.jobs.iter().filter(|job| {
+        let (ours, theirs) = jobs.get_or_insert_with(index);
+        let ends = |whole: String| {
+            let key = format!("jobs/{whole}");
+            let same = taken.contains(&key) || here.marks.get(&key) == there.marks.get(&key);
+            same && over(&whole, theirs)
+        };
+        !there.marks.contains_key(&format!("jobs/{}", job.id))
+            && receipt(job).is_ok_and(|job| job.open())
+            && whole_of(&job.id, ours).is_some_and(ends)
+    });
+    let vain = vain.map(|job| job.id.clone()).collect();
     let mut spent = BTreeMap::new();
     for (group, units) in known.iter().flat_map(|c| &c.spent) {
         let most: &mut u64 = spent.entry(group.clone()).or_default();
@@ -205,6 +266,7 @@ pub fn choose(
     Ok(Choice {
         taken,
         both,
+        vain,
         spent,
         usage,
         paused: on(&PAUSED.into()),
@@ -232,6 +294,46 @@ fn by_id(jobs: &[Job]) -> Jobs<'_> {
     index
 }
 
+/// The pieces of a job that was split, as far as they are not the same on both.
+#[derive(Default)]
+struct Pieces {
+    /// Both did something for one of them.
+    torn: bool,
+    /// How much further they are there than here.
+    ahead: i64,
+}
+
+/// The job that this one is a piece of.
+fn whole_of(id: &str, jobs: &Jobs<'_>) -> Option<String> {
+    let of = |id: &str| Some(receipt(jobs.get(id)?).ok()?.piece_of()?.to_owned());
+    let mut whole = of(id)?;
+    // That one can be a piece itself. It has the longer name then, so this ends.
+    while let Some(next) = of(&whole).filter(|next| next.len() < whole.len()) {
+        whole = next;
+    }
+    Some(whole)
+}
+
+fn over(id: &str, jobs: &Jobs<'_>) -> bool {
+    let job = jobs.get(id).and_then(|job| receipt(job).ok());
+    job.is_some_and(|job| job.status.finished())
+}
+
+/// How far a piece is: not there yet, there, ended or done.
+fn far(id: &str, jobs: &Jobs<'_>) -> i64 {
+    let job = jobs.get(id).and_then(|job| receipt(job).ok());
+    job.map_or(0, |job| 1 + end(&job))
+}
+
+/// How good the end of a job is, if it has one.
+fn end(job: &Entry) -> i64 {
+    match job.status {
+        Status::Verified | Status::AlreadyPassing => 2,
+        status if status.finished() => 1,
+        _ => 0,
+    }
+}
+
 /// Whether a job from here could only not begin there, where its files or programs are missing.
 /// Then it goes on here as it was.
 fn left_alone(id: &str, ours: &Jobs<'_>, theirs: &Jobs<'_>) -> Result<bool> {
@@ -253,11 +355,6 @@ fn further(id: &str, ours: &Jobs<'_>, theirs: &Jobs<'_>) -> Result<bool> {
         "both have a job called {id}, and they are not the same. Restore this checkpoint into a \
          new factory"
     );
-    let end = |job: &Entry| match job.status {
-        Status::Verified | Status::AlreadyPassing => 2,
-        status if status.finished() => 1,
-        _ => 0,
-    };
     Ok(end(&new) > end(&own))
 }
 

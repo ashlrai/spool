@@ -437,12 +437,16 @@ fn queue(root: &Path, args: &[&str]) -> Command {
 }
 
 fn add(root: &Path, id: &str, bytes: usize) {
+    let check = "raise SystemExit(any(open(name).read() != 'ok\\n' for name in 'ab'))";
+    add_checked(root, id, bytes, check);
+}
+
+fn add_checked(root: &Path, id: &str, bytes: usize, check: &str) {
     let dir = root.join(id);
     fs::create_dir(&dir).unwrap();
     for name in ["a", "b"] {
         fs::write(dir.join(name), name.repeat(bytes) + "\n").unwrap();
     }
-    let check = "raise SystemExit(any(open(name).read() != 'ok\\n' for name in 'ab'))";
     let mission = json!({"version":1,"family":"repair","goal":"Make both files ok.","root":".",
         "files":["a","b"],"writable":["a","b"],"budget":2,"timeout_ms":20000,"verify":[PYTHON,"-c",check]});
     fs::write(dir.join("mission.json"), mission.to_string()).unwrap();
@@ -1533,17 +1537,36 @@ fn a_plan_that_began_at_the_standby_goes_on_at_the_laptop() {
     );
 }
 
-/// Both did its first step, each in its own words, and the next one builds on that.
-fn a_plan_that_both_began(goes_on_here: bool) {
-    let (laptop, standby) = (working(), working());
-    let (laptop, standby) = (laptop.path(), standby.path());
-    // No two answers are the same.
+/// From now on no two answers of this one's worker are the same.
+fn numbered(root: &Path) {
     let numbered = WORKER.replace(
         r#"name: "ok\n" for"#,
         r#"name: "ok\n%d\n" % len(open(root / "calls").readlines()) for"#,
     );
     assert_ne!(numbered, WORKER);
-    fs::write(laptop.join("worker.py"), numbered).unwrap();
+    fs::write(root.join("worker.py"), numbered).unwrap();
+}
+
+/// Ends one more call, and begins nothing after that.
+fn one_call(root: &Path) {
+    let _ = fs::remove_file(root.join("started"));
+    fs::write(root.join("hold"), "").unwrap();
+    let mut shift = queue(root, &["work"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    until(|| root.join("started").exists());
+    assert!(control(root, &["stop"]));
+    fs::remove_file(root.join("hold")).unwrap();
+    assert!(shift.wait().unwrap().success());
+}
+
+/// Both did its first step, each in its own words, and the next one builds on that.
+fn a_plan_that_both_began(goes_on_here: bool) {
+    let (laptop, standby) = (working(), working());
+    let (laptop, standby) = (laptop.path(), standby.path());
+    numbered(laptop);
     fs::copy(laptop.join("pool.json"), standby.join("pool.json")).unwrap();
     let folder = laptop.join("code");
     fs::create_dir(&folder).unwrap();
@@ -1570,17 +1593,7 @@ fn a_plan_that_both_began(goes_on_here: bool) {
     hand_over(laptop, standby);
     assert_eq!(work(standby)["plans"]["both"]["status"], "verified");
     // The laptop still ends that one, and begins nothing more.
-    fs::write(laptop.join("hold"), "").unwrap();
-    fs::remove_file(laptop.join("started")).unwrap();
-    let mut shift = queue(laptop, &["work"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    until(|| laptop.join("started").exists());
-    assert!(control(laptop, &["stop"]));
-    fs::remove_file(laptop.join("hold")).unwrap();
-    assert!(shift.wait().unwrap().success());
+    one_call(laptop);
     if goes_on_here {
         agent("--off");
         work(laptop);
@@ -1607,6 +1620,102 @@ fn a_plan_comes_back_with_the_steps_that_it_is_made_of() {
 #[test]
 fn a_plan_that_went_on_here_takes_no_step_from_there() {
     a_plan_that_both_began(true);
+}
+
+/// A job that is too large for one call, of which both did the second piece, each in its own
+/// words. The last piece has the words of all, so that is never the same on both.
+fn split_on_both() -> (tempfile::TempDir, tempfile::TempDir) {
+    let (laptop, standby) = (working(), working());
+    for root in [laptop.path(), standby.path()] {
+        numbered(root);
+    }
+    let check = "raise SystemExit(any(open(name).read()[:3] != 'ok\\n' for name in 'ab'))";
+    add_checked(laptop.path(), "wide", 220_000, check);
+    one_call(laptop.path());
+    hand_over(laptop.path(), standby.path());
+    assert_eq!(work(standby.path())["counts"], json!({"verified":1}));
+    (laptop, standby)
+}
+
+/// The job and its pieces, with all that they are made of.
+fn wide(root: &Path) -> Value {
+    let all = export(root);
+    let of = |folder: &str, start: &str| {
+        let all = all[folder].as_array().unwrap().iter();
+        let all = all.filter(|one| one["id"].as_str().unwrap().starts_with(start));
+        all.cloned().collect::<Vec<_>>()
+    };
+    json!([of("jobs", "wide"), of("runs", "q-wide")])
+}
+
+#[test]
+fn a_split_job_that_both_ended_stays_with_all_of_its_pieces() {
+    let (laptop, standby) = split_on_both();
+    let (laptop, standby) = (laptop.path(), standby.path());
+    assert_eq!(work(laptop)["counts"], json!({"verified":1}));
+    let own = wide(laptop);
+    assert_ne!(own, wide(standby));
+    let told = hand_over(standby, laptop);
+    let twice = json!(["wide", "wide-join", "wide-s2"]);
+    assert_eq!(
+        (&told["jobs"], &told["changed_on_both"]),
+        (&json!(0), &twice)
+    );
+    assert_eq!(wide(laptop), own);
+    assert_eq!(spent(laptop), 3, "every call counts");
+    hand_over(laptop, standby);
+    assert_eq!(wide(standby), own, "both have the same again");
+    assert_eq!(spent(standby), 3);
+}
+
+#[test]
+fn a_split_job_comes_back_with_the_pieces_that_it_is_made_of() {
+    let (laptop, standby) = split_on_both();
+    let (laptop, standby) = (laptop.path(), standby.path());
+    one_call(laptop);
+    // The laptop began one more piece, which the end from there does not need.
+    let jobs = state(laptop).join("queue/jobs");
+    copy(&jobs.join("wide-s1"), &jobs.join("wide-s3"));
+    let path = jobs.join("wide-s3/receipt.json");
+    let mut receipt: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for (key, new) in [
+        ("id", "wide-s3"),
+        ("run", "q-wide-s3"),
+        ("status", "queued"),
+    ] {
+        receipt[key] = json!(new);
+    }
+    receipt["binding"] = Value::Null;
+    fs::write(&path, receipt.to_string()).unwrap();
+    write(&state(laptop).join("queue/active/wide-s3"), "");
+
+    hand_over(standby, laptop);
+    let report = work(laptop);
+    assert_eq!(status_of(&report, "wide-s3"), "cancelled", "{report}");
+    assert_eq!((calls(laptop), spent(laptop)), (2, json!(3)));
+    // That one is known on both in the end, and all else is what the standby made.
+    hand_over(laptop, standby);
+    assert_eq!(wide(laptop), wide(standby));
+    assert_eq!((calls(laptop), calls(standby)), (2, 1));
+}
+
+/// The standby ended all pieces, and not yet the whole.
+#[test]
+fn of_a_split_job_that_nobody_ended_all_pieces_come_from_where_more_is_done() {
+    let (laptop, standby) = split_on_both();
+    let (laptop, standby) = (laptop.path(), standby.path());
+    one_call(laptop);
+    let mut back = export(standby);
+    let whole = job(&export(laptop), "wide").clone();
+    let jobs = back["jobs"].as_array_mut().unwrap();
+    jobs.iter_mut().find(|job| job["id"] == "wide").unwrap()["files"] = whole;
+    assert!(restore(laptop, &back).status.success());
+    assert_eq!(work(laptop)["counts"], json!({"verified":1}));
+    assert_eq!((calls(laptop), spent(laptop)), (2, json!(3)));
+    let (own, theirs) = (export(laptop), export(standby));
+    for piece in ["wide-s2", "wide-join"] {
+        assert_eq!(job(&own, piece), job(&theirs, piece));
+    }
 }
 
 #[test]
