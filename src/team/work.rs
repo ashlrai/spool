@@ -61,7 +61,7 @@ impl Request<'_> {
             return Ok(Prior::Held("unsettled"));
         }
         let turn = run_dir(state, &self.run)?;
-        if respond::turn_exists(&turn)? {
+        if respond::planned(&turn)? {
             if respond::exists(&turn.join("lead-completion.json"))?
                 && respond::exists(&turn.join("candidate"))?
             {
@@ -72,7 +72,10 @@ impl Request<'_> {
                 false => "existing_turn",
             }));
         }
-        if respond::exists(&respond::claimed(dir, &self.run))? {
+        let claim = respond::claimed(dir, &self.run);
+        // One that was cut off before it asked anybody begins anew.
+        let over = respond::starting(&claim) || respond::turn_exists(&turn)?;
+        if respond::exists(&claim)? && !over {
             return Ok(Prior::Held("claimed"));
         }
         Ok(Prior::Fresh)

@@ -113,11 +113,14 @@ pub(super) fn turn_exists(path: &Path) -> Result<bool> {
 // The engine's record and the local reply are two different commits. A
 // separate, durable marker also covers a process lost before the record or a
 // run directory that later disappears. The original text stays in the mailbox.
-fn marker(scope: &str, run: &str, msg: &Message) -> Result<Value> {
-    Ok(
-        json!({"version":1,"binding":hash(&("team-response-v1",scope,run,
-        &msg.from,&msg.to,msg.at,&msg.reply_to,&msg.text))?}),
-    )
+// Until the turn is saved it says so, because nobody was asked before that.
+fn marker(scope: &str, run: &str, msg: &Message, asks: bool) -> Result<Value> {
+    let mut marker = json!({"version":1,"binding":hash(&("team-response-v1",scope,run,
+        &msg.from,&msg.to,msg.at,&msg.reply_to,&msg.text))?});
+    if !asks {
+        marker["starting"] = json!(true);
+    }
+    Ok(marker)
 }
 
 /// What helps after an answer that failed, since its name is used up.
@@ -133,20 +136,34 @@ pub(super) fn claimed(dir: &Path, run: &str) -> PathBuf {
     dir.join(format!("{run}.claim.json"))
 }
 
-fn verify_claim(path: &Path, scope: &str, run: &str, msg: &Message) -> Result<bool> {
+/// Whether an agent can have been asked for this, if somebody began with it.
+fn verify_claim(path: &Path, scope: &str, run: &str, msg: &Message) -> Result<Option<bool>> {
     if !exists(path)? {
         // Turns created before separate claims are bound by the engine's
         // completion proof and the original private team snapshot.
-        return Ok(false);
+        return Ok(None);
     }
     let meta = path.symlink_metadata()?;
-    ensure!(
-        meta.is_file()
-            && meta.len() <= 512
-            && fs::read(path)? == serde_json::to_vec_pretty(&marker(scope, run, msg)?)?,
-        "team response claim changed"
-    );
-    Ok(true)
+    let whole = meta.is_file() && meta.len() <= 512;
+    let saved = whole.then(|| fs::read(path)).transpose()?;
+    for asks in [true, false] {
+        if saved == Some(serde_json::to_vec_pretty(&marker(scope, run, msg, asks)?)?) {
+            return Ok(Some(asks));
+        }
+    }
+    anyhow::bail!("team response claim changed")
+}
+
+/// Whether the plan of this turn is on disk, which comes before its first call. A folder
+/// without one was left by a crash and holds no work.
+pub(super) fn planned(turn: &Path) -> Result<bool> {
+    Ok(turn_exists(turn)? && exists(&turn.join("record.json"))?)
+}
+
+/// Whether this one only says that somebody began, and nobody was asked before they ended.
+pub(super) fn starting(claim: &Path) -> bool {
+    let claim: Option<Value> = crate::spec::read(claim).ok();
+    claim.is_some_and(|claim| claim["starting"] == true)
 }
 
 // Automatic work is either a fresh request or a local receipt recovery.
@@ -225,12 +242,13 @@ pub(super) fn dispatch(
     let path = claimed(&dir, &run);
     let checkpoint = run_dir(state, &run)?;
     exists(checkpoint.parent().unwrap())?;
-    let has_turn = turn_exists(&checkpoint)?;
+    let has_turn = planned(&checkpoint)?;
     ensure!(
         !(has_turn && failed(&checkpoint)),
         "the answer to this request failed. `spool trace {run}` says why. {AGAIN}"
     );
-    if verify_claim(&path, &scope, &run, msg)? {
+    let empty = !has_turn && turn_exists(&checkpoint)?;
+    if verify_claim(&path, &scope, &run, msg)? == Some(true) && !empty {
         ensure!(
             (opts.resume && has_turn) || matches!(mode, Some(Mode::Restore(_))),
             "team response already claimed; {}",
@@ -270,18 +288,15 @@ pub(super) fn dispatch(
         }
     );
     let _lease = crate::upkeep::using_tools(state)?;
-    let mut initial_charges = Map::new();
     if !opts.resume {
-        let ledger = Ledger::load(state)?;
         ensure!(
-            !ledger.pending.contains_key(&run),
+            !Ledger::load(state)?.pending.contains_key(&run),
             "unsettled response reservation"
         );
-        for worker in &resources {
-            let group = &pool.resources[worker].group;
-            initial_charges.insert(group.clone(), ledger.spent.get(group).copied());
+        if empty {
+            fs::remove_dir_all(&checkpoint)?;
         }
-        save(&path, &marker(&scope, &run, msg)?)?;
+        save(&path, &marker(&scope, &run, msg, false)?)?;
     }
     let output = lead::respond(
         pool,
@@ -293,20 +308,15 @@ pub(super) fn dispatch(
             message: msg.text.clone(),
             permissions: opts.permissions,
         },
+        &|| save(&path, &marker(&scope, &run, msg, true)?),
     );
-    // Release an unsuccessful preflight only when no plan or reservation
-    // exists and no selected account was charged during the attempt.
-    if output.is_err() && !opts.resume && !exists(&checkpoint)? {
-        let ledger = Ledger::load(state)?;
-        if !ledger.pending.contains_key(&run)
-            && initial_charges
-                .iter()
-                .all(|(group, start)| ledger.spent.get(group).copied() == *start)
-            && verify_claim(&path, &scope, &run, msg)?
-        {
-            fs::remove_file(&path)?;
-            sync_directory(&dir)?;
-        }
+    // Nobody was asked, so others can have it.
+    if output.is_err()
+        && !exists(&checkpoint)?
+        && verify_claim(&path, &scope, &run, msg)? == Some(false)
+    {
+        fs::remove_file(&path)?;
+        sync_directory(&dir)?;
     }
     let output = output?;
     if output["status"] != "verified" {

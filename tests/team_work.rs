@@ -28,6 +28,8 @@ if name=="meter":
     sys.exit()
 if "--probe" in sys.argv:
     record("probes")
+    end=time.monotonic()+20
+    while (base/(name+".ponders")).exists() and time.monotonic() < end: time.sleep(.01)
     if (base/(name+".offline")).exists():
         print('{"version":1,"state":"unavailable","evidence":"worker_unavailable"}')
     else:
@@ -731,6 +733,50 @@ fn an_interrupted_mailbox_commit_is_charged_once_and_recoverable_offline() {
     assert_eq!(f.ok(&["recover"])["restored"], 1);
     assert_eq!(f.ok(WORK)["eligible"], 0);
     assert_eq!(f.events("calls"), ["a"]);
+}
+
+#[test]
+fn a_response_that_was_cut_off_before_anybody_was_asked_begins_anew() {
+    let f = Fixture::new();
+    f.init();
+    let cut = |id: &str| {
+        f.send(id, "operator", "a", None);
+        let before = f.events("probes").len();
+        f.write("a.ponders", "");
+        let mut one = f.child(&["respond", "--id", id, "--live"], None);
+        let end = Instant::now() + Duration::from_secs(15);
+        while f.events("probes").len() == before {
+            assert!(Instant::now() < end, "nobody looked who can answer");
+            thread::sleep(Duration::from_millis(15));
+        }
+        one.kill().unwrap();
+        one.wait().unwrap();
+        fs::remove_file(f.path("a.ponders")).unwrap();
+        let claims = fs::read_dir(f.state().parent().unwrap()).unwrap();
+        let claims = claims.map(|file| file.unwrap().path());
+        let run = |path: PathBuf| {
+            let name = path.file_name()?.to_str()?;
+            Some(name.strip_suffix(".claim.json")?.to_owned())
+        };
+        let mut runs = claims.filter_map(run);
+        let open = |run: &String| !f.path(".spool/runs").join(run).exists();
+        runs.find(open).unwrap()
+    };
+    cut("first");
+    f.error(&["respond", "--id", "first", "--live", "--resume"]);
+    let said = f.ok(&["respond", "--id", "first", "--live"]);
+    assert_eq!(said["status"], "verified");
+    // It had a folder already, and no plan in it.
+    let run = cut("second");
+    let turn = f.path(".spool/runs").join(run);
+    fs::create_dir_all(&turn).unwrap();
+    fs::write(turn.join("team-turn.json"), "{}").unwrap();
+    let said = f.ok(&["respond", "--id", "second", "--live"]);
+    assert_eq!(said["status"], "verified");
+    // So does a pass over all requests.
+    cut("third");
+    assert_eq!(f.ok(WORK)["verified"], 1);
+    assert_eq!(f.events("calls"), ["a", "a", "a"]);
 }
 
 #[test]
