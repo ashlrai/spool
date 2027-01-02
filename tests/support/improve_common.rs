@@ -308,7 +308,8 @@ fn edit(path: &Path, change: impl Fn(&mut Value)) {
 }
 
 /// Stands in for GitHub: one bare repository, one pull request, the checks
-/// named in `ci` and the open issues in `issues`. It lists those with the label,
+/// named in `ci` and the open issues in `issues`. With `strict` it merges only what has the
+/// newest commit of `main`, and says that otherwise. It lists the issues with the label,
 /// one on a page, merges for real and closes what the merged text says it does.
 /// A check can fail while a file has a text (`with`), and can say something
 /// else once it was started again (`then`). What failed on `main` is in `red`, or in
@@ -327,6 +328,12 @@ now = json.loads(file.read_text()) if file.exists() else None
 verb = argv[1]
 def lines(name):
     return (root / name).read_text().splitlines() if (root / name).exists() else []
+def behind():
+    # Each request needs the newest commit of `main` there.
+    if not (root / "strict").exists():
+        return False
+    args = ["merge-base", "--is-ancestor", "main", now.get("headRefName", "spool/improve")]
+    return subprocess.run(["git", "-C", str(hub), *args]).returncode != 0
 def result(check, head):
     if "with" in check:
         name, text = check["with"]
@@ -388,13 +395,15 @@ elif verb == "view":
     now["mergeable"] = "CONFLICTING" if fits.returncode else "MERGEABLE"
     if (root / "unknown").exists():
         now["mergeable"] = "UNKNOWN"
-    print(json.dumps(now))
+    print(json.dumps(dict(now, mergeStateStatus="BEHIND" if behind() else "CLEAN")))
 elif verb == "edit":
     now.update(title=argv[argv.index("--title") + 1], body=sys.stdin.read())
 elif verb == "close":
     now.update(state="CLOSED", said=argv[argv.index("--comment") + 1])
 elif verb == "merge" and (root / "queue").exists():
     now.update(queued=True)
+elif verb == "merge" and behind():
+    sys.exit((root / "strict").read_text())
 elif verb == "merge":
     head = argv[argv.index("--match-head-commit") + 1]
     branch = now.get("headRefName", "spool/improve")

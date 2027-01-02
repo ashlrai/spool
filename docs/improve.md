@@ -426,7 +426,8 @@ on this computer is left to GitHub.
    for that.
 2. Once all its checks there have passed, also those that wait for others, that exact
    commit is merged. A merge queue is fine: if it gives the request back, Spool takes in
-   what landed before it, and the checks run once more on both together. The branch has
+   what landed before it, and the checks run once more on both together. So it is where the
+   branch wants each request to be up to date and somebody else merged first. The branch has
    to allow merge commits and ask for no review. Spool does not sign its commits, so a rule
    that wants signed ones stops it. Name what tests nothing under `ignore`, such as a
    preview or a service that only comments. Nothing waits for it, and it does not count as a

@@ -1988,6 +1988,46 @@ fn what_a_merge_queue_gives_back_is_checked_with_what_landed_before_it() {
     f.git(&["show", "spool/improve:more.py"]);
 }
 
+/// A usual rule for `main`. One push of somebody else would hold up each request for good.
+#[cfg(unix)]
+#[test]
+fn a_request_that_needs_the_newest_commit_first_takes_it_in() {
+    for says in [
+        "X Pull request acme/app#7 is not mergeable: the head branch is not up to date with the base branch.",
+        // Right after that push, GitHub has not worked it out.
+        "GraphQL: Repository rule violations found (mergePullRequest)",
+    ] {
+        let f = on_github();
+        f.program(json!({"ship":{"every_minutes":0}}));
+        fs::write(f.root().join("strict"), says).unwrap();
+        f.ci("");
+        assert_eq!(f.round()["delivery"]["stage"], "checking");
+        fs::write(f.root().join("app/notes.txt"), "By somebody else.\n").unwrap();
+        f.commit("Notes");
+        f.git(&["push", "-q", "origin", "main"]);
+        f.ci("SUCCESS");
+        let done = f.pass();
+        assert_eq!(done["delivery"]["merged"], 0);
+        assert_eq!(done["delivery"]["why"], Value::Null, "{done}");
+        assert_eq!(f.git(&["show", "spool/improve:notes.txt"]), "By somebody else.");
+        // The checks ran once more, on both together.
+        f.until("merged", json!(1));
+        assert_eq!((f.tried(), f.called("\"merge\"")), (2, 2));
+    }
+    // Where something else keeps it from being merged, what somebody pushes starts no new checks.
+    let f = on_github();
+    f.program(json!({"ship":{"every_minutes":0}}));
+    f.ci("SUCCESS");
+    f.before("gh", "[ \"$2\" = merge ] && { echo 'At least 1 approving review is required.' >&2; exit 1; }");
+    f.round();
+    fs::write(f.root().join("app/notes.txt"), "By somebody else.\n").unwrap();
+    f.commit("Notes");
+    f.git(&["push", "-q", "origin", "main"]);
+    let why = f.pass()["delivery"]["why"].to_string();
+    assert!(why.contains("approving review"), "{why}");
+    assert_eq!(f.tried(), 1);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_request_of_somebody_else_that_stands_green_in_conflict_is_measured() {

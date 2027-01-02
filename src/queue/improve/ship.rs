@@ -1662,6 +1662,21 @@ impl<'a> Hub<'a> {
         Ok(self.tree.git(&args, &[])?.code == Some(1))
     }
 
+    /// Whether GitHub refused a merge only because others merged since. A branch can have the rule
+    /// that each request needs the newest commit first, and its checks with that.
+    fn behind(&self, number: &str, head: &str, refused: &anyhow::Error) -> Result<bool> {
+        // Before GitHub has worked out how it stands, it is asked and refuses in other words.
+        let state = ["gh", "pr", "view", number, "--json", "mergeStateStatus"];
+        let old = refused.to_string().contains("not up to date")
+            || self
+                .hub(&state, &[])
+                .is_ok_and(|now| now["mergeStateStatus"] == "BEHIND");
+        if old {
+            self.fetch_target()?;
+        }
+        Ok(old && !self.within(&self.there(), head)?)
+    }
+
     /// Whether GitHub will still merge this request by itself.
     pub fn queued(&self, number: &str) -> Result<bool> {
         const ASK: &str = "query=query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){isInMergeQueue autoMergeRequest{enabledAt}}}}";
@@ -3079,18 +3094,15 @@ impl<'a> Hub<'a> {
         // closes whatever the merged text still names.
         self.refresh(d, head)?;
         // Only the exact commit whose checks were read here.
-        self.text(
-            &[
-                "gh",
-                "pr",
-                "merge",
-                &number,
-                "--merge",
-                "--match-head-commit",
-                head,
-            ],
-            &[],
-        )?;
+        let merge = ["gh", "pr", "merge", &number, "--merge"];
+        let merge = [&merge[..], &["--match-head-commit", head]].concat();
+        if let Err(error) = self.text(&merge, &[]) {
+            if !self.behind(&number, head, &error)? {
+                return Err(error);
+            }
+            self.send(d)?;
+            return Ok(None);
+        }
         d.queued = true;
         // Mostly it is merged by now. If not, the next look will tell.
         _ = view().and_then(|now| self.merged(d, &now));
