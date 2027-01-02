@@ -4254,7 +4254,7 @@ if (root / "hold").exists():
 text = (root / "text").read_text() if (root / "text").exists() else "ok\n"
 edits = {} if (root / "idle").exists() else {name: text for name in req["writable"]}
 if (root / "gone").exists():
-    edits[(root / "gone").read_text()] = None
+    edits |= dict.fromkeys((root / "gone").read_text().split())
     edits = {name: text for name, text in edits.items() if name in req["writable"]}
 if (root / "only").exists():
     edits = {name: text for name, text in edits.items() if name == (root / "only").read_text()}
@@ -4487,12 +4487,20 @@ fn a_smaller_job_can_take_a_file_of_the_whole_away() {
     let check = "from pathlib import Path; \
                  raise SystemExit(Path('a').exists() or Path('b').read_text()!='ok\\n')";
     add_checked_job(&q, "wide", [220_000, 220_000], check);
-    let report = shift_ends(&q);
+    shift_ends(&q);
     q.status("wide", "verified", 2);
     let last = q.json(&["describe", "wide-join"]);
-    assert_eq!(last["files"], json!(["b"]), "{report:?}");
+    assert_eq!(last["files"], json!(["b"]));
     let told = q.json(&["patch", "wide", "--json"]);
     assert_eq!(told["edits"], json!({"a":null,"b":"ok\n"}));
+
+    // Nothing is left that the last one could work on.
+    fs::write(q.root().join("gone"), "a b").unwrap();
+    add_checked_job(&q, "none", [220_000, 220_000], "print()");
+    shift_ends(&q);
+    let job = q.json(&["describe", "none"]);
+    assert_eq!(job["status"], "failed", "{job}");
+    assert!(job.to_string().contains("deleted all of its files"), "{job}");
 }
 
 #[test]

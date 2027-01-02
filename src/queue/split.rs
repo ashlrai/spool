@@ -640,6 +640,9 @@ fn advance(cx: &Cx, parent: &Entry, binding: &str) -> Result<()> {
         };
     }
     if !queue.has_job(&plan.join)? {
+        if so_far(queue, parent, &plan)?.is_empty() {
+            return fail(queue, parent, "the smaller jobs deleted all of its files");
+        }
         publish_join(queue, cx.pool, parent, &plan)?;
         return Ok(());
     }

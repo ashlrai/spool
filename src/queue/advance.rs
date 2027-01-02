@@ -243,6 +243,10 @@ impl Suite {
         // A step before this one can have taken a file away.
         mission.files.retain(|name| files.contains_key(name));
         mission.writable.retain(|name| files.contains_key(name));
+        ensure!(
+            !mission.writable.is_empty(),
+            "the steps before this one deleted all files that it may change"
+        );
         mission.verify_files = self.verifier.keys().map(PathBuf::from).collect();
         for i in passing {
             let m = self.missions.get(*i).context("unknown regression check")?;
