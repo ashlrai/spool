@@ -255,6 +255,8 @@ starts with `DISABLE_UPDATES=1` in its environment, that counts as `off` too.
   `~/.config/spool` and what Spool keeps in them, because Spool only changes what it can tell
   is its own. `status` names the folder. Put a real folder there. It can hold links to what
   others keep in it. Or turn updates `off` and run the install line for each new version.
+  The `.spool` of a factory can be a link. If it cannot be opened, updates wait, and `status`
+  names it.
 - **After one `sudo spool`,** what it keeps in `~/.local/share/spool` can belong to root, and
   it cannot update itself any more. `sudo chown -R $USER ~/.local/share/spool` gives it back.
   No command of `spool` needs `sudo`.

@@ -1680,7 +1680,8 @@ class Keeper:
                 raise Stop("unsafe_settings" if linked else "factory_registry_unreadable") from error
             with contextlib.ExitStack() as held:
                 try:
-                    for state in sorted(states):
+                    # A factory can keep its work on another disk, with a link to there.
+                    for state in sorted({Path(os.path.realpath(state)) for state in states}):
                         # An old registration can outlive its folders. Where they still
                         # exist, take the locks even before the first shift or worker.
                         for path in (state / "software.lock", state / "queue/worker.lock"):
@@ -1693,7 +1694,9 @@ class Keeper:
                     require(not (PARCEL and worker_active()), "at_work")
                 except (Stop, OSError) as error:
                     # Wait only for contention, not an unsafe or unreadable path.
-                    if not isinstance(error, Stop) or str(error) != "update_busy" or time.monotonic() >= end:
+                    if not isinstance(error, Stop) or str(error) in ("unsafe_directory", "unsafe_file"):
+                        raise Stop("factory_closed") from error
+                    if str(error) != "update_busy" or time.monotonic() >= end:
                         raise Stop("at_work") from error
                 else:
                     yield
@@ -1947,8 +1950,8 @@ class Keeper:
             runs = kind == "cli" and self.target in WIN_CPU and isinstance(error, PermissionError)
             if runs or reason == "desktop_running":
                 return ready
-            if reason in ("factory_registry_unreadable", "unsafe_settings"):
-                # A pause cannot repair an unreadable registry. Try again when due.
+            if reason in ("factory_registry_unreadable", "unsafe_settings", "factory_closed"):
+                # A pause cannot repair what nobody can read. Try again when due.
                 return {**ready, "state": "waiting", "reason": reason}
             if reason == "at_work":
                 return {**ready, "reason": reason}

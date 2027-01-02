@@ -558,8 +558,9 @@ class KeepTests(unittest.TestCase):
             with patch.object(updater, "exclusive", side_effect=closed):
                 report = self.keep()
             row = self.row(report, tool)
-            self.assertEqual((row["state"], row["reason"], row["tries"]), ("ready", "at_work", 0), fault)
-            self.assertEqual(report["next_at"], self.now + 300)
+            self.assertEqual((row["state"], row["reason"], row["tries"]), ("waiting", "factory_closed", 0), fault)
+            # No pause of the agents opens it, so there is no hurry.
+            self.assertEqual(report["next_at"], self.now + 6 * 3600)
             self.assertEqual(tool.read_bytes(), old)
             self.now += 300
         # lstat must not mistake an inaccessible path for an absent lock.
@@ -572,11 +573,27 @@ class KeepTests(unittest.TestCase):
         with patch.object(Path, "lstat", unreadable):
             report = self.keep()
         row = self.row(report, tool)
-        self.assertEqual((row["state"], row["reason"], row["tries"]), ("ready", "at_work", 0))
+        self.assertEqual((row["state"], row["reason"], row["tries"]), ("waiting", "factory_closed", 0))
         self.assertEqual(tool.read_bytes(), old)
         self.now += 300
         # Once the same locks are known idle, no new approval or stage is required.
         self.assertEqual(self.row(self.keep(), tool)["version"], "1.1.0")
+
+    @unittest.skipIf(os.name == "nt", "a link needs a right there")
+    def test_a_factory_with_its_work_on_another_disk_waits_only_while_somebody_works(self):
+        tool, state = self.tool(), self.factory("here")
+        disk = state.rename(self.home.parent / "disk")
+        state.symlink_to(disk)
+        self.github.publish("v1.1.0")
+        with updater.exclusive(disk / "queue/worker.lock"):
+            row = self.row(self.keep(), tool)
+        self.assertEqual((row["state"], row["reason"]), ("ready", "at_work"))
+        # Whoever asks can name the same folder by its link.
+        self.assertEqual(self.row(self.keep(state=state), tool)["version"], "1.1.0")
+        # While that disk is away, nobody works there.
+        disk.rename(disk.with_name("away"))
+        self.github.publish("v1.2.0")
+        self.assertEqual(self.row(self.keep(), tool)["version"], "1.2.0")
 
     def test_an_absent_factory_registration_holds_nothing_up(self):
         tool = self.tool()

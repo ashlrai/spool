@@ -2,6 +2,8 @@
 //! release that is made here. GitHub, `gh`, `open` and `ssh` are stand-ins that
 //! are found first. No network, no account and no home folder of a person.
 #![cfg(unix)]
+mod support;
+
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -866,6 +868,34 @@ fn a_link_that_stops_the_update_is_named_and_not_looked_at_every_quarter_of_an_h
         fs::remove_dir_all(&disk).unwrap();
     }
     assert_eq!(computer.update(&tool)["updated"]["to"], json!(newer()));
+}
+
+#[test]
+fn a_factory_that_nobody_can_open_is_named() {
+    let computer = Computer::new();
+    let tool = computer.tool("home");
+    computer.factory(None);
+    computer.json(&tool, &["--pool", "pool.json", "queue", "work"]);
+    computer.release();
+    let state = computer.path(".spool");
+    let allow = |mode| fs::set_permissions(&state, fs::Permissions::from_mode(mode)).unwrap();
+    let ask = |args: &[&str]| {
+        let mut command = computer.command(&tool, args);
+        support::like_anyone(&mut command);
+        let out = command.current_dir(computer.path("home")).output().unwrap();
+        let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+        said["spool"]["answer"].as_str().unwrap().to_owned()
+    };
+    allow(0);
+    for args in [&["upkeep", "self", "update"][..], &["upkeep", "status"]] {
+        let said = ask(args);
+        let says = format!("{} cannot be opened", state.display());
+        assert!(said.contains(&says), "{said}");
+    }
+    assert_eq!(version(&tool), OLD);
+    allow(0o700);
+    ask(&["upkeep", "self", "update"]);
+    assert_eq!(version(&tool), newer());
 }
 
 #[test]
