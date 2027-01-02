@@ -10,6 +10,8 @@
   <img src="docs/images/story.svg" alt="Every tool in one loop. Sixty-four tools start in a tangle, line up on a map around Spool, work through a historical night and end as beads on one endless loop.">
 </picture>
 
+[Play the 21-second story](https://spoolsf.com/docs/images/story.svg)
+
 # Spool
 
 Spool is an open-source software factory for your coding agents. Give it a bug,
