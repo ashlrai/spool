@@ -418,6 +418,13 @@ fn began(_: i32) -> Option<u64> {
 /// How often to look at how much memory a command takes. In this time it can take another gigabyte.
 const WEIGH: Duration = Duration::from_millis(200);
 
+/// Whether this group takes more memory than it may: than `most`, or than `half` of all there is
+/// once that is `short`.
+pub(super) fn greedy(group: i32, most: Option<u64>, short: impl Fn() -> bool, half: u64) -> bool {
+    let most = most.or_else(|| short().then_some(half));
+    most.is_some_and(|most| memory(group) > most)
+}
+
 /// How many bytes of memory the programs in this group take.
 #[cfg(target_os = "linux")]
 fn memory(group: i32) -> u64 {
@@ -616,15 +623,18 @@ pub(super) fn run(
             );
         }
         ensure!(!super::stopped(), "stopped");
+        if !exited && end.is_none() && weighed.elapsed() >= WEIGH {
+            let most = match look {
+                Some(Look::Memory(most)) => Some(most),
+                _ => None,
+            };
+            let half = crate::cores::total().map_or(u64::MAX, |all| all / 2);
+            let id = group.child.id() as i32;
+            ensure!(!greedy(id, most, crate::cores::short, half), super::HUGE);
+            weighed = Instant::now();
+        }
         if !exited && let Some(look) = &look {
             look.check(start.elapsed(), end.as_ref())?;
-            if let Look::Memory(most) = look
-                && weighed.elapsed() >= WEIGH
-            {
-                let takes = memory(group.child.id() as i32);
-                ensure!(takes <= *most, super::HUGE);
-                weighed = Instant::now();
-            }
         }
         if exited {
             group.stop(true);

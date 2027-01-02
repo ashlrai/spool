@@ -310,7 +310,7 @@ pub(crate) fn share() -> u64 {
 
 /// How much memory this computer has.
 #[cfg(target_os = "macos")]
-fn total() -> Option<u64> {
+pub(crate) fn total() -> Option<u64> {
     let (mut all, mut size) = (0u64, size_of::<u64>());
     let (name, to) = (c"hw.memsize".as_ptr(), (&raw mut all).cast());
     // SAFETY: the name ends with a zero, and there is room for `size` bytes.
@@ -319,13 +319,13 @@ fn total() -> Option<u64> {
 }
 
 #[cfg(target_os = "linux")]
-fn total() -> Option<u64> {
+pub(crate) fn total() -> Option<u64> {
     let text = fs::read_to_string("/proc/meminfo").ok()?;
     Some(told(&text, "MemTotal:")? * 1024)
 }
 
 #[cfg(windows)]
-fn total() -> Option<u64> {
+pub(crate) fn total() -> Option<u64> {
     now().map(|now| now.ullTotalPhys)
 }
 
@@ -349,7 +349,7 @@ fn now() -> Option<windows_sys::Win32::System::SystemInformation::MEMORYSTATUSEX
 }
 
 /// Whether memory is so short that more work would only slow all of it down.
-fn short() -> bool {
+pub(crate) fn short() -> bool {
     memory().unwrap_or(false)
 }
 
