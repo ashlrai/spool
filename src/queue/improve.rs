@@ -2179,14 +2179,13 @@ impl Round<'_> {
             Ok(made) => made,
             Err(error) => return self.spoiled(index, &error),
         };
-        let writer = entry.writer.clone().context("missing writer")?;
         let repairs = self.progress.log[index].repairs.clone();
         let removed = look::removed(&self.tree, &before, &after);
         let held = look::held(&self.tree, &removed, &brief, repairs.as_deref());
         let mut undoes = look::undone_jobs(&self.tree, &removed);
         let change = &mut self.progress.log[index];
         change.title = Some(title(&brief));
-        change.by = Some(writer);
+        change.by.clone_from(&entry.writer);
         change
             .old_tests_that_fail
             .clone_from(&entry.old_tests_that_fail);
