@@ -634,6 +634,9 @@ pub(super) fn why(reason: &str) -> String {
     match reason {
         "in_use" => "It starts once nobody uses the old one",
         "at_work" => "It starts once the agents make a pause",
+        "end_work" => {
+            "Agents work. In the folder of their factory, end that first with spool queue stop, or with spool service stop if it is kept going"
+        }
         "with_app" => "It comes together with the app",
         "homebrew" => "Homebrew brought it, so run brew upgrade spool",
         "asks_again" => {

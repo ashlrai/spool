@@ -816,14 +816,15 @@ pub fn standalone(action: Action, path: &Path) -> Result<Value> {
         Action::SelfUpdate(opts) => {
             // A step by hand uses the same idle barrier as tools in the selected
             // coordinator. Whoever has only the command line has nothing to wait for.
-            let _rest = match opts.activates() && !none_yet(path) {
-                true => {
-                    let (_, state) = factory?;
-                    Some((admin(&state)?, idle(&state)?))
-                }
+            let state = match opts.activates() && !none_yet(path) {
+                true => Some(factory?.1),
                 false => None,
             };
-            return self_update::run(opts);
+            let _rest = match &state {
+                Some(state) if !opts.returns() => Some((admin(state)?, idle(state)?)),
+                _ => None,
+            };
+            return self_update::run(opts, state.as_deref());
         }
         _ => unreachable!(),
     };

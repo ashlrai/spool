@@ -1325,7 +1325,7 @@ class Installer:
         return proposed >= version(self.current) and (not active or proposed > tag_version(active["tag"]))
 
     def run(self, action, tag, *, source=False, running=None, checksum=None, desktop_checksum=None,
-            expect_installed=None, failed=False):
+            expect_installed=None, failed=False, state=None):
         version(self.current)
         require(self.kind in ("cli", "desktop"), "invalid_arguments")
         require(tag is None or action in ("stage", "install", "build"), "invalid_arguments")
@@ -1388,14 +1388,16 @@ class Installer:
                 require(not in_use(self.destination),
                         "desktop_running" if self.kind == "desktop" else "destination_busy")
                 left, back = (self.state[key]["tag"][1:] for key in ("installed", "previous"))
-                keeper = Keeper(self.home, self.target)
-                # Written first, so that no pass by itself undoes what a person chose.
-                before = keeper.hold(self.destination, back, left, "did_not_open" if failed else None)
-                try:
-                    return self.activate(self.state["previous"], True)
-                except Exception:
-                    keeper.hold(self.destination, left, *before)
-                    raise
+                keeper = Keeper(self.home, self.target, state=state)
+                # Nobody has an app if the new one did not open, so that waits for no agent.
+                with contextlib.nullcontext() if failed else keeper.rest(keeper.BRIEF, "end_work"):
+                    # Written first, so that no pass by itself undoes what a person chose.
+                    before = keeper.hold(self.destination, back, left, "did_not_open" if failed else None)
+                    try:
+                        return self.activate(self.state["previous"], True)
+                    except Exception:
+                        keeper.hold(self.destination, left, *before)
+                        raise
             if action == "install":
                 row = self.state["staged"]
                 require(row, "not_staged")
@@ -1668,7 +1670,7 @@ class Keeper:
         return {"version": 1, "status": "busy" if worker_active() else "ready", "target": self.target, "places": places}
 
     @contextlib.contextmanager
-    def rest(self, wait):
+    def rest(self, wait, busy="at_work"):
         """Go on only while nobody works, and let nobody begin until this is done.
 
         Whoever calls an agent shares a lock in the folder of the factory, and a
@@ -1705,7 +1707,7 @@ class Keeper:
                     if not isinstance(error, Stop) or str(error) in ("unsafe_directory", "unsafe_file"):
                         raise Stop("factory_closed") from error
                     if str(error) != "update_busy" or time.monotonic() >= end:
-                        raise Stop("at_work") from error
+                        raise Stop(busy) from error
                 else:
                     yield
                     return
@@ -2201,7 +2203,7 @@ def main():
         app = Installer(home, args.kind, host(args.kind), args.current, place)
         return app.run(args.action, args.tag, source=args.source, running=args.running_cli,
                        checksum=args.running_sha256, desktop_checksum=args.desktop_sha256,
-                       expect_installed=args.expect_installed, failed=args.failed)
+                       expect_installed=args.expect_installed, failed=args.failed, state=args.state)
     except (Stop, SourceError) as error:
         reason = str(error)
     except PermissionError:

@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use std::{env, fs};
+use std::{env, fs, path::Path};
 
 pub(super) const INSTALL: &str = concat!(
     include_str!("../../release/source_build.py"),
@@ -71,6 +71,11 @@ impl Options {
         if self.unasked { "check" } else { "now" }
     }
 
+    /// Then the installer looks itself whether agents work, in every factory.
+    pub fn returns(&self) -> bool {
+        self.action == "rollback"
+    }
+
     pub fn activates(&self) -> bool {
         matches!(
             self.action.as_str(),
@@ -85,7 +90,7 @@ fn homebrew() -> bool {
     program.is_ok_and(|program| program.iter().any(|part| part == "Cellar"))
 }
 
-pub fn run(opts: Options) -> Result<Value> {
+pub fn run(opts: Options, state: Option<&Path>) -> Result<Value> {
     opts.validate()?;
     ensure!(
         !opts.activates() || !homebrew(),
@@ -101,6 +106,7 @@ pub fn run(opts: Options) -> Result<Value> {
                 opts.tag.as_deref(),
                 opts.source,
                 opts.expect_installed.as_deref(),
+                state,
             )?;
             // Scripts go by the one word, and a person by these.
             if let Some(reason) = done["reason"].as_str() {
@@ -117,6 +123,7 @@ fn call(
     tag: Option<&str>,
     source: bool,
     expect_installed: Option<&str>,
+    state: Option<&Path>,
 ) -> Result<Value> {
     let mut argv = vec![action.to_owned(), "--kind".into(), kind.into()];
     if let Some(t) = tag {
@@ -127,6 +134,10 @@ fn call(
     }
     if let Some(pin) = expect_installed {
         argv.extend(["--expect-installed".into(), pin.to_owned()]);
+    }
+    if let Some(state) = state {
+        let state = state.to_str().context("non-UTF8 folder")?;
+        argv.extend(["--state".into(), state.to_owned()]);
     }
     if matches!(action, "status" | "rollback" | "recover") {
         // These are about the one a person uses, wherever it is. The installer knows
@@ -217,7 +228,7 @@ pub(super) fn script(args: &[&str], timeout: u64) -> Result<Value> {
 pub fn inspect(check: bool) -> Value {
     let action = if check { "check" } else { "status" };
     let ask = |kind: &str| {
-        call(action, kind, None, false, None).unwrap_or_else(|error| {
+        call(action, kind, None, false, None, None).unwrap_or_else(|error| {
             let detail: String = format!("{error:#}").chars().take(300).collect();
             json!({"version":1,"kind":kind,"status":"error","reason":"installer_unavailable","detail":detail,
                 "next":format!("Fix the cause in detail, then run: spool upkeep self status --kind {kind}")})

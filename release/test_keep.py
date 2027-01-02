@@ -1012,6 +1012,28 @@ class KeepTests(unittest.TestCase):
         self.now += 7 * 3600
         self.assertEqual(self.row(self.keep("due"), tool)["version"], "1.2.0")
 
+    def test_a_way_back_waits_for_no_agent_but_says_to_end_the_shift(self):
+        tool, app = self.tool(), self.bundle()
+        self.factory("here")
+        new = self.home / "new/.spool"
+        (new / "queue").mkdir(parents=True)
+        self.github.publish("v1.1.0")
+        self.keep()
+        said = (self.home / ".local/share/spool/updates/auto.json").read_bytes()
+        ask = ("rollback", "--kind", "cli", "--running-cli", tool, "--state", new)
+        # One of the list, wherever this was typed, and the one beside the pool that was named.
+        for state in (self.home / "here/.spool", new):
+            with updater.exclusive(state / "queue/worker.lock"):
+                done = self.main(*ask)
+                self.assertEqual((done["status"], done["reason"]), ("error", "end_work"))
+                self.assertEqual(updater.here("cli", tool, self.target), "1.1.0")
+                self.assertEqual((self.home / ".local/share/spool/updates/auto.json").read_bytes(), said)
+        # An app that did not open is taken back all the same, as nobody has one until then.
+        with updater.exclusive(self.home / "here/.spool/queue/worker.lock"):
+            back = self.main("rollback", "--kind", "desktop", "--running-cli", app / "Contents/MacOS/spool", "--failed")
+        self.assertEqual(back["status"], "rolled_back")
+        self.assertEqual(self.main(*ask)["status"], "rolled_back")
+
     def test_a_way_back_that_was_cut_off_is_finished_and_one_that_failed_is_undone(self):
         paths = {"cli": self.tool(), "desktop": self.bundle()}
         self.github.publish("v1.1.0")

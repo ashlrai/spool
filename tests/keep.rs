@@ -950,6 +950,31 @@ fn a_rollback_stays_until_the_next_version() {
 }
 
 #[test]
+fn going_back_while_agents_work_says_what_to_end_first() {
+    let computer = Computer::new();
+    let tool = computer.tool("home");
+    computer.factory(None);
+    computer.json(&tool, &["--pool", "pool.json", "queue", "work"]);
+    computer.release();
+    computer.update(&tool);
+    let shift = fs::File::open(computer.path(".spool/queue/worker.lock")).unwrap();
+    shift.lock().unwrap();
+    let back = ["--pool", "pool.json", "upkeep", "self", "rollback"];
+    let out = computer.run(&tool, &back);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let why = said["why"].as_str().unwrap();
+    assert!(
+        why.contains("end that first with spool queue stop"),
+        "{said}"
+    );
+    assert_eq!(version(&tool), newer());
+    drop(shift);
+    assert_eq!(computer.json(&tool, &back)["status"], "rolled_back");
+    assert_eq!(version(&tool), OLD);
+}
+
+#[test]
 fn the_status_takes_what_a_person_did_since_the_last_look_for_done() {
     let computer = Computer::new();
     let tool = computer.tool("home");
