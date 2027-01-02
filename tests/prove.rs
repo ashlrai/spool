@@ -1127,6 +1127,12 @@ fn what_tools_and_git_put_beside_the_code_makes_it_no_longer() {
 /// A job in a project with all of these files, whose agent gets some of them and answers with
 /// `edits`. Its tests are what `check` says, and `other` if that is there.
 fn job_in(project: &[(&str, &str)], files: &[&str], edits: Value) -> Value {
+    job_with(project, files, edits, &[])
+}
+
+/// The same with the sandbox of a pool around its check. Its row also has why an answer was
+/// turned down before that.
+fn job_with(project: &[(&str, &str)], files: &[&str], edits: Value, inside: &[&str]) -> Value {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     put(&root.join("project"), project);
@@ -1142,6 +1148,10 @@ fn job_in(project: &[(&str, &str)], files: &[&str], edits: Value) -> Value {
             "probe":true,"command":["python3","-I","-S",root.join("worker.py")]}},
         "actions":{"write":{"writer":"writer"}}
     });
+    let mut pool = pool;
+    if !inside.is_empty() {
+        pool["check_inside"] = json!(inside);
+    }
     // As a person writes it down, with the name of the program alone.
     let mission = json!({
         "version":1,"family":"proof","goal":"Prove the change.","root":"project",
@@ -1177,7 +1187,13 @@ fn job_in(project: &[(&str, &str)], files: &[&str], edits: Value) -> Value {
     };
     run(&["add", "m.json", "--id", "proof"]);
     run(&["work"]);
-    run(&["status", "proof"])
+    let mut row = run(&["status", "proof"]);
+    let record = fs::read(root.join(".spool/runs/q-proof/record.json")).unwrap();
+    let record: Value = serde_json::from_slice(&record).unwrap();
+    let mut events = record["events"].as_array().unwrap().iter();
+    let turned = events.find(|event| event["event"] == "proposal_rejected");
+    row["turned_down"] = turned.map_or(Value::Null, |event| event["detail"]["why"].clone());
+    row
 }
 
 #[test]
@@ -1195,6 +1211,58 @@ fn a_job_is_proven_with_its_own_files_when_another_test_of_the_project_fails() {
     let real = json!({"code":"new\n","check":"grep -q new code\n"});
     let job = job_in(&project, &files, real);
     assert_eq!(job["status"], "verified", "{job}");
+}
+
+/// What is not in the folder of a job can still be in the project, and there it has to go too.
+#[test]
+fn a_change_can_take_a_file_away_but_not_the_test_that_it_has_to_bring() {
+    let project = [("code", "old\n"), ("unused", "x\n"), ("check", "true\n")];
+    let files = ["code", "unused", "check"];
+    let test = "test ! -e unused\n";
+    let job = job_in(&project, &files, json!({"unused":null,"check":test}));
+    assert_eq!(job["status"], "verified", "{job}");
+    // That is no reason to wait, and the next try can do better.
+    let job = job_in(&project, &files, json!({"code":"new\n","check":null}));
+    assert_eq!(job["status"], "failed", "{job}");
+    // The Spool in a sandbox can be one that knows nothing of this.
+    let old = "case \"$*\" in *--gone*) exit 2;; esac; exec \"$@\"";
+    for (inside, status) in [
+        (&["env"][..], "verified"),
+        (&["sh", "-c", old, "sh"], "failed"),
+    ] {
+        let edits = json!({"unused":null,"check":test});
+        let job = job_with(&project, &files, edits, inside);
+        assert_eq!(job["status"], status, "{job}");
+        let why = job["turned_down"].as_str().unwrap_or_default();
+        let told = why.contains("It deleted unused.") && why.contains("an older Spool");
+        assert_eq!(told, status == "failed", "{job}");
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let app = root.join("app");
+    git_repo(&app);
+    put(&app, &project);
+    let git = |args: &str| {
+        let mut git = Command::new("git");
+        git.current_dir(&app).args(args.split(' '));
+        assert!(git.status().unwrap().success(), "{args}");
+    };
+    git("add --all");
+    git("-c user.name=t -c user.email=t@example.test commit --quiet --message more");
+    put(&root.join("original"), &project);
+    put(&root.join("changed"), &[("code", "old\n"), ("check", test)]);
+    for more in ["--part", "--project ../app --at main --memory ../memory"] {
+        let args = format!(
+            "prove --original ../original --gone unused --test-file check {more} -- sh check"
+        );
+        let mut prove = spool();
+        prove
+            .current_dir(root.join("changed"))
+            .env("XDG_CACHE_HOME", root.join("cache"));
+        let out = prove.args(args.split(' ')).output().unwrap();
+        assert_eq!(said(&out)["status"], "proven", "{more}: {out:?}");
+    }
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! Export a verified result for review. All Git operations use disposable files.
 use crate::{
-    spec::{MAX, Map, Mission, digest, hash, materialize, read, source_path},
+    spec::{MAX, Map, Mission, digest, hash, materialize, read, source_path, with_edits},
     store::{Record, holds, past_run, share, tree_hash},
     transport::{Output, invoke_git, project_git},
 };
@@ -36,7 +36,7 @@ pub(crate) fn room(files: &Map<String>) -> bool {
 
 /// Round-trip a change on private copies, including a sequence of verified
 /// changes to the same source set. Never let map keys escape those copies.
-/// A later snapshot may add a file. It may not drop one, leave the folder, or
+/// A later snapshot may add a file or lack one. It may not leave the folder, or
 /// grow past the same 2 MiB that a mission may hold.
 pub(crate) fn diff(before: &Map<String>, after: &Map<String>) -> Result<Vec<u8>> {
     diff_for(before, after, false)
@@ -58,10 +58,7 @@ pub(crate) fn readable(before: &Map<String>, after: &Map<String>) -> Result<Stri
 pub(crate) fn diff_for(before: &Map<String>, after: &Map<String>, sha256: bool) -> Result<Vec<u8>> {
     ensure!(before != after, "no change to export");
     ensure!(
-        before
-            .keys()
-            .all(|name| after.contains_key(name) && source_path(name))
-            && after.keys().all(|name| source_path(name)),
+        before.keys().chain(after.keys()).all(|n| source_path(n)),
         "expected a single set of relative source paths"
     );
     ensure!(room(before) && room(after), "patch exceeds 2 MiB");
@@ -301,8 +298,7 @@ fn candidate(rec: &Record, mission: &Mission, before: &Map<String>) -> Result<Ma
         edits.keys().all(|p| mission.writable.contains(p)),
         "out-of-scope writer reply"
     );
-    let mut after = before.clone();
-    after.extend(edits.clone());
+    let after = with_edits(before, edits);
     ensure!(
         after != *before && hash(&after)? == expected,
         "writer output changed"
@@ -418,7 +414,11 @@ mod tests {
         assert!(!patch.contains("intermediate"));
         assert!(diff(&before, &before).is_err());
         after.remove("lib/b");
-        assert!(diff(&before, &after).is_err());
+        let patch = String::from_utf8(diff(&before, &after)?)?;
+        let gone = "deleted file mode 100644\n";
+        assert!(patch.contains(gone) && patch.contains("\n-pending\n"));
+        // Git needs the folder of the later files also if none is left.
+        assert!(String::from_utf8(diff(&before, &Map::new())?)?.contains(gone));
         Ok(())
     }
 
