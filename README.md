@@ -10,8 +10,6 @@
   <img src="docs/images/story.svg" alt="Every tool in one loop. Sixty-four tools start in a tangle, line up on a map around Spool, work through a historical night and end as beads on one endless loop.">
 </picture>
 
-[Play the 21-second story](https://spoolsf.com/docs/images/story.svg)
-
 # Spool
 
 Spool is an open-source software factory for your coding agents. Give it a bug,
@@ -285,7 +283,9 @@ computer online and reachable. Code and patches stay on that computer.
 [<img src="site/images/tool-goose.svg" alt="Goose" title="Goose" width="48" height="48">](https://goose-docs.ai/docs/quickstart)
 [<img src="site/images/tool-cursor.svg" alt="Grok Build ACP (Cursor)" title="Grok Build ACP (Cursor)" width="48" height="48">](docs/providers.md#grok-build)
 [<img src="site/images/tool-kilocode.svg" alt="Kilo Code" title="Kilo Code" width="48" height="48">](https://kilo.ai/docs/code-with-ai/platforms/cli)
+[<img src="site/images/tool-kimi.svg" alt="Kimi Code" title="Kimi Code" width="48" height="48">](https://moonshotai.github.io/kimi-code/)
 [<img src="site/images/tool-mistral.svg" alt="Mistral Vibe" title="Mistral Vibe" width="48" height="48">](https://docs.mistral.ai/vibe/code/overview)
+[<img src="site/images/tool-openclaw.svg" alt="OpenClaw" title="OpenClaw" width="48" height="48">](https://docs.openclaw.ai/cli/agent)
 [<img src="site/images/tool-opencode.svg" alt="OpenCode" title="OpenCode" width="48" height="48">](https://opencode.ai/docs/cli)
 [<img src="site/images/tool-openhands.svg" alt="OpenHands" title="OpenHands" width="48" height="48">](https://docs.openhands.dev/openhands/usage/cli/installation)
 [<img src="site/images/tool-pi.svg" alt="Pi" title="Pi" width="48" height="48">](https://github.com/earendil-works/pi)
@@ -302,10 +302,8 @@ computer online and reachable. Code and patches stay on that computer.
 [<img src="site/images/tool-hermes.svg" alt="Hermes Agent" title="Hermes Agent" width="48" height="48">](https://hermes-agent.nousresearch.com/docs/)
 [<img src="site/images/tool-ibm-bob.svg" alt="IBM Bob" title="IBM Bob" width="48" height="48">](https://bob.ibm.com/docs/shell/features/acp)
 [<img src="site/images/tool-junie.svg" alt="Junie" title="Junie" width="48" height="48">](https://junie.jetbrains.com/docs/junie-cli.html)
-[<img src="site/images/tool-kimi.svg" alt="Kimi Code" title="Kimi Code" width="48" height="48">](https://moonshotai.github.io/kimi-code/)
 [<img src="site/images/tool-kiro.svg" alt="Kiro" title="Kiro" width="48" height="48">](https://kiro.dev/docs/cli)
 [<img src="site/images/tool-muse.svg" alt="Muse Code" title="Muse Code" width="48" height="48">](https://dev.meta.ai/docs/muse-code)
-[<img src="site/images/tool-openclaw.svg" alt="OpenClaw" title="OpenClaw" width="48" height="48">](https://docs.openclaw.ai/cli/agent)
 [<img src="site/images/tool-poolside.svg" alt="Poolside" title="Poolside" width="48" height="48">](https://github.com/poolsideai/pool)
 [<img src="site/images/tool-qoder.svg" alt="Qoder" title="Qoder" width="48" height="48">](https://docs.qoder.com/cli/acp)
 [<img src="site/images/tool-stakpak.svg" alt="Stakpak" title="Stakpak" width="48" height="48">](https://github.com/stakpak/agent)

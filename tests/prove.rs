@@ -140,6 +140,47 @@ fn first_tests_have_to_find_half_of_the_faults_that_spool_puts_into_the_code() {
 }
 
 #[test]
+fn first_tests_can_stand_in_the_source_where_rust_has_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git_repo(&root.join("app"));
+    let code = "fn low() { 1 == 2 && 3 < 4 }\n";
+    for side in ["original", "changed"] {
+        put(&root.join(side), &[("src/low.rs", code)]);
+    }
+    // Stands for a test that sees each fault in the code.
+    let test = "want=$(sed -n 's/.*want //p' src/low.rs); grep -qF \"{ $want }\" src/low.rs";
+    let ways = [
+        "--test-file",
+        "src/low.rs",
+        "--planted",
+        "--",
+        "sh",
+        "-c",
+        test,
+    ];
+    let says = |text: &str| {
+        put(&root.join("changed"), &[("src/low.rs", text)]);
+        in_project(root, &ways)
+    };
+    let failed = |why: &str| json!({"version":1,"failed":[why]});
+    let tests = |want: &str| format!("\n#[cfg(test)]\nmod tests {{\n    // want {want}\n}}\n");
+    let proven = json!({"version":1,"status":"proven"});
+    assert_eq!(says(&(code.to_owned() + &tests("1 == 2 && 3 < 4"))), proven);
+    // A fault in a test says nothing about the code.
+    let blind = tests("") + "#[cfg(test)]\nfn more() { 5 == 6 && 7 < 8 || 1 > 2 }\n";
+    assert_eq!(
+        says(&(code.replace("{ 1", "{  } { 1") + &blind)),
+        failed("changes-code")
+    );
+    assert_eq!(says(&code.replace('4', "5")), failed("changes-code"));
+    assert_eq!(
+        says(&(code.replace('4', "5") + &tests("1 == 2 && 3 < 5"))),
+        failed("changes-code")
+    );
+}
+
+#[test]
 fn a_change_that_holds_only_a_test_proves_nothing_whatever_that_test_says() {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let dir = tempfile::tempdir().unwrap();

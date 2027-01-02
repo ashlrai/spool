@@ -887,6 +887,7 @@ class Site(unittest.TestCase):
         self.assertEqual(source.partition("\n# ")[0].count("<picture>"), 2)
         self.assertTrue(source.startswith("<picture>"))
         logo, story = pictures[:2]
+        self.assertTrue(source.partition("\n# ")[0].rstrip().endswith("</picture>"))
         lockup = "https://raw.githubusercontent.com/ashlrai/spool/main/brand/spool-lockup"
         self.assertIn(f'<source media="{dark}" srcset="{lockup}-dark.svg">', logo)
         self.assertIn(f'<img src="{lockup}.svg" width="260"', logo)
@@ -1286,6 +1287,9 @@ class Site(unittest.TestCase):
             self.assertLessEqual(set(re.findall(r'(?:href="|url\()#([^")]+)', text)), ids)
             self.assertNotIn("http", text.replace("http://www.w3.org/", ""))
             self.assertEqual("still" in name, "<animate" not in text)
+            for part in ElementTree.fromstring(text).iter():
+                if part.tag.rsplit("}", 1)[-1].startswith("animate"):
+                    self.assertEqual((part.get("dur"), part.get("repeatCount")), ("21s", "indefinite"))
             self.assertIn(f'"{name}.svg"', (ROOT / "docs/images/readme-capture.md").read_text())
 
     def test_every_tool_on_the_loop_shows_whole(self):

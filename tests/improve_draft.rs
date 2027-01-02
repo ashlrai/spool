@@ -675,6 +675,45 @@ fn a_source_without_a_test_is_an_area_too_where_the_place_of_its_first_one_is_kn
                 "rows: rows/rows.go | rows/rows_test.go | go test ./rows",
             ],
         ),
+        // Without any test, the language says where the first one goes.
+        (
+            &["go.mod", "rows/rows.go=X", "rows/names.go"],
+            "go test ./...",
+            &["rows: rows/rows.go | rows/rows_test.go | go test ./rows"],
+        ),
+        (
+            &["package.json", "src/rows.mjs=X", "src/names.js"],
+            "node --test",
+            &["rows: src/rows.mjs | src/rows.test.mjs | node --test src/rows.test.mjs"],
+        ),
+        (
+            &[
+                "rows.py=X",
+                "sums/__init__.py",
+                "sums/cell.py=X",
+                "tool/run.py=X",
+            ],
+            "sh -c python3_-m_unittest_||_test_$?_-eq_5",
+            &[
+                "rows: rows.py | test_rows.py | python3 -m unittest test_rows.py",
+                "cell: sums/cell.py | sums/test_cell.py | python3 -m unittest sums/test_cell.py",
+            ],
+        ),
+        // In Rust they stand in the source.
+        (
+            &[
+                "Cargo.toml",
+                "src/lib.rs",
+                "src/mean.rs=#[cfg(test)] mod tests {}\n",
+                "src/rows/mod.rs=X",
+                "src/names.rs",
+            ],
+            "cargo test --locked",
+            &[
+                "mean: src/mean.rs | src/mean.rs | cargo test mean:: --locked",
+                "rows: src/rows/mod.rs | src/rows/mod.rs | cargo test rows:: --locked",
+            ],
+        ),
         // In these a file is no test before somebody says so, and here no test shows where.
         (
             &[
@@ -692,6 +731,10 @@ fn a_source_without_a_test_is_an_area_too_where_the_place_of_its_first_one_is_kn
         let text = |name: &&str| name.replace("=X", "=ok = a < 1 or b > 2\n");
         let files: Vec<_> = files.iter().map(text).collect();
         let files: Vec<_> = files.iter().map(String::as_str).collect();
+        let check = match check.strip_prefix("sh -c ") {
+            Some(script) => json!({"shell": script.replace('_', " ")}),
+            None => json!(check),
+        };
         let f = Factory::with(&files, json!([check]));
         assert_eq!(f.areas(), *wanted, "{files:?}");
     }

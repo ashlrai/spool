@@ -4,7 +4,7 @@
 //! tests run there. The rest is for a person to say: what matters, and how much may be spent.
 use crate::{
     checks::{self, aside, begins, language, one_of},
-    prove::planted,
+    prove::{INSIDE, planted},
     spec::{Pool, read, source_path},
     transport,
 };
@@ -29,7 +29,6 @@ const ASIDE: &str = "doc docs example examples bench benches benchmark benchmark
 const SETUP: &str = "__init__ __main__ build setup conftest noxfile";
 const UNTESTED: &str = "No test has the name of this source, so no change there could prove itself";
 const UNPAIRED: &str = "No source has the name of this test";
-const INSIDE: &str = "#[cfg(test)]";
 const UNRUN: &str = "No check in checks.json runs its tests";
 const TOO_MANY: &str = "A program has at most 256 areas, and these were changed longest ago";
 
@@ -55,6 +54,9 @@ struct Area {
     /// A test of another source that shows how they are written here. Its own is not there yet.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     read: BTreeSet<String>,
+    /// It has none yet.
+    #[serde(skip)]
+    bare: bool,
 }
 
 #[derive(Serialize)]
@@ -234,6 +236,27 @@ impl Place {
     }
 }
 
+/// Where its language expects the first test of a project.
+fn expected(source: &str, every: &BTreeSet<String>) -> Option<String> {
+    let (name, end) = (stem(source), source.rsplit_once('.')?.1);
+    // `unittest` goes into a folder only if that is a package.
+    let mut above = Path::new(source).ancestors().skip(1);
+    let package = |at: &Path| every.contains(&*at.join("__init__.py").to_string_lossy());
+    let packages = above.all(|at| at == Path::new("") || package(at));
+    let name = match end {
+        "go" => format!("{name}_test.go"),
+        "js" | "mjs" | "cjs" => format!("{name}.test.{end}"),
+        "py" if packages => format!("test_{name}.py"),
+        _ => return None,
+    };
+    let at = folder(source);
+    Some(if at.is_empty() {
+        name
+    } else {
+        format!("{at}/{name}")
+    })
+}
+
 /// The place that says of most of these pairs where the test is.
 fn usual<'a>(pairs: &[(&'a String, &'a String)]) -> Option<Place> {
     let all = pairs
@@ -268,6 +291,7 @@ fn pair(
     let code: Vec<_> = every.iter().filter(own).collect();
     let subject = |path: &&String| Some(((*path).clone(), subject(path, every)?));
     let tests: BTreeMap<_, _> = code.iter().filter_map(subject).collect();
+    let tested: BTreeSet<_> = tests.keys().filter_map(|test| language(test)).collect();
     let sources = code.into_iter();
     let sources = sources.filter(|path| !tests.contains_key(*path) && is_source(path));
     let sources: Vec<_> = sources.collect();
@@ -313,6 +337,7 @@ fn pair(
             tests,
             test: vec![],
             read: BTreeSet::new(),
+            bare: false,
         });
     }
     let own: BTreeSet<_> = left.iter().filter(|path| inside(path)).cloned().collect();
@@ -325,19 +350,35 @@ fn pair(
             files,
             test: vec![],
             read: BTreeSet::new(),
+            bare: false,
         });
     }
-    // In Rust they stand in the source, or see only what it shows to everybody. In C somebody has
-    // to say that a new file is a test.
-    let other = |path: &&String| !["a.rs", "a.c"].map(language).contains(&language(path));
+    // In C somebody has to say that a new file is a test.
+    let other = |path: &&String| language(path) != language("a.c");
     let bare = left.iter().filter(other);
     for source in Vec::from_iter(bare.cloned()) {
+        // In Rust they stand in the source.
+        if source.ends_with(".rs") {
+            if fits(&source) {
+                left.remove(&source);
+                let files = BTreeSet::from([source.clone()]);
+                areas.push(Area {
+                    id: source,
+                    tests: files.clone(),
+                    files,
+                    test: vec![],
+                    read: BTreeSet::new(),
+                    bare: true,
+                });
+            }
+            continue;
+        }
         // The sources around it say where, and one of their tests shows how.
         let near = |area: &Area| {
             let both = folders(&area.id).zip(folders(&source));
             both.take_while(|(a, b)| a == b).count()
         };
-        let like = areas.iter().filter(|area: &&Area| area.read.is_empty());
+        let like = areas.iter().filter(|area: &&Area| !area.bare);
         let like: Vec<_> = like
             .filter(|area| language(&area.id) == language(&source))
             .collect();
@@ -346,11 +387,15 @@ fn pair(
         let pairs: Vec<_> = like
             .filter_map(|area| Some((&area.id, area.tests.first()?)))
             .collect();
-        let place = usual(&pairs).and_then(|place| place.test(&source));
+        let place = match tested.contains(language(&source).unwrap_or_default()) {
+            true => usual(&pairs).and_then(|place| place.test(&source)),
+            false => expected(&source, every),
+        };
         let Some(test) = place.filter(|test| !every.contains(test) && fits(&source)) else {
             continue;
         };
-        let read = BTreeSet::from([pairs[0].1.clone()]);
+        let read = pairs.first().map(|(_, test)| (*test).clone());
+        let read = read.into_iter().collect();
         left.remove(&source);
         areas.push(Area {
             files: BTreeSet::from([source.clone()]),
@@ -358,6 +403,7 @@ fn pair(
             test: vec![],
             id: source,
             read,
+            bare: true,
         });
     }
     let sources: Vec<_> = areas.iter().map(|area: &Area| area.id.as_str()).collect();
@@ -372,6 +418,7 @@ fn pair(
             tests: std::mem::take(&mut alone),
             test: vec![],
             read: BTreeSet::new(),
+            bare: false,
         });
     }
     (areas, BTreeMap::from([(UNTESTED, left), (UNPAIRED, alone)]))
@@ -443,7 +490,7 @@ fn look(
             let files = area.files.iter();
             (
                 !busy.contains(&area.id),
-                !area.read.is_empty(),
+                area.bare,
                 files.filter_map(last).min().unwrap_or(usize::MAX),
             )
         });
