@@ -198,8 +198,8 @@ optional. The request has to fit in the worker's `context_bytes`, and both sides
 in 2 MiB. Spool's own worker with [`--project`](providers.md#let-an-agent-use-its-own-tools)
 tells its agent only the names of the files, so what they hold does not count there for
 `context_bytes`. It alone also gets `attempts`, with the edits of each proposal that the
-checks turned down, and [`unfinished`](#when-there-is-no-answer). After `timeout_ms` Spool ends the worker. Stop before that, end your
-agent and say so.
+checks turned down, and [`unfinished`](#when-there-is-no-answer). After `timeout_ms` Spool
+ends the worker. Stop before that, end your agent and say so.
 
 A writer that finds nothing to change returns `"edits": {}` too, and says why in its brief.
 That is no proposal, so another one is asked. Spool keeps what it said.
