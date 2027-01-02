@@ -510,10 +510,17 @@ phone](phone.md) name what was released last and what waits. The phone can also 
 the loop.
 
 It uses `git` and [`gh`](https://cli.github.com) as you, or as the
-[account](vault.md#the-right-account-for-each-organization) you added for that
-owner. If it is not clear which one that is, it does nothing on GitHub and
-`spool improve status` says why. Spool gives the workers no sign-in for GitHub, but one
-that uses its own tools [can read what you can](providers.md#let-an-agent-use-its-own-tools).
+[account](vault.md#the-right-account-for-each-organization) you added for the owner of the
+project that `ship` goes to. If it is not clear which one that is, it does nothing on GitHub
+and `spool improve status` says why. All that it asks `gh` is about the `remote` in `ship`,
+which is `origin` unless you name another. That can be on a GitHub Enterprise Server, once
+you have run `gh auth login --hostname HOST` for it. Spool gives the workers no sign-in for
+GitHub, but one that uses its own tools
+[can read what you can](providers.md#let-an-agent-use-its-own-tools).
+
+`ship` needs GitHub, so Spool refuses it where the remote is on gitlab.com or the like.
+Any other server can be one of GitHub. Until `gh` says something about the project
+there, all checks run here before a change lands.
 
 If nothing can go out, changes go on landing here, and Spool tries again every five
 minutes. The [inbox](inbox.md) says since when that is so. `spool improve status` has the

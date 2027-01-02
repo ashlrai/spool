@@ -6,7 +6,7 @@ mod repair;
 use super::{Change, Idea, Program, Queue, State, Tree, code, line, look, unlinked};
 use crate::queue::tree::{Landing, Line, ORDER, mentions};
 use crate::{
-    accounts::{self, Whose},
+    accounts::{self, GITHUB, Place, Whose},
     checks,
     flow::Sent,
     report::countdown,
@@ -35,9 +35,35 @@ const RETRY: Duration = Duration::from_secs(300);
 /// loop has one thread, so each of those who ask would hold up all other work once more.
 static SILENT: Mutex<BTreeMap<PathBuf, Instant>> = Mutex::new(BTreeMap::new());
 const NO_ANSWER: &str = "GitHub gives no answer.";
-/// The project on GitHub that a loop is about, for the folder with all its worktrees. In a clone
-/// of a fork, `gh` takes the project that it was forked from unless somebody names one.
-static ABOUT: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
+/// What a loop is about, for the folder with all its worktrees.
+static ABOUT: Mutex<BTreeMap<PathBuf, About>> = Mutex::new(BTreeMap::new());
+
+#[derive(Clone)]
+struct About {
+    /// The Git remote that it delivers to. Its owner decides about the account.
+    remote: String,
+    /// In a clone of a fork, `gh` takes the project that it was forked from unless somebody names
+    /// one. And `gh api` asks github.com unless somebody names the host.
+    place: Option<Place>,
+    /// That is GitHub for certain.
+    sure: bool,
+}
+
+fn known(dir: &Path) -> Option<About> {
+    let all = ABOUT.lock().unwrap_or_else(PoisonError::into_inner);
+    dir.ancestors().find_map(|dir| all.get(dir)).cloned()
+}
+
+/// Git hosts that are not GitHub. Any other can be a GitHub Enterprise Server.
+const NOT_GITHUB: [&str; 7] = [
+    "gitlab.com",
+    "bitbucket.org",
+    "codeberg.org",
+    "gitea.com",
+    "git.sr.ht",
+    "dev.azure.com",
+    "ssh.dev.azure.com",
+];
 
 /// Bring what this commit has and a clone made with `--filter` lacks. Git gets it only when it
 /// needs it, and then as Spool, whom a private project does not know. Here it asks as the person.
@@ -107,17 +133,45 @@ pub(crate) fn complete(dir: &Path, commit: &str) -> Result<()> {
 }
 
 /// From now on, all that `gh` is asked in this worktree and beside it is about the repository
-/// behind `remote`.
+/// behind `remote`, with the account of its owner.
 pub(super) fn goes_to(tree: &Path, remote: &str) -> Result<()> {
     let dir = tree.parent().context("a worktree without a folder")?;
     let ask = ["remote", "get-url", remote];
     let url = transport::project_git(tree, &ask, &[], None)?;
-    let name = accounts::on_github(&String::from_utf8_lossy(&url.stdout));
-    let mut all = ABOUT.lock().unwrap_or_else(PoisonError::into_inner);
-    match name.filter(|_| url.success) {
-        Some(name) => all.insert(dir.into(), name),
-        None => all.remove(dir),
+    let place = String::from_utf8_lossy(&url.stdout);
+    let place = accounts::place(&place).filter(|_| url.success);
+    let about = About {
+        remote: remote.into(),
+        sure: place.as_ref().is_some_and(|place| place.host == GITHUB),
+        place,
     };
+    let mut all = ABOUT.lock().unwrap_or_else(PoisonError::into_inner);
+    all.insert(dir.into(), about);
+    Ok(())
+}
+
+/// Find out whether that is GitHub, as long as no request shows it. A company can have GitHub
+/// on a host of its own, and then only `gh` can tell.
+pub(super) fn meets(tree: &Path, ship: &Ship, d: &Delivery) -> Result<()> {
+    let about = known(tree).context("nobody said what the loop is about")?;
+    if let Some(place) = &about.place {
+        ensure!(
+            !NOT_GITHUB.contains(&&*place.host),
+            "`ship` delivers to GitHub, and {} is on {}. Take `ship` out of improve.json. Then changes land on the branch here, once your own checks have passed",
+            ship.remote,
+            place.host
+        );
+    }
+    // This is answered at once. If it is not, nothing else here waits for GitHub.
+    _ = Hub::call(tree, &["git", "ls-remote", &ship.remote, "HEAD"], &[]);
+    if !about.sure && !d.opened() {
+        let ask = ["gh", "pr", "list", "--limit", "1", "--json", "number"];
+        let sure = Hub::call(tree, &ask, &[]).is_ok_and(|out| out.success);
+        let mut all = ABOUT.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(about) = tree.parent().and_then(|dir| all.get_mut(dir)) {
+            about.sure = sure;
+        }
+    }
     Ok(())
 }
 const STUCK_AFTER: u64 = 3600;
@@ -532,6 +586,11 @@ impl Delivery {
         red.map_or_else(Vec::new, |red| checks::known(tree, &red.ids))
     }
 
+    /// Whether a request of this loop was ever there.
+    fn opened(&self) -> bool {
+        self.number.is_some() || self.merged > 0
+    }
+
     pub fn open(&self) -> bool {
         // One whose repair is over waits for somebody else.
         let theirs = self.theirs.as_ref();
@@ -872,7 +931,23 @@ impl<'a> Seen<'a> {
 
 const NO_GH: &str =
     "`gh` is missing. Get it from https://cli.github.com, then run `gh auth login`.";
-const NO_LOGIN: &str = "Nobody is signed in to GitHub here. Run `gh auth login`.";
+
+/// Whether nobody is signed in there. `gh` has a number for that only while it knows no host at
+/// all, and naming one is enough to know it.
+fn signed_out(out: &transport::Output, said: &str) -> bool {
+    let asks = said.contains("Try authenticating with") && !said.contains("Bad credentials");
+    out.code == Some(4) || !out.success && asks
+}
+
+fn no_login(dir: &Path) -> String {
+    let place = known(dir).and_then(|about| about.place);
+    match place.filter(|place| place.host != GITHUB) {
+        Some(Place { host, .. }) => format!(
+            "Nobody is signed in to GitHub on {host}. Run `gh auth login --hostname {host}`."
+        ),
+        None => "Nobody is signed in to GitHub here. Run `gh auth login`.".into(),
+    }
+}
 
 fn missing(error: &anyhow::Error) -> bool {
     let cause = error.root_cause().downcast_ref::<std::io::Error>();
@@ -1136,20 +1211,33 @@ impl<'a> Hub<'a> {
         let whose = whose.into();
         // GitHub has no part in this one.
         whose.account()?;
-        let out = Self::call(whose, argv, &[])
+        let (out, said) = Self::heard(whose, argv, &[])
             .map_err(|error| anyhow::anyhow!(if missing(&error) { NO_GH } else { failed }))?;
-        // The number that `gh` has for this.
-        ensure!(out.code != Some(4), NO_LOGIN);
+        ensure!(!signed_out(&out, &said), no_login(whose.dir()));
         Ok(out)
     }
     pub fn command<'w>(whose: impl Into<Whose<'w>>, argv: &[&str]) -> Result<Command> {
         let whose = whose.into();
         let dir = whose.dir();
+        let about = known(dir);
+        let whose = match (whose, &about) {
+            (Whose::Folder(dir), Some(about)) => Whose::Remote(dir, &about.remote),
+            _ => whose,
+        };
+        let whose = match whose {
+            // A folder is about this one anyway, or about its only one.
+            Whose::Remote(dir, "origin") => Whose::Folder(dir),
+            _ => whose,
+        };
         let mut full: Vec<String> = vec![];
         if let Some(account) = whose.account()? {
             let me = crate::upkeep::program()?;
             full.push(me.to_str().context("expected a UTF-8 path")?.into());
-            full.extend(["as".into(), account, "--".into()]);
+            full.extend(["as".into(), account]);
+            if let Whose::Remote(_, remote) = whose {
+                full.extend(["--remote".into(), remote.into()]);
+            }
+            full.push("--".into());
         }
         full.extend(argv.iter().map(|a| (*a).to_owned()));
         let keep = [
@@ -1187,26 +1275,30 @@ impl<'a> Hub<'a> {
             .env("GH_PROMPT_DISABLED", "1")
             .env("NO_COLOR", "1")
             .env("GIT_ATTR_NOSYSTEM", "1");
-        let all = ABOUT.lock().unwrap_or_else(PoisonError::into_inner);
         if argv.first() == Some(&"gh")
-            && let Some(name) = dir.ancestors().find_map(|dir| all.get(dir))
+            && let Some(place) = about.and_then(|about| about.place)
         {
-            command.env("GH_REPO", name);
+            command.env("GH_REPO", place.name);
+            command.env("GH_HOST", place.host);
         }
         Ok(command)
     }
+    /// Dependency repairs can go to another remote than the changes of the loop.
+    fn whose(&self) -> Whose<'_> {
+        Whose::Remote(&self.tree.dir, &self.ship.remote)
+    }
     fn run(&self, argv: &[&str], input: &[u8]) -> Result<transport::Output> {
-        Self::call(&self.tree.dir, argv, input)
+        Self::call(self.whose(), argv, input)
     }
     pub fn text(&self, argv: &[&str], input: &[u8]) -> Result<String> {
         let (gh, what) = (argv[0] == "gh", format!("`{} {}`", argv[0], argv[1]));
-        let (out, why) = Self::heard((&self.tree.dir).into(), argv, input).map_err(|error| {
+        let (out, why) = Self::heard(self.whose(), argv, input).map_err(|error| {
             if gh && missing(&error) {
                 return anyhow::anyhow!(NO_GH);
             }
             error
         })?;
-        ensure!(!gh || out.code != Some(4), NO_LOGIN);
+        ensure!(!gh || !signed_out(&out, &why), no_login(&self.tree.dir));
         if !out.success {
             match said(&why) {
                 Some(why) => bail!("{what} failed: {why}"),
@@ -1222,6 +1314,21 @@ impl<'a> Hub<'a> {
                 argv[0], argv[1]
             )
         })
+    }
+
+    /// Signing in to GitHub does not help where the project is not on GitHub.
+    fn maybe_elsewhere(&self, d: &Delivery, error: anyhow::Error) -> anyhow::Error {
+        let about = known(&self.tree.dir);
+        let (sure, place) = about.map_or((false, None), |about| (about.sure, about.place));
+        let said = error.to_string();
+        if sure || d.opened() || place.is_none() && !said.contains("known GitHub host") {
+            return error;
+        }
+        let what = place.map_or_else(|| self.ship.remote.clone(), |place| place.host);
+        anyhow::anyhow!(
+            "{}. Spool delivers only to GitHub. If {what} is something else, take `ship` out of improve.json",
+            said.trim_end_matches('.')
+        )
     }
 
     pub fn there(&self) -> String {
@@ -3150,9 +3257,11 @@ fn found(d: &mut Delivery, watch: &mut Watch) {
 }
 
 /// Whether everything is checked on GitHub before it is merged. That counts
-/// until a request got no checks there.
-pub fn checked(program: &Program, progress: &super::Progress) -> bool {
-    program.ship.is_some() && !progress.delivery.unchecked
+/// until a request got no checks there, and once it is clear that it goes to GitHub.
+pub fn checked(program: &Program, progress: &super::Progress, tree: &Path) -> bool {
+    let d = &progress.delivery;
+    let there = || d.opened() || known(tree).is_some_and(|about| about.sure);
+    program.ship.is_some() && !d.unchecked && there()
 }
 
 /// Take in background delivery work that has already finished, without starting more.
@@ -3404,7 +3513,7 @@ pub fn step(
                     .insert(0, idea);
             }
             Err(error) => {
-                d.failed(&error);
+                d.failed(&hub.maybe_elsewhere(&d, error));
                 watch.next = Some(Instant::now() + RETRY);
             }
         }
@@ -3473,20 +3582,35 @@ mod tests {
         git(&["remote", "add", "upstream", "https://github.com/acme/app"])?;
         let told = |dir: &Path, tool: &str| -> Result<Option<String>> {
             let command = Hub::command(dir, &[tool, "--version"])?;
-            let mut all = command.get_envs();
-            let name = all.find(|(name, _)| *name == "GH_REPO");
-            Ok(name.and_then(|(_, value)| Some(value?.to_str()?.to_owned())))
+            let named = ["GH_HOST", "GH_REPO"].map(|name| {
+                let mut all = command.get_envs();
+                all.find(|(found, _)| *found == name)?.1?.to_str()
+            });
+            let [Some(host), Some(name)] = named else {
+                return Ok(None);
+            };
+            Ok(Some(format!("{host} {name}")))
         };
         assert_eq!(told(&tree, "gh")?, None);
         goes_to(&tree, "origin")?;
-        assert_eq!(told(&tree, "gh")?.as_deref(), Some("ann/app"));
+        let ann = Some("github.com ann/app");
+        assert_eq!(told(&tree, "gh")?.as_deref(), ann);
         // Other worktrees of the loop lie beside it.
-        let beside = told(&dir.path().join("other"), "gh")?;
-        assert_eq!(beside.as_deref(), Some("ann/app"));
+        assert_eq!(told(&dir.path().join("other"), "gh")?.as_deref(), ann);
         assert_eq!(told(&tree, "git")?, None);
         goes_to(&tree, "upstream")?;
-        assert_eq!(told(&tree, "gh")?.as_deref(), Some("acme/app"));
-        // Nobody knows what another host stands for.
+        assert_eq!(told(&tree, "gh")?.as_deref(), Some("github.com acme/app"));
+        // A company has it on a host of its own.
+        git(&[
+            "remote",
+            "set-url",
+            "origin",
+            "https://ghe.corp.example/ann/app.git",
+        ])?;
+        goes_to(&tree, "origin")?;
+        let own = Some("ghe.corp.example ann/app");
+        assert_eq!(told(&tree, "gh")?.as_deref(), own);
+        // Nobody knows what such a name stands for.
         git(&["remote", "set-url", "origin", "hub:ann/app"])?;
         goes_to(&tree, "origin")?;
         assert_eq!(told(&tree, "gh")?, None);

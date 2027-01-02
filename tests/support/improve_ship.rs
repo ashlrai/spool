@@ -270,25 +270,104 @@ fn a_line_to_github_that_hangs_holds_up_no_change() {
     assert_eq!(done["delivery"]["why"], "GitHub gives no answer.");
 }
 
-/// In a fork `gh` takes the project that it came from, unless somebody names one.
+/// In a fork `gh` takes the project that it came from, unless somebody names one. `gh api` takes
+/// github.com, unless somebody names the host.
 #[cfg(unix)]
 #[test]
 fn only_the_branch_goes_out_and_all_is_asked_in_the_project_that_it_goes_to() {
+    for (there, place) in [
+        ("https://github.com/ann/app.git", "github.com ann/app"),
+        ("https://ghe.corp.example/ann/app.git", "ghe.corp.example ann/app"),
+        // The settings of ssh say what such a name stands for.
+        ("git@work:ann/app.git", "ghe.corp.example ann/app"),
+    ] {
+        let f = four_wait("import a, b, c, d");
+        f.ships();
+        let (hub, asked) = (f.root().join("hub.git"), f.root().join("projects"));
+        f.sets(&format!(
+            "[push]\nfollowTags = true\n[url {hub:?}]\ninsteadOf = {there}\n"
+        ));
+        f.git(&["remote", "set-url", "origin", there]);
+        // Nobody else knows of it yet.
+        f.git(&["tag", "-a", "v2", "-m", "Not before Monday"]);
+        f.before("ssh", "[ \"$1 $2\" = '-G work' ] && echo hostname ghe.corp.example; exit");
+        f.before("gh", &format!("echo \"$GH_HOST $GH_REPO\" >> {asked:?}"));
+        f.until("merged", json!(1));
+        assert_eq!(f.git(&["-C", hub.to_str().unwrap(), "tag"]), "");
+        let asked = fs::read_to_string(asked).unwrap();
+        assert!(asked.lines().all(|name| name == place), "{asked}");
+    }
+}
+
+/// `spool as` takes the variables away with which a tool would sign in as somebody else.
+#[cfg(unix)]
+#[test]
+fn the_account_is_the_one_of_the_owner_that_ship_goes_to() {
     let f = four_wait("import a, b, c, d");
     f.ships();
-    let (hub, asked) = (f.root().join("hub.git"), f.root().join("projects"));
-    let there = "https://github.com/ann/app.git";
-    f.sets(&format!(
-        "[push]\nfollowTags = true\n[url {hub:?}]\ninsteadOf = {there}\n"
-    ));
-    f.git(&["remote", "set-url", "origin", there]);
-    // Nobody else knows of it yet.
-    f.git(&["tag", "-a", "v2", "-m", "Not before Monday"]);
-    f.before("gh", &format!("echo \"$GH_REPO\" >> {asked:?}"));
-    f.until("merged", json!(1));
-    assert_eq!(f.git(&["-C", hub.to_str().unwrap(), "tag"]), "");
+    let (hub, asked) = (f.root().join("hub.git"), f.root().join("accounts"));
+    let [own, theirs] = ["ann", "acme"].map(|owner| format!("https://github.com/{owner}/app.git"));
+    f.sets(&format!("[url {hub:?}]\ninsteadOf = {own}\ninsteadOf = {theirs}\n"));
+    f.git(&["remote", "set-url", "origin", &own]);
+    f.git(&["remote", "add", "client", &theirs]);
+    edit(&f.root().join("improve.json"), |program| {
+        program["ship"]["remote"] = json!("client");
+    });
+    let spool = |args: &[&str]| {
+        let out = f.spool(args).env("HOME", f.root()).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    for (name, owner) in [("private", "ann"), ("work", "acme")] {
+        spool(&["account", "add", name, "--owner", owner]);
+    }
+    f.before(
+        "gh",
+        &format!("echo \"$SPOOL_ACCOUNT $GH_HOST $GH_REPO $GH_TOKEN\" >> {asked:?}"),
+    );
+    for _ in 0..3 {
+        spool(&["improve", "run", "improve.json"]);
+    }
+    assert_eq!(f.request()["state"], "MERGED");
     let asked = fs::read_to_string(asked).unwrap();
-    assert!(asked.lines().all(|name| name == "ann/app"), "{asked}");
+    let right = |line: &str| line == "work github.com acme/app ";
+    assert!(asked.lines().all(right), "{asked}");
+}
+
+/// What `gh` says in a clone from a server that it does not know.
+const NO_GITHUB: &str = "none of the git remotes configured for this repository point to a known GitHub host. \
+    To tell gh about a new GitHub host, please use `gh auth login`";
+
+#[cfg(unix)]
+#[test]
+fn what_cannot_go_to_github_is_refused_or_checked_here() {
+    let f = four_are_ready("a.py", "never there", "");
+    f.slow("import c\nassert c.value() == 0\n");
+    f.before("gh", &format!("echo '{NO_GITHUB}' >&2; exit 1"));
+    // It can be a GitHub of a company, so it is tried. Until a request is open there, nobody
+    // else runs the checks.
+    f.turns(1);
+    let done = f.pass();
+    assert_eq!((&done["landed"], &done["broke"]), (&json!(3), &json!(1)), "{done}");
+    assert!(f.counted("slow") > 0);
+    let why = done["delivery"]["why"].as_str().unwrap();
+    assert!(
+        why.contains("If origin is something else, take `ship` out of improve.json"),
+        "{why}"
+    );
+
+    // Once it answers, the checks there count.
+    f.before("gh", "");
+    f.checks(json!([{"name":"Linux"}]));
+    assert_eq!(f.pass()["delivery"]["stage"], "checking");
+    f.counted("slow");
+
+    f.git(&["remote", "set-url", "origin", "https://gitlab.com/acme/app.git"]);
+    for more in [&["--plan"][..], &[]] {
+        let out = f.run(&[&["improve", "run", "improve.json"][..], more].concat());
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(!out.status.success());
+        assert!(said.contains("`ship` delivers to GitHub, and origin is on gitlab.com"), "{said}");
+    }
 }
 
 /// Git itself would ask for what is not here without the settings of the person, and so for

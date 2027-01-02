@@ -3812,14 +3812,17 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     progress.repairs.begin(&program);
     ship::complete(&repo, "HEAD")?;
     let mut tree = Tree::open(dir.join("tree"), &repo, &program.branch, "HEAD", true)?;
-    tree.elsewhere = ship::checked(&program, &progress);
+    let remote = program.ship.as_ref().map(|ship| &*ship.remote);
+    ship::goes_to(&tree.dir, remote.unwrap_or("origin"))?;
+    if let Some(ship) = &program.ship {
+        ship::meets(&tree.dir, ship, &progress.delivery)?;
+    }
+    tree.elsewhere = ship::checked(&program, &progress, &tree.dir);
     tree.hosts = crate::fleet::checkers(pool);
     let mut follow = match program.ship {
         Some(_) => None,
         None => follow::Follow::new(&repo)?,
     };
-    let remote = program.ship.as_ref().map(|ship| &*ship.remote);
-    ship::goes_to(&tree.dir, remote.unwrap_or("origin"))?;
     tree.follow(&repo)?;
     look::missing(&tree, &mut progress.log, program.ship.is_none())?;
     let listed = program.areas.clone();
@@ -3907,11 +3910,6 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     // Until which commit this run has read what merges left out.
     let mut merges: Option<String> = None;
     let need = u64::from(p.program.attempts) + 2;
-    if let Some(ship) = &p.program.ship {
-        // This is answered at once. If it is not, nothing else here waits for GitHub.
-        let short = ["git", "ls-remote", &ship.remote, "HEAD"];
-        _ = Hub::call(&p.tree.dir, &short, &[]);
-    }
     let status = loop {
         crate::again::alive();
         // Whoever compares the hours of two versions has to know that before it does.
@@ -4101,7 +4099,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
                     &mut p.progress,
                     &mut watch,
                 );
-                p.tree.elsewhere = ship::checked(&p.program, &p.progress);
+                p.tree.elsewhere = ship::checked(&p.program, &p.progress, &p.tree.dir);
             }
         }
         // What merges left out has not landed after all. Many can come at once.

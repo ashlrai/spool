@@ -92,14 +92,16 @@ spool as -- gh pr create              # from then on
 ```
 
 The owner of the repository's Git remote decides which account is used. That is
-the one called `origin`, or the only one. If an account isn't for that owner, or
+the one called `origin`, or the only one. `spool as --remote NAME -- COMMAND` goes by
+another one. If an account isn't for that owner, or
 none is, Spool says so and runs nothing. The program gets that account's own
 sign-ins for `gh`, `aws`, `gcloud`, `az`, `docker`, `kubectl` and `npm`, its own
 email address for commits and all of its own keys (`spool vault set work/GH_TOKEN --open`).
 Keys that aren't for an account come along as stand-ins, except those that sign
 in to a tool, such as `GITHUB_TOKEN`. Variables of the surrounding shell that are named
 like a key or belong to one of these tools are left behind, and so are Git settings from
-`GIT_CONFIG_COUNT`. Others come along, even with a password inside: `DATABASE_URL`.
+`GIT_CONFIG_COUNT`. `GH_HOST` and `GH_REPO` stay, because they say what `gh` asks about and
+not who asks. Others come along, even with a password inside: `DATABASE_URL`.
 
 [The loop](improve.md#give-it-full-authority) and what Spool asks about your
 [teammates](persistent-agents.md) choose the account by themselves. Only where none is for
