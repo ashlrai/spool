@@ -27,8 +27,8 @@ async function signedIn(store, userId, login) {
   return token
 }
 
-async function noticesOf(store, token) {
-  const res = await account({ env, store, now })(request(token))
+async function noticesOf(store, token, more = {}) {
+  const res = await account({ env: { ...env, ...more }, store, now })(request(token))
   assert.equal(res.status, 200)
   const body = await res.json()
   return body.billing_notices
@@ -52,6 +52,12 @@ test('a past_due payment warns through the grace period and after it ends', asyn
   const text = JSON.stringify(notices)
   assert.equal(text.includes('cus_test_8f'), false)
   assert.equal(text.includes('sub_test_8f'), false)
+
+  // The lease stops after the grace that the site has set, so the page names that moment.
+  const day = { SPOOL_PAST_DUE_GRACE_SECONDS: '86400' }
+  assert.deepEqual(await noticesOf(store, token, day), [{ kind: 'payment_failed', action: 'payment_method', at: until + 86400 }])
+  clock = until + 86400
+  assert.deepEqual(await noticesOf(store, token, day), [{ kind: 'payment_grace_ended', action: 'payment_method', at: until + 86400 }])
 
   clock = until + 259200 + 1
   notices = await noticesOf(store, token)
@@ -87,6 +93,8 @@ test('other entitlement states map to their notices', async () => {
   clock = stamp
   const cases = [
     ['incomplete', { kind: 'payment_incomplete', action: 'manage', at: null }],
+    ['unpaid', { kind: 'payment_grace_ended', action: 'payment_method', at: null }],
+    ['paused', { kind: 'subscription_paused', action: 'manage', at: null }],
     ['canceled', { kind: 'subscription_ended', action: 'choose_plan', at: null }],
     ['incomplete_expired', { kind: 'subscription_ended', action: 'choose_plan', at: null }],
   ]

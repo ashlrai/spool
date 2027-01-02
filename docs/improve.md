@@ -135,6 +135,11 @@ the workers that [use their own tools](providers.md#let-an-agent-use-its-own-too
 `"capabilities": ["tools"]` in the pool and that area `"requires": ["tools"]`.
 An area can have its own `aim`.
 
+A source that holds its own tests, as most do in Rust, stands in `files` and in `tests`. A
+change there needs a new test below `#[cfg(test)]` that fails without the rest of it, and one
+that only makes the code shorter has to leave the tests as they are. A `test` that runs them
+is for example `["cargo", "test", "parser::"]`.
+
 If the project has an `AGENTS.md` with a section `## What we want now`, every request and
 every judge gets that too, from the newest commit on the loop's branch. So agents that
 work there by themselves and those of the loop want the same, and one commit changes it.
@@ -146,7 +151,17 @@ Have an idea of your own? It goes first:
 spool improve idea mean "Skip rows that are empty instead of failing."
 ```
 
-It has room for 2,000 characters. Spool refuses a longer one, so nothing of it gets lost.
+Leave the area out if you do not know it, or if your idea needs several:
+
+```sh
+spool improve idea "Say amount in place of cents everywhere."
+```
+
+An agent finds the area then, or [splits your idea into parts](#take-work-from-issues) that are
+done one after the other. `ideas` in `spool improve status` says how far each one is. If yours
+fits nowhere, your [inbox](inbox.md) asks where it belongs.
+
+An idea has room for 2,000 characters. Spool refuses a longer one, so nothing of it gets lost.
 
 It goes out again if its change no longer fits what landed meanwhile, if the shift began
 again with other options, or if an error stopped the job or no agent gave an answer that

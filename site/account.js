@@ -4,24 +4,31 @@ const params = new URLSearchParams(location.search)
 /** Somebody comes back from paying, often a moment before Stripe has told the site. Until then nobody is asked to buy. */
 let confirming = params.get('checkout') === 'success'
 
-async function api(path, options = {}) {
-  const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', ...options })
-  const body = await response.json().catch(() => ({}))
-  return { response, body }
+/** No answer within 15 seconds, or half of one, is like an answer that it did not work. */
+async function ask(path, options) {
+  try {
+    const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(15_000), ...options })
+    return { response, body: await response.json() }
+  } catch { return { response: { ok: false }, body: {} } }
 }
 
 function show(id, on) { const node = $(id); if (node) node.hidden = !on }
 
 /** Who is signed in. `signedOut` tells nobody from an account that cannot be read right now. */
 async function loadAccount() {
-  const { response, body } = await api('/api/account')
+  const { response, body } = await ask('/api/account')
   if (response.status === 401) {
     show('account-guest', true); show('account-user', false)
-    if (params.get('error') === 'csrf') status('Sign-in was refused. Try again.')
-    else if (params.get('error')) status('Sign-in did not finish. Try again.')
+    const refused = params.get('error')
+    status(refused === 'csrf' ? 'Sign-in was refused. Try again.' : refused ? 'Sign-in did not finish. Try again.' : '')
     return { signedOut: true }
   }
-  if (!response.ok) { status(body.error || 'Account is unavailable.'); return {} }
+  if (!response.ok) {
+    show('account-guest', true)
+    status(body.error || 'Could not read your account. Reload this page to try again.')
+    return {}
+  }
+  status('')
   show('account-guest', false); show('account-user', true)
   // A page that only takes a code has no place for the rest.
   if ($('account-user')) {
@@ -49,8 +56,6 @@ function item(list, name, button) {
   list.append(row)
 }
 
-/** Without an answer it did not work either. */
-const ask = (path, options) => api(path, options).catch(() => ({ response: { ok: false }, body: {} }))
 const send = (path, csrf, body) => ask(path, {
   method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
   body: JSON.stringify({ ...body, csrf }),
@@ -72,16 +77,20 @@ const day = seconds => new Date(seconds * 1000).toLocaleString('en-US', { month:
 const NOTICES = {
   payment_failed: at => `Your last payment failed. Your hosted factory stops ${at ? `on ${day(at)}` : 'soon'}, unless you pay. Press Manage billing.`,
   payment_grace_ended: () => 'Your last payment failed, so your hosted factory has stopped. Press Manage billing to pay.',
+  subscription_paused: () => 'Your subscription is paused, so your hosted factory has stopped. Press Manage billing to add a way to pay.',
   payment_incomplete: () => 'Your payment is not complete yet. Press Manage billing to finish it.',
-  subscription_ended: () => 'Your subscription has ended. Choose a plan to go on.',
+  subscription_ended: (at, sold) => `Your subscription has ended.${sold ? ' Choose a plan to go on.' : ''}`,
   period_ending: at => `This billing period ends on ${day(at)}.`,
 }
 
 /** What about paying cannot wait, or else the next step of somebody who is new. */
 function notices(body) {
+  const sold = body.plans.some(({ paid }) => paid), next = body.onboarding?.next
+  const closed = !sold && !confirming && !body.plan.subscribed && next === 'choose_plan'
+  show('account-closed', closed)
   if (confirming) return show('account-notices', false)
-  const all = (body.billing_notices ?? []).flatMap(({ kind, at }) => NOTICES[kind]?.(at) ?? [])
-  if (!all.length && body.onboarding && body.onboarding.next !== 'complete') all.push(body.onboarding.explanation)
+  const all = (body.billing_notices ?? []).flatMap(({ kind, at }) => NOTICES[kind]?.(at, sold) ?? [])
+  if (!all.length && next && next !== 'complete' && !closed) all.push(body.onboarding.explanation)
   $('account-notices').replaceChildren(...all.map(text => node('li', text)))
   show('account-notices', all.length > 0)
 }
@@ -107,7 +116,8 @@ async function month({ plan, plans, csrf }) {
   else if (cap_cents !== null) rows.push(['Limit', state === 'reached'
     ? `${dollars(cap_cents)} on top of the plan are used up, so nothing hosted starts any more this month`
     : `${dollars(cap_cents)} on top of the plan, ${dollars(remaining_cents)} left`])
-  show('account-limit', cap_cents !== null)
+  // It stops only what is hosted. An account has no other sign of a hosted factory than its hours.
+  show('account-limit', cap_cents !== null && body.meters.hosted_factory_hour.used > 0)
   $('account-cap').value = `${cap_cents / 100}`
   $('account-limit').onsubmit = event => { event.preventDefault(); limit(csrf) }
   $('account-usage').replaceChildren(...rows.flatMap(([name, text]) => [node('dt', name), node('dd', text)]))
@@ -201,22 +211,17 @@ function noRoom({ limit, linked, suggestion }, plan, plans) {
 
 async function checkout({ csrf, plans }, plan, interval) {
   status('Opening checkout…')
-  const { response, body } = await api('/api/billing/checkout', {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-    body: JSON.stringify({ plan: plan.id, csrf, interval }),
-  })
+  const { response, body } = await send('/api/billing/checkout', csrf, { plan: plan.id, interval })
   if (response.ok && body.url) location.assign(body.url)
   else if (body.error === 'plan_factory_limit') status(noRoom(body, plan, plans))
   else status(REFUSED[body.error] || body.error || REFUSED['Checkout is unavailable'])
 }
 
 async function portal(csrf) {
-  const { response, body } = await api('/api/billing/portal', {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-    body: JSON.stringify({ csrf }),
-  })
+  status('Opening billing…')
+  const { response, body } = await send('/api/billing/portal', csrf)
   if (response.ok && body.url) location.assign(body.url)
-  else status(body.error || 'Billing is unavailable.')
+  else status(REFUSED[body.error] || body.error || REFUSED['Billing is unavailable'])
 }
 
 async function signOut(csrf, everywhere = false) {
@@ -235,6 +240,8 @@ const REFUSED = {
   'Sign in required': 'You are not signed in any more. Load this page again.',
   'Invalid request': 'That did not work. Load this page again.',
   'Checkout is unavailable': 'Nothing can be bought right now. Try again in a few minutes.',
+  'Billing is unavailable': 'Billing is out of reach right now. Try again in a few minutes.',
+  checkout_closed: 'Spool Cloud is a private beta, and you cannot buy a plan yet. Ask for access at spoolsf.com/contact.',
   checkout_request_conflict: 'This purchase is being opened already. Wait a moment, then press the button again.',
   unavailable: 'The accounts are out of reach right now. Try again in a minute.',
 }
@@ -242,16 +249,18 @@ const REFUSED = {
 async function approve(csrf) {
   const code = $('device-code').value.trim()
   const cloud = location.pathname === '/cloud/device'
-  const { response, body } = await api(cloud ? '/api/cloud/device/confirm' : '/api/auth/device/approve', {
+  const { response, body } = await ask(cloud ? '/api/cloud/device/confirm' : '/api/auth/device/approve', {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
     body: JSON.stringify(cloud ? { user_code: code } : { user_code: code.toUpperCase(), csrf }),
   })
-  status(response.ok ? 'The command line can finish signing in.' : (REFUSED[body.error] || body.error || 'That code is not waiting'))
+  status(response.ok ? 'The command line can finish signing in.' : (REFUSED[body.error] || body.error || REFUSED.unavailable))
 }
 
 if (location.origin === 'https://spoolsf.com') {
-  if ($('account-page')) loadAccount().then(({ account }) => account && confirming && confirmPayment(),
-    () => status('Could not read your account. Reload this page to try again.'))
+  // Without this script the page still has its link to sign in. With it, that waits for the answer.
+  show('account-guest', false)
+  status('Looking for your account…')
+  if ($('account-page')) loadAccount().then(({ account }) => account && confirming && confirmPayment())
   if ($('device-page')) {
     // The command line shows the code, and a person types it from there.
     loadAccount().then(({ account, signedOut }) => {

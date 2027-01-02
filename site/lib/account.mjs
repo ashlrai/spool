@@ -25,6 +25,12 @@ export function requireCsrf(request, session, body) {
 const over = new Set(['canceled', 'incomplete_expired', 'inactive'])
 export const subscribed = (subscription, status) => Boolean(subscription) && !over.has(status)
 
+/** Whether this account may buy a plan. The setting is `open` for everybody, or names GitHub user IDs. Without it nobody may. */
+export function mayBuy(user, env) {
+  const named = (env.SPOOL_CLOUD_CHECKOUT ?? '').split(/[\s,]+/).filter(Boolean)
+  return named.includes('open') || named.includes(String(user.github_id))
+}
+
 /** The seats of a plan that this customer pays for, and whether Stripe said how many. Until then it is the least that the plan sells. */
 export function seatsOf(plan, row) {
   if (plan.per_seat !== true) return { seats: 1, known: row?.plan === plan.id && Number(row?.seats) > 0 }
@@ -32,12 +38,14 @@ export function seatsOf(plan, row) {
   return { seats: Math.max(plan.min_seats, paid), known: paid > 0 }
 }
 
-/** Whether a payment that failed is still forgiven. `until` is when it failed. */
-export function withinGrace(until, env = process.env) {
+/** How many seconds a payment that failed is forgiven. A setting that is no such number forgives nothing. */
+export function graceSeconds(env = process.env) {
   const grace = Number(env.SPOOL_PAST_DUE_GRACE_SECONDS ?? 259200)
-  if (!Number.isSafeInteger(grace) || grace < 0) return false
-  return Number(until) > 0 && Number(until) > Math.floor(Date.now() / 1000) - grace
+  return Number.isSafeInteger(grace) && grace > 0 ? grace : 0
 }
+
+/** Whether a payment that failed is still forgiven. `until` is when it failed. */
+export const withinGrace = (until, env) => Number(until) > 0 && Number(until) > Math.floor(Date.now() / 1000) - graceSeconds(env)
 
 export async function readEntitlement(store, userId, pricing) {
   const row = await store.entitlement(userId)
