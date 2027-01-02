@@ -1821,6 +1821,18 @@ impl<'a> See<'a> {
                     )
                 });
             }
+            if let Some(spent) = row["spent"].as_str() {
+                out.push(Entry {
+                    case: "slow.budget",
+                    answers: look("See what waits"),
+                    ..Entry::new(
+                        "slow",
+                        &key(spent),
+                        "Look at what keeps your changes waiting.",
+                        format!("{spent}."),
+                    )
+                });
+            }
             // It does not matter how far the request is. None goes out now.
             if let Some(titles) = d["held"]["titles"].as_array() {
                 let titles: Vec<_> = titles.iter().filter_map(Value::as_str).collect();

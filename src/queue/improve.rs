@@ -653,6 +653,9 @@ struct Progress {
     /// Why nothing can land at the moment, whatever it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     trouble: Option<String>,
+    /// Why nothing new begins, since the budget is used up and all that it paid for is over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spent: Option<String>,
     #[serde(default)]
     delivery: ship::Delivery,
     #[serde(default)]
@@ -1438,6 +1441,18 @@ impl Round<'_> {
         let all: BTreeSet<_> = all.filter(|one| !calls.contains(one)).collect();
         calls.extend(all.into_iter().take(written));
         2 * (calls.len() + alone) as u64 + units <= self.left()
+    }
+
+    /// What to say once the budget is used up and nothing that it paid for is under way.
+    fn spent(&self) -> Option<String> {
+        let need = u64::from(self.program.attempts) + 2;
+        let (granted, budget) = (self.progress.granted, self.program.budget);
+        let open = self.progress.log.iter().any(|c| c.state.open()) || look::waits(self);
+        (!open && !self.affords_another()).then(|| {
+            format!(
+                "The budget is too small for another change: {granted} of {budget} units are granted, and one more needs {need}. Raise `budget` in the program and start the loop again"
+            )
+        })
     }
 
     /// How many places of plans nobody uses and no change waits for. What such a plan has
@@ -3316,7 +3331,8 @@ fn tell_blocked_context(report: &mut Value, q: &Queue, progress: &Progress, pool
     let rows = blocked_routes(q, progress, pool);
     // Like the look at blocked ones, this one reads only so many.
     let few = out(progress).count() <= 32;
-    if let Some(why) = few.then(|| stuck(q, progress)).flatten() {
+    let why = few.then(|| stuck(q, progress)).flatten();
+    if let Some(why) = why.or_else(|| progress.spent.clone()) {
         report["stuck"] = json!(why);
     }
     // The improvement phase is still writing, but it is not an active writer.
@@ -3480,6 +3496,12 @@ fn view(
         "issues":progress.tracker.view(), "trouble":progress.trouble,
         "trial":progress.trials.told(),
     });
+    if let Some(spent) = &progress.spent
+        && progress.tracker.waiting() > 0
+        && report["issues"]["why"].is_null()
+    {
+        report["issues"]["why"] = json!(spent);
+    }
     let resting = |t: &Track| {
         t.missing.is_some() || t.failing.is_some() || t.ideas.is_empty() && t.tried >= ANGLES.len()
     };
@@ -3566,8 +3588,10 @@ pub(crate) fn loops(state: &Path) -> Vec<Value> {
     let row = |folder: fs::DirEntry| {
         let (name, dir) = (folder.file_name(), folder.path());
         let p = load(&dir).ok()?;
+        let wanted = p.tracker.waiting() + waiting(&dir, &p).unwrap_or(0);
         Some(json!({
             "id":name.to_str()?, "trouble":p.trouble, "delivery":p.delivery,
+            "spent":p.spent.filter(|_| wanted > 0),
             "repeats":p.delivery.repeats(&dir.join("tree")),
             "works":running(&dir) && !dir.join("paused").exists(), "longest":p.longest.needs(),
             "sessions":p.tracker.offers.need_someone(&dir),
@@ -4048,6 +4072,8 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let mut context_receipts = BTreeMap::new();
     let mut context_noted = BTreeSet::new();
     let (mut waited, mut told) = (None, None);
+    // Whether it has said that its budget is used up.
+    let mut poor = false;
     // Until which commit this run has read what merges left out.
     let mut merges: Option<String> = None;
     if let Some(ship) = &p.program.ship {
@@ -4276,6 +4302,11 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         }
         trial::count(&mut p.progress);
         p.progress.forget();
+        p.progress.spent = p.spent();
+        if let Some(spent) = p.progress.spent.as_ref().filter(|_| !poor) {
+            eprintln!("{spent}");
+            poor = true;
+        }
         p.save()?;
         if queue.stop_generation()? != generation {
             break "stopped";
@@ -4375,14 +4406,6 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     out["status"] = json!(status);
     if let Some(goes_on) = goes_on {
         out["goes_on"] = goes_on;
-    }
-    if status == "resting" && !p.affords_another() {
-        eprintln!(
-            "the budget is too small for another change: {} of {} units are granted, and one more needs {}. Raise `budget` in the program to go on",
-            p.progress.granted,
-            p.program.budget,
-            p.program.attempts + 2
-        );
     }
     // Jobs wait in the queue until a consumer runs them.
     out["workers_running"] = json!(queue.consumer_active()?);
