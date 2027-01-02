@@ -40,10 +40,15 @@ struct Event {
 impl Event {
     /// What a program can go by.
     fn row(&self, why: &str) -> Value {
-        let mut row = match &self.id {
-            Some(job) => json!({"state":self.event,"job":job}),
-            None => json!({"state":self.reason}),
+        let state = if self.reason.is_empty() {
+            &self.event
+        } else {
+            &self.reason
         };
+        let mut row = json!({"state":state});
+        if let Some(job) = &self.id {
+            row["job"] = json!(job);
+        }
         if let Some(code) = self.code {
             row["code"] = json!(code);
         }
@@ -74,6 +79,11 @@ fn sentence(name: &str, row: &Value) -> String {
         ),
         "daily_limit" => "has added as many jobs today as `daily_limit` allows".into(),
         "in_flight" => "waits until its last job has ended".into(),
+        UNLANDED => format!(
+            "added nothing when it was last due, because {0} passed on the same files and its \
+             change is not in the project yet. To see it: spool queue patch {0}",
+            text("job")
+        ),
         "uncertain" => "waits, because the queue does not say what became of its last job".into(),
         "precheck_failed" => format!("its precheck sees nothing to do, exit code {}", row["code"]),
         "precheck_timeout" => "its precheck took too long".into(),
@@ -109,7 +119,20 @@ pub(crate) struct Stuck {
 
 /// These are true for as long as each look says them. The others come once for a due time.
 const UNAPPROVED: [&str; 2] = ["mission_unreadable", "mission_changed"];
-const REFUSED: [&str; 3] = ["submission_failed", "precheck_error", "precheck_timeout"];
+const REFUSED: [&str; 4] = [
+    "submission_failed",
+    "precheck_error",
+    "precheck_timeout",
+    UNLANDED,
+];
+const UNLANDED: &str = "unlanded";
+
+impl Stuck {
+    /// Whether the schedule itself needs somebody. A change that waits is among the jobs.
+    pub(crate) fn asks(&self) -> bool {
+        self.state != UNLANDED
+    }
+}
 
 pub(crate) fn stuck(state: &Path, file: &Path) -> Map<Stuck> {
     let file = file.canonicalize().ok();
@@ -354,5 +377,8 @@ mod tests {
         assert_eq!(after(&[("b", "missed")]), ["b"]);
         assert_eq!(after(&[("c", "precheck_failed")]), ["b"]);
         assert!(after(&[("b", "queued")]).is_empty());
+        // A change that waits is among the jobs, so this asks nobody.
+        assert_eq!(after(&[("b", UNLANDED)]), ["b"]);
+        assert!(!stuck["b"].asks());
     }
 }

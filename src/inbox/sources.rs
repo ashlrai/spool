@@ -935,7 +935,8 @@ impl<'a> See<'a> {
                 )
             });
         }
-        for (_, name, stuck) in service::stuck(self.state) {
+        let stuck = service::stuck(self.state).into_iter();
+        for (_, name, stuck) in stuck.filter(|(_, _, stuck)| stuck.asks()) {
             let why = show::plain(&stuck.why);
             out.push(Entry {
                 since: Some(stuck.since),

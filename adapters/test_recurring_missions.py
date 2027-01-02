@@ -36,7 +36,7 @@ if action == "status":
     if not record.exists():
         print(json.dumps({"version": 1, "error": f"there is no job called {first}"}), file=sys.stderr)
         sys.exit(2)
-    print(json.dumps({"version": 1, "status": json.loads(record.read_text())["status"]}))
+    print(json.dumps({"version": 1, **json.loads(record.read_text())}))
     sys.exit(0)
 mission = Path(first)
 if (root / "offline").exists():
@@ -56,7 +56,7 @@ if action == "add":
             sys.exit(17)
     record = root / "jobs" / job
     reply.update(id=job, accepted=True, duplicate=record.exists())
-    record.write_text(json.dumps({"status": "queued"}))
+    record.write_text(json.dumps({"status": "queued", "input_sha256": digest(mission)}))
 assert not options
 print(json.dumps(reply))
 """
@@ -139,9 +139,11 @@ class RecurringTests(unittest.TestCase):
         except FileNotFoundError:
             return 0
 
-    def finish(self, app=None):
+    def finish(self, landed=True):
+        """The jobs pass. Once a change has landed, the files are others than the job began with."""
         for job in self.root.joinpath("jobs").iterdir():
-            job.write_text(json.dumps({"status": "verified"}))
+            began = {} if landed else {"input_sha256": json.loads(job.read_text())["input_sha256"]}
+            job.write_text(json.dumps({"status": "verified", **began}))
 
     def test_one_job_for_one_due_time(self):
         self.write_schedules()
@@ -349,6 +351,26 @@ class RecurringTests(unittest.TestCase):
         (event,) = self.tick(epoch(hour=9, minute=20))
         self.assertEqual((event["event"], event["id"]), ("queued", old))
         self.assertEqual(self.adds(), 0)
+
+    def test_work_whose_change_still_waits_is_not_done_again(self):
+        self.write_schedules()
+        (first,) = self.tick(epoch(hour=9, minute=20))
+        self.finish(landed=False)
+        (event,) = self.tick(epoch(hour=10, minute=20))
+        self.assertEqual((event["event"], event["reason"], event["id"]), ("skipped", "unlanded", first["id"]))
+        self.assertEqual(self.tick(epoch(hour=10, minute=21)), [])
+        # A queue that cannot answer in between makes no difference.
+        (self.root / "offline").touch()
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.tick(epoch(hour=11, minute=20))[0]["reason"], "submission_failed")
+        (self.root / "offline").unlink()
+        self.assertEqual(self.tick(epoch(hour=11, minute=21))[0]["reason"], "unlanded")
+        self.assertEqual(self.adds(), 1)
+        # Other files or another mission are other work.
+        self.mission.write_text('{"version":1,"goal":"PRIVATE","budget":2}')
+        self.write_schedules()
+        self.assertEqual(self.tick(epoch(hour=12, minute=20))[0]["event"], "queued")
+        self.assertEqual(self.adds(), 2)
 
     def test_the_minute_of_an_hour_is_on_the_clock_of_the_offset(self):
         self.write_schedules(schedule=dict(kind="hourly", minute=0, offset="+05:30"), grace_seconds=60)

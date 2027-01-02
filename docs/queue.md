@@ -289,6 +289,9 @@ inbox](inbox.md) and `spool service status` say why until it can again.
   day. If the computer slept at that time or the queue did not answer, the job is added
   late, but no later than an hour, or as long as `grace_seconds` says. After midnight it
   still counts for the day before.
+- **Nothing twice.** If the last job passed and its files are still the ones that it began with,
+  its change is not in the project yet. Then nothing is added, and the answer names that job. Land
+  its change, or change the mission.
 - **The name of a job** is that of the schedule with the day and the time at which it was due there,
   as in `tidy-2027-01-02-0230`. If two files have a schedule of one name, a few letters follow.
 

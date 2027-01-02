@@ -22,7 +22,8 @@ precheck without a shell; only exit 0 goes on to `spool queue inspect` and
 `spool queue add`, so the mission's own check still decides whether there is
 work. Prechecks run with the schedules file's folder as working directory.
 Due times and the last job live in a state file, so restarts, long sleeps and
-repeated missed times still give at most one job at a time.
+repeated missed times still give at most one job at a time. If the last job passed
+and its change is not in the project yet, the same files give no second one.
 
 `spool queue schedule FILE` runs this, and `spool service start` keeps that going.
 
@@ -337,11 +338,12 @@ def call(app, *args):
 
 
 def job_status(app, job):
-    """The last submission's status, GONE without one, or None while nobody can say."""
+    """The last submission's status, GONE without one, or None while nobody can say. With it, what
+    the job began from."""
     data, code, _ = call(app, "status", job)
     if code:
-        return GONE if data == f"there is no job called {job}" else None
-    return data["status"] if type(data.get("status")) is str else None
+        return GONE if data == f"there is no job called {job}" else None, None
+    return data["status"] if type(data.get("status")) is str else None, data.get("input_sha256")
 
 
 def names(app, item, due):
@@ -369,7 +371,7 @@ def shared(app, item):
     return False
 
 
-def submit(app, item, job):
+def submit(app, item, job, passed):
     """The receipt, the exit code and why there is none. Without a reason, the mission is
     no longer the approved one."""
     data, code, reason = call(app, "inspect", item.mission)
@@ -383,6 +385,8 @@ def submit(app, item, job):
         require(all(SHA.fullmatch(data[k]) for k in FIELDS))
     except (ValueError, KeyError, TypeError):
         raise Refused("invalid_reply", "spool") from None
+    if data["input_sha256"] == passed:
+        return None, 0, "unlanded"
     receipt, code, reason = call(
         app,
         "add",
@@ -433,6 +437,7 @@ def added(app, item, entry, due, job, name):
     if entry.get("day") != day:
         entry["day"], entry["runs"] = day, 0
     entry.update(due=due, job=job, runs=entry["runs"] + 1)
+    entry.pop("passed", None)
     app.said[item.name] = None
     event(name, schedule=item.name, id=job)
     return True
@@ -471,7 +476,7 @@ def process(app, item, entry, now):
         return False
     job, *others = names(app, item, due)
     if entry.get("job"):
-        status = job_status(app, entry["job"])
+        status, began = job_status(app, entry["job"])
         if status is None:
             say(app, item, "uncertain")
             return False
@@ -481,7 +486,9 @@ def process(app, item, entry, now):
         if status != GONE and status not in FINISHED:
             say(app, item, "in_flight")
             return False
-        del entry["job"]
+        last = entry.pop("job")
+        if status == "verified":
+            entry["passed"] = [last, began]
     try:
         result = subprocess.run(
             item.precheck,
@@ -506,7 +513,13 @@ def process(app, item, entry, now):
         code = result.returncode if result.returncode > 0 else 128 - result.returncode
         say(app, item, "precheck_failed", code)
         return True
-    receipt, code, reason = submit(app, item, job)
+    last, began = entry.get("passed") or (None, None)
+    receipt, code, reason = submit(app, item, job, began)
+    if reason == "unlanded":
+        # The same work on the same files would be paid twice. Its change still waits for a person.
+        entry["due"] = due
+        say(app, item, reason, id=last)
+        return True
     if code and reason is None:
         return False
     if code:
