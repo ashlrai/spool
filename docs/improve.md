@@ -68,8 +68,18 @@ runs agents itself, set `"all_runs": true` to list all recent work.
 
 Your project needs [checks](#checks) and a [pool](../README.md#connect-what-you-have)
 with workers on at least two accounts. Commit the project, `checks.json` included,
-because only committed files count. Describe what to improve in `improve.json`,
-beside your `pool.json`, and run the commands there:
+because only committed files count. Then let Spool write `improve.json` beside your
+`pool.json`:
+
+```sh
+spool improve draft ../my-project --aim "A small library for exact sums. Correct first, then fast."
+```
+
+Each source with a test of its own name becomes an area, such as `src/mean.py` with
+`tests/test_mean.py`, or `mean.ts` with `mean.test.ts`. What runs just that test comes from
+`checks.json`. The answer also names the sources without such a test, because no change there
+could prove itself. No agent starts, no test runs, and a file that is there stays as it is.
+Correct by hand what the names cannot say:
 
 ```json
 {

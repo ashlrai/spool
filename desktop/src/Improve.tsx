@@ -234,7 +234,7 @@ export function Improve({app}:{app:App}){
     {report.error&&<div className="errorBox" role="alert">{report.error} Run spool improve status. If the record is damaged, move .spool/improve aside and start again.</div>}
     {formError&&<div className="errorBox" role="alert">{formError}</div>}
     {!shown?!report.error&&<Spin text="Reading the improvement record."/>:!going?<Empty title="Nothing improves this project yet"
-      body="Describe what to improve in improve.json beside the pool, name the checks of the project in checks.json, and use workers on two accounts. Then run spool improve run improve.json.">
+      body="Run spool check --write in your project and commit checks.json. Then run spool improve draft with the path of the project beside the pool. It writes improve.json, which says what agents may change there. With workers on two accounts, spool improve run improve.json begins.">
       <button className="btn" onClick={()=>app.copy(GUIDE)}><Copy size={16}/>Copy link to an example</button></Empty>:<>
       <Holds row={shown} link={link} app={app}/>
       <Flow row={shown} today={today}/>

@@ -11,6 +11,7 @@
 //! looks up on GitHub what people ask for.
 mod areas;
 mod cloud;
+pub(crate) mod draft;
 mod issues;
 mod longest;
 mod look;
@@ -137,6 +138,8 @@ const RETRY: Duration = Duration::from_secs(300);
 
 #[derive(clap::Subcommand)]
 pub enum Action {
+    /// Write a first improve.json here, from the files and the checks.json of a project.
+    Draft(draft::Options),
     /// Queue, land and review improvements until the time is up or nothing is left to do.
     Run(Run),
     /// Prepare independent branches for opt-in tested dependency repairs.
@@ -3519,6 +3522,7 @@ pub(crate) fn closed(state: &Path) -> Vec<(bool, Vec<String>)> {
 
 pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let id = match &action {
+        Action::Draft(opts) => return draft::write(opts),
         Action::Repairs { program } => return repairs::run(program),
         Action::Run(Run { id, .. })
         | Action::Status { id, .. }
@@ -3532,7 +3536,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let dir = state.join("improve").join(id);
     let name = format!("improve-{id}");
     let opts = match action {
-        Action::Repairs { .. } => unreachable!(),
+        Action::Draft(_) | Action::Repairs { .. } => unreachable!(),
         Action::Status { all, .. } => {
             let mut progress = load(&dir)?;
             keep_reasons(&mut progress, &Queue::new(state));

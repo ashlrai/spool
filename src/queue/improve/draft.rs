@@ -1,0 +1,306 @@
+//! Write a first `improve.json` for a project that has none.
+//!
+//! The names of its files say which test is for which source, and `checks.json` says how
+//! tests run there. The rest is for a person to say: what matters, and how much may be spent.
+use crate::{
+    checks::{self, aside, begins, language, one_of},
+    spec::source_path,
+    transport,
+};
+use anyhow::{Result, ensure};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+const FILE: &str = "improve.json";
+/// A program can have no more.
+const MOST: usize = 256;
+/// A project with so few sources can be one area, if no name says more.
+const SMALL: usize = 12;
+/// Folders that hold tests, whatever a file in them is called.
+const TESTS: &str = "test tests __tests__ spec specs";
+/// Folders whose files need no test.
+const ASIDE: &str = "doc docs example examples bench benches benchmark benchmarks scripts";
+/// Files that only set something up, or gather others that are changed with them.
+const SETUP: &str = "__init__ __main__ build setup conftest noxfile";
+const UNTESTED: &str = "No test has the name of this source, so no change there could prove itself";
+const UNPAIRED: &str = "No source has the name of this test";
+const UNRUN: &str = "No check in checks.json runs its tests";
+const TOO_MANY: &str = "A program has at most 256 areas";
+
+#[derive(clap::Args)]
+pub struct Options {
+    /// The project: the top folder of a Git repository with a checks.json.
+    repo: PathBuf,
+    /// What it is for and what matters in it, in your words.
+    #[arg(long, default_value = "")]
+    aim: String,
+    /// Units that the loop may spend. Two calls pay for one change that lands at once.
+    #[arg(long, default_value_t = 200, value_parser = clap::value_parser!(u64).range(1..))]
+    budget: u64,
+}
+
+#[derive(Serialize)]
+struct Area {
+    id: String,
+    files: BTreeSet<String>,
+    tests: BTreeSet<String>,
+    test: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct Draft<'a> {
+    version: u8,
+    repo: &'a Path,
+    aim: &'a str,
+    areas: Vec<Area>,
+    budget: u64,
+}
+
+fn folders(path: &str) -> impl Iterator<Item = &str> {
+    path.rsplit_once('/')
+        .map_or("", |(at, _)| at)
+        .split('/')
+        .filter(|at| !at.is_empty())
+}
+
+/// The name without its endings, as `mean` for `src/mean.rs` and `mean.test` for `mean.test.ts`.
+fn stem(path: &str) -> &str {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.rsplit_once('.').map_or(name, |(stem, _)| stem)
+}
+
+/// The same name however a language spells it.
+fn plain(name: &str) -> String {
+    name.to_lowercase().replace('-', "_")
+}
+
+/// What a test is for, by its own name: `test_mean.py`, `mean_test.go`, `mean.spec.ts` and
+/// `MeanTest.java` are for `mean`. Nothing if the file is no test.
+fn subject(path: &str, every: &BTreeSet<String>) -> Option<String> {
+    let name = stem(path);
+    let ends = [
+        ".test", ".spec", "_test", "_spec", "-test", "-spec", "Tests", "Test", "Spec",
+    ];
+    let bare = ends.iter().find_map(|end| name.strip_suffix(end));
+    let bare = bare.or_else(|| name.strip_prefix("test_"));
+    if let Some(bare) = bare.filter(|bare| !bare.is_empty()) {
+        return Some(plain(bare));
+    }
+    // In these languages every file in such a folder is one.
+    let kind = language(path)?;
+    let (at, _) = path.rsplit_once('/')?;
+    let last = at.rsplit('/').next().unwrap_or(at);
+    let there = match at.strip_suffix("tests") {
+        Some(package) if one_of("rs", kind) => every.contains(&format!("{package}Cargo.toml")),
+        _ => one_of("js", kind) && one_of(last, TESTS),
+    };
+    there.then(|| plain(name))
+}
+
+/// Code that a test can be for, as far as a name can tell.
+fn is_source(path: &str) -> bool {
+    let name = stem(path);
+    let ends = [".config", ".d", ".stories"];
+    !one_of(name, SETUP) && !one_of(name, TESTS) && !ends.iter().any(|end| name.ends_with(end))
+}
+
+/// What a source is called in the name of its test. `parser/mod.rs` and `parser/index.ts` are
+/// `parser`.
+fn called(path: &str) -> String {
+    let name = stem(path);
+    let folder = folders(path).last().filter(|_| one_of(name, "mod index"));
+    plain(folder.unwrap_or(name))
+}
+
+/// The one of these sources that lies nearest to the test, if only one does.
+fn nearest<'a>(test: &str, sources: &[&'a String]) -> Option<&'a String> {
+    let near: BTreeSet<_> = folders(test).collect();
+    let far = |path: &str| {
+        let (same, other): (Vec<_>, Vec<_>) = folders(path).partition(|at| near.contains(at));
+        (usize::MAX - same.len(), other.len())
+    };
+    let least = sources.iter().map(|path| far(path)).min()?;
+    let mut all = sources.iter().filter(|path| far(path) == least);
+    all.next().filter(|_| all.next().is_none()).copied()
+}
+
+/// A short name that no other area has.
+fn name(path: &str, used: &mut BTreeSet<String>) -> String {
+    let fit = |text: &str| {
+        let keep = |c: char| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        };
+        let text: String = text.to_lowercase().chars().map(keep).collect();
+        let text = text.trim_matches('-');
+        text[text.len().saturating_sub(28)..]
+            .trim_matches('-')
+            .to_owned()
+    };
+    let mut parts: Vec<_> = folders(path).collect();
+    let mut id = fit(&called(path));
+    while (id.is_empty() || used.contains(&id)) && !parts.is_empty() {
+        id = fit(&format!("{}-{id}", parts.pop().unwrap_or_default()));
+    }
+    let base = if id.is_empty() { "area".into() } else { id };
+    let mut all = (2..).map(|n| format!("{base}-{n}"));
+    let mut id = base.clone();
+    while !used.insert(id.clone()) {
+        id = all.next().unwrap_or_default();
+    }
+    id
+}
+
+type Left = BTreeMap<&'static str, BTreeSet<String>>;
+
+/// Put each test with the source that it is named after. The rest comes back with a reason.
+fn pair(every: &BTreeSet<String>, project: &str) -> (Vec<Area>, Left) {
+    let own = |path: &&String| {
+        source_path(path) && language(path).is_some() && !begins(path) && !aside(path)
+    };
+    let code: Vec<_> = every.iter().filter(own).collect();
+    let subject = |path: &&String| Some(((*path).clone(), subject(path, every)?));
+    let tests: BTreeMap<_, _> = code.iter().filter_map(subject).collect();
+    let sources = code.into_iter();
+    let sources = sources.filter(|path| !tests.contains_key(*path) && is_source(path));
+    let sources: Vec<_> = sources.collect();
+    let (mut found, mut alone) = (BTreeMap::<String, BTreeSet<String>>::new(), BTreeSet::new());
+    for (test, subject) in tests {
+        let same = |path: &&String| called(path) == subject && language(path) == language(&test);
+        let same: Vec<_> = sources.iter().copied().filter(same).collect();
+        match nearest(&test, &same).cloned() {
+            Some(source) => found.entry(source).or_default().insert(test),
+            None => alone.insert(test),
+        };
+    }
+    let needs = |path: &&String| {
+        let apart = |at: &str| one_of(at, ASIDE) || one_of(at, TESTS);
+        !found.contains_key(*path) && !folders(path).any(apart)
+    };
+    let mut left: BTreeSet<_> = sources.into_iter().filter(needs).cloned().collect();
+    let (mut used, mut areas) = (BTreeSet::new(), vec![]);
+    for (source, tests) in found {
+        // What lies in a folder of that name belongs to it.
+        let at = source.rsplit_once('.').map_or("", |(at, _)| at);
+        let folder = at.strip_suffix("/mod").or(at.strip_suffix("/index"));
+        let folder = format!("{}/", folder.unwrap_or(at));
+        let (mut files, rest): (BTreeSet<_>, _) = left.into_iter().partition(|path| {
+            let below = path.strip_prefix(&folder);
+            below.is_some_and(|name| !name.contains('/'))
+        });
+        left = rest;
+        files.insert(source.clone());
+        let id = name(&source, &mut used);
+        areas.push(Area {
+            id,
+            files,
+            tests,
+            test: vec![],
+        });
+    }
+    if areas.is_empty() && !alone.is_empty() && (1..=SMALL).contains(&left.len()) {
+        areas.push(Area {
+            id: name(project, &mut used),
+            files: std::mem::take(&mut left),
+            tests: std::mem::take(&mut alone),
+            test: vec![],
+        });
+    }
+    (areas, BTreeMap::from([(UNTESTED, left), (UNPAIRED, alone)]))
+}
+
+/// The files of its newest commit. Only these count for the loop.
+fn committed(repo: &Path) -> Result<BTreeSet<String>> {
+    ensure!(
+        repo.join(".git").exists(),
+        "{} must be the top folder of a Git repository",
+        repo.display()
+    );
+    let list = ["ls-tree", "-r", "-z", "--name-only", "HEAD"];
+    let list = transport::run(
+        transport::project_command(repo, &list)?,
+        &[],
+        60_000,
+        64 << 20,
+    )?;
+    ensure!(list.success, "the project has no commit yet");
+    let text = String::from_utf8_lossy(&list.stdout);
+    let names = text.split('\0').filter(|name| !name.is_empty());
+    Ok(names.map(str::to_owned).collect())
+}
+
+/// One command that runs all of these, one after the other.
+fn joined(mut runs: Vec<Vec<String>>) -> Vec<String> {
+    if runs.len() == 1 {
+        return runs.remove(0);
+    }
+    let all: Vec<_> = runs.iter().map(|run| super::offer::words(run)).collect();
+    vec!["sh".into(), "-c".into(), all.join(" && ")]
+}
+
+pub(crate) fn write(opts: &Options) -> Result<Value> {
+    let file = Path::new(FILE);
+    ensure!(
+        fs::symlink_metadata(file).is_err(),
+        "{FILE} is already here, and stays as it is"
+    );
+    let every = committed(&opts.repo)?;
+    ensure!(
+        every.contains(checks::FILE),
+        "the loop needs the checks of the project. In it, run `spool check --write` and commit {}",
+        checks::FILE
+    );
+    let plan = fs::read(opts.repo.join(checks::FILE))?;
+    let repo = opts.repo.canonicalize()?;
+    let project = repo.file_name().unwrap_or_default().to_string_lossy();
+    let (found, mut left) = pair(&every, &project);
+    let mut areas = vec![];
+    for mut area in found {
+        let tests: Vec<_> = area.tests.iter().map(String::as_str).collect();
+        let why = match checks::alone(&plan, &tests, &repo)? {
+            Some(_) if areas.len() == MOST => TOO_MANY,
+            Some(runs) => {
+                area.test = joined(runs);
+                areas.push(area);
+                continue;
+            }
+            None => UNRUN,
+        };
+        left.entry(why).or_default().extend(area.files);
+    }
+    left.retain(|_, files| !files.is_empty());
+    let left = left
+        .iter()
+        .map(|(why, files)| json!({"why":why,"files":files}));
+    let mut out = json!({"version":1,"file":FILE,"left_out":left.collect::<Vec<_>>()});
+    if areas.is_empty() {
+        out["status"] = json!("nothing found");
+        out["note"] =
+            json!("No test here has the name of a source. Write it by hand: spool docs improve");
+        return Ok(out);
+    }
+    let mut new = tempfile::NamedTempFile::new_in(".")?;
+    let draft = Draft {
+        version: 1,
+        repo: &opts.repo,
+        aim: &opts.aim,
+        areas,
+        budget: opts.budget,
+    };
+    new.write_all(checks::page(&draft)?.as_bytes())?;
+    new.persist_noclobber(file)?;
+    out["status"] = json!("written");
+    let row = |area: &Area| json!({"id":area.id,"files":area.files.len(),"test":super::offer::words(&area.test)});
+    out["areas"] = draft.areas.iter().map(row).collect();
+    out["next"] = json!("spool improve run improve.json --plan");
+    Ok(out)
+}
