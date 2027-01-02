@@ -195,8 +195,10 @@ A writer returns whole files, and `null` for one that should go. A reader return
 brief and `"edits": {}`. Spool
 cuts a brief at 4,096 bytes and refuses fields it does not know. `tokens` is
 optional. The request has to fit in the worker's `context_bytes`, and both sides
-in 2 MiB. After `timeout_ms` Spool ends the worker. Stop before that, end your agent
-and say so.
+in 2 MiB. Spool's own worker with [`--project`](providers.md#let-an-agent-use-its-own-tools)
+tells its agent only the names of the files, so what they hold does not count there for
+`context_bytes`. After `timeout_ms` Spool ends the worker. Stop before that, end your
+agent and say so.
 
 A writer that finds nothing to change returns `"edits": {}` too, and says why in its brief.
 That is no proposal, so another one is asked. Spool keeps what it said.

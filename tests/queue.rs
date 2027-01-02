@@ -4796,6 +4796,48 @@ fn shift_ends(q: &Queue) {
     }
 }
 
+/// It is told the names of the files and opens them in its own copy of the project.
+#[test]
+fn an_agent_that_opens_the_files_itself_takes_a_job_with_large_ones() {
+    let q = oversized_queue(20_000);
+    let kit = q.root().join("kit");
+    fs::create_dir(&kit).unwrap();
+    fs::write(kit.join("worker.py"), SPLIT_WORKER).unwrap();
+    q.edit_pool(|pool| {
+        let command = json!([
+            "python3",
+            "-I",
+            "-S",
+            kit.join("worker.py"),
+            "a",
+            "--project",
+            "."
+        ]);
+        pool["resources"]["b"]["command"] = command;
+        pool["resources"]["b"]["context_bytes"] = json!(20_000);
+        pool["resources"]["b"]["disabled"] = json!(false);
+    });
+    add_split_job(&q, "wide", 220_000, 220_000);
+    shift_ends(&q);
+    q.status("wide", "verified", 1);
+    let job = q.json(&["status", "wide"]);
+    assert_eq!(
+        (&job["writer"], &job["parts"]),
+        (&json!("b"), &Value::Null),
+        "{job}"
+    );
+
+    // What it is told still has to fit.
+    let goal = "Make both files ok. ".repeat(1_500);
+    let long = q.root().join("wide/m.json");
+    let mut mission: Value = serde_json::from_slice(&fs::read(&long).unwrap()).unwrap();
+    mission["goal"] = json!(goal);
+    fs::write(&long, mission.to_string()).unwrap();
+    q.json(&["add", "wide/m.json", "--id", "long"]);
+    shift_ends(&q);
+    assert_eq!(q.json(&["status", "long"])["reason"], "no_eligible_route");
+}
+
 #[test]
 fn a_smaller_job_can_take_a_file_of_the_whole_away() {
     let q = oversized_queue(393_216);

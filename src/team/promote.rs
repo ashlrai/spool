@@ -69,7 +69,7 @@ fn audience(pool: &Pool, team: &Team, worker: &str, snapshot: &Snapshot) -> Resu
     let fits = |name: &String, bytes| {
         let r = &pool.resources[name];
         allowed.contains(name)
-            && r.input_limit() >= bytes
+            && r.room(sizes.text) >= bytes
             && m.requires.iter().all(|need| r.capabilities.contains(need))
     };
     ensure!(
