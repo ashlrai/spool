@@ -124,6 +124,14 @@ main() {
       stop "On Linux the app is a package for Debian and Ubuntu. Without --app you get the command line." ;;
   esac
 
+  if command -v sha256sum >/dev/null; then
+    sum=sha256sum
+  elif command -v shasum >/dev/null; then
+    sum="shasum -a 256"
+  else
+    stop "Need sha256sum or shasum to check the download."
+  fi
+
   to=${SPOOL_INSTALL_DIR:-$HOME/.local/bin}
   mkdir -p "$to"
   to=$(cd "$to" && pwd)
@@ -151,7 +159,6 @@ main() {
       if command -v gzip >/dev/null 2>&1 && grep -qF "  $compressed" SHA256SUMS; then asset=$compressed; fi
       ;;
   esac
-  if command -v sha256sum >/dev/null; then sum=sha256sum; else sum="shasum -a 256"; fi
   has=$("$to/spool" --version 2>/dev/null || true)
   has=${has#spool }
   if [ -x "$to/spool" ] && [ "$($sum <"$to/spool")" = "$(sed -n "s/ [ *]$name\$//p" SHA256SUMS)  -" ]; then

@@ -229,6 +229,12 @@ test('a note on a line of a patch goes back with it',async({page,native})=>{
   // A note that is still being written goes along, too.
   await line('value.txt, old line 1: -before').click()
   await on('old line 1').fill('Name who asked for it.')
+  // Also once its window was closed meanwhile.
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await page.locator('table.jobs').getByRole('button',{name:'fix-it',exact:true}).click()
+  await expect(on('old line 1')).toHaveValue('Name who asked for it.')
+  await expect(notes).toHaveCount(1)
 
   // Words for all of it are not needed then. If they leave no room, nothing is lost.
   const box=dialog.getByLabel('Comment on this patch')

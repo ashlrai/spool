@@ -1392,7 +1392,6 @@ fn there_is_never_a_second_supervisor() {
         .spawn()
         .unwrap();
     place.start("--name a queue work --live --for-seconds 1");
-    place.json(&["service", "stop", "b"]);
     place.json(&["service", "stop", "c"]);
     let count = place.events("upkeep").len();
     place.until("two more rounds", || {
@@ -1401,10 +1400,15 @@ fn there_is_never_a_second_supervisor() {
     assert_eq!(place.events("began").len(), 1);
     assert!(other.try_wait().unwrap().is_none());
 
-    // It goes on once the first one is gone.
+    // It goes on once the first one is gone. One that ended by itself a moment ago, such as
+    // `a`, begins again only after a minute.
+    let starts = place.until_status("b", "running")["starts"].as_u64();
     place.system("power-off");
     place.until("the other one", || place.events("began").len() == 2);
-    place.until_status("a", "running");
+    place.until("the same command", || {
+        let row = &place.status()["commands"]["b"];
+        row["status"] == "running" && row["starts"].as_u64() > starts
+    });
     place.json(&["service", "stop"]);
     assert!(other.wait().unwrap().success());
     place.end();

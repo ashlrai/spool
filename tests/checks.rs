@@ -2944,7 +2944,8 @@ fn a_first_plan_has_the_usual_tests_of_each_language() {
     let rake = "require \"rake/testtask\"\nRake::TestTask.new\n";
     type Row<'a> = (&'a [(&'a str, &'a str)], &'a str, &'a str);
     let cmake = "project(sums CXX)\nenable_testing()\n";
-    let rows: [Row; 15] = [
+    let script = r#"{"scripts":{"test":["@php tests/run.php","@lint"],"lint":"php -l src"}}"#;
+    let rows: [Row; 17] = [
         (
             &[("CMakeLists.txt", cmake), ("src/mean.cpp", "\n")],
             "sh -c cmake -S . -B build && cmake --build build --parallel 4 && \
@@ -3009,6 +3010,23 @@ fn a_first_plan_has_the_usual_tests_of_each_language() {
             "composer install --no-interaction --no-progress",
         ),
         (
+            &[("composer.json", script), ("src/Mean.php", "\n")],
+            "composer test",
+            "composer install --no-interaction --no-progress",
+        ),
+        (
+            &[
+                ("lib/Mean.pm", "\n"),
+                ("t/mean.t", "\n"),
+                (
+                    "Makefile.PL",
+                    "use ExtUtils::MakeMaker;\nWriteMakefile(A => 1);\n",
+                ),
+            ],
+            "prove -lr t",
+            "",
+        ),
+        (
             &[
                 ("Gemfile", "\n"),
                 ("lib/mean.rb", "\n"),
@@ -3046,7 +3064,7 @@ fn a_first_plan_has_the_usual_tests_of_each_language() {
         repo.git(&["add", "-A"]);
         for name in [
             "mvn", "gradle", "dotnet", "swift", "mix", "php", "composer", "bundle", "rake",
-            "cmake", "ctest", "meson", "deno", "flutter",
+            "cmake", "ctest", "meson", "deno", "flutter", "prove",
         ] {
             repo.program(name, tool);
         }
@@ -3738,6 +3756,145 @@ fn a_first_plan_has_one_row_for_many_packages_that_are_alike() {
     let said = repo.spool(&["--list"]).output().unwrap();
     let said = String::from_utf8_lossy(&said.stderr).into_owned();
     assert!(said.contains("so it needs `each`"), "{said}");
+}
+
+/// Here too are stand-ins for the tools. Cargo stops at the first program with a test that fails,
+/// and pytest at a file that it cannot load.
+#[test]
+fn a_first_plan_leaves_out_the_few_tests_that_fail_already() {
+    let cargo = "#!/bin/sh\ncat Cargo.toml src/lib.rs > /dev/null\n\
+        case \"$*\" in *'--skip rows::old'*) ;; *) echo 'test rows::old ... FAILED'\n\
+        printf -- '---- rows::old stdout ----\\n\\nrows.rs:7: two and not one\\n\\n'; exit 101 ;; esac\n\
+        case \"$*\" in *'--skip src/lib.rs - rows'*) ;;\n\
+        *) echo 'test src/lib.rs - rows (line 7) ... FAILED'; exit 101 ;; esac\n\
+        echo 'test result: ok. 2 passed; 0 failed'\n";
+    let python = "#!/bin/sh\ncat rows.py tests/test_rows.py > /dev/null\n\
+        case \"$*\" in *'--ignore=tests/test_db.py'*) ;;\n\
+        *) echo \"ERROR tests/test_db.py - No module named 'db'\"; exit 2 ;; esac\n\
+        case \"$*\" in *'--deselect=tests/test_rows.py::test_old'*) echo '9 passed in 0.1s' ;;\n\
+        *) echo 'FAILED tests/test_rows.py::test_old - assert 1 == 2'; exit 1 ;; esac\n";
+    let go = "#!/bin/sh\ntest \"$1\" = mod && exit\ncat go.mod rows.go > /dev/null\n\
+        case \"$*\" in *'-skip ^TestRows$/^a\\+b$'*) echo 'ok  \trows\t0.1s' ;;\n\
+        *) printf -- '--- FAIL: TestRows (0.00s)\\n    --- FAIL: TestRows/a+b (0.00s)\\n'; exit 1 ;; esac\n";
+    let vitest = "#!/bin/sh\ncat src/a.test.ts > /dev/null\n\
+        case \"$*\" in *'-- --exclude=src/b.test.ts') echo '      Tests  5 passed (5)' ;;\n\
+        *) printf ' FAIL  src/b.test.ts > is old\\nAssertionError: 1\\n\\n Test Files  1 failed (1)\\n'\n\
+        exit 1 ;; esac\n";
+    let jest = "#!/bin/sh\ncat src/a.test.ts > /dev/null\n\
+        case \"$*\" in *'Patterns=src/b\\.test\\.ts') echo 'Tests:       5 passed, 5 total' ;;\n\
+        *) printf 'FAIL src/b.test.ts\\n  is old\\n\\nTest Suites: 1 failed, 1 total\\n'; exit 1 ;; esac\n";
+    let node = "#!/bin/sh\ncat src/a.test.ts > /dev/null\n\
+        case \"$*\" in *'-- --test-skip-pattern=^is old$') echo '# pass 5' ;;\n\
+        *) printf \"    not ok 1 - is old\\n      failureType: 'testCodeFailure'\\n      ...\\n\"\n\
+        printf \"not ok 1 - rows\\n  failureType: 'subtestsFailed'\\n  ...\\n# tests 2\\n\"\n\
+        exit 1 ;; esac\n";
+    let web = r#"{"scripts":{"test":"node --test"}}"#;
+    let test = "import pytest\ndef test_old(): pass\n";
+    for (files, tool, script, run, left_out) in [
+        (
+            &[("Cargo.toml", ""), ("src/lib.rs", "")][..],
+            "cargo",
+            cargo,
+            "cargo test -- --skip rows::old --skip src/lib.rs - rows",
+            &["rows::old", "src/lib.rs - rows"][..],
+        ),
+        (
+            &[
+                ("rows.py", ""),
+                ("tests/test_rows.py", test),
+                ("tests/test_db.py", test),
+            ],
+            "python3",
+            python,
+            "python3 -m pytest --ignore=tests/test_db.py --deselect=tests/test_rows.py::test_old",
+            &["tests/test_db.py", "tests/test_rows.py::test_old"],
+        ),
+        (
+            &[("go.mod", ""), ("rows.go", "")],
+            "go",
+            go,
+            "go test -skip ^TestRows$/^a\\+b$ ./...",
+            &["TestRows/a+b"],
+        ),
+        (
+            &[
+                ("package.json", web),
+                ("src/a.test.ts", ""),
+                ("src/b.test.ts", ""),
+            ],
+            "npm",
+            vitest,
+            "npm run test -- --exclude=src/b.test.ts",
+            &["src/b.test.ts"],
+        ),
+        (
+            &[
+                ("package.json", web),
+                ("src/a.test.ts", ""),
+                ("src/b.test.ts", ""),
+            ],
+            "npm",
+            jest,
+            "npm run test -- --testPathIgnorePatterns=/node_modules/ \
+             --testPathIgnorePatterns=src/b\\.test\\.ts",
+            &["src/b.test.ts"],
+        ),
+        (
+            &[
+                ("package.json", web),
+                ("src/a.test.ts", ""),
+                ("src/b.test.ts", ""),
+            ],
+            "npm",
+            node,
+            "npm run test -- --test-skip-pattern=^is old$",
+            &["is old"],
+        ),
+    ] {
+        let repo = Repo::plain(files);
+        repo.program(tool, script);
+        let Some(said) = drafted(&repo) else { return };
+        assert_eq!(said["checks"][0]["runs"], run, "{said}");
+        for test in left_out {
+            assert!(left(&said, test).contains("fails here already"), "{said}");
+        }
+        assert_eq!(said["left_out"].as_array().unwrap().len(), left_out.len());
+    }
+    // `unittest` cannot leave out a test, and pytest runs the same ones.
+    let unit = "import unittest\nclass A(unittest.TestCase): pass\n";
+    let repo = Repo::plain(&[
+        ("rows/__init__.py", ""),
+        ("rows/rows.py", ""),
+        ("rows/tests/__init__.py", ""),
+        ("rows/tests/test_rows.py", unit),
+    ]);
+    repo.program(
+        "python3",
+        "#!/bin/sh\ncat rows/rows.py > /dev/null\ncase \"$*\" in *--version) ;;\n\
+         *--deselect=rows/tests/test_rows.py::A::test_old) echo '9 passed in 0.1s' ;;\n\
+         *) echo 'FAILED rows/tests/test_rows.py::A::test_old - no network'; exit 1 ;; esac\n",
+    );
+    let Some(said) = drafted(&repo) else { return };
+    let run = "python3 -m pytest --deselect=rows/tests/test_rows.py::A::test_old";
+    assert_eq!(said["checks"][0]["runs"], run);
+    assert!(left(&said, "python3 -m unittest").contains("fails here"));
+    // It tells what each of them said.
+    let repo = Repo::plain(&[("Cargo.toml", ""), ("src/lib.rs", "")]);
+    repo.program("cargo", cargo);
+    let (_, said) = repo.check(&["--write"]);
+    assert_eq!(said["left_out"][0]["end"], "rows.rs:7: two and not one");
+    // Where more fail than that, something else is wrong.
+    let many: String = (0..11)
+        .map(|n| format!("echo 'test t{n} ... FAILED'\n"))
+        .collect();
+    let repo = Repo::plain(&[("Cargo.toml", ""), ("src/lib.rs", "")]);
+    repo.program(
+        "cargo",
+        &format!("#!/bin/sh\ncat src/lib.rs\n{many}exit 101\n"),
+    );
+    let (_, said) = repo.check(&["--write"]);
+    assert_eq!(said["status"], "nothing found");
+    assert!(left(&said, "cargo test").contains("fails here"), "{said}");
 }
 
 #[test]

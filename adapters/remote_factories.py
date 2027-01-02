@@ -2,8 +2,12 @@
 """See the factories that run on other computers in one list.
 
 The app's factory switcher only knows the factories of this computer. An owner
-can name others in `remote-factories.json`: an SSH alias and a pool folder for
-each. This reads every one with the fixed read-only command
+can name others in `remote-factories.json`, an SSH alias and a pool folder for
+each:
+
+    {"factories": [{"host": "mini", "pool": "~/spool-home"}]}
+
+This reads every one with the fixed read-only command
 
     spool --pool FOLDER/pool.json queue status --json --all
 
@@ -85,7 +89,9 @@ def entry(raw):
     host, folder = raw.get("host"), raw.get("pool")
     if not isinstance(host, str) or not ALIAS.fullmatch(host):
         raise Refused("host is not a plain ssh name")
-    if not isinstance(folder, str) or not FOLDER.fullmatch(folder) \
+    if not isinstance(folder, str) or not folder.startswith(("/", "~/")):
+        raise Refused("pool is the folder of the factory there, such as ~/spool-home")
+    if not FOLDER.fullmatch(folder) \
             or "//" in folder or ".." in folder:
         raise Refused("pool folder has characters a shell would read")
     timeout = raw.get("timeout", LIMIT)

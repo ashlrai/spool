@@ -103,6 +103,29 @@ test('the rack groups uniquely bound windows by account rather than by mark, and
   expect(errors).toEqual([])
 })
 
+test('unread known and custom Grok windows retain only uniquely bound account names',async({page})=>{
+  const {rack,errors}=await usage(page,'light',row=>{
+    const missing=()=>row(null,0,'missing observation')
+    const windows={'grok-week':missing(),'grok-team-monthly':row(600,100),'grok-team-bot':missing(),'grok-shared':missing()}
+    const account=(id:string,name:string,limits:Limit[]):Account=>({id,name,kind:'Subscription',mark:'grok',state:'ready',groups:[],workers:[],limits})
+    const limit=(id:string,name:string):Limit=>({id,name,state:'unread'})
+    return {windows,accounts:[
+      account('personal','Grok Personal',[limit('grok-week','Weekly'),limit('grok-shared','Shared')]),
+      account('team','Grok Team',[{id:'grok-team-monthly',name:'Models monthly',state:'current',percent_left:6},limit('grok-team-bot','Bot weekly'),limit('grok-shared','Shared')]),
+    ]}
+  })
+  await expect(rack.locator('.shelf').filter({has:page.getByRole('heading',{name:'Grok Team',exact:true})})).toContainText('6% left')
+  const unread=page.locator('.unreadNote')
+  await expect(unread).toContainText('Grok Personal Weekly')
+  await expect(unread).toContainText('Grok Team Bot weekly')
+  await expect(unread).toContainText('grok-shared')
+  await expect(unread).not.toContainText('Grok Personal Shared')
+  await expect(unread).not.toContainText('Grok Team Shared')
+  await expect(unread.locator('.spoolGauge.unread')).toHaveCount(1)
+  await expect(unread).not.toContainText('0% left')
+  expect(errors).toEqual([])
+})
+
 test('the plans that agents draw from stand first, and no reading moves them',async({page})=>{
   const plan=(id:string,name:string,window:string,kind='Subscription'):Account=>({id,name,kind,state:'ready',groups:[],workers:[],limits:[{id:window,name:'Weekly',state:'current'}]})
   const worker=(windows:string[],off=false)=>({group:'plan',billing:'subscription',windows,off,remote:false,state:'ready',blocked:null,capabilities:[],units:1,slot_limit:1}) as unknown as Snapshot['workers'][string]

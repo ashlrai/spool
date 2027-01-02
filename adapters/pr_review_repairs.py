@@ -15,8 +15,9 @@ listed by ID as left over, never cut in the middle without saying so. Outdated
 threads and comments on files outside the writable files of the job are listed
 apart and left out.
 
-By default it prints the draft and a sha256. Only --submit with that sha256
-hands it in, and it refuses when the head or the comments changed since.
+By default it prints the draft and a sha256, and below them the command that
+hands it in. Only --submit with that sha256 does, and it refuses when the head
+or the comments changed since.
 Nothing is posted to GitHub.
 
 `spool queue revise JOB --id ID --pull NUMBER` runs this with --fetch and hands
@@ -28,6 +29,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import unicodedata
@@ -323,6 +325,7 @@ def run(args):
     draft, lists = draft_of(said, writable, args.limit)
     # This names what was seen: head, checks, every comment and what may be written.
     sha = hashlib.sha256(encode({**said, "writable": sorted(writable)})).hexdigest()
+    require(args.submit != "", "submit_needs_the_sha256_of_the_draft")
     require(args.submit is None or args.submit == sha,
             "changed_since_the_draft_print_it_again")
     rev = args.id or f"rev-{sha[:16]}"
@@ -339,6 +342,16 @@ def run(args):
 class Parser(argparse.ArgumentParser):
     def error(self, _):
         raise Refused("arguments_check_help")
+
+
+def hand_in_with(argv, *more):
+    """Print the same command with what hands it in, for whoever typed it. Spool itself starts this
+    without a file, and hands it in on its own."""
+    if sys.argv[0].endswith(".py"):
+        windows = os.name == "nt"
+        words = ["python" if windows else "python3", sys.argv[0], *argv, *more]
+        line = subprocess.list2cmdline(words) if windows else shlex.join(words)
+        print(f"Nothing was handed in. This does it:\n  {line}", file=sys.stderr)
 
 
 def parse(argv):
@@ -361,7 +374,7 @@ def parse(argv):
     parser.add_argument("--limit", type=int, default=LIMIT, metavar="BYTES",
                         help="how long the draft can be")
     parser.add_argument("--spool", default="spool", help="the spool program")
-    parser.add_argument("--submit", metavar="SHA256",
+    parser.add_argument("--submit", metavar="SHA256", nargs="?", const="",
                         help="the printed sha256; hands the draft in only if nothing changed")
     return parser.parse_args(argv)
 
@@ -373,7 +386,9 @@ def main():
         reason = str(exc) if isinstance(exc, Refused) else type(exc).__name__
         print(encode(dict(version=1, state="refused", why=reason)).decode())
         return 2
-    print(encode(result).decode())
+    print(encode(result).decode(), flush=True)
+    if result["state"] == "draft" and result["draft"]:
+        hand_in_with(sys.argv[1:], "--submit", result["sha256"])
     return 0
 
 

@@ -33,25 +33,33 @@ fn report(args: &[String], timeout_ms: u64) -> Result<Value> {
     }
     if said["status"] == "failed" {
         let word = |key: &str| said[key].as_str().unwrap_or_default();
-        let last = |key: &str, most: usize| {
+        let lines = |key: &str, most: usize, between: &str| {
             let lines = word(key).lines().filter(|line| !line.trim().is_empty());
-            let mut lines: Vec<_> = lines.rev().take(most).collect();
+            let mut lines: Vec<_> = lines.rev().take(most).map(show::line).collect();
             lines.reverse();
-            show::line(&lines.join(" "))
+            lines.join(between)
         };
+        let mut output = String::new();
         // Without the folder only its branch is there.
         let there = Path::new(word("dir")).exists();
         let why = if word("reason") == "setup_failed" {
-            let last = last("setup_output", 1);
-            let how = match said["setup_code"].as_i64() {
+            let last = lines("setup_output", 1, "");
+            let mut how = match said["setup_code"].as_i64() {
                 None => "could not run, or took longer than 15 minutes".into(),
-                Some(code) if last.is_empty() => format!("ended with {code}"),
-                Some(code) => format!("ended with {code}: {last}"),
+                Some(code) => format!("ended with {code}"),
             };
+            if !last.is_empty() {
+                how += &format!(": {last}");
+            }
+            // The last line of some only says where they keep the whole story.
+            let end = lines("setup_output", 20, "\n  ");
+            if end != last {
+                output = format!("\nThe end of what it said:\n  {end}");
+            }
             format!("the setup of the working copy {how}")
         } else {
             // Git first says what was wrong, and in its last line only that it gave up.
-            let last = last("output", 3);
+            let last = lines("output", 3, " ");
             let how = if there { "finished" } else { "made" };
             format!(
                 "the working copy was not {how}: {}",
@@ -67,7 +75,7 @@ fn report(args: &[String], timeout_ms: u64) -> Result<Value> {
             (place, what) = (made(&said), "it");
         }
         bail!(
-            "{why}. The job was not added.{place}\nTo try again, take {what} away first:\n  {}",
+            "{why}. The job was not added.{place}{output}\nTo try again, take {what} away first:\n  {}",
             away.join("\n  ")
         );
     }

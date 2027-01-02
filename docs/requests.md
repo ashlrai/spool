@@ -26,6 +26,10 @@ Give “@spool the export forgets the last row” to an agent?
 to pass and what it may cost. A request only adds its words to the goal, as a quotation. Nobody
 who asks can choose a command, a file or a check, and nothing starts without your yes.
 
+Spool reads the whole mission before the first look and names a mistake in it. If you change it
+later, the next look gives the new one to every request that still waits for your answer. A draft
+in `.spool/requests` that you changed by hand stays as it is, and so does one with an answer.
+
 Spool only reads there. It writes no comment, moves no issue and sends no message.
 
 ## The check has to be able to fail
@@ -39,6 +43,7 @@ test that fails without the change and passes with it:
 {
   "version": 1,
   "family": "fix",
+  "budget": 2,
   "goal": "Do what is asked for below. Add a test to test_export.py that fails without your change.",
   "root": "../my-project",
   "files": ["export.py", "test_export.py"],
@@ -65,9 +70,12 @@ You need [`gh`](https://cli.github.com), signed in with an account that can read
 spool requests github OWNER/REPO --mention fix.json --pull-request review.json
 ```
 
-- `--mention` is for comments that mention Spool, with or without `@`. Only those of owners,
-  members and collaborators count. `--name` changes the name to look for.
-- `--pull-request` is for new pull requests from the project itself. One from a fork is never
+- `--mention` is for comments that mention Spool, with or without `@`: below an issue or a pull
+  request, on a line of one, and in a review. Only those of owners, members and collaborators count.
+  `--name` changes the name to look for.
+- `--pull-request` is for new pull requests from the project itself. The job gets the title, the
+  link and the change as a quotation, up to 30,000 letters of it. The question says how much that is.
+  The files of the job are those in your folder, without the change. One from a fork is never
   taken. [Let good changes from strangers land](strangers.md) is for those.
 
 The first look only notes where it began. You are asked about what comes after it.
@@ -83,8 +91,7 @@ spool requests jira --site example.atlassian.net --project APP --email you@examp
 
 The question follows its issue. The next look gives it the new words of an issue that somebody
 edited, and takes it away once the issue is closed or has lost the label. A job goes on with what it
-began with. A draft in `.spool/requests` that you changed by hand stays as you wrote it, and Spool
-says so when its issue says something else by now.
+began with. If you changed a draft by hand, Spool says so when its issue says something else by now.
 
 Several labels, teams, projects and sites can go on side by side, each with a mission of its own. An
 issue with two of your labels is asked about once.

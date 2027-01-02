@@ -1,5 +1,5 @@
 import { connectable, pretty } from './model'
-import type { StarterProvider } from './types'
+import type { Entry, StarterProvider, Worker } from './types'
 
 // How products are written. An unknown name is shown as it came.
 const names = new Map(Object.entries({
@@ -41,3 +41,9 @@ export function loginOf(provider?:string|null,host?:string|null){
   const tool=services.find(x=>x.id===(provider==='claude-code'?'claude':provider))
   return tool&&(hostName(host)!=='This computer'&&tool.remote||tool.login)
 }
+/** The same for an agent. One with an account of its own is named, since the command of the tool
+ * would sign in the first account again. That is only shown, so it never gets to the clipboard. */
+export const ownLogin=({sign_in,peer}:Pick<Worker,'sign_in'|'peer'>)=>sign_in&&'spool access --sign-in '+sign_in+(peer?' --host '+peer:'')
+/** Whether an entry of the inbox is about the sign-in of this tool there, or of an account of its own. */
+export const isSignIn=(e:Entry,provider?:string|null,host?:string|null,own?:string|null)=>e.kind==='signin'&&e.provider===provider&&e.host===(host??'local')&&
+  /^(-\d+)?$/.test(e.id.replace('signin-'+[provider,own,host??'local'].filter(Boolean).join('-'),''))

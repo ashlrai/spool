@@ -196,20 +196,27 @@ pub(crate) fn changed_lines(state: &Path, mission_path: &Path, id: &str) -> Resu
     Ok(lines.context("no changed lines")?.1.into())
 }
 
-/// `root` is the folder that the mission is about. Where that lies in a larger repository, the
-/// names begin at the top of it. Git passes over all others without a word.
-pub fn emit(state: &Path, mission_path: &Path, id: &str, root: &Path) -> Result<()> {
+/// The path from the top of the repository to this folder in it. Nothing where the folder is the
+/// top, or in no repository.
+pub(crate) fn above(root: &Path) -> Result<String> {
     let above = project_git(root, &["rev-parse", "--show-prefix"], &[], None);
     let above = above.ok().filter(|out| out.success);
     let above = above.map(|out| String::from_utf8(out.stdout)).transpose()?;
-    let above = above.unwrap_or_default();
-    let above = above.trim_end_matches('\n');
-    let named = |files: &Map<String>| -> Map<String> {
-        let named = |(name, text): (&String, &String)| (format!("{above}{name}"), text.clone());
-        files.iter().map(named).collect()
-    };
+    Ok(above.unwrap_or_default().trim_end_matches('\n').into())
+}
+
+/// The same files with names that begin at the top of the repository. Git passes over all others
+/// without a word.
+pub(crate) fn from_top(above: &str, files: &Map<String>) -> Map<String> {
+    let named = |(name, text): (&String, &String)| (format!("{above}{name}"), text.clone());
+    files.iter().map(named).collect()
+}
+
+/// `root` is the folder that the mission is about.
+pub fn emit(state: &Path, mission_path: &Path, id: &str, root: &Path) -> Result<()> {
+    let above = above(root)?;
     print(with_verified(state, mission_path, id, |before, after| {
-        diff(&named(before), &named(after))
+        diff(&from_top(&above, before), &from_top(&above, after))
     })?)
 }
 

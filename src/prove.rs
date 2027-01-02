@@ -459,8 +459,13 @@ fn filled(at: &Path) -> Option<Filled> {
         ".git" | "__pycache__" => Some(Filled::Cache),
         "node_modules" => Some(Filled::Packages),
         _ if at.join("pyvenv.cfg").is_file() => Some(Filled::Packages),
-        _ => checks::built(at).then_some(Filled::Cache),
+        _ => (checks::built(at) || bound(at)).then_some(Filled::Cache),
     }
+}
+
+/// Whether CMake built here. It notes the folder, and refuses to go on with that in a copy.
+fn bound(at: &Path) -> bool {
+    at.join("CMakeCache.txt").is_file() && !at.join("CMakeLists.txt").exists()
 }
 
 /// The files of the project below a folder, by their path from there, and what is there
@@ -1324,7 +1329,8 @@ fn before(opts: &Options, here: &Path, most: impl Fn() -> Option<u64>) -> Vec<St
             return Ok(vec![]);
         }
         let folder = Folder::new()?;
-        copy(here, folder.path())?;
+        let made = |at: &Path| filled(at) == Some(Filled::Cache);
+        copy_but(here, folder.path(), &made)?;
         for (name, text) in &back {
             match text {
                 Some(text) => {
@@ -1355,7 +1361,7 @@ fn runs_here(opts: &Options, project: &Path, here: &Path) -> Result<()> {
     }
     let passes =
         |dir: &Path| Ok::<_, anyhow::Error>(tried(opts.seconds, &opts.command, dir, None, None)?.0);
-    if passes(here)? == Some(true) {
+    if passes(here)? == Some(true) || no_test_yet(opts, &own.files, here) {
         return Ok(());
     }
     let whole = tagged("setup", Folder::new())?;
@@ -1372,6 +1378,17 @@ fn runs_here(opts: &Options, project: &Path, here: &Path) -> Result<()> {
          what they need, such as pyproject.toml. Packages in a folder of the project cannot come along"
     );
     tagged(FILES, Err(why))
+}
+
+/// Whether the tests fail only because there is none. The one that the change has to bring can go
+/// into a new file, and an empty one is there for it. Python's own programs end with 5 then.
+fn no_test_yet(opts: &Options, own: &BTreeMap<String, Vec<u8>>, here: &Path) -> bool {
+    let empty = |name: &String| {
+        let text = own.get(name).map(|text| String::from_utf8_lossy(text));
+        name.ends_with(".py") && text.is_some_and(|text| !text.contains("def "))
+    };
+    let run = || transport::run(tests(&opts.command, here, None), b"", 3_600_000, 1 << 20);
+    opts.test_file.iter().all(empty) && run().is_ok_and(|out| out.code == Some(5))
 }
 
 /// How a command ends on some files.

@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -113,6 +114,21 @@ class DiffNotesTests(unittest.TestCase):
         self.assertEqual(out, expected)
         # Without --submit nothing was sent: only the diff was read.
         self.assertEqual([c["argv"][:2] for c in self.calls()], [["queue", "patch"]])
+
+    def test_the_command_below_the_comment_hands_it_in(self):
+        # The page shows the command without what hands it in, and only the program knows the rest.
+        self.write_notes([note()])
+        words = [sys.executable, diff_notes.__file__, "job-1", str(self.notes), "--spool", str(self.spool)]
+        env = {**os.environ, **self.env}
+        seen = subprocess.run(words, env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(seen.returncode, 0, seen.stderr)
+        self.assertEqual(self.revise_calls(), [])
+        below = shlex.split(seen.stderr.splitlines()[-1])
+        self.assertEqual(below, ["python3", *words[1:], "--submit", "--id", "job-1-r2"])
+        sent = subprocess.run([words[0], *below[1:]], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(sent.returncode, 0, sent.stderr)
+        self.assertEqual([json.loads(c["stdin"])["text"] + "\n" for c in self.revise_calls()], [seen.stdout])
+        self.assertNotIn("handed in", sent.stderr)
 
     def test_submit_gives_the_same_comment_to_revise_once(self):
         self.write_notes([

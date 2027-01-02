@@ -22,6 +22,8 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 import logos
+import observed_work
+import observed_work_svg
 import type as letters
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -175,6 +177,8 @@ class WorkRows(HTMLParser):
             if tag == "img":
                 assert self.row["src"] is None and attrs.get("alt") == "", "unexpected tool mark"
                 self.row["src"] = attrs["src"]
+            elif tag == "i" and attrs.get("aria-hidden") == "true":
+                self.field = None
             elif tag == "span" and attrs.get("class") == "work-tip":
                 self.row["how"] = ""
                 self.field = "how"
@@ -192,7 +196,7 @@ class WorkRows(HTMLParser):
             return
         if tag == "code" and self.field == "how":
             self.row["how"] += "`"
-        elif tag == "small":
+        elif tag in ("small", "i"):
             self.field = "name"
         elif tag == "span":
             self.field = None
@@ -985,13 +989,35 @@ class Site(unittest.TestCase):
                 self.assertNotRegex(source, r"<(?:view|text|image|use)\b")
                 self.assertEqual(source, logos.readme(file.stem.removeprefix("tool-")), "run python3 brand/logos.py")
 
+    def test_observed_writer_receipt_and_fallbacks_are_reproducible(self):
+        script = (SITE / "story.js").read_text()
+        packed, = re.findall(r'observedReceipt=observedWork\("([A-Za-z0-9+/=]+)"\)', script)
+        self.assertEqual(packed, observed_work.pack())
+        for name, width, height, down, dark in [
+            ("observed", 900, 670, False, False),
+            ("observed-dark", 900, 670, False, True),
+            ("observed-long", 390, 2150, True, True),
+        ]:
+            with self.subTest(name=name):
+                source = (SITE / f"images/{name}.svg").read_text()
+                self.assertEqual(source, observed_work_svg.draw(width, height, down, dark))
+                self.assertEqual(source, (OUT / f"images/{name}.svg").read_text())
+                self.assertIn("Observed Spool work", source)
+        # The previous public author-time graph is still a distinct, available artifact.
+        self.assertIn('href="/images/land.svg"', (OUT / "index.html").read_text())
+        self.assertTrue((OUT / "images/land.svg").is_file())
+
     def test_tools_outside_the_catalog_have_sources_and_no_worker_cards(self):
         guide = (REPO / "docs/providers.md").read_text().split("### Tools outside the catalog")[1].split("\n### ")[0]
         names = re.findall(r"\[([^]]+)\]\(https://", guide)
         self.assertTrue(names)
         home = (OUT / "index.html").read_text()
-        after = home.split('<p class="yours">')[1].split("</section>")[0]
+        after = home.split('<section class="extra">')[1].split("</section>")[0]
         self.assertIn('href="/docs/providers#tools-outside-the-catalog"', after)
+        gallery = WorkRows(after).rows
+        self.assertCountEqual([row["name"] for row in gallery], names)
+        self.assertTrue(all(row["href"] == "/docs/providers#tools-outside-the-catalog" for row in gallery))
+        self.assertIn('Unlisted tools: check interfaces first.', after)
         workers = {row["name"] for row in json.loads((REPO / "adapters/agents.json").read_text())}
         for name in names:
             self.assertIn(name, after)
@@ -1017,12 +1043,12 @@ class Site(unittest.TestCase):
         cloud = {"name": "Spool Cloud", "mark": "spool", "how": "Sign in with GitHub if invited.",
                  "page": "docs/hosted.md#spool-cloud"}
         wanted = [coding, alone, workbenches + examples, others["models"], others["chat"], [cloud] + others["places"], others["requests"]]
-        collections = page.partition('<div class="works">')[2].partition('<p class="yours">')[0]
+        collections = page.partition('<div class="works">')[2].partition('<section class="extra">')[0]
         parts = re.findall(r'<div><h3>([^<]+)</h3><p>(.*?)</p></div><ul[^>]*>(.*?)</ul>', collections)
         self.assertEqual([title for title, _, _ in parts], [
             "Coding agents", "Persistent agents", "Apps for many agents", "Models", "Chat", "Where it runs", "Work requests"])
-        beta_link = ' <a href="/account">Sign in</a> with GitHub if invited.'
-        self.assertEqual(parts[5][1], "Spool Cloud is a paid private beta. Public signup is closed." + beta_link)
+        beta_link = ' <a href="/contact?topic=spool-cloud">Request access</a>. <a href="/pricing">Pricing</a>. <a href="/account">Sign in</a> if invited.'
+        self.assertEqual(parts[5][1], "Paid private beta." + beta_link)
         self.assertNotIn("Related guides", collections)
         self.assertNotIn("More agent tools", collections)
         # Independent read of the contribution column, not the runner's tried flag.
@@ -1036,7 +1062,7 @@ class Site(unittest.TestCase):
             expected = {row["name"]: row for row in names}
             # llms.txt keeps the evidence; the human homepage no longer grades the agents.
             count = sum(one["name"] in recorded for one in alone)
-            documented_about = f"{len(alone)} persistent agents listed. {count} have a contribution recorded here." if group == 1 else about.removesuffix(beta_link)
+            documented_about = f"{len(alone)} persistent agents listed. {count} have a contribution recorded here." if group == 1 else re.sub(r"<[^>]*>", "", about.removesuffix(beta_link))
             said = text.partition(f"### {title}\n\n{documented_about}\n\n")[2].partition("\n\n")[0]
             def documented_status(row):
                 if group == 1:
@@ -1054,12 +1080,15 @@ class Site(unittest.TestCase):
             self.assertEqual(said.replace("`", "") if compact else said, "\n".join(plain))
             for row in found:
                 one = expected[row["name"]]
-                if group == 2 and "file" in one:
+                if "badge" in one:
+                    path = None
+                elif group == 2 and "file" in one:
                     path = f'/images/workspaces/{one["file"]}'
                 else:
                     path = "/images/instinct.webp" if one["mark"] == "instinct" else f'/marks/{one["mark"]}.svg'
                 self.assertEqual(row["src"], path, row["name"])
-                self.assertTrue((OUT / path[1:]).is_file(), row["name"])
+                if path:
+                    self.assertTrue((OUT / path[1:]).is_file(), row["name"])
                 if group == 0:
                     if one.get("kind"):
                         how = ("Has finished jobs here." if one.get("tried") else "No completed job recorded here.") + f' `--connect {one["id"]} --project FOLDER`'

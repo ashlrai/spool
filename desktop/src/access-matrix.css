@@ -10,6 +10,7 @@
 .amTable thead th small{display:block;margin-top:4px;padding-left:24px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .amTable tbody :is(th,td){height:44px;padding:0;border-top:1px solid var(--rule);border-radius:0;background:none}
 .amTable .amName b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:550}
+.amTable .amName small{display:block;overflow:hidden;text-overflow:ellipsis;font-weight:430}
 .amCell{width:100%;height:36px;min-width:0;justify-content:flex-start;gap:8px;padding:0 8px;font-size:12px;font-weight:430}
 .amCell.warn{font-weight:550}
 .amDetails{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:32px;min-width:0;overflow-wrap:anywhere}
