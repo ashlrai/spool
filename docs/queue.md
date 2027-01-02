@@ -156,8 +156,9 @@ job fails before anybody is asked, and `spool queue revise` begins it anew.
 jobs that stands with them alone, so that nothing counts twice. Your check runs before the
 split, and if it passes, the job ends as `already_passing` and nobody is asked. Each agent hears
 that it does one part, and which files others change. A part
-that needs no change is no failure. If your check fails with all parts done, they go on one after
-the other. Each starts from what is there by then and hears
+that needs no change is no failure. If your check fails with all parts done, or breaks on what
+they made and not on the files as they came, they go on one after the other. Each starts from
+what is there by then and hears
 [your hint](protocol.md#tell-the-next-attempt-what-failed) and what the others said they did.
 That ends when the check passes, the budget is used or nobody finds more to change.
 Together they stay within the budget of the job: each may spend an equal share at first, and then

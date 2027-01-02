@@ -31,6 +31,14 @@ impl Queue<'_> {
         !self.unrouted().is_empty() || ids.iter().any(|id| busy(self, id).unwrap_or(false))
     }
 
+    /// The files of a split job as they came, if this run is of its last piece.
+    pub(crate) fn came(&self, run: &str) -> Option<Map<String>> {
+        let last = self.get(run.strip_prefix("q-")?).ok()?;
+        let piece = last.identity.piece.filter(|piece| piece.last)?;
+        let whole = self.get(&piece.of).ok()?;
+        Some(self.stored_snapshot(&whole).ok()?.files)
+    }
+
     /// Last jobs that no route can hold, and whose checks nobody ran yet.
     pub(super) fn unrouted(&self) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
         self.unrouted.lock().expect("last jobs without a route")
@@ -365,7 +373,7 @@ pub(super) fn check_without_route(
             verifier: snapshot.mission.verifier(&queue.path(id))?,
             plans: Default::default(),
         };
-        engine.assess(&snapshot.files)
+        engine.look(&snapshot.files, || queue.came(&join.run))
     };
     let cx = Cx {
         queue,

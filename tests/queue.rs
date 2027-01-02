@@ -4780,6 +4780,53 @@ fn a_split_job_without_the_budget_to_go_on_pays_for_nothing_more() {
     q.status("wide-r2", "verified", 2);
 }
 
+/// The first one breaks the check, as a test runner that cannot read a file does.
+const BREAKING_WORKER: &str = r#"
+import json, sys
+from pathlib import Path
+root = Path(__file__).parent
+if "--probe" in sys.argv:
+    print(json.dumps(dict(version=1,state="available",evidence="worker_ready")))
+    sys.exit(0)
+req = json.load(sys.stdin)
+with (root / "calls").open("a") as log:
+    print(*req["writable"], file=log)
+first = len((root / "calls").read_text().splitlines()) == 1
+text = ("broken" if first else "ok") + "\n" + "z" * int((root / "size").read_text())
+print(json.dumps(dict(brief="done", edits={name: text for name in req["writable"]})))
+"#;
+
+#[test]
+fn a_split_job_whose_parts_break_its_check_goes_on() {
+    let check = "from pathlib import Path; said = [Path(name).read_text().split('\\n')[0] for name in 'ab']; raise SystemExit(2 if 'broken' in said else said != ['ok'] * 2)";
+    // What the parts made together stays too large for an agent, or one has room for it.
+    for size in ["220000", "10"] {
+        let q = oversized_queue(393_216);
+        fs::write(q.root().join("split-worker.py"), BREAKING_WORKER).unwrap();
+        fs::write(q.root().join("size"), size).unwrap();
+        add_job_within(&q, "wide", [220_000; 2], check, (6, 2));
+        shift_ends(&q);
+        q.status("wide", "verified", 3);
+        assert_eq!(q.calls().lines().count(), 3, "{}", q.calls());
+    }
+}
+
+#[test]
+fn a_check_that_does_not_run_any_more_asks_no_part_again() {
+    let q = oversized_queue(393_216);
+    let gone = q.root().join("gone");
+    // It works until the parts are done, and then not for the files as they came either.
+    let check = format!(
+        "from pathlib import Path; done = Path('a').read_text() == 'ok\\n' == Path('b').read_text(); gone = Path({gone:?}); done and gone.touch(); raise SystemExit(2 if gone.exists() else 1)"
+    );
+    add_job_within(&q, "wide", [220_000; 2], &check, (6, 2));
+    shift_ends(&q);
+    let last = q.json(&["status", "wide-join"]);
+    assert_eq!(last["status"], "held", "{last}");
+    assert_eq!(last["reason"], "execution_error");
+    assert_eq!(q.calls().lines().count(), 2, "{}", q.calls());
+}
+
 #[test]
 fn a_split_job_that_failed_is_split_again_for_a_second_try() {
     let q = oversized_queue(393_216);
