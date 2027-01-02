@@ -103,8 +103,9 @@ pub(super) fn back(was: &Texts, is: &Texts, named: &[String]) -> Back {
             let (old, new) = (text(was, name), text(is, name));
             if let Some(mixed) = inline::with_tests_of(name, &new, &old) {
                 // They can be the same, and only the code is new.
-                if inline::with_tests_of(name, &new, &new).as_ref() != Some(&mixed) {
-                    back.insert(name.clone(), Some(mixed.into_bytes()));
+                let own = inline::with_tests_of(name, &new, &new);
+                if own.is_none_or(|own| own.text != mixed.text) {
+                    back.insert(name.clone(), Some(mixed.text.into_bytes()));
                 }
                 continue;
             }

@@ -891,6 +891,85 @@ fn a_rust_test_in_the_source_file_is_tried_on_the_code_from_before() {
     }
 }
 
+/// A build that fails is no answer of a test. Each of these passes on the code from before, or
+/// nobody can tell.
+#[test]
+fn a_rust_test_that_only_does_not_build_with_the_code_from_before_proves_nothing() {
+    const NOTHING: &str = "test-proves-nothing";
+    let size = |body: &str| format!("pub fn size(text: &str) -> usize {{\n    {body}\n}}\n");
+    let tests = |more: &str| {
+        format!(
+            "#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn one() {{\n        \
+             assert_eq!(size(\"a\"), 1)\n    }}\n{more}}}\n"
+        )
+    };
+    let test = |says: &str| format!("    #[test]\n    fn two() {{\n        {says}\n    }}\n");
+    let same = test("assert_eq!(size(\"ab\"), 2)");
+    let other = test("assert_eq!(size(\"\u{fc}\"), 1)");
+    let old = size("text.len()");
+    let new = size("text.chars().count()");
+    let set = "use std::collections::BTreeSet;\n";
+    let within = "pub fn twice(n: usize) -> usize {\n    n * 2\n}\n";
+    for (was, code, more, result) in [
+        // The code imports a name that the test has through `super`.
+        (
+            old.clone(),
+            format!(
+                "{set}{}",
+                size("BTreeSet::from_iter(text.char_indices()).len()")
+            ),
+            test("assert_eq!(size(\"ab\"), BTreeSet::from([1, 2]).len())"),
+            NOTHING,
+        ),
+        // Only the tests need it now.
+        (
+            format!("{within}{}", size("twice(text.len()) / 2")),
+            format!("#[cfg(test)]\n{within}{new}"),
+            test("assert_eq!(size(\"ab\"), twice(1))"),
+            NOTHING,
+        ),
+        // It is for tests alone, needs the new code and stands beside it.
+        (
+            old.clone(),
+            format!("{new}pub fn none() {{}}\n#[cfg(test)]\nfn help() {{\n    none()\n}}\n"),
+            same.clone(),
+            "tests-in-code",
+        ),
+        // In the module of the tests it says something.
+        (
+            old.clone(),
+            format!("{set}{new}pub fn of(all: BTreeSet<u8>) -> usize {{\n    all.len()\n}}\n"),
+            format!("    fn help() -> usize {{\n        of(BTreeSet::from([1]))\n    }}\n{other}"),
+            "proven",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git_repo(&root.join("app"));
+        put(
+            &root.join("original"),
+            &[("src/lib.rs", &(was + &tests("")))],
+        );
+        put(
+            &root.join("changed"),
+            &[("src/lib.rs", &(code + &tests(&more)))],
+        );
+        let build = "rustc -A warnings --edition 2021 --test src/lib.rs -o program && ./program -q";
+        let check = ["--test-file", "src/lib.rs", "--", "sh", "-c", build];
+        let alone = [&["--original", "../original"][..], &check].concat();
+        let side_by_side = [&["--parallel", "--seconds", "60"][..], &check].concat();
+        for said in [
+            in_project(root, &check),
+            in_project(root, &side_by_side),
+            said(&prove(&root.join("changed"), &alone)),
+        ] {
+            let why = said["failed"][0].as_str();
+            let why = why.or(said["status"].as_str());
+            assert_eq!(why, Some(result), "{more}: {said}");
+        }
+    }
+}
+
 fn put(root: &std::path::Path, files: &[(&str, &str)]) {
     for (name, text) in files {
         let at = root.join(name);

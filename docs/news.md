@@ -380,7 +380,9 @@ spool prove --original ../before --test-file test_app.py -- python3 -m unittest
 ```
 
 In Rust, tests often stand in the source file. Name that file. Of what is in it, only the
-items under `#[cfg(test)]` stay, and its code is put back as it was.
+items under `#[cfg(test)]` stay, and its code is put back as it was. That the two do not build
+together proves nothing if the reason is not in the module of the tests. So keep an import or a
+helper that only tests need in there.
 
 The tests run without the change in a copy, so they can also fail for want of packages, of a
 submodule or of something beside the folder. Spool puts the change into that copy as well. If

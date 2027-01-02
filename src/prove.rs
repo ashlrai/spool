@@ -144,6 +144,10 @@ pub fn hints() -> Map<String> {
             "Without your change the tests fail once and pass once on the same files, so they say nothing. Make the new test end the same way each time.",
         ),
         (
+            "tests-in-code",
+            "Something that only tests need stands among the code, so nobody can tell what your new test says without your change. Put it into the module of the tests, imports and helpers too. Where that is not possible, make the test do without it.",
+        ),
+        (
             "nothing-to-prove",
             "Nothing but the tests is new, so there is nothing to prove. Change the code that the new test is about. If it stands in a test file, give it a file of its own.",
         ),
@@ -329,9 +333,44 @@ fn lay(here: &Path, name: &str, top: &Path) -> Result<()> {
 }
 
 /// What a named test file holds without the change, if that is not all that it holds now.
-fn tests_alone(here: &Path, name: &str, original: &Path) -> Option<String> {
+fn tests_alone(here: &Path, name: &str, original: &Path) -> Option<inline::Mixed> {
     let read = |top: &Path| fs::read_to_string(top.join(name)).ok();
     inline::with_tests_of(name, &read(original)?, &read(here)?)
+}
+
+type Texts = BTreeMap<String, String>;
+
+/// The named files that hold tests beside their code.
+struct Apart {
+    /// As they are without the change.
+    texts: Texts,
+    /// What the tests have to fail on as well, and what those from before have to pass on. That
+    /// they fail can also be for the way in which these files were put together.
+    named: Option<Texts>,
+    bare: Option<Texts>,
+}
+
+impl Apart {
+    fn of(opts: &Options, here: &Path) -> Self {
+        let all = opts.test_file.iter();
+        let all = all.filter_map(|name| Some((name, tests_alone(here, name, &opts.original)?)));
+        let all: BTreeMap<_, _> = all.collect();
+        let each = |text: &dyn Fn(&inline::Mixed) -> String| {
+            let each = all
+                .iter()
+                .map(|(name, mixed)| ((*name).clone(), text(mixed)));
+            each.collect::<Texts>()
+        };
+        // Nobody has seen the tests from before pass where they are known to fail.
+        let asks =
+            |wanted: &dyn Fn(&inline::Mixed) -> bool| !opts.failing && all.values().any(wanted);
+        Self {
+            texts: each(&|mixed| mixed.text.clone()),
+            named: asks(&|mixed| mixed.named.is_some())
+                .then(|| each(&|mixed| mixed.named.as_ref().unwrap_or(&mixed.text).clone())),
+            bare: asks(&|mixed| mixed.stirred).then(|| each(&|mixed| mixed.bare.clone())),
+        }
+    }
 }
 
 fn tests(command: &[String], dir: &Path, share: Option<usize>) -> Command {
@@ -665,6 +704,11 @@ pub(crate) struct Proof {
     with: Files,
     /// Nothing, where only less code was asked for.
     without: Option<Files>,
+    /// The same once more, as in `Apart`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    named: Option<Files>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bare: Option<Files>,
     pub(crate) command: Vec<String>,
     /// The change with the tests and their settings as they were, if it touched any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -734,17 +778,29 @@ impl Proof {
             }
         } else if !opts.shorter {
             let was = tagged("prerequisites", few(&opts.original))?;
-            let mut paths: BTreeMap<_, _> = was.keys().map(|n| at(&opts.original, n)).collect();
             let mixed = tagged("setup", Folder::new())?;
-            for (i, name) in opts.test_file.iter().enumerate() {
-                let mut from = here.join(name);
-                if let Some(text) = tests_alone(here, name, &opts.original) {
-                    from = mixed.path().join(i.to_string());
+            let before = |new: &[String], texts: &Texts| {
+                let was = was.keys().map(|name| at(&opts.original, name));
+                let new = new.iter().map(|name| at(here, name));
+                let mut paths: BTreeMap<_, _> = was.chain(new).collect();
+                for (i, (name, text)) in texts.iter().enumerate() {
+                    let from = mixed.path().join(i.to_string());
                     tagged("setup", fs::write(&from, text))?;
+                    paths.insert(name.clone(), from);
                 }
-                paths.insert(name.clone(), from);
-            }
-            proof.without = Some(tagged("source", source.with(&files, &paths))?);
+                tagged("source", source.with(&files, &paths))
+            };
+            let apart = Apart::of(opts, here);
+            let named = apart.named.as_ref();
+            proof.without = Some(before(&opts.test_file, &apart.texts)?);
+            proof.named = named
+                .map(|texts| before(&opts.test_file, texts))
+                .transpose()?;
+            proof.bare = apart
+                .bare
+                .as_ref()
+                .map(|texts| before(&[], texts))
+                .transpose()?;
             proof.alone = alone(&opts.command, &was, &own, &opts.test_file);
             let back = old::back(&was, &own, &opts.test_file);
             if !back.is_empty() {
@@ -768,8 +824,10 @@ impl Proof {
     /// The files of each of its runs.
     pub(crate) fn trees(&self) -> impl Iterator<Item = &Files> {
         let old = self.old.as_ref().map(|(files, _)| files);
-        let all = [Some(&self.with), self.without.as_ref(), old];
-        all.into_iter().flatten().chain(&self.faults)
+        let more = [self.named.as_ref(), self.bare.as_ref(), old];
+        let all = [Some(&self.with), self.without.as_ref()];
+        let all = all.into_iter().chain(more).flatten();
+        all.chain(&self.faults)
     }
 
     /// Cached packages are copied into separate trees.
@@ -828,10 +886,7 @@ impl Proof {
                 (Some(_), None) => self.without(None, command, there, Some(took), None)?,
                 _ => passed,
             };
-            return Ok(match Self::verdict(passed, true) {
-                Some(why) => Err(why),
-                None => Ok(self.before(source, &mut kept, cached.as_ref(), took)),
-            });
+            return self.says(source, &mut kept, cached.as_ref(), (passed, took));
         }
         let took = match with(self.seconds, command, here, last, None)? {
             Ok(took) => took,
@@ -863,10 +918,45 @@ impl Proof {
             &kept.dir
         };
         let passed = self.without(short, command, there, Some(took), None)?;
-        Ok(match Self::verdict(passed, self.parallel) {
-            Some(why) => Err(why),
-            None => Ok(self.before(source, &mut kept, cached.as_ref(), took)),
-        })
+        self.says(source, &mut kept, cached.as_ref(), (passed, took))
+    }
+
+    /// What it comes to, after a run without the change that ended like this.
+    fn says(
+        &self,
+        source: &Source,
+        kept: &mut checks::Kept,
+        cached: Option<&Cached>,
+        (without, took): (Without, u64),
+    ) -> Result<Found> {
+        match without.passed {
+            Some(true) => return Ok(Err(nothing(without.unsteady))),
+            // Contention may slow a concurrent run; that is not evidence.
+            None if self.parallel => return Ok(Err("tests-hang")),
+            _ => {}
+        }
+        let mut was = self.without.as_ref();
+        for (files, passes) in [(&self.named, false), (&self.bare, true)] {
+            let Some(files) = files else {
+                continue;
+            };
+            let dir = match (cached, was) {
+                (Some((_, folders)), Some(was)) => {
+                    tagged("source", source.lay(folders[1].path(), was, files))?;
+                    folders[1].path()
+                }
+                _ => {
+                    tagged("source", kept.lay_again(source, files))?;
+                    &*kept.dir
+                }
+            };
+            was = Some(files);
+            let (passed, ..) = tried(self.seconds, &without.command, dir, Some(took), None)?;
+            if let Some(why) = doubt(passed, passes) {
+                return Ok(Err(why));
+            }
+        }
+        Ok(Ok(self.before(source, kept, cached, took)))
     }
 
     /// Whether the tests fail for at least half of the faults. It ends as soon as that is clear.
@@ -916,7 +1006,7 @@ impl Proof {
         &self,
         source: &Source,
         kept: &mut checks::Kept,
-        cached: Option<&(&Vec<String>, Vec<tempfile::TempDir>)>,
+        cached: Option<&Cached>,
         took: u64,
     ) -> Vec<String> {
         let most = self
@@ -948,26 +1038,41 @@ impl Proof {
         there: &Path,
         took: Option<u64>,
         share: Option<usize>,
-    ) -> Result<(Option<bool>, bool)> {
-        let mut unsteady = false;
+    ) -> Result<Without> {
+        let mut said = Without::default();
         // They can pass where an older test fails that uses a changed helper.
         for command in alone.into_iter().chain([command]) {
             let (passed, _, both) = tried(self.seconds, command, there, took, share)?;
+            said.passed = passed;
+            said.unsteady |= both;
             if passed != Some(true) {
-                return Ok((passed, false));
+                said.command = command.to_vec();
+                break;
             }
-            unsteady |= both;
         }
-        Ok((Some(true), unsteady))
+        Ok(said)
     }
+}
 
-    fn verdict((passed, unsteady): (Option<bool>, bool), parallel: bool) -> Option<&'static str> {
-        match passed {
-            Some(true) => Some(nothing(unsteady)),
-            // Contention may slow a concurrent run; that is not evidence.
-            None if parallel => Some("tests-hang"),
-            _ => None,
-        }
+/// The command for copies with their packages, and these copies.
+type Cached<'a> = (&'a Vec<String>, Vec<tempfile::TempDir>);
+
+/// How the tests ended without the change.
+#[derive(Default)]
+struct Without {
+    passed: Option<bool>,
+    unsteady: bool,
+    /// The one that did not pass.
+    command: Vec<String>,
+}
+
+/// Why tests that fail without the change are no proof of it, after a look at one of the other
+/// texts of `Apart`.
+fn doubt(passed: Option<bool>, passes: bool) -> Option<&'static str> {
+    match (passed == Some(true), passes) {
+        (true, false) => Some("test-proves-nothing"),
+        (false, true) => Some("tests-in-code"),
+        _ => None,
     }
 }
 
@@ -1083,17 +1188,9 @@ fn only_tests(opts: &Options, here: &Path) -> Result<bool> {
     };
     // Tests can stand in the file with the code. If they do not come alone, both runs have all of it.
     let code = |name: &String| {
-        let text = fs::read_to_string(here.join(name)).unwrap_or_default();
-        let lines = |text: &str| {
-            text.lines()
-                .filter(|l| !l.trim().is_empty())
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        };
-        let was = tests_alone(here, name, &opts.original);
-        was.is_some_and(|was| {
-            inline::with_tests_of(name, &text, &text).is_some_and(|is| lines(&was) != lines(&is))
-        })
+        let text = |top: &Path| fs::read_to_string(top.join(name)).unwrap_or_default();
+        tests_alone(here, name, &opts.original).is_some()
+            && !inline::same_code(&text(&opts.original), &text(here))
     };
     let same = was.files == is.files && was.links == is.links;
     Ok(same && was.files.keys().chain(&was.links).all(like) && !opts.test_file.iter().any(code))
@@ -1171,37 +1268,25 @@ fn refusal(opts: &Options, old: &mut Vec<String>) -> Result<Option<&'static str>
         *old = before(opts, &here, last_run(until, opts.seconds, took));
         Ok(None)
     };
-    // Everything as it was, except the tests.
-    let without = tagged("setup", Folder::new())?;
     let original = &opts.original;
-    if opts.part {
-        // Another test of the project may fail for reasons of its own.
-        let own = tagged("prerequisites", gather(&here))?.files;
-        for name in own.keys().chain(&opts.gone) {
-            if original.join(name).is_file() {
-                tagged("prerequisites", lay(original, name, without.path()))?;
-            }
-        }
-    } else {
-        tagged("prerequisites", copy(original, without.path()))?;
-    }
-    for name in &opts.test_file {
-        tagged("prerequisites", lay(&here, name, without.path()))?;
-        if let Some(text) = tests_alone(&here, name, original) {
-            tagged("prerequisites", fs::write(without.path().join(name), text))?;
-        }
-    }
-    let again = || {
-        tried(
-            opts.seconds,
-            &opts.command,
-            without.path(),
-            Some(took),
-            None,
-        )
-    };
-    if let (Some(true), _, unsteady) = again()? {
+    let apart = Apart::of(opts, &here);
+    let without = as_it_was(opts, &here, &opts.test_file, &apart.texts)?;
+    let again = |dir: &Path| tried(opts.seconds, &opts.command, dir, Some(took), None);
+    if let (Some(true), _, unsteady) = again(without.path())? {
         return Ok(Some(nothing(unsteady)));
+    }
+    let more = [
+        (&apart.named, &opts.test_file[..], false),
+        (&apart.bare, &[], true),
+    ];
+    for (texts, new, passes) in more {
+        let Some(texts) = texts else {
+            continue;
+        };
+        let folder = as_it_was(opts, &here, new, texts)?;
+        if let Some(why) = doubt(again(folder.path())?.0, passes) {
+            return Ok(Some(why));
+        }
     }
     // They can also fail because of the folder: it was never set up, it lies elsewhere, or the
     // first run left something that is in the way. Then they fail there with the change as well.
@@ -1239,6 +1324,30 @@ fn refusal(opts: &Options, old: &mut Vec<String>) -> Result<Option<&'static str>
         return tagged("prerequisites", Err(why));
     }
     passed()
+}
+
+/// A copy of everything as it was, except for these files of the change and these texts.
+fn as_it_was(opts: &Options, here: &Path, new: &[String], texts: &Texts) -> Result<Folder> {
+    let folder = tagged("setup", Folder::new())?;
+    let original = &opts.original;
+    if opts.part {
+        // Another test of the project may fail for reasons of its own.
+        let own = tagged("prerequisites", gather(here))?.files;
+        for name in own.keys().chain(&opts.gone) {
+            if original.join(name).is_file() {
+                tagged("prerequisites", lay(original, name, folder.path()))?;
+            }
+        }
+    } else {
+        tagged("prerequisites", copy(original, folder.path()))?;
+    }
+    for name in new.iter().chain(texts.keys()) {
+        tagged("prerequisites", lay(here, name, folder.path()))?;
+    }
+    for (name, text) in texts {
+        tagged("prerequisites", fs::write(folder.path().join(name), text))?;
+    }
+    Ok(folder)
 }
 
 /// The same as in a project, in one more copy of the changed folder.
