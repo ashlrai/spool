@@ -43,7 +43,6 @@
       <a class="button" href="/#get">Download</a>
     </nav>
   </header>
-
   <main id="content">
     <div class="story" id="story">
       <section class="step">
@@ -55,9 +54,7 @@
         <p class="small">Free and open source, for <span class="system"><i class="mark macos"></i>macOS</span>, <span class="system"><i class="mark windows"></i>Windows</span> and <span class="system"><i class="mark linux"></i>Linux</span>.</p>
         <p class="small proven">{{proven}}</p>
       </section>
-
       <div class="track" aria-hidden="true"><div class="stage"><canvas></canvas></div></div>
-
       <div class="words pin">
       <section class="step">
         <div class="hole map" aria-hidden="true"><picture><source srcset="/images/map-dark.webp" media="(prefers-color-scheme: dark)"><img src="/images/map.webp" alt="" loading="lazy"></picture></div>
@@ -150,21 +147,20 @@
         </details>
       </section>
       </div>
-
       <div class="words">
       <section class="step">
-        <div class="hole night" aria-hidden="true"><picture><source srcset="/images/night-dark.webp" media="(prefers-color-scheme: dark)"><img src="/images/night.webp" alt="" loading="lazy"></picture></div>
+        <div class="hole night" aria-hidden="true"><picture><source media="(scripting:enabled) and (max-width:900px) and (orientation:portrait) and (min-width:300px) and (min-height:525px)" srcset="/images/land-long.svg"><source srcset="/images/land-dark.svg" media="(prefers-color-scheme: dark)"><img src="/images/land.svg" alt="" loading="lazy"></picture></div>
         <h2>A good night’s work</h2>
-        <p>December 22, 2026: 35 outcomes in just over two hours. 19 landed.</p>
-        <p>Antigravity <a href="https://github.com/ashlrai/spool/commit/5644ec0b5c0289833fb3ae308290e4a3799ce9c9">fixed a pairing-state bug</a>; Spool moved the stalled review to another Mac.</p>
+        <p>{{night verified}} checked commits in 12 hours. Recorded commit time to verified landing.</p>
+        <details aria-label="Spool graph">
+          <summary>Evidence and earlier trace</summary>
+          <p><a href="/docs/overnight#commit-time">Thread evidence</a>. <a href="/images/night.webp">Earlier Dec 22 trace</a>: 35 outcomes, 19 landed in just over two hours. Antigravity <a href="https://github.com/ashlrai/spool/commit/5644ec0b5c0289833fb3ae308290e4a3799ce9c9">fixed a pairing-state bug</a>; Spool moved the stalled review to another Mac.</p>
         <ul class="key">
           <li><i class="wrote"></i>Wrote a change</li>
           <li><i class="judged"></i>Judged it</li>
           <li><i class="none"></i>Not kept</li>
           <li><i class="froze"></i>Stopped answering</li>
         </ul>
-        <details aria-label="Spool graph">
-          <summary>The night as a table</summary>
           <div class="wide"><table id="night">
             <thead><tr><th scope="col">Change</th><th scope="col">Written by</th><th scope="col">Judged by</th><th scope="col">In the end</th></tr></thead>
             <tbody>
@@ -206,10 +202,9 @@
             <tr data-state="broke"><td>Keep observed readings valid when max_age_seconds changes</td><td><span data-lane="agy" data-tool="antigravity">Antigravity <time datetime="2026-12-22T02:37:41-05:00">2:37</time> to <time datetime="2026-12-22T02:38:37-05:00">2:38</time></span></td><td><span data-lane="grok" data-tool="grok">Grok <time datetime="2026-12-22T02:39:01-05:00">2:39</time> to <time datetime="2026-12-22T02:40:12-05:00">2:40</time></span></td><td>Broke a check</td></tr>
             <!-- /night -->
             </tbody>
-          </table></div><a href="#change">Later: {{night verified}} checked commits.</a>
+          </table></div>
         </details>
       </section>
-
       <section class="step">
         <div class="hole" aria-hidden="true"><svg><use href="#loop"/></svg></div>
         <h2>Then round the loop again</h2>
@@ -217,7 +212,6 @@
       </section>
       </div>
     </div>
-
     <section class="pool">
       <div class="beside">
         <h2>Every plan in one pool</h2>
@@ -245,7 +239,6 @@
         <figcaption>Example factory. Threads connect computers and cloud targets to tools and models.<span> Scroll sideways to follow a route.</span></figcaption>
       </figure>
     </section>
-
     <section class="change" id="change">
       <div class="beside">
         <h2><span>{{night verified}}</span> verified changes overnight</h2>
@@ -256,8 +249,8 @@
         </figure>
         <details>
           <summary>How we counted</summary>
-          <p><a href="{{night receipt}}/verified.tsv?plain=1#L49-L348">{{night prs}} pull requests</a> passed checks before merge. Their non-merge commits count; 72 commits lack proof.</p>
-          <p><a href="{{night receipt}}/numbers.json#L353-L430">Hours</a> use Git landing times. Of verified commits, 71 name no known agent. A job marker may span commits. <a href="/numbers">See the project totals</a>.</p>
+          <p><a href="{{night receipt}}/verified.tsv?plain=1#L49-L348">{{night prs}} pull requests</a> passed checks before merge. Non-merge commits count; 72 commits lack proof.</p>
+          <p><a href="{{night receipt}}/numbers.json#L353-L430">Hours</a> use Git landing times. Of verified commits, 71 name no known agent. A job marker may span commits. <a href="/numbers">Project totals</a>.</p>
         </details>
       </div>
       <div class="phone">
@@ -312,7 +305,6 @@
         </li>
       </ol>
     </section>
-
     <section class="app" id="app">
       <div class="beside">
         <h2>Look in whenever you like</h2>
@@ -346,7 +338,6 @@
         </figure>
       </div>
     </section>
-
     <section class="get" id="get">
       <h2>Get Spool</h2>
       <div class="ways">
@@ -389,7 +380,6 @@ spool up spool-demo</code></pre></div>
         </div>
       </div>
     </section>
-
     <section class="keys beside" id="capabilities">
       <figure>
         <h2>Use keys without holding them</h2>
@@ -402,7 +392,6 @@ spool up spool-demo</code></pre></div>
         <p><a href="/docs/outside">Work outside Spool</a> See the project and helpers for Claude Code or Codex sessions you start yourself.</p>
       </div>
     </section>
-
     <section class="flywheel beside" aria-labelledby="flywheel-title">
       <h2 id="flywheel-title">The engineering flywheel</h2>
       <p class="lede">Make the work simpler before making it faster.</p>
@@ -418,7 +407,6 @@ spool up spool-demo</code></pre></div>
         <div><a href="/docs/design#is-it-getting-better">Measure verified outcomes and repeat.</a><p>Judge progress by verified results per hour, not calls.</p></div>
       </div>
     </section>
-
     <section class="any" id="tools">
       <div class="beside">
         <h2>Find your tools</h2>
@@ -430,7 +418,6 @@ spool up spool-demo</code></pre></div>
       <p class="small">Spool has no named worker for Ante, Autohand Code, Codebuff, Command Code, DeepSeek Harness, Freebuff, MiMo Code, MiniMax Code, oh-my-pi, OpenClaude, Prime Agent, Reasonix, Rovo Dev, TRAE CN and ZCode. <a href="/docs/providers#tools-outside-the-catalog">Check interfaces and limits</a>.</p>
       <p class="small">Names and marks belong to their owners. Spool is independent.</p>
     </section>
-
     <section class="help beside">
       <h2>Built in the open</h2>
       <p class="lede">You can read every line, <a href="/numbers">every change and who wrote it</a>, and <a href="/docs/design">why Spool is built this way</a>, before you trust it.</p>
@@ -460,7 +447,6 @@ spool up spool-demo</code></pre></div>
     <!-- Last of all, because the page is whole without it. -->
     <script src="{{story}}" defer fetchpriority="low"></script>
   </main>
-
   <footer>
     <nav aria-label="More">
       <a href="/docs">Documentation</a>

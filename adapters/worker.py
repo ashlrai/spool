@@ -2111,14 +2111,15 @@ def looks_like_json(line):
     return line.removeprefix(b"\xef\xbb\xbf").lstrip().startswith(b"{")
 
 
-def one_object(output, steps):
+def one_object(output, steps, code=0):
     """The last words and the tokens of an agent that prints one object about its whole run, as
     OpenClaw does. None when it is something else."""
     value = None
     with suppress(ValueError):
         value = json.loads(output.read())
     output.seek(0)
-    if not isinstance(value, dict) or type(value.get("ok")) is not bool or not isinstance(value.get("final"), str):
+    if not isinstance(value, dict) or type(value.get("ok")) is not bool or not isinstance(value.get("final"), str) \
+            or not isinstance(value.get("payloads"), list) or value["ok"] and code:
         return None
     if not value["ok"]:
         error = value.get("error")
@@ -2959,7 +2960,7 @@ def run_any(args, task, room, env, tmp):
                     pass
                 output.seek(0)
                 code = agent.wait()
-                text, tokens = one_object(output, args.steps) or stream_reply(args.provider, output, code=code) or (None, None)
+                text, tokens = one_object(output, args.steps, code) or stream_reply(args.provider, output, code=code) or (None, None)
                 if text is None:  # Not events but text. Its answer comes last.
                     require(code == 0, "the agent failed")
                     output.seek(max(0, output.seek(0, os.SEEK_END) - 3000))
