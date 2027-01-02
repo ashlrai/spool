@@ -1941,9 +1941,13 @@ impl Round<'_> {
         }
         let tests = area.tests.join(" or ");
         if first {
+            let like = match &*area.read {
+                [] => "the other tests of this project".into(),
+                read => read.join(" and "),
+            };
             goal.push_str(&format!(
                 "They go into {tests}, which is empty now. Change nothing else. \
-                 Write them like the other tests of this project, with what it already uses.\n\
+                 Write them like {like}, with what this project already uses.\n\
                  Test what somebody who calls this code can see: what it gives back for an ordinary input, on both sides of each limit, for an empty one and for one that is wrong. No test may depend on the time, on the network or on another test.\n\
                  Spool runs them on the code as it is, and there they have to pass. Then it puts small faults into the code, one at a time, such as a comparison turned round or a number that is one off. At least half of these have to make your tests fail.\n\
                  If the code does something wrong, leave that out of the tests and say it in your brief.\n\

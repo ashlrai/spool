@@ -4,6 +4,7 @@
 //! tests run there. The rest is for a person to say: what matters, and how much may be spent.
 use crate::{
     checks::{self, aside, begins, language, one_of},
+    prove::planted,
     spec::{Pool, read, source_path},
     transport,
 };
@@ -51,6 +52,9 @@ struct Area {
     files: BTreeSet<String>,
     tests: BTreeSet<String>,
     test: Vec<String>,
+    /// A test of another source that shows how they are written here. Its own is not there yet.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    read: BTreeSet<String>,
 }
 
 #[derive(Serialize)]
@@ -179,14 +183,84 @@ fn label(sources: &[&str]) -> Vec<String> {
     sources.iter().map(one).collect()
 }
 
+fn folder(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(at, _)| at)
+}
+
+/// Where a source has its test: in the name what stands before and behind that of the source, and
+/// what one folder is in place of the other, or the same one for all.
+#[derive(PartialEq)]
+struct Place {
+    name: [String; 2],
+    folder: [String; 2],
+    same: bool,
+}
+
+impl Place {
+    fn of(source: &str, test: &str) -> Option<[Self; 2]> {
+        let name = test.rsplit('/').next()?;
+        let (before, behind) = name.split_once(stem(source))?;
+        let (mut from, mut to) = (folder(source), folder(test));
+        // `a/b/mean.py` and `tests/b/test_mean.py` only differ in how they begin.
+        let last = |path: &str| path.rsplit('/').next().unwrap_or_default().to_owned();
+        while !from.is_empty() && !to.is_empty() && last(from) == last(to) {
+            (from, to) = (folder(from), folder(to));
+        }
+        let place = |folder: [&str; 2], same| Self {
+            name: [before, behind].map(str::to_owned),
+            folder: folder.map(str::to_owned),
+            same,
+        };
+        Some([place([from, to], false), place(["", folder(test)], true)])
+    }
+
+    fn test(&self, source: &str) -> Option<String> {
+        let [from, to] = &self.folder;
+        let rest = match self.same {
+            true => "",
+            false => folder(source).strip_prefix(&**from)?,
+        };
+        if !from.is_empty() && !rest.is_empty() && !rest.starts_with('/') {
+            return None;
+        }
+        let at = format!("{to}/{}", rest.trim_start_matches('/'));
+        let [before, behind] = &self.name;
+        let name = format!("{before}{}{behind}", stem(source));
+        Some(
+            format!("{}/{name}", at.trim_matches('/'))
+                .trim_start_matches('/')
+                .to_owned(),
+        )
+    }
+}
+
+/// The place that says of most of these pairs where the test is.
+fn usual<'a>(pairs: &[(&'a String, &'a String)]) -> Option<Place> {
+    let all = pairs
+        .iter()
+        .filter_map(|(source, test)| Place::of(source, test));
+    let mut best = None;
+    for place in all.flatten() {
+        let right =
+            |(source, test): &&(&String, &String)| place.test(source).as_ref() == Some(test);
+        let right = pairs.iter().filter(right).count();
+        if best.as_ref().is_none_or(|(most, _)| right > *most) {
+            best = Some((right, place));
+        }
+    }
+    best.map(|(_, place)| place)
+}
+
 type Left = BTreeMap<&'static str, BTreeSet<String>>;
 
 /// Put each test with the source that it is named after. The rest comes back with a reason.
-/// `inside` says whether a source holds its own tests.
+/// `inside` says whether a source holds its own tests, and `fits` whether first ones could prove
+/// themselves for one that has none.
 fn pair(
     every: &BTreeSet<String>,
     project: &str,
     inside: impl Fn(&str) -> bool,
+    fits: impl Fn(&str) -> bool,
 ) -> (Vec<Area>, Left) {
     let own = |path: &&String| {
         source_path(path) && language(path).is_some() && !begins(path) && !aside(path)
@@ -238,6 +312,7 @@ fn pair(
             files,
             tests,
             test: vec![],
+            read: BTreeSet::new(),
         });
     }
     let own: BTreeSet<_> = left.iter().filter(|path| inside(path)).cloned().collect();
@@ -249,6 +324,40 @@ fn pair(
             tests: files.clone(),
             files,
             test: vec![],
+            read: BTreeSet::new(),
+        });
+    }
+    // In Rust they stand in the source, or see only what it shows to everybody. In C somebody has
+    // to say that a new file is a test.
+    let other = |path: &&String| !["a.rs", "a.c"].map(language).contains(&language(path));
+    let bare = left.iter().filter(other);
+    for source in Vec::from_iter(bare.cloned()) {
+        // The sources around it say where, and one of their tests shows how.
+        let near = |area: &Area| {
+            let both = folders(&area.id).zip(folders(&source));
+            both.take_while(|(a, b)| a == b).count()
+        };
+        let like = areas.iter().filter(|area: &&Area| area.read.is_empty());
+        let like: Vec<_> = like
+            .filter(|area| language(&area.id) == language(&source))
+            .collect();
+        let most = like.iter().map(|area| near(area)).max();
+        let like = like.into_iter().filter(|area| Some(near(area)) == most);
+        let pairs: Vec<_> = like
+            .filter_map(|area| Some((&area.id, area.tests.first()?)))
+            .collect();
+        let place = usual(&pairs).and_then(|place| place.test(&source));
+        let Some(test) = place.filter(|test| !every.contains(test) && fits(&source)) else {
+            continue;
+        };
+        let read = BTreeSet::from([pairs[0].1.clone()]);
+        left.remove(&source);
+        areas.push(Area {
+            files: BTreeSet::from([source.clone()]),
+            tests: BTreeSet::from([test]),
+            test: vec![],
+            id: source,
+            read,
         });
     }
     let sources: Vec<_> = areas.iter().map(|area: &Area| area.id.as_str()).collect();
@@ -262,6 +371,7 @@ fn pair(
             files: std::mem::take(&mut left),
             tests: std::mem::take(&mut alone),
             test: vec![],
+            read: BTreeSet::new(),
         });
     }
     (areas, BTreeMap::from([(UNTESTED, left), (UNPAIRED, alone)]))
@@ -304,7 +414,11 @@ fn look(
         let text = || fs::read_to_string(repo.join(path)).unwrap_or_default();
         path.ends_with(".rs") && text().contains(INSIDE)
     };
-    let (mut found, mut left) = pair(every, &project, inside);
+    let fits = |path: &str| {
+        let text = fs::read_to_string(repo.join(path)).unwrap_or_default();
+        planted::fits(std::iter::once((path, &*text)))
+    };
+    let (mut found, mut left) = pair(every, &project, inside, fits);
     found.retain(|area| {
         !area
             .files
@@ -329,6 +443,7 @@ fn look(
             let files = area.files.iter();
             (
                 !busy.contains(&area.id),
+                !area.read.is_empty(),
                 files.filter_map(last).min().unwrap_or(usize::MAX),
             )
         });
@@ -383,7 +498,7 @@ pub(super) fn more(
             aim: String::new(),
             files: area.files.into_iter().collect(),
             tests: area.tests.into_iter().collect(),
-            read: vec![],
+            read: area.read.into_iter().collect(),
             test: area.test,
             parallel_proof_seconds: None,
             requires: vec![],

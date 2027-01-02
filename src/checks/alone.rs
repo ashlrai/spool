@@ -115,6 +115,18 @@ fn meant(run: &[String], tests: &[String]) -> bool {
     named.is_empty() || tests.iter().all(has)
 }
 
+/// Python's `discover` finds no test outside the folder that it starts in.
+fn finds(run: &[String], test: &str) -> bool {
+    let Some(at) = run.iter().position(|arg| arg == "discover") else {
+        return true;
+    };
+    let rest = &run[at + 1..];
+    let named = rest.iter().position(|a| one_of(a, "-s --start-directory"));
+    let from = rest.get(named.map_or(0, |at| at + 1));
+    let from = from.filter(|from| !from.starts_with('-'));
+    from.is_none_or(|from| from == "." || Path::new(test).starts_with(from))
+}
+
 /// The commands that run only these tests, if this check can do so.
 fn narrow(group: &Group, tests: &[&str], repo: &Path) -> Option<Vec<Vec<String>>> {
     if let Some(each) = &group.each {
@@ -241,6 +253,9 @@ fn narrow(group: &Group, tests: &[&str], repo: &Path) -> Option<Vec<Vec<String>>
                 return None;
             }
             if tail.first().is_some_and(|arg| arg == "discover") {
+                if !local.iter().all(|test| finds(&tail, test)) {
+                    return None;
+                }
                 // It makes a difference where a test is found from, so that stays.
                 if let Some(at) = tail.iter().position(|a| one_of(a, "-p --pattern")) {
                     tail.drain(at..(at + 2).min(tail.len()));
@@ -322,7 +337,10 @@ pub(crate) fn alone(plan: &Plan, tests: &[&str], repo: &Path) -> Option<Vec<Vec<
             let local = local
                 .map(|test| test.map(str::to_owned))
                 .collect::<Option<Vec<_>>>();
-            local.is_some_and(|local| meant(&run, &local)) && fits(&run)
+            let own = |local: Vec<String>| {
+                meant(&run, &local) && local.iter().all(|test| finds(&run, test))
+            };
+            local.is_some_and(own) && fits(&run)
         })
     };
     let found = found.or_else(|| {

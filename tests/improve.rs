@@ -511,7 +511,8 @@ fn a_loop_finds_its_areas_and_takes_new_ones_as_the_project_grows() {
     let mut all = none;
     all["find_areas"] = json!(true);
     fs::write(f.root().join("improve.json"), all.to_string()).unwrap();
-    assert_eq!(parts(), ["more", "rows"]);
+    // `check.py` has no test of its own, so it gets one.
+    assert_eq!(parts(), ["check", "more", "rows"]);
     f.pass();
     let idea = |area: &str| f.run(&["improve", "idea", area, "Say two in place of one."]);
     assert!(!idea("late").status.success());
