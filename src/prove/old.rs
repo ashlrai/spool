@@ -59,6 +59,19 @@ fn settings(name: &str, was: &str, is: &str) -> bool {
     }
 }
 
+fn text(files: &Texts, name: &str) -> String {
+    let text = files.get(name).map_or(&[][..], Vec::as_slice);
+    String::from_utf8_lossy(text).into_owned()
+}
+
+/// Whether a change to these files is one to which tests run and what comes of them.
+pub(super) fn sets(was: &Texts, is: &Texts) -> bool {
+    let names: BTreeSet<_> = was.keys().chain(is.keys()).collect();
+    names.into_iter().any(|name| {
+        was.get(name) != is.get(name) && settings(name, &text(was, name), &text(is, name))
+    })
+}
+
 /// Whether the tests read this file for what they expect: it holds no code, and one of them
 /// names it.
 fn expected(name: &str, tests: &str) -> bool {
@@ -81,10 +94,6 @@ fn test(name: &String, named: &[String]) -> bool {
 /// file only the tests go back.
 pub(super) fn back(was: &Texts, is: &Texts, named: &[String]) -> Back {
     let test = |name: &String| test(name, named);
-    let text = |files: &Texts, name: &String| {
-        let text = files.get(name).map_or(&[][..], Vec::as_slice);
-        String::from_utf8_lossy(text).into_owned()
-    };
     let texts = was.keys().filter(|name| test(name));
     let texts: Vec<_> = texts.map(|name| text(was, name)).collect();
     let texts = texts.join("\n");

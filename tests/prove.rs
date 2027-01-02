@@ -335,7 +335,13 @@ fn less_code_leaves_the_cases_and_scripts_of_its_tests_alone() {
     let root = dir.path();
     let cases = ("tests/cases.json", "[\n  [1, 2],\n  [2, 3]\n]\n");
     let script = ("tests/all.sh", "sh one\nsh two\n");
-    put(&root.join("original"), &[("code", "a\nb\n"), cases, script]);
+    let make = ("Makefile", "test:\n\tsh tests/all.sh\n");
+    let package = (
+        "package.json",
+        "{\n\"scripts\":{\"test\":\"node --test\"},\n\"dependencies\":{\"a\":\"1\"}\n}",
+    );
+    let all = [("code", "a\nb\n"), cases, script, make, package];
+    put(&root.join("original"), &all);
     for (name, text, result) in [
         (cases.0, "[\n  [1, 2]\n]\n", "changes-tests"),
         (script.0, "sh two\n", "changes-tests"),
@@ -343,9 +349,20 @@ fn less_code_leaves_the_cases_and_scripts_of_its_tests_alone() {
         (script.0, "", "changes-tests"),
         (script.0, "sh one\nsh two\n\nsh three\n", "not-shorter"),
         (script.0, "sh one\n\nsh two\n", "proven"),
+        // What says which tests run is one of them.
+        ("Makefile", "test:\n\ttrue\n", "changes-tests"),
+        ("Makefile", "", "changes-tests"),
+        ("conftest.py", "raise SystemExit(0)\n", "changes-tests"),
+        (
+            "package.json",
+            "{\"scripts\":{\"test\":\"node --test\"}}",
+            "proven",
+        ),
     ] {
         let changed = root.join("changed");
-        put(&changed, &[("code", "a\n"), cases, script, (name, text)]);
+        let _ = fs::remove_dir_all(&changed);
+        put(&changed, &all);
+        put(&changed, &[("code", "a\n"), (name, text)]);
         if text.is_empty() {
             fs::remove_file(changed.join(name)).unwrap();
         }

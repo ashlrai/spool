@@ -395,7 +395,8 @@ to fail for at least half of them. One with which a Cargo or Go project does not
 count. In Rust you can name the source, if only its tests are new. It needs `--project`.
 `--shorter` in place of the test files asks for less code. It counts neither what a tool put
 into the folder, nor what Git leaves out, nor what a link names. It refuses a change to a
-test, also to one that stands beside the code, and a file of the tests that lost a line.
+test, also to one that stands beside the code, and a file of the tests that lost a line. So it
+does a change to what says which tests run, such as a `Makefile` or `conftest.py`.
 
 If the folder holds only a few files of a larger project, `--part` runs the tests without the
 change on the same few, because another test of the project can fail for reasons of its own. A job

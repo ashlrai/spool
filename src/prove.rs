@@ -161,7 +161,7 @@ pub fn hints() -> Map<String> {
         ),
         (
             "changes-tests",
-            "Leave every test as it is, also one that stands beside the code. Only other code may get shorter.",
+            "Leave every test as it is, also one that stands beside the code, and what says which tests run, such as a Makefile. Only other code may get shorter.",
         ),
         (
             "not-shorter",
@@ -1162,7 +1162,11 @@ fn refused(opts: &Options, here: &Path) -> Result<Option<&'static str>> {
         for own in [&mut was, &mut is] {
             own.files.retain(|name, _| !among(name, &made));
         }
-        if beside::changed(&was.files, &is.files) || beside::lost(&was.files, &is.files) {
+        // Nothing runs with the settings as they were here, so they have to stay.
+        if beside::changed(&was.files, &is.files)
+            || beside::lost(&was.files, &is.files)
+            || old::sets(&was.files, &is.files)
+        {
             return Ok(Some("changes-tests"));
         }
         let (was, is) = (size(&was.files), size(&is.files));
