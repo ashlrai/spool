@@ -89,7 +89,8 @@ export type Did = {kind:string; worker:string; model?:string|null; state:'used'|
 export type ExecutionTarget = {kind:'hosted_session'|'vm'|'serverless'|'computer'; provider:string; accelerator?:string}
 export type Worker = WorkerInfo & {
   target?:ExecutionTarget|null
-  state: 'eligible'|'ready'|'blocked'; peer: string|null; blocked:string|null; leader_blocked?:string|null; probe:boolean; off?:boolean; signed_out?:boolean; model:string|null; capabilities:string[]; context_bytes:number; slot_limit:number; units:number;
+  /** `sign_in` is the worker that stands for its account, where that is not the first one of its tool. */
+  state: 'eligible'|'ready'|'blocked'; peer: string|null; blocked:string|null; leader_blocked?:string|null; probe:boolean; off?:boolean; signed_out?:boolean; sign_in?:string|null; model:string|null; capabilities:string[]; context_bytes:number; slot_limit:number; units:number;
   observation: null | {state:string; evidence:string; checked_at:number}; funding:Grant
 }
 /** A job that is open for others on GitHub, and who is at it: an agent, or a name there after an @. */

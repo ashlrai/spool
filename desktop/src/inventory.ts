@@ -1,7 +1,7 @@
 import { identityMark, workerMarks } from './brands/catalog'
 import { owners, type Owner } from './layout'
 import { about, blockedBy, elapsed, endOf, formatNum, jobsOf, lastUsed, limitedUntil, meterName, modelName, modeOf, modes, otherCapabilities, ownName, percent, pretty, readingValid, targetLabel, time, workerName, workerState, workOf, type Mode } from './model'
-import { hostName, loginOf, nameOf } from './names'
+import { hostName, loginOf, nameOf, ownLogin } from './names'
 import type { Reading, Snapshot, TopologyNode, TopologyReport, Uses, Worker, WorkerInfo } from './types'
 
 // One list of all that can do work here: the workers jobs are sent to, and
@@ -122,7 +122,7 @@ const reasons:[RegExp,string,string?][]=[
 export function why(s:Snapshot,id:string,w:Worker,state=workerState(s,id,w)):[string?,string?]{
   if(state==='Working'||state==='Ready'||state==='Off')return []
   if(state==='Busy')return [w.slot_limit===1?'Its slot is in use':'All '+w.slot_limit+' slots are in use','It takes more when a call ends.']
-  if(state==='Needs sign-in')return [signIn(w.provider,w.peer)]
+  if(state==='Needs sign-in')return [signIn(w.provider,w.peer,ownLogin(w))]
   if(state==='Not checked')return ['Checked before use','You have nothing to do.']
   // The state follows the last probe, which can be older than what the engine says.
   const said=(state==='Offline'||state==='Unknown'?w.observation?.evidence:blockedBy(s,w))||(state==='Unverified'?'--live':'')
@@ -134,8 +134,8 @@ function reasonOf(said:string):[string?,string?]{
 }
 /** Why an allowance has no number now. */
 export const unread=(r:Reading)=>reasonOf(r.error??(r.expired?'expired':'stale observation'))[0]!
-function signIn(provider?:string|null,host?:string|null){
-  const login=loginOf(provider,host)
+function signIn(provider?:string|null,host?:string|null,own?:string|null){
+  const login=own??loginOf(provider,host)
   return login&&'Run '+login
 }
 /** What a report adds to the state of something that was only found. */

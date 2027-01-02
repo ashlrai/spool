@@ -7,7 +7,7 @@ import { LeaderAvatar, LeaderIdentity, leaderName, type Profile } from './Leader
 import { draftsOf, late } from './lasting'
 import { absolute, count, duration, elapsed, named, workerName, workName, workOf } from './model'
 import { Slide } from './motion'
-import { nameOf, services } from './names'
+import { isSignIn, nameOf, services } from './names'
 import { CheckRow, JobName, Kbd, Mark, Modal, useMore, WorkerMark } from './ui'
 import type { Decided as Decision, Entry, Told } from './types'
 import type { App } from './useSpool'
@@ -45,7 +45,8 @@ const brief=(seconds:number)=>duration(seconds).split(' ')[0]
 const alike=(a:Entry,b:Entry)=>a.kind===b.kind&&(a.kind!=='step'||a.why===b.why)&&(a.all?.ask??a.ask)===(b.all?.ask??b.ask)&&a.answers.map(x=>x.label).join()===b.answers.map(x=>x.label).join()
 
 /** Where a person does what Spool cannot. */
-function go(app:App,{job,account,key,provider,host}:Entry,to:string){
+function go(app:App,e:Entry,to:string){
+  const {job,account,key}=e
   const {navigate,open,snapshot,session}=app
   if(to==='pool')return session?.changed?void app.allow():open({type:'access'})
   // The app opens no browser.
@@ -55,7 +56,7 @@ function go(app:App,{job,account,key,provider,host}:Entry,to:string){
     case 'work':case 'factory':return open({type:to})
     case 'job':case 'change':return open({type:'job',id:job!,diff:to==='change'})
     case 'signin':{
-      const id=Object.keys(snapshot!.workers).find(id=>{const w=snapshot!.workers[id];return w.provider===provider&&(w.peer??'local')===host})
+      const id=Object.keys(snapshot!.workers).find(id=>{const w=snapshot!.workers[id];return isSignIn(e,w.provider,w.peer,w.sign_in)})
       return id?open({type:'agent',id}):navigate('agents')
     }
     case 'credit':{

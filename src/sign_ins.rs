@@ -256,6 +256,14 @@ pub(crate) fn kept<'a>(pool: &'a Pool, id: &str) -> Option<(&'a str, String)> {
     ))
 }
 
+/// What `spool access --sign-in` calls the further account of this worker. The command of the
+/// tool alone would sign in the first one again.
+pub(crate) fn own(pool: &Pool, id: &str) -> Option<String> {
+    let (_, name) = kept(pool, id)?;
+    let further = name.contains(':') && signs_in(&name);
+    further.then(|| word(&name).to_owned())
+}
+
 /// Whether this call ended because nobody was signed in. Then nobody worked on it, just as
 /// when a limit was used up.
 pub(crate) fn refused(event: &Value) -> bool {

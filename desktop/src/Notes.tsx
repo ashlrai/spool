@@ -3,7 +3,7 @@ import { ArrowUp, Check, Clock3, MessageSquareText, X } from 'lucide-react'
 import { useDraft } from './lasting'
 import { absolute, elapsed, formatNum, jobTitle, revisionId } from './model'
 import { Empty, IconButton, Spin, WorkerLabel } from './ui'
-import { placeName, type Place } from './Diff'
+import { placeName, samePlace, type Place } from './Diff'
 import './notes.css'
 import type { App } from './useSpool'
 import type { Job, LineNote, Note, Notes } from './types'
@@ -111,31 +111,41 @@ export function LeftNote({app,draft:[text,change]}:{app:App;draft:ReturnType<typ
   </div>
 }
 
-/** What somebody wrote on lines of this patch and did not send back yet. */
+/** What somebody wrote on lines of this patch and did not send back yet, and the line they are at.
+ * Words that are still being typed are kept with their line, so they never end up at another one. */
 export function useLineNotes(file:string|undefined,job:string){
-  const [kept,change]=useDraft(file,'lines.'+job)
-  return [useMemo<LineNote[]>(()=>kept?JSON.parse(kept):[],[kept]),(next:LineNote[])=>change(()=>next.length?JSON.stringify(next):'')] as const
+  const [kept,change]=useDraft(file,'lines.'+job),[left,leave]=useDraft(file,'begun.'+job)
+  const notes=useMemo<LineNote[]>(()=>kept?JSON.parse(kept):[],[kept]),begun=useMemo<LineNote|undefined>(()=>left?JSON.parse(left):undefined,[left])
+  const [place,setPlace]=useState<Place|undefined>(begun),text=begun?.text??''
+  const setNotes=(next:LineNote[])=>change(()=>next.length?JSON.stringify(next):'')
+  // Who presses "Send back" means this one, too, although it is not in the list yet.
+  const all=begun&&text.trim()?[...notes,{...begun,text:text.trim()}]:notes
+  const go=(next:LineNote[],to?:Place)=>{setNotes(next);leave(()=>'');setPlace(to)}
+  const draft:ReturnType<typeof useDraft>=[text,next=>leave(was=>{
+    const now=next(was?JSON.parse(was).text:'')
+    return now&&place?JSON.stringify({...place,text:now}):''
+  })]
+  return {notes,setNotes,all,place,draft,
+    /** To another line, or away from this one. What was typed here joins the others. */
+    pick:(p?:Place)=>go(all,p&&samePlace(p,place)?undefined:p),clear:()=>go([])}
 }
 
-/** Below a verified patch, for all of it and for the line that was pressed. */
-export function ReviseBar({app,job:j,notes,setNotes,place,add}:{app:App;job:Job;notes:LineNote[];setNotes:(n:LineNote[])=>void;place?:Place;add:(n:LineNote)=>void}){
-  const file=app.session?.file,line=useDraft(file,'line.'+j.id),patch=useDraft(file,'patch.'+j.id)
-  // Who presses "Send back" means this one, too, although it is not in the list yet.
-  const all=place&&line[0].trim()?[...notes,{...place,text:line[0].trim()}]:notes
+/** Below a verified patch, for all of it and for the line that was pressed. `back` takes the focus to the patch. */
+export function ReviseBar({app,job:j,lines:{notes,setNotes,all,place,draft,pick,clear},back}:{app:App;job:Job;lines:ReturnType<typeof useLineNotes>;back:()=>void}){
+  const patch=useDraft(app.session?.file,'patch.'+j.id)
   return <>
     {notes.length>0&&<ul className="lineNotes" aria-label="Notes on lines">{notes.map((n,i)=><li key={i} title={placeName(n)+'\n'+n.text}>
       <b>{placeName(n)}</b><span>{n.text}</span>
-      <IconButton icon={X} text={'Take out the note on '+placeName(n)} run={()=>setNotes(notes.filter((_,k)=>k!==i))}/>
+      <IconButton icon={X} text={'Take out the note on '+placeName(n)} run={()=>{setNotes(notes.filter((_,k)=>k!==i));back()}}/>
     </li>)}</ul>}
     {place&&<Composer app={app} label={'Note on '+placeName(place)} about={placeName(place)} action="Add note" placeholder="What should change here?"
-      caption={'On '+placeName(place)+'. Press the line again to leave it.'} draft={line} send={async text=>{add({...place,text:text.trim()});return ''}}/>}
+      caption={'On '+placeName(place)+'. Press the line again to leave it.'} draft={draft} send={async()=>{pick();back();return ''}}/>}
     <Composer app={app} label="Comment on this patch" action="Send back" placeholder="What should change in this patch?" more={all.length>0} draft={patch}
       caption="Press a line to write about it. A new job makes the whole change again with your comments, and this one stays as it is."
       send={async text=>{
         const newId=revisionId(j.id,app.snapshot!.queue.jobs)
         await app.call({op:'revise',id:j.id,newId,text,...(all.length&&{notes:all})})
-        if(place)line[1](()=>'')
-        setNotes([]);app.close()
+        clear();app.close()
         return 'Sent back as '+jobTitle(newId)+'. It waits in the queue.'
       }}/>
   </>

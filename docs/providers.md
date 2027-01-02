@@ -118,7 +118,8 @@ commands get the folder in front, as a full path:
 You can also write `CODEX_HOME`, `CLAUDE_CONFIG_DIR` or `GROK_HOME` into the `env` of both and
 set it where Spool runs. Where it is not set, that worker gets no job, since the tool would
 take your first plan. Each plan has its own limits, its own models and its own sign-in.
-`spool access --sign-in codex-2` opens the sign-in of the second one. On Windows only the way
+`spool access --sign-in codex-2` opens the sign-in of the second one. In the app it has a row
+of its own in **Connections**, under **Sign-ins**. On Windows only the way
 with `env` in the pool works. If you give an account or a worker another name in the file,
 choose again how much Spool may use of it. The inbox reminds you.
 
