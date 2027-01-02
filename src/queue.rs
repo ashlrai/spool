@@ -814,6 +814,7 @@ impl Queue<'_> {
         }
     }
     pub(crate) fn edit(&self) -> Result<File> {
+        crate::again::ends_without(self.state);
         fs::create_dir_all(&self.dir)?;
         wait(&self.dir.join("edit.lock"))
     }

@@ -208,7 +208,9 @@ fn a_shift_ends_with_the_folder_of_its_factory_and_goes_on_where_that_is_now() {
     let (old, new) = (f.root().to_owned(), f.root().with_extension("new"));
     let began = f.cli(&SHIFT);
     assert!(began.status.success(), "{began:?}");
-    soon("the shift works", || f.working());
+    // It works before it writes down what starts it again.
+    let note = old.join(".spool/again/queue.json");
+    soon("the shift works", || f.working() && note.exists());
     fs::rename(&old, &new).unwrap();
     soon("the shift is gone", || f.processes("queue work").is_empty());
     assert!(!old.exists(), "it began a new factory under the old name");
@@ -221,15 +223,14 @@ fn a_shift_ends_with_the_folder_of_its_factory_and_goes_on_where_that_is_now() {
         let error = String::from_utf8_lossy(&out.stderr);
         serde_json::from_slice::<Value>(&out.stdout).unwrap_or_else(|_| panic!("{error}"))
     };
+    let works = || there(&["queue", "status"])["consumer_active"] == true;
+    // A program that ends lets go of its locks a moment after its name is gone.
+    soon("nobody works there", || !works());
     assert_eq!(there(&["queue", "again"])["started"], json!(["queue"]));
-    soon("it works there", || {
-        there(&["queue", "status"])["consumer_active"] == true
-    });
+    soon("it works there", works);
     assert!(!old.exists());
     there(&["queue", "stop"]);
-    soon("the shift ends", || {
-        there(&["queue", "status"])["consumer_active"] == false
-    });
+    soon("the shift ends", || !works());
     fs::rename(&new, &old).unwrap();
 }
 

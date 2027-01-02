@@ -25,6 +25,8 @@ fn run(dir: &Path, terminal: bool, args: &[&str]) -> (i32, String) {
         command.args(["-c", TERMINAL, spool]);
     }
     command.env("XDG_CONFIG_HOME", dir.join("config"));
+    // What counts in every project stands here, and a test must not change it for a person.
+    command.env("HOME", dir.join("home"));
     // An agent at a terminal gets words too, and no picture that goes on.
     command.env("TERM", "dumb").env_remove("SPOOL_WORKER");
     let out = command.args(args).current_dir(dir).output().unwrap();
