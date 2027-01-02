@@ -161,18 +161,25 @@ def describe(plan, status):
                 copies=plan["copies"], copy_limit=COPY_LIMIT)
 
 
+def without_number(why):
+    return re.sub(r"\A\[(?:Errno|WinError) \d+\] ", "", str(why))
+
+
 def run_setup(plan):
     """It is done when its command ends. A server that it starts keeps its output open, so a
     pipe would wait for that server, too."""
     try:
         with tempfile.TemporaryFile() as output:
-            done = subprocess.run(plan["setup"], cwd=plan["folder"], stdin=subprocess.DEVNULL,
-                                  stdout=output, stderr=subprocess.STDOUT,
-                                  timeout=SETUP_TIMEOUT, check=False)
+            try:
+                code = subprocess.run(plan["setup"], cwd=plan["folder"], stdin=subprocess.DEVNULL,
+                                      stdout=output, stderr=subprocess.STDOUT,
+                                      timeout=SETUP_TIMEOUT, check=False).returncode
+            except subprocess.TimeoutExpired:
+                code = None
             output.seek(max(0, output.seek(0, os.SEEK_END) - OUTPUT_TAIL))
-            return done.returncode, output.read(OUTPUT_TAIL).decode("utf-8", "replace")
-    except (OSError, subprocess.SubprocessError):
-        return None, ""
+            return code, output.read(OUTPUT_TAIL).decode("utf-8", "replace")
+    except OSError as why:
+        return None, without_number(why)
 
 
 def copy(source, target, path):
@@ -205,7 +212,7 @@ def submit(plan):
         except OSError as exc:
             # Of a folder, all that failed comes in one list: from, to and why.
             why = exc.args[0][-1][-1] if isinstance(exc.args[0], list) else str(exc)
-            return unfinished(plan, "copy_failed", re.sub(r"\A\[Errno \d+\] ", "", why))
+            return unfinished(plan, "copy_failed", without_number(why))
     result = describe(plan, "ready")
     if plan["setup"]:
         code, output = run_setup(plan)
