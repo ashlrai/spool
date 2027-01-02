@@ -87,6 +87,24 @@ fn module(path: &str) -> Option<(&str, Vec<String>)> {
     })
 }
 
+/// Whether another file gives this one the name of its module, as `#[path = "a_test.rs"]` does. The
+/// name of the file finds no test then, and Cargo takes that for a success.
+fn renamed(test: &str, top: &Path) -> bool {
+    let names = |at: &Path| {
+        let from = Path::new(test).strip_prefix(at).ok()?;
+        let wanted = format!("\"{}\"", from.display());
+        let mut beside = fs::read_dir(top.join(at)).ok()?.flatten();
+        let says = |path: &Path| fs::read_to_string(path).is_ok_and(|text| text.contains(&wanted));
+        Some(
+            beside.any(|item| {
+                item.path().extension().is_some_and(|e| e == "rs") && says(&item.path())
+            }),
+        )
+    };
+    let above = Path::new(test).ancestors().skip(1);
+    above.filter_map(names).any(|named| named)
+}
+
 /// The class that a file is named after, if it holds that. These tools ask for a class and not for
 /// a file.
 fn class<'a>(path: &'a str, folder: &Path) -> Option<&'a str> {
@@ -174,22 +192,38 @@ fn narrow(group: &Group, tests: &[&str], repo: &Path) -> Option<Vec<Vec<String>>
             let named = run
                 .iter()
                 .any(|arg| one_of(arg, "--manifest-path -p --package"));
-            let mut names = vec![];
+            let begins = |at: &str| at.is_empty() || at_work.join(at).join("Cargo.toml").is_file();
+            // Cargo takes the name of one module, and looks for it in every program. So each
+            // module has a command of its own, and the programs in `tests` share one.
+            let mut runs: Vec<(&str, Vec<String>)> = vec![];
             for test in &local {
                 let (at, name) = test.strip_suffix(".rs")?.rsplit_once('/')?;
                 // Only what lies right in `tests` is a program of its own, and what is in a
                 // folder below helps it. A source holds its tests in the module of its name.
-                let (package, more) = match at.strip_suffix("tests") {
+                let (package, more) = match at.strip_suffix("tests").filter(|at| begins(at)) {
                     Some(package) => (package, vec!["--test".into(), name.to_owned()]),
+                    None if renamed(test, &at_work) => return None,
                     None => module(test)?,
                 };
                 let package = package.trim_end_matches('/');
-                if !package.is_empty() && !named && names.is_empty() {
-                    names.extend(["--manifest-path".into(), format!("{package}/Cargo.toml")]);
+                let program = |all: &[String]| all.first().is_some_and(|arg| arg == "--test");
+                let like = runs.iter_mut().find(|(of, all)| {
+                    *of == package && (*all == more || program(all) && program(&more))
+                });
+                match like {
+                    Some((_, all)) if *all != more => all.extend(more),
+                    Some(_) => {}
+                    None => runs.push((package, more)),
                 }
-                names.extend(more);
             }
-            vec![[head, &names, &tail].concat()]
+            let one = |(package, more): (&str, Vec<String>)| {
+                let manifest = match package.is_empty() || named {
+                    true => vec![],
+                    false => vec!["--manifest-path".into(), format!("{package}/Cargo.toml")],
+                };
+                [head, &manifest, &more, &tail].concat()
+            };
+            runs.into_iter().map(one).collect()
         }
         "go test" => {
             let place = |test: &String| match test.rsplit_once('/') {

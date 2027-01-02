@@ -166,6 +166,37 @@ fn each_source_with_a_test_of_its_own_becomes_an_area() {
                 "row: tool/src/row.rs | tool/src/row.rs | cargo test --manifest-path tool/Cargo.toml row:: --locked",
             ],
         ),
+        // Cargo takes the name of one module only, and looks for it in every program.
+        (
+            &[
+                "Cargo.toml",
+                "src/lib.rs",
+                "src/mean.rs",
+                "src/mean_test.rs",
+                "src/rows.rs",
+                "src/tests/rows_test.rs",
+                "src/test_rows.rs",
+                "tests/mean.rs",
+                "tests/test_mean.rs",
+            ],
+            "cargo test --locked",
+            &[
+                "mean: src/mean.rs | src/mean_test.rs tests/mean.rs tests/test_mean.rs | sh -c \
+                 cargo test mean_test:: --locked && cargo test --test mean --test test_mean --locked",
+                "rows: src/rows.rs | src/test_rows.rs src/tests/rows_test.rs | sh -c \
+                 cargo test test_rows:: --locked && cargo test tests::rows_test:: --locked",
+            ],
+        ),
+        // Nobody finds these by the name of the file, and then Cargo says that all is well.
+        (
+            &[
+                "Cargo.toml",
+                "src/mean.rs=#[path = \"mean_test.rs\"] mod tests;",
+                "src/mean_test.rs",
+            ],
+            "cargo test --locked",
+            &["mean: src/mean.rs | src/mean_test.rs | cargo test --locked"],
+        ),
         (
             &["go.mod", "sums/mean.go", "sums/mean_test.go"],
             "go test -race ./...",
