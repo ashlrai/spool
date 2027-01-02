@@ -73,7 +73,7 @@ fn module(path: &str) -> Option<(&str, Vec<String>)> {
 }
 
 /// Whether this argument names tests, as a file, a folder or a pattern.
-fn names_tests(arg: &String) -> bool {
+fn names_tests(arg: &str) -> bool {
     let path = !arg.starts_with('-') && arg.contains(['/', '.']);
     path && ["test", "spec"].iter().any(|name| arg.contains(name))
 }
