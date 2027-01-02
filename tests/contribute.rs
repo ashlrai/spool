@@ -109,6 +109,9 @@ elif args[0] == "api":
     print(json.dumps(dict(clone_url=str(root / "remote.git"), owner=dict(login="owner"),
                           permissions=dict(push=mode == "may-write"))))
 elif args[:2] == ["repo", "clone"]:
+    (root / "settings").write_bytes(subprocess.check_output(["git", "config", "--global", "--list", "-z"]))
+    if mode == "no-way":
+        sys.exit("fatal: unable to access 'https://op:hunter2@github.example/': Could not resolve proxy: proxy.example")
     subprocess.run(["git", "clone", str(root / "remote.git"), args[3]], check=True)
 elif args[:2] == ["pr", "list"] and "--head" in args:
     made = [json.loads(line) for line in (root / "made").read_text().splitlines()] if (root / "made").exists() else []
@@ -140,6 +143,9 @@ elif args[:2] == ["issue", "list"]:
 elif args[:2] == ["issue", "comment"] and int(args[2]) in state.get("locked", []):
     sys.exit("GraphQL: Unable to create comment because issue is locked. (addComment)")
 elif args[:2] == ["issue", "comment"]:
+    (root / f"taken-{args[2]}").touch()
+    if mode == "cut-line":
+        sys.exit('Post "https://api.github.com/graphql": EOF')
     print(comment("operator", int(args[2]), 70)["url"])
 elif args[:2] == ["issue", "view"] and "state" in args[-1].split(","):
     now = dict(state="OPEN", title="A\u200b title @not-a-person", body=state.get("body", "PRIVATE_TASK #999"),
@@ -150,7 +156,7 @@ elif args[:2] == ["issue", "view"] and "state" in args[-1].split(","):
     print(json.dumps(now))
 elif args[:2] == ["issue", "view"]:
     number = int(args[2])
-    comments = [comment("operator", number, 70)]
+    comments = [comment("operator", number, 70)] if (root / f"taken-{number}").exists() else []
     if mode == "race" and number == 1:
         comments.append(comment("first", number, 69))
     print(json.dumps(issue(number, comments)))
@@ -1157,6 +1163,18 @@ fn the_first_claim_counts_and_the_other_one_is_taken_back() {
     assert_eq!((lab.published().len(), lab.released()), (1, 1));
 }
 
+/// GitHub had the comment, and the line broke before its answer. Before, it stood under three
+/// issues in a row, and nobody worked on them.
+#[test]
+fn a_claim_whose_answer_was_lost_is_known() {
+    let lab = Lab::new();
+    let scenario = json!({"mode":"cut-line","issues":[1, 2]});
+    let result = report(&lab.run(scenario, &["--yes", "--limit", "1"], ""));
+    assert_eq!(result["opened"][0]["issue"], 1, "{result}");
+    assert_eq!(lab.calls("issue", "comment").len(), 1);
+    assert_eq!((lab.published().len(), lab.released()), (1, 0));
+}
+
 #[test]
 fn what_somebody_else_sent_meanwhile_does_not_slip_into_the_next_change() {
     let lab = Lab::new();
@@ -1593,6 +1611,50 @@ fn what_ends_while_somebody_looks_at_the_results_is_kept() {
         .map(|done| &done["state"])
         .collect();
     assert_eq!(states, ["landed", "check_failed"]);
+}
+
+/// In a company only these can say where the proxy is and which certificate counts.
+#[test]
+fn of_the_persons_git_settings_only_the_way_to_github_counts() {
+    let lab = Lab::new();
+    let proxy = "http://ann:p\\a\"ss@proxy.example:3128";
+    let only = [
+        ("http.proxy", proxy),
+        ("http.https://github.example/.sslcainfo", "/etc/company.pem"),
+    ];
+    let others = [
+        ("filter.own.clean", "false"),
+        ("http.sslVerify", "false"),
+        ("http.extraHeader", "Authorization: PRIVATE"),
+        (
+            "url.https://elsewhere.example/.insteadOf",
+            "https://github.com/",
+        ),
+    ];
+    for (name, value) in only.into_iter().chain(others) {
+        let mut set = Command::new("git");
+        set.args(["config", "--file"])
+            .arg(lab.dir().join(".gitconfig"));
+        assert!(set.args([name, value]).status().unwrap().success());
+    }
+    let result = report(&lab.run(json!({"issues":[1]}), &["--yes"], ""));
+    assert_eq!(result["opened"][0]["issue"], 1, "{result}");
+    let told = fs::read_to_string(lab.dir().join("settings")).unwrap();
+    let want = only.map(|(name, value)| format!("{name}\n{value}\0"));
+    assert_eq!(told, want.concat());
+}
+
+#[test]
+fn a_copy_that_fails_says_what_git_said() {
+    let out = Lab::new().run(json!({"mode":"no-way","issues":[1]}), &["--yes"], "");
+    // Its last line, after what it told before that.
+    let said = String::from_utf8(out.stderr).unwrap();
+    let said: Value = serde_json::from_str(said.lines().last().unwrap()).unwrap();
+    assert_eq!(
+        said["error"],
+        "could not copy the project: fatal: unable to access 'https://github.example/': Could \
+         not resolve proxy: proxy.example"
+    );
 }
 
 #[test]

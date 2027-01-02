@@ -45,7 +45,8 @@ spool queue work --all-in --live --learn --jobs 3 --for-seconds 28800
 ```
 
 A plan that will have something left goes first, and among those the one that starts over
-soonest. One that is used up before its reset anyway comes after them. When all are used up,
+soonest. One that is used up before its reset anyway comes after them. After the first look that
+goes by how fast the plan went since it started over. When all are used up,
 the shift waits for the first one to start over and goes on.
 
 ## If a limit starts over early

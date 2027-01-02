@@ -2,7 +2,7 @@
 """Show what one Orca project can bring into Spool, and write its memory notes to a file
 that `spool team import` takes. It changes neither Orca nor a worktree and imports nothing.
 
-    orca_import.py --repository /path/to/project --note /path/to/SOUL.md --note /path/to/MEMORY.md
+    orca_import.py --repository ../project --note ../project/SOUL.md --note ../project/MEMORY.md
 
 lists the Git worktrees of the project, each with its branch, its commit and whether it has
 files that are not committed, then the notes that come over and what stays behind. Add
@@ -148,11 +148,18 @@ def notes(path):
     return rows, left, digest(raw)
 
 
+def whole(name):
+    """A name below here as a whole path. A link on the way and a detour in a whole path stay
+    refused, so that the file is the one that its name says."""
+    return Path(name if os.path.isabs(name) else os.path.abspath(name))
+
+
 def convert(options):
-    folder, files = Path(options.repository), [Path(name) for name in options.note]
+    folder, files = whole(options.repository), [whole(name) for name in options.note]
     require((options.out is None) == (options.expect is None), "use_expect_and_out_together")
     if options.out is not None:
-        check_output(Path(options.out))
+        out = whole(options.out)
+        check_output(out)
         require(not os.path.lexists(options.out), "output_exists_choose_new_path")
         require(files, "name_a_soul_or_memory_file")
     told = dict(version=1, status="preview", worktrees=worktrees(folder), notes=[], left_out=[], stays=STAYS)
@@ -170,7 +177,7 @@ def convert(options):
     if options.out is not None:
         require(options.expect == told["preview_sha256"], "changed_since_preview_review_again")
         require(ids, "no_notes")
-        write_packet(Path(options.out), packet)
+        write_packet(out, packet)
         told["status"] = "written"
     return told
 
@@ -178,11 +185,11 @@ def convert(options):
 def main():
     parser = argparse.ArgumentParser(prog="orca_import.py", allow_abbrev=False, description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--repository", required=True, help="Absolute path of the project, or of one of its worktrees")
+    parser.add_argument("--repository", required=True, help="Folder of the project, or of one of its worktrees")
     parser.add_argument("--note", action="append", default=[], metavar="FILE",
-                        help="Absolute path of one SOUL.md or MEMORY.md. Repeat for more")
+                        help="One SOUL.md or MEMORY.md. Repeat for more")
     parser.add_argument("--expect", metavar="SHA256", help="The `preview_sha256` you have read")
-    parser.add_argument("--out", metavar="FILE", help="Absolute path of a new .json file for `spool team import`")
+    parser.add_argument("--out", metavar="FILE", help="A new .json file for `spool team import`")
     try:
         told, code = convert(parser.parse_args()), 0
     except Refused as why:

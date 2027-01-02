@@ -207,6 +207,37 @@ fn each_is_what_it_left_on_github() {
     assert!(later["failed"].as_str().unwrap().contains("gh auth status"));
 }
 
+/// A company can have GitHub on a host of its own.
+#[test]
+fn links_lead_to_the_github_that_answered() {
+    let place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app"}}));
+    let there = "https://ghe.corp.example/acme/app";
+    let none = json!({"nodes":[]});
+    let branch = json!({"nodes":[{"name":"fix","target":{"committedDate":MINUTE}}]});
+    for (said, page) in [
+        (there, there),
+        (
+            "https://ghe.corp.example/else/one",
+            "https://github.com/acme/app",
+        ),
+    ] {
+        let seen = place.look(&json!({"url":said,"pullRequests":none,"issues":none,"b0":branch}));
+        assert_eq!(seen["dot"]["url"], format!("{page}/tree/dot/fix"));
+        fs::write(place.root().join("state"), said).unwrap();
+        let out = place.run(&["teammates", "--hand", "dot", "--issue", "12"]);
+        let out = out.unwrap();
+        let text = out["text"].as_str().unwrap();
+        assert!(text.contains(&format!("\n{page}/issues/12\n")), "{text}");
+        let site = page.trim_end_matches("acme/app");
+        assert!(
+            out["token"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("{site}settings/"))
+        );
+    }
+}
+
 #[test]
 fn its_project_is_asked_about_with_the_account_of_the_owner_or_not_at_all() {
     let place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app"}}));
@@ -2355,8 +2386,9 @@ fn go_on_reaches_duet_on_the_web_when_the_desktop_app_is_not_there() {
 #[test]
 fn the_same_words_go_out_through_the_app_again_on_another_day() {
     let app = "Apps/Chat.app";
+    // The entry names no worker. The one that may use the app is found.
     let mut place = Place::new(json!({"duet":{"kind":"claude-duet","project":"acme/app",
-        "app":"Chat","chat":"Spool","worker":"one"}}));
+        "app":"Chat","chat":"Spool"}}));
     let root = place.root().canonicalize().unwrap();
     fs::create_dir_all(root.join(app)).unwrap();
     place.pool["resources"]["one"]["apps"] = json!([root.join(app)]);
@@ -2486,9 +2518,12 @@ fn a_teammate_is_heard_in_its_app_however_much_stands_there() {
     app.says(&["The check fails in line 12.".into()]);
     assert_eq!(app.heard().0, "The check fails in line 12.");
 
-    // What Spool or a person writes there is no answer.
+    // What Spool or a person writes there is no answer. Nobody sits behind an app that is a
+    // file, so nobody waits 45 seconds for one.
+    let began = std::time::Instant::now();
     let (good, said) = app.spool("pool.json", &["teammates", "--write", "duet"]);
     assert!(good, "{said}");
+    assert!(began.elapsed() < Duration::from_secs(30));
     let mut now = app.app();
     now["texts"].as_array_mut().unwrap().retain(|t| t != "");
     now["field"] = json!("Waiting for your confirmation");

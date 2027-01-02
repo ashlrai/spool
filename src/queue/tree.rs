@@ -59,6 +59,15 @@ const LOOK: Duration = Duration::from_secs(60);
 /// change of anyone's.
 pub(super) const ORDER: &str = "Put the latest changes in order";
 
+/// A merge of changes that the project has already, with other commits than these.
+pub(super) struct Arrival {
+    commit: String,
+    /// The commit of the project that has them, and the last one of them here.
+    pub(super) with: String,
+    head: String,
+    pub(super) changes: Vec<String>,
+}
+
 /// The worktree of this project that has a branch.
 fn elsewhere(repo: &Path, full: &str) -> Option<String> {
     let list = ["worktree", "list", "--porcelain"];
@@ -381,7 +390,12 @@ impl Tree {
 
     /// Take back what makes a check fail here that nobody ran before it landed.
     pub(super) fn sift(&self, base: &str) -> Result<Vec<String>> {
-        self.go(self.join(base, &[]))
+        self.leave_out(base, &[])
+    }
+
+    /// The same, and these changes in any case. Returns all that are gone with it.
+    pub(super) fn leave_out(&self, base: &str, changes: &[String]) -> Result<Vec<String>> {
+        self.go(self.join(base, changes))
     }
 
     fn go(&self, to: Result<(String, Vec<String>)>) -> Result<Vec<String>> {
@@ -747,8 +761,42 @@ impl Tree {
         format!("{own}\n\n{diff}")
     }
 
+    /// A person, or a merge queue, can squash or rebase what the loop sent. Then a commit of the
+    /// project has all changes up to `head` and none of their commits, and to Git they would
+    /// still be missing there. So this takes it in as the merge that it was.
+    pub(super) fn settle(&self, with: &str, head: &str) -> Result<()> {
+        let made = self.made(&format!("{with}..{head}"))?;
+        let note: String = made
+            .iter()
+            .map(|(c, _)| format!("Arrived: {c}\n"))
+            .collect();
+        let message = format!("Take in what was merged with other commits\n\n{note}");
+        let files = format!("{with}^{{tree}}");
+        let args = ["commit-tree", &files, "-p", with, "-p", head, "-F", "-"];
+        let both = self.git(&args, message.as_bytes())?;
+        ensure!(both.success, "cannot commit the merge");
+        self.take(String::from_utf8(both.stdout)?.trim())?;
+        Ok(())
+    }
+
+    /// Every such merge in this range.
+    pub(super) fn arrivals(&self, range: &str) -> Result<Vec<Arrival>> {
+        let form = "--format=%H %P %(trailers:key=Arrived,valueonly,separator=%x20)";
+        let all = self.text(&["log", "--merges", "--grep=^Arrived: ", form, range])?;
+        let each = all.lines().filter_map(|line| {
+            let mut ids = line.split_whitespace().map(str::to_owned);
+            Some(Arrival {
+                commit: ids.next()?,
+                with: ids.next()?,
+                head: ids.next()?,
+                changes: ids.collect(),
+            })
+        });
+        Ok(each.collect())
+    }
+
     /// The changes in this range and what they say about themselves, without
-    /// those that were left out.
+    /// those that were left out or have arrived.
     pub(super) fn made(&self, range: &str) -> Result<Vec<(String, String)>> {
         let mut made = self.every(range)?;
         made.retain(|(_, text)| text != ORDER);
@@ -759,7 +807,7 @@ impl Tree {
     pub(super) fn every(&self, range: &str) -> Result<Vec<(String, String)>> {
         // One call also tells what merges left out. Git takes longer to start
         // than to answer.
-        let form = "--format=%H %P%n%(trailers:key=Left-out,valueonly,separator=%x20)%n%s%n%n%b";
+        let form = "--format=%H %P%n%(trailers:key=Left-out,key=Arrived,valueonly,separator=%x20)%n%s%n%n%b";
         let (mut made, mut left) = (vec![], String::new());
         match self.text(&["log", "--reverse", "-z", form, range]) {
             Ok(all) => Self::read_changes(&all, &mut made, &mut left),
@@ -1498,6 +1546,12 @@ impl Tree {
         Ok(names.split_terminator('\0').map(str::to_owned).collect())
     }
 
+    /// The files that are not the same in two commits.
+    pub(super) fn between(&self, a: &str, b: &str) -> Result<BTreeSet<String>> {
+        let names = self.listed(&["diff-tree", "-r", "--name-only", "-z", a, b])?;
+        Ok(names.into_iter().collect())
+    }
+
     /// The files that a commit changed.
     pub(super) fn files(&self, change: &str) -> Result<Vec<String>> {
         self.listed(&[
@@ -1616,7 +1670,16 @@ impl Tree {
         out: &BTreeSet<String>,
     ) -> Result<Vec<(String, Option<String>)>> {
         let head = self.head()?;
-        let own = self.made(&format!("{base}..{head}"))?.into_iter();
+        let range = format!("{base}..{head}");
+        // What had arrived with a commit that is not there any more is to do again.
+        let mut own = vec![];
+        for one in self.arrivals(&range)?.iter().rev() {
+            if !self.within(&one.with, base)? {
+                own.extend(self.made(&format!("{}..{}", one.with, one.head))?);
+            }
+        }
+        own.extend(self.made(&range)?);
+        let own = own.into_iter();
         let own = own.filter(|(_, text)| text.contains("\nSpool-Job: "));
         let (mut last, mut moved) = (base.to_owned(), vec![]);
         for (change, text) in own {

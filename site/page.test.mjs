@@ -82,6 +82,15 @@ after(async () => {
 })
 
 /** Open the first page from disk, with the server's security policy. */
+// The preview loads once the phone is scrolled to, and building it can move the screen
+// out of view, where its entry turn never starts. So look again.
+async function showPhone(page) {
+  const phone = page.locator('.phone-device')
+  await phone.scrollIntoViewIfNeeded()
+  await expect(phone.locator('.phone-tabs')).toBeAttached()
+  await phone.scrollIntoViewIfNeeded()
+}
+
 async function withPage({ missing, requests, canonicalContact, ...options }, fn, first = '') {
   const context = await browser.newContext({ baseURL: canonicalContact ? 'https://spoolsf.com' : 'https://spool.ashlr.ai', ...options })
   const wrong = []
@@ -443,6 +452,21 @@ describe('site pages', { concurrency: 6 }, () => {
     }))
   }
 
+  for(const [width,height] of [[320,568],[375,548],[390,664],[430,932],[820,1180]]) test(`The ${width}px graph landing label stays inside with a wider system typeface`, () => withPage({ viewport:{width,height}, reducedMotion:'reduce' }, async page => {
+    const canvas=page.locator('.hole.night canvas')
+    await expect(canvas).toBeVisible()
+    await expect.poll(()=>canvas.evaluate(el=>el.landingLabel?.right)).toBeGreaterThan(0)
+    const result=await canvas.evaluate(el=>({right:el.landingLabel.right,width:el.width,cut:el.getContext('2d').getImageData(el.width-2,0,2,el.height).data.some(Boolean)}))
+    assert.ok(result.right<=result.width-4,JSON.stringify(result))
+    assert.equal(result.cut,false)
+  }, `const original=CanvasRenderingContext2D.prototype.fillText;CanvasRenderingContext2D.prototype.fillText=function(text,x,y,...rest){
+    if(text!=='Landed')return original.call(this,text,x,y,...rest)
+    // Exercise a wider platform font in a real raster; the alignment must not rely on its width.
+    this.save();this.font='600 14px monospace';
+    const metrics=this.measureText(text);this.canvas.landingLabel={right:x+metrics.actualBoundingBoxRight};
+    original.call(this,text,x,y,...rest);this.restore()
+  }`))
+
   // Read the actual drawing, including the first frame painted before a canvas is attached.
   const providerFrames = `
     const proto = CanvasRenderingContext2D.prototype
@@ -461,7 +485,7 @@ describe('site pages', { concurrency: 6 }, () => {
     }
     proto.fillText = function (text, ...args) {
       if (text === 'Agents') this.canvas.frame.labels = this.globalAlpha
-      if (/(?:landed|commits)$/i.test(text)) this.canvas.frame.graph = this.globalAlpha
+      if (/ calls$/.test(text) || text === 'Local land') this.canvas.frame.graph = this.globalAlpha
       if (text === 'Models') this.canvas.frame.modelsEnd = args[0] + this.measureText(text).width
       if (text === 'Your computers') this.canvas.frame.computersStart = args[0]
       return fillText.call(this, text, ...args)
@@ -622,7 +646,7 @@ describe('site pages', { concurrency: 6 }, () => {
     viewport: { width, height: 844 }, colorScheme, hasTouch: width < 900, isMobile: width < 900,
   }, async page => {
     const phone = page.locator('.phone-device'), image = phone.locator('img'), tabs = phone.getByRole('group', { name: 'Explore phone views' })
-    await phone.scrollIntoViewIfNeeded()
+    await showPhone(page)
     await expect(tabs).toBeVisible()
     await expect(phone.locator('.phone-camera')).toBeVisible()
     await expect(page.locator('.phone-back')).toHaveAttribute('aria-hidden', 'true')
@@ -657,7 +681,7 @@ describe('site pages', { concurrency: 6 }, () => {
     viewport: { width: 390, height: 844 }, hasTouch: true, reducedMotion: 'reduce',
   }, async page => {
     const frame = page.locator('.phone-device'), rear = page.locator('.phone-back')
-    await frame.scrollIntoViewIfNeeded()
+    await showPhone(page)
     await expect(frame.locator('.phone-controls')).toHaveAttribute('aria-hidden', 'true')
     await expect(rear.locator('.phone-lenses i')).toHaveCount(3)
     await expect(rear.locator('.phone-flash, .phone-mic, .phone-depth')).toHaveCount(3)
@@ -687,7 +711,7 @@ describe('site pages', { concurrency: 6 }, () => {
     viewport: { width: 280, height: 670 }, hasTouch: true, isMobile: true,
   }, async page => {
     const frame = page.locator('.phone-device')
-    await frame.scrollIntoViewIfNeeded()
+    await showPhone(page)
     await expect(page.locator('.phone-stage')).toHaveClass(/revealed/)
     await expect.poll(() => page.evaluate(() => window.turns)).toBe(1)
     await expect(frame).toHaveCSS('transform', 'none')
@@ -717,13 +741,18 @@ describe('site pages', { concurrency: 6 }, () => {
     viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true,
   }, async page => {
     const frame = page.locator('.phone-device'), loop = frame.locator('.phone-motion'), groups = loop.locator('.home-bead')
-    await frame.scrollIntoViewIfNeeded()
+    await showPhone(page)
     await expect(loop).toHaveAccessibleName('Pause example animation')
     await expect(loop).toBeVisible()
     assert.deepEqual(await groups.locator('text').allTextContents(), ['2', '2', '1', '1'])
     assert.deepEqual(await groups.locator('image').evaluateAll(nodes => nodes.map(el => el.getAttribute('href'))),
       ['codex', 'claude', 'gemini', 'devin'].map(id => '/marks/' + id + '.svg'))
     await expect(groups.first()).toHaveCSS('animation-duration', '18s')
+    // The handset can enter view before its orbit starts. Sample the actual
+    // visible, running orbit rather than an off-screen or paused animation.
+    await loop.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}))
+    await expect(loop).toBeInViewport()
+    await expect(groups.first()).toHaveCSS('animation-play-state', 'running')
     const position = () => groups.first().evaluate(el => getComputedStyle(el).transform)
     const start = await position()
     await expect.poll(position).not.toBe(start)
@@ -757,7 +786,7 @@ describe('site pages', { concurrency: 6 }, () => {
   }, async page => {
     const frame = page.locator('.phone-device'), inbox = frame.getByRole('button', { name: 'Open the example inbox' })
     const active = name => expect(frame.locator('[aria-pressed=true]')).toHaveAccessibleName(name)
-    await frame.scrollIntoViewIfNeeded()
+    await showPhone(page)
     await expect(frame.locator('.phone-motion')).toBeHidden()
     await inbox.click()
     await active('Inbox')
@@ -785,7 +814,7 @@ describe('site pages', { concurrency: 6 }, () => {
     let light, dark
     await page.route('**/images/phone-inbox.webp', route => { light = route })
     await page.route('**/images/phone-inbox-dark.webp', route => { dark = route })
-    await frame.scrollIntoViewIfNeeded()
+    await showPhone(page)
     await tab('Home').press('ArrowRight')
     await expect.poll(() => Boolean(light)).toBe(true)
     await page.emulateMedia({ colorScheme: 'dark' })
@@ -807,7 +836,7 @@ describe('site pages', { concurrency: 6 }, () => {
     const frame = page.locator('.phone-device'), shortcut = frame.locator('.phone-inbox')
     const tab = name => frame.getByRole('button', { name, exact: true })
     const showShortcut = () => shortcut.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }))
-    await frame.scrollIntoViewIfNeeded()
+    await showPhone(page)
     await shortcut.focus()
     await showShortcut()
     await expect(tab('Inbox')).not.toBeInViewport()
@@ -838,7 +867,7 @@ describe('site pages', { concurrency: 6 }, () => {
       el.dispatchEvent(new PointerEvent('pointerup', { ...point, clientX: x, clientY: y }))
     }, [dx, dy])
     const active = name => expect(frame.locator('[aria-pressed=true]')).toHaveAccessibleName(name)
-    await frame.scrollIntoViewIfNeeded()
+    await showPhone(page)
     await active('Home')
     await swipe(-110, 4)
     await active('Inbox')
@@ -855,7 +884,7 @@ describe('site pages', { concurrency: 6 }, () => {
     viewport: { width: 390, height: 844 }, colorScheme: 'light', missing: /^\/(images\/phone-usage\.webp|marks\/devin\.svg)$/,
   }, async page => {
     const frame = page.locator('.phone-device')
-    await frame.scrollIntoViewIfNeeded()
+    await showPhone(page)
     await frame.getByRole('button', { name: 'Usage' }).click()
     await expect(page.locator('.phone-preview figcaption')).toContainText('could not load')
     await expect(frame.locator('.phone-motion')).toBeHidden()
@@ -1050,7 +1079,7 @@ describe('site pages', { concurrency: 6 }, () => {
       const top=el.getBoundingClientRect().top+scrollY-document.querySelector('.top').getBoundingClientRect().bottom
       const travel=el.clientHeight-el.querySelector('.stage').clientHeight
       const plot=el.querySelector('.stage canvas').clientHeight-123
-      const extra=plot>=160?5*plot/.552:0, base=travel-extra
+      const extra=plot>=160?3*plot/.552:0, base=travel-extra
       return [top,top+base/3,top+base*2/3,top+travel]
     })
     const captions=await page.locator('.step').evaluateAll(steps=>steps.map(step=>[step.querySelector('h1,h2').textContent,step.querySelector('p').textContent]))
@@ -1183,7 +1212,7 @@ describe('site pages', { concurrency: 6 }, () => {
     const rail=await page.locator('.track').evaluate(el=>{
       const head=document.querySelector('.top').getBoundingClientRect().bottom
       const travel=el.clientHeight-el.querySelector('.stage').clientHeight,plot=el.querySelector('.stage canvas').clientHeight-123
-      const extra=plot>=160?5*plot/.552:0
+      const extra=plot>=160?3*plot/.552:0
       return {start:el.getBoundingClientRect().top+scrollY-head,travel:travel-extra,extra}
     })
     const reading=()=>caption.evaluate(el=>{
@@ -1417,24 +1446,18 @@ describe('site pages', { concurrency: 6 }, () => {
 
   test('Local model examples name their serving runtime and retain honest marks', () => withPage({ viewport: { width: 320, height: 844 }, colorScheme: 'dark' }, async page => {
     const models = page.locator('.works section').filter({ has: page.getByRole('heading', { name: 'Models', exact: true }) })
-    await expect(models.locator('p')).toHaveText('Model services, gateways, and local models through Ollama. Check interfaces and limits.')
-    await expect(models.getByRole('link', {name:'Check interfaces and limits',exact:true})).toHaveAttribute('href','/docs/providers')
+    await expect(models.locator('p')).toHaveText('Model services, gateways, local and cloud compute.')
     const plain = readFileSync(join(out, 'llms.txt'), 'utf8')
-    for (const [name, mark, model] of [['DeepSeek','deepseek','deepseek-r1'], ['Qwen','qwen','qwen4'], ['Mistral','mistral','mistral-small3.2'], ['Gemma','gemma','gemma3'], ['Nemotron',null,'nemotron-3.5-lightning']]) {
+    for (const [name, mark, model] of [['DeepSeek','deepseek','deepseek-r1'], ['Qwen','qwen','qwen4'], ['Mistral','mistral','mistral-small3.2'], ['Gemma','gemma','gemma3'], ['Nemotron','nvidia','nemotron-3.5-lightning']]) {
       const row = models.getByRole('link', { name: new RegExp('^' + name) })
       await expect(row).toHaveCount(1)
       await expect(row).toHaveAttribute('href', '/docs/providers#local-models')
       await row.scrollIntoViewIfNeeded()
       const image = row.locator('img')
-      if(mark){
-        await expect(image).toHaveAttribute('src', '/marks/' + mark + '.svg')
-        await expect.poll(() => image.evaluate(img => img.naturalWidth)).toBeGreaterThan(0)
-        assert.deepEqual(readFileSync(join(out, 'marks', mark + '.svg')), readFileSync(at('../desktop/public/brands/' + mark + '.svg')))
-      }else{
-        await expect(image).toHaveCount(0)
-        await expect(row.locator('i')).toHaveAttribute('aria-hidden','true')
-        await expect(row.locator('i')).toHaveText('NV')
-      }
+      const file=mark+(mark==='nvidia'?'.png':'.svg')
+      await expect(image).toHaveAttribute('src', '/marks/' + file)
+      await expect.poll(() => image.evaluate(img => img.naturalWidth)).toBeGreaterThan(0)
+      assert.deepEqual(readFileSync(join(out, 'marks', file)), readFileSync(at((mark==='nvidia'?'../brand/website-marks/':'../desktop/public/brands/') + file)))
       assert.ok(await row.evaluate(el => {const r=el.getBoundingClientRect();return el.scrollWidth<=el.clientWidth&&r.left>=0&&r.right<=innerWidth+1}),name+' cannot fit at phone width')
       const evidence=plain.split('\n').find(line=>line.startsWith('- '+name+': '))
       assert.ok(evidence?.includes('Ollama: `'+model+'`. Not separately tested in Spool.'),name+' preserves local runtime and test evidence')
@@ -1756,114 +1779,139 @@ describe('site pages', { concurrency: 6 }, () => {
     assert.ok(await night.evaluate(el => el.scrollWidth <= innerWidth))
   }))
 
-  // Decode the pinned author/landing receipt independently from the runtime.
-  const authorRows=(()=>{
-    const payload=readFileSync(at('story.js'),'utf8').match(/landingReceipt=authorLanding\("([A-Za-z0-9+/=]+)"\)/)[1]
-    const bytes=Buffer.from(payload,'base64');let i=0,t=0
+  // Decode the frozen observed receipt independently from the runtime.
+  const observedRows=(()=>{
+    const blob=readFileSync(at('story.js'),'utf8').match(/observedReceipt=observedWork\("([A-Za-z0-9+/=]+)"\)/)[1]
+    const bytes=Buffer.from(blob,'base64');let i=0,p=0,l=0
     const v=()=>{let n=0,b,k=0;do{b=bytes[i++];n+=(b&127)*2**k;k+=7}while(b>127);return n}
     const rows=[]
-    while(i<bytes.length){const h=v(),n=h&15,multi=h>>4&1,groups=[];t+=h>>5
-      for(let j=0;j<n;j++){const g=v();groups.push([g&15,(g>>4)+1,t-v()])}
-      rows.push({landed:t,multi,groups,total:groups.reduce((a,g)=>a+g[1],0)-multi})
-    }
+    while(i<bytes.length){const h=v(),calls=[];p+=h>>1;l+=v();for(let j=0;j<1+(h&1);j++){const f=v(),end=p-v(),start=end-v();calls.push([Math.floor(f/3),f%3,start,end])}rows.push([p,l,calls])}
     return rows
   })()
-  test('The author-time receipt keeps every distinct landing and attribution',()=>{
-    const receipt=JSON.parse(readFileSync(at('../brand/author-night-receipt.json'),'utf8'))
+  test('The observed receipt preserves all exact call intervals and local outcomes',()=>{
+    const bytes=readFileSync(at('../brand/observed-local-spool-work.json')),receipt=JSON.parse(bytes)
+    assert.equal(createHash('sha256').update(bytes).digest('hex'),'2ee79a6c4c9577fc06a2eb6107a0d0b33cf0b160e37907de73dc70fa45b8086d')
+    const families=['Antigravity','Codex','Devin','GLM','Unidentified'],outcomes=['replied','stopped','rejected']
+    assert.deepEqual(observedRows,receipt.jobs.map(j=>[j.local_passed_s,j.local_landed_s,j.calls.map(c=>[families.indexOf(c.family),outcomes.indexOf(c.outcome),c.start_s,c.end_s])]))
+    assert.equal(observedRows.length,362)
+    const calls=observedRows.flatMap(j=>j[2]);assert.equal(calls.length,385)
+    assert.deepEqual(families.map((_,i)=>calls.filter(c=>c[0]===i).length),[151,143,68,10,13])
+    assert.deepEqual(outcomes.map((_,i)=>calls.filter(c=>c[1]===i).length),[378,5,2])
+    assert.ok(observedRows.every(([p,l,cs])=>p<=l&&cs.every(c=>0<=c[2]&&c[2]<c[3]&&c[3]<=p)))
+    assert.equal(receipt.coverage.feed_truncated,true);assert.equal(receipt.coverage.feed_unreadable,1)
+    assert.equal(receipt.kind,'observed_local_spool_improvement_calls')
+  })
+  test('The historical author-time receipt keeps every distinct landing and attribution separately',()=>{
+    const raw=readFileSync(at('../brand/author-night-receipt.json')),receipt=JSON.parse(raw)
+    assert.equal(createHash('sha256').update(raw).digest('hex'),'df14f84dfc4bc8e8e0978c9b161ff83b66a4ca4967f48e7d1ea5cb70af1a3383')
     assert.equal(receipt.receipt,'8a207767daf3aef9b9e6c990b1b7d9fe543beb8f')
     assert.equal(receipt.counted_source,'e87ed621e24a2e2729f0724cb1bc44bebac14bd2')
-    assert.deepEqual(authorRows,receipt.events.map(e=>({landed:e.landing_second,multi:e.multi,groups:e.groups.map(g=>[g.lane,g.count,g.first]),total:e.distinct})))
-    assert.equal(authorRows.length,301)
-    assert.equal(authorRows.reduce((n,e)=>n+e.total,0),1423)
-    assert.equal(authorRows.flatMap(e=>e.groups).length,332)
-    assert.ok(authorRows.every(e=>e.groups.every(g=>g[2]<=e.landed)))
-    assert.equal(authorRows.flatMap(e=>e.groups).filter(g=>g[2]<0).reduce((n,g)=>n+g[1],0),114)
-    assert.equal(authorRows.reduce((n,e)=>n+e.multi,0),2)
-    assert.deepEqual(Array.from({length:9},(_,i)=>authorRows.flatMap(e=>e.groups).filter(g=>g[0]===i).reduce((n,g)=>n+g[1],0)),[837,284,106,30,36,2,52,7,71])
-    assert.deepEqual(Array.from({length:12},(_,i)=>authorRows.filter(e=>e.landed>=i*3600&&e.landed<(i+1)*3600).reduce((n,e)=>n+e.total,0)),[118,122,47,106,73,94,282,103,50,95,283,50])
+    const rows=receipt.events,groups=rows.flatMap(e=>e.groups)
+    assert.equal(rows.length,301);assert.equal(receipt.checked_prs_by_github_merged_at,300)
+    assert.equal(rows.reduce((n,e)=>n+e.distinct,0),1423);assert.equal(groups.length,332)
+    assert.ok(rows.every(e=>e.groups.every(g=>g.first<=e.landing_second)))
+    assert.equal(groups.filter(g=>g.first<0).reduce((n,g)=>n+g.count,0),114)
+    assert.equal(rows.reduce((n,e)=>n+e.multi,0),2)
+    assert.deepEqual(Array.from({length:9},(_,i)=>groups.filter(g=>g.lane===i).reduce((n,g)=>n+g.count,0)),[837,284,106,30,36,2,52,7,71])
+    assert.deepEqual(Array.from({length:12},(_,i)=>rows.filter(e=>e.landing_second>=i*3600&&e.landing_second<(i+1)*3600).reduce((n,e)=>n+e.distinct,0)),[118,122,47,106,73,94,282,103,50,95,283,50])
   })
   const authorFrames=`
     const proto=CanvasRenderingContext2D.prototype, frames=new WeakMap()
     window.authorFrame = el=>frames.get(el)
-    const {clearRect,beginPath,moveTo,bezierCurveTo,arc,fill,fillText}=proto
-    proto.clearRect=function(...a){frames.set(this.canvas,{links:[],dots:[],words:[]});return clearRect.apply(this,a)}
-    proto.beginPath=function(...a){this.lastPoint=this.lastArc=null;return beginPath.apply(this,a)}
+    const {clearRect,beginPath,moveTo,lineTo,bezierCurveTo,roundRect,arc,fill,fillText}=proto
+    proto.clearRect=function(...a){frames.set(this.canvas,{links:[],bars:[],dots:[],words:[]});return clearRect.apply(this,a)}
+    proto.beginPath=function(...a){this.lastPoint=this.lastArc=this.lastLine=null;return beginPath.apply(this,a)}
     proto.moveTo=function(...a){this.lastPoint=a;return moveTo.apply(this,a)}
+    proto.lineTo=function(...a){this.lastLine=this.lastPoint&&!this.lastLine?[...this.lastPoint,...a]:null;return lineTo.apply(this,a)}
+    proto.roundRect=function(...a){frames.get(this.canvas)?.bars.push(a);return roundRect.apply(this,a)}
     proto.bezierCurveTo=function(...a){const f=frames.get(this.canvas);if(f&&this.lastPoint)f.links.push([this.lastPoint[0],this.lastPoint[1],a[4],a[5]]);return bezierCurveTo.apply(this,a)}
     proto.arc=function(...a){this.lastArc=a.slice(0,3);return arc.apply(this,a)}
     proto.fill=function(...a){const f=frames.get(this.canvas);if(f&&this.lastArc)f.dots.push(this.lastArc);return fill.apply(this,a)}
     proto.fillText=function(...a){frames.get(this.canvas)?.words.push(String(a[0]));return fillText.apply(this,a)}
   `
-  for (const width of [320,390,393,430]) test(`The portrait Spool graph follows recorded author and landing time at ${width}px`,()=>withPage({
+  for (const width of [320,390,393,430]) test(`The portrait Spool graph follows actual writer intervals and local outcomes at ${width}px`,()=>withPage({
     viewport:{width,height:width===320?568:844},reducedMotion:'reduce',colorScheme:width===320?'light':'dark'
   },async page=>{
     const hole=page.locator('.hole.night'),canvas=hole.locator('canvas'),heading=page.getByRole('heading',{name:'A good night’s work'})
     await heading.scrollIntoViewIfNeeded();await expect(canvas).toBeVisible()
-    await expect.poll(()=>canvas.evaluate(el=>window.authorFrame(el)?.links.length)).toBe(332)
+    await expect.poll(()=>canvas.evaluate(el=>window.authorFrame(el)?.links.length)).toBe(747)
     const {frame,H}=await canvas.evaluate(el=>({frame:window.authorFrame(el),H:el.clientHeight}))
-    const plot=H-123,project=t=>97+plot*t/43200
-    const expected=authorRows.flatMap(e=>e.groups.map(g=>[project(g[2]),project(e.landed)]))
+    const plot=H-123,project=t=>97+plot*t/41577
+    const links=observedRows.flatMap(([p,l,cs])=>[[project(p),project(l)],...cs.map(c=>[project(c[3]),project(p)])])
+    const durations=observedRows.flatMap(j=>j[2].map(c=>[project(c[2]),project(c[3])]))
     const key=a=>a[0]*10000+a[1]
-    const got=frame.links.map(a=>[a[1],a[3]]).sort((a,b)=>key(a)-key(b));expected.sort((a,b)=>key(a)-key(b))
-    assert.equal(got.length,expected.length)
-    got.forEach((a,i)=>{assert.ok(Math.abs(a[0]-expected[i][0])<.02&&Math.abs(a[1]-expected[i][1])<.02,JSON.stringify([a,expected[i]]));assert.ok(a[0]<=a[1]+.01)})
-    assert.equal(frame.dots.length,630)
-    assert.ok(frame.words.includes('1,423 commits')&&frame.words.includes('Spool graph'))
+    function exact(got,want){got.sort((a,b)=>key(a)-key(b));want.sort((a,b)=>key(a)-key(b));assert.equal(got.length,want.length);got.forEach((a,i)=>assert.ok(Math.abs(a[0]-want[i][0])<.02&&Math.abs(a[1]-want[i][1])<.02,JSON.stringify([a,want[i]])))}
+    exact(frame.links.map(a=>[a[1],a[3]]),links)
+    exact(frame.bars.map(a=>[a[1],a[1]+a[3]]),durations)
+    assert.ok(frame.bars.every(a=>a[2]>0&&a[3]>0&&a[4]>0&&a[4]<=Math.min(a[2],a[3])/2+.001),'bars preserve true start/end and rounded geometry')
+    const [pass,land]=[frame.links[0][0],frame.links[0][2]]
+    assert.ok(land>pass&&land-pass<=14,'one landing rail with nearby pass knots')
+    assert.ok(frame.links.slice(0,362).every(a=>a[0]===pass&&a[2]===land),'every local outcome reaches the same landing rail')
+    const marks=[...new Set(observedRows.map(j=>j[0])),...new Set(observedRows.map(j=>j[1]))].map(project).sort((a,b)=>a-b)
+    const dots=frame.dots.filter(a=>a[1]>=97&&a[1]<=97+plot).map(a=>a[1]).sort((a,b)=>a-b)
+    assert.equal(dots.length,marks.length);dots.forEach((n,i)=>assert.ok(Math.abs(n-marks[i])<.02))
+    assert.ok(frame.words.includes('385 calls')&&frame.words.includes('Spool graph')&&frame.words.includes('Landed'))
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
     const table=page.locator('details[aria-label="Spool graph"]');await table.locator('summary').press('Enter')
     await expect(table.locator('tbody tr')).toHaveCount(35)
     await expect(table.getByRole('link',{name:'Earlier Dec 22 trace'})).toHaveAttribute('href','/images/night.webp')
-    await expect(table.getByRole('link',{name:'Thread evidence'})).toHaveAttribute('href','/docs/overnight#commit-time')
+    await expect(table.getByRole('link',{name:'Call evidence and lane names'})).toHaveAttribute('href','/docs/overnight#observed-local-work')
   },authorFrames))
 
-  for(const [width,height] of [[320,568],[390,844],[430,932]])test(`The historical camera zooms and pans reversibly on the same graph at ${width}px`,()=>withPage({
+  for(const [width,height] of [[320,568],[390,844],[430,932]])test(`The observed camera zooms and pans reversibly on the same graph at ${width}px`,()=>withPage({
     viewport:{width,height},hasTouch:true,reducedMotion:'no-preference'
   },async page=>{
     const canvas=page.locator('.stage canvas')
     await expect(page.locator('.story')).toHaveClass(/continuous/)
     const rail=await page.locator('.track').evaluate(el=>{
       const start=el.getBoundingClientRect().top+scrollY-document.querySelector('.top').getBoundingClientRect().bottom,travel=el.clientHeight-el.querySelector('.stage').clientHeight
-      const h=el.querySelector('canvas').clientHeight-123,extra=5*h/.552
-      return {start:start+(travel-extra)*2/3,extra,h}
+      const h=el.querySelector('canvas').clientHeight-123,extra=3*h/.552
+      return {start:start+(travel-extra)*2/3,extra,h,travel}
     })
-    const go=async u=>{await page.evaluate(y=>scrollTo({top:y,behavior:'instant'}),rail.start+u*rail.extra);await expect(page.locator('.stage-caption > h2')).toHaveText('A good night’s work');await page.waitForTimeout(80);return canvas.evaluate(el=>({frame:window.authorFrame(el),pixels:el.toDataURL()}))}
-    const full=await go(0);assert.equal(full.frame.links.length,332)
+    assert.ok(rail.extra<rail.h*5/.552*.65,'portrait night needs markedly less travel than before')
+    assert.ok(rail.travel>rail.extra&&rail.extra>0)
+    const go=async u=>{await page.evaluate(y=>scrollTo({top:y,behavior:'instant'}),rail.start+u*rail.extra);await expect(page.locator('.stage-caption > h2')).toHaveText('A good night’s work');await page.waitForTimeout(80);return canvas.evaluate(el=>({frame:window.authorFrame(el),pixels:el.toDataURL(),scroll:scrollY}))}
+    const full=await go(0);assert.equal(full.frame.links.length,747)
     const first=await go(.2),mid=await go(.51),last=await go(.82),reverse=await go(.51)
-    assert.ok(first.frame.links.length<332&&mid.frame.links.length<332&&last.frame.links.length<332)
+    assert.ok(first.frame.links.length<747&&mid.frame.links.length<747&&last.frame.links.length<747)
     assert.notEqual(first.pixels,mid.pixels);assert.notEqual(mid.pixels,last.pixels)
     assert.equal(reverse.pixels,mid.pixels,'camera is reversible')
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
-    const returned=await go(.999);assert.equal(returned.frame.links.length,332)
+    const returned=await go(.999);assert.equal(returned.frame.links.length,747)
+    const observed=returned.scroll-full.scroll
+    assert.ok(observed>0&&observed<rail.h*5/.552*.65,'actual overview-to-return travel is shorter')
+    assert.ok(Math.abs(observed-rail.extra*.999)<3,'camera returns within the measured scroll travel')
     await page.emulateMedia({reducedMotion:'reduce'});await expect(page.locator('.hole.night canvas')).toBeVisible()
     await expect(page.locator('.stage canvas')).not.toBeVisible()
   },authorFrames))
 
-  test('The Spool graph keeps lane names apart when a phone turns or zooms in', () => withPage({
+  test('The Spool graph keeps five logo headers apart when a phone turns or zooms in', () => withPage({
     viewport: { width: 320, height: 568 }, deviceScaleFactor: 2, reducedMotion: 'reduce',
   }, async page => {
     const graph = page.locator('.hole.night'), canvas = graph.locator('canvas')
     await graph.scrollIntoViewIfNeeded()
     for (const [width, height] of [[320, 568], [568, 320], [430, 390], [260, 480], [480, 260], [390, 844]]) {
       await page.setViewportSize({ width, height })
-      await expect.poll(() => canvas.evaluate(el => el.header?.width === el.clientWidth && el.header.names.length)).toBe(9)
-      const { names, width: room } = await canvas.evaluate(el => el.header)
+      await expect.poll(() => canvas.evaluate(el => el.header?.width === el.clientWidth && el.header.marks.length)).toBe(5)
+      const { marks, words, width: room } = await canvas.evaluate(el => el.header)
       assert.ok(await canvas.evaluate(el => el.clientHeight <= innerHeight), 'the whole graph fits on screen')
-      assert.deepEqual(names.map(n => n.word), ['CC','AG','DV','GB','CU','IN','AN','GLM','?'])
-      for (const [i, name] of names.entries()) {
-        assert.ok(name.left >= 0 && name.right <= room, `${name.word} must fit in ${room}px`)
-        if(i)assert.ok(name.left-names[i-1].right>=2||name.top-names[i-1].bottom>=2,`${room}px: ${names[i-1].word} and ${name.word} need a gap`)
+      assert.equal(words.filter(s=>['CC','AG','DV','GB','CU','IN','AN','GLM','?'].includes(s)).length,0)
+      for (const [i,m] of marks.entries()) {
+        assert.ok(m.x-m.r>=0&&m.x+m.r<=room,`logo ${i} fits in ${room}px`)
+        for(const n of marks.slice(0,i))assert.ok(Math.hypot(m.x-n.x,m.y-n.y)>=m.r+n.r-1,'logo headers do not overlap')
       }
     }
+    const detail=page.locator('details[aria-label="Spool graph"]')
+    await detail.locator('summary').press('Enter')
+    await expect(detail.getByRole('link',{name:'Call evidence and lane names'})).toHaveAttribute('href','/docs/overnight#observed-local-work')
   }, `
-    const proto=CanvasRenderingContext2D.prototype,fill=proto.fillText,clear=proto.clearRect
-    proto.clearRect=function(...a){this.canvas.header={width:this.canvas.width/this.getTransform().a,names:[]};return clear.apply(this,a)}
-    proto.fillText = function(word, x, ...rest) {
-      if (this.canvas.header && ['CC','AG','DV','GB','CU','IN','AN','GLM','?'].includes(word)) {
-        const ink = this.measureText(word), y=rest[0]
-        this.canvas.header.names.push({ word, left:x-ink.actualBoundingBoxLeft,right:x+ink.actualBoundingBoxRight,top:y-ink.actualBoundingBoxAscent,bottom:y+ink.actualBoundingBoxDescent })
-      }
-      return fill.call(this, word, x, ...rest)
-    }
+    const proto=CanvasRenderingContext2D.prototype,{drawImage,arc,fillText,clearRect}=proto
+    proto.clearRect=function(...a){this.canvas.header={width:this.canvas.width/this.getTransform().a,marks:[],words:[]};return clearRect.apply(this,a)}
+    proto.drawImage=function(...a){const h=this.canvas.header,t=this.getTransform(),q=this.canvas.width/h?.width
+      if(h&&a.length===9&&a[0] instanceof HTMLCanvasElement&&a[7]>8)h.marks.push({x:t.e/q,y:t.f/q,r:a[7]/2})
+      return drawImage.apply(this,a)}
+    proto.arc=function(x,y,r,...a){if(this.canvas.header&&r>6&&(x<50||y<70))this.canvas.header.marks.push({x,y,r});return arc.call(this,x,y,r,...a)}
+    proto.fillText=function(word,...a){this.canvas.header?.words.push(String(word));return fillText.call(this,word,...a)}
   `))
 
   test('The night table stays under a finger as the graph loads', () => withPage({
@@ -2448,14 +2496,18 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(page.getByText('Spool does not manage their sessions', { exact: false })).toBeVisible()
   }))
 
-  for (const [width,colorScheme] of [[320,'light'],[390,'dark'],[1440,'light']]) test(`Unlisted agents have a readable independent gallery at ${width}px`,()=>withPage({viewport:{width,height:844},colorScheme,reducedMotion:'reduce',javaScriptEnabled:false},async page=>{
-    const group=page.getByRole('list',{name:'Bring your own agents'}), links=group.getByRole('link')
+  for (const [width,colorScheme] of [[320,'light'],[390,'dark'],[1440,'light']]) test(`Documented agents share the coding gallery at ${width}px`,()=>withPage({viewport:{width,height:844},colorScheme,reducedMotion:'reduce',javaScriptEnabled:false},async page=>{
+    const group=page.getByRole('list',{name:'Coding agents'}), links=group.locator('a[href="/docs/providers#tools-outside-the-catalog"]')
+    await expect(group.getByRole('link')).toHaveCount(50)
+    await expect(page.getByRole('heading',{name:'Bring your own agents'})).toHaveCount(0)
     const names=['Ante','Autohand Code','Codebuff','Command Code','DeepSeek Harness','Freebuff','MiMo Code','MiniMax Code','oh-my-pi','OpenClaude','Prime Agent','Reasonix','Rovo Dev','TRAE CN','ZCode']
     await expect(links).toHaveCount(names.length)
     for(const name of names){
       const link=group.getByRole('link',{name,exact:true})
       await expect(link).toHaveAttribute('href','/docs/providers#tools-outside-the-catalog')
-      await expect(link.locator('i')).toHaveAttribute('aria-hidden','true')
+      await expect(link.locator('img')).toHaveAttribute('alt','')
+      await link.scrollIntoViewIfNeeded()
+      await expect.poll(()=>link.locator('img').evaluate(img=>img.naturalWidth)).toBeGreaterThan(0)
       const box=await link.boundingBox()
       assert.ok(box.height>=44&&box.width>=44&&box.x>=0&&box.x+box.width<=width+1,name)
       assert.ok(await link.evaluate(a=>a.scrollWidth<=a.clientWidth+1),name)
@@ -2471,7 +2523,7 @@ describe('site pages', { concurrency: 6 }, () => {
   }))
   test('Unlisted guide navigation reaches its heading with default motion',()=>withPage({viewport:{width:390,height:844},javaScriptEnabled:false,reducedMotion:'no-preference'},async page=>{
     assert.equal(await page.evaluate(()=>getComputedStyle(document.documentElement).scrollBehavior),'smooth')
-    await page.getByRole('list',{name:'Bring your own agents'}).getByRole('link',{name:'ZCode',exact:true}).click()
+    await page.getByRole('list',{name:'Coding agents'}).getByRole('link',{name:'ZCode',exact:true}).click()
     await expect(page).toHaveURL(/\/docs\/providers#tools-outside-the-catalog$/)
     await page.waitForLoadState('load')
     assert.equal(await page.evaluate(()=>getComputedStyle(document.documentElement).scrollBehavior),'auto')
@@ -2480,8 +2532,8 @@ describe('site pages', { concurrency: 6 }, () => {
       return !!r&&r.top>=0&&r.bottom<=innerHeight
     })).toBe(true)
   }))
-  for (const reducedMotion of ['no-preference','reduce']) test(`Unlisted badges enter once with ${reducedMotion} motion`,()=>withPage({viewport:{width:390,height:844},reducedMotion},async page=>{
-    const badges=page.locator('.extra li i'),first=badges.first()
+  for (const reducedMotion of ['no-preference','reduce']) test(`Unlisted marks enter once with ${reducedMotion} motion`,()=>withPage({viewport:{width:390,height:844},reducedMotion},async page=>{
+    const badges=page.locator('.coding a[href="/docs/providers#tools-outside-the-catalog"] img'),first=badges.first()
     const show=()=>first.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}))
     await show();await expect(first).toBeInViewport()
     const count=await badges.count(), starts=()=>page.evaluate(()=>window.badgeStarts)
@@ -2493,7 +2545,7 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(first).toHaveCSS('opacity','1')
     await page.emulateMedia({reducedMotion:'reduce'})
     await expect.poll(()=>badges.evaluateAll(rows=>rows.every(el=>!el.getAnimations().length))).toBe(true)
-  },`window.badgeStarts=0;const animate=Element.prototype.animate;Element.prototype.animate=function(...args){const motion=animate.apply(this,args);if(this.matches('.extra li i')&&motion.id==='tool-in')window.badgeStarts++;return motion}`))
+  },`window.badgeStarts=0;const animate=Element.prototype.animate;Element.prototype.animate=function(...args){const motion=animate.apply(this,args);if(this.matches('.coding a[href="/docs/providers#tools-outside-the-catalog"] img')&&motion.id==='tool-in')window.badgeStarts++;return motion}`))
 
   for (const reducedMotion of ['no-preference', 'reduce']) test(`Logo grids enter once with ${reducedMotion} motion`, () => withPage({
     viewport: { width: 390, height: 844 }, reducedMotion,
@@ -2544,33 +2596,34 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(places.locator('.guides')).toHaveCount(0)
     await expect(places.locator('.hosts')).toContainText('Colab GPUs')
     for (const name of ['Plan usage','Session reports','Compute pool']) await expect(places.getByRole('link',{name,exact:true})).toHaveCount(0)
-    await expect(group('Models').locator('p')).toHaveText('Model services, gateways, and local models through Ollama. Check interfaces and limits.')
-    await expect(group('Models').getByRole('link',{name:'Check interfaces and limits',exact:true})).toHaveAttribute('href','/docs/providers')
+    await expect(group('Models').locator('p')).toHaveText('Model services, gateways, local and cloud compute.')
     await expect(group('Models').getByRole('link',{name:/^Gemini/})).toHaveCount(1)
     await expect(group('Models').getByRole('link',{name:/^Gemini/})).toHaveAttribute('href','/docs/providers#antigravity')
+    await expect(group('Models').getByRole('link',{name:/^Gemini/}).locator('img')).toHaveAttribute('src','/marks/gemini.svg')
+    assert.deepEqual(readFileSync(join(out,'marks','gemini.svg')),readFileSync(at('../desktop/public/brands/gemini.svg')))
     const plain = readFileSync(join(out, 'llms.txt'), 'utf8').replaceAll('`', '')
     for (const [section, columns] of [[chat, chatColumns], [places, placeColumns]]) {
       const links = section.getByRole('list').getByRole('link')
       const cards = await links.evaluateAll(rows => rows.map(a => {
         const tip = a.getAttribute('aria-description'), box = a.getBoundingClientRect()
-        const mark = a.querySelector('img,i'), icon = mark.getBoundingClientRect(), label = document.createRange()
+        const mark = a.querySelector('img'), icon = mark.getBoundingClientRect(), label = document.createRange()
         label.selectNodeContents([...a.childNodes].find(n => n.nodeType === Node.TEXT_NODE))
         return {
           name: label.toString(), left: icon.left, lines: label.getClientRects().length,
-          tip, mark: mark.getAttribute('src'), badge: mark.tagName==='I'&&mark.getAttribute('aria-hidden')==='true', target: a.getAttribute('href'),
+          tip, mark: mark.getAttribute('src'), target: a.getAttribute('href'),
           fits: a.scrollWidth <= a.clientWidth + 1 && box.height >= 44 && box.left >= 0 && box.right <= innerWidth + 1
             && box.width >= 44 && !!tip && !a.querySelector('.work-tip'),
         }
       }))
       assert.equal(cards[0].left, model.x, 'Marks line up with the model providers')
       assert.equal(new Set(cards.map(card => card.left)).size, columns)
-      for (const { name, tip, mark, badge, target, fits, lines } of cards) {
+      for (const { name, tip, mark, target, fits, lines } of cards) {
         assert.equal(lines, 1, name)
         assert.ok(fits, name + ' must fit a tap target without a visible caption')
         await expect(section.getByRole('link', { name, exact: true })).toHaveAccessibleDescription(tip)
         assert.ok(plain.includes('- ' + name + ': ' + tip), name)
-        if (mark) assert.deepEqual(readFileSync(join(out, mark)), readFileSync(at('../desktop/public/brands/' + mark.split('/').pop())))
-        else assert.ok(badge,name)
+        assert.ok(mark, name)
+        assert.deepEqual(readFileSync(join(out, mark)), readFileSync(at((mark.endsWith('.png')?'../brand/website-marks/':'../desktop/public/brands/') + mark.split('/').pop())))
         const [file, id] = target.split('#')
         assert.ok(file.startsWith('/docs/'))
         if (id) assert.ok(readFileSync(join(out, file + '.html'), 'utf8').includes('id="' + id + '"'), target)
@@ -2588,19 +2641,18 @@ describe('site pages', { concurrency: 6 }, () => {
         ['iMessage', 'apple', '/docs/bus#send-through-imessage', /Mac shortcut.*reviewed.*one way/],
       ] : [
         ['Spool Cloud', 'spool', '/docs/hosted#spool-cloud', /^Sign in with GitHub if invited\.$/],
-        ['NVIDIA GPUs', null, '/docs/providers#local-models', /Ollama.*compatible.*untested/],
-        ['Hosted agents', null, '/docs/hosted#sessions-in-the-cloud', /Authorize.*improvement loop/],
+        ['NVIDIA GPUs', 'nvidia', '/docs/providers#local-models', /Ollama.*compatible.*untested/],
+        ['Hosted agents', 'guide-hosted', '/docs/hosted#sessions-in-the-cloud', /Authorize.*improvement loop/],
         ['Claude Cloud', 'claude-code', '/docs/hosted#claude', /Claude Code.*subscription/],
         ['Codex Cloud', 'codex', '/docs/hosted#codex', /published environment.*[Cc]redits/],
         ['Grok Cloud', 'grok', '/docs/hosted#grok', /Grok Build API.*[Cc]redits/],
         ['Devin Cloud', 'devin', '/docs/hosted#devin', /ACU limit.*API session.*[Cc]redits/],
         ['Devin GPUs', 'devin', '/docs/hosted#devin-gpus', /16 GB NVIDIA T4.*in Devin.*eligible paid plans/],
-        ['Colab GPUs', null, '/docs/integrations#inspect-saved-google-colab-metadata', /Google AI Ultra.*saved specs only/],
+        ['Colab GPUs', 'google-colab', '/docs/integrations#inspect-saved-google-colab-metadata', /Google AI Ultra.*saved specs only/],
       ]) {
         const found = cards.filter(card => card.name === name)
         assert.equal(found.length, 1, name)
-        assert.equal(found[0].mark, mark ? '/marks/' + mark + '.svg' : null)
-        if (!mark) assert.ok(found[0].badge,name)
+        assert.equal(found[0].mark, '/marks/' + mark + (['google-colab','nvidia'].includes(mark) ? '.png' : '.svg'))
         assert.equal(found[0].target, target)
         assert.match(found[0].tip, how)
       }
@@ -2612,7 +2664,7 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(page.getByText('Public hosted signup is not available', { exact:false })).toHaveCount(0)
   }))
 
-  for (const [width, colorScheme] of [[320, 'light'], [390, 'dark'], [1280, 'light']]) test(`Coding agent labels fit on one line at ${width}px`, () => withPage({ viewport: { width, height: 844 }, colorScheme }, async page => {
+  for (const [width, colorScheme] of [[320, 'light'], [390, 'dark'], [1280, 'light']]) test(`Coding agent labels fit their grid at ${width}px`, () => withPage({ viewport: { width, height: 844 }, colorScheme }, async page => {
     const section = page.locator('.works section').first()
     const rows = section.locator('a')
     for (const [name, mark] of [['Grok Build TUI', 'grok'], ['Grok Build ACP', 'cursor']]) {
@@ -2628,11 +2680,36 @@ describe('site pages', { concurrency: 6 }, () => {
       range.selectNodeContents(text)
       return { lines: range.getClientRects().length, fits: link.scrollWidth <= link.clientWidth + 1, height: link.getBoundingClientRect().height }
     }))
-    assert.ok(bounds.every(row => row.lines === 1 && row.fits))
-    if (width <= 390) {
-      assert.ok(bounds.every(row => row.height >= 44))
-      assert.equal(new Set(bounds.map(row => row.height)).size, 1)
+    assert.ok(bounds.every(row => row.lines <= 2 && row.fits && row.height >=44))
+    if (width <=390) assert.equal(await rows.evaluateAll(links=>new Set(links.map(a=>Math.round(a.getBoundingClientRect().left))).size),2)
+    else assert.ok(bounds.slice(0,35).every(row=>row.lines===1))
+  }))
+
+  for (const colorScheme of ['light','dark']) test(`All catalog marks load and fit each width in ${colorScheme}`, () => withPage({viewport:{width:320,height:844},colorScheme,reducedMotion:colorScheme==='dark'?'reduce':'no-preference'}, async page => {
+    const links=page.locator('.works li a')
+    await expect(links).toHaveCount(108)
+    const images=links.locator('img')
+    await expect(images).toHaveCount(108)
+    await expect(links.locator('i')).toHaveCount(0)
+    for(let i=0;i<108;i+=6) await images.nth(i).evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}))
+    await images.last().evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}))
+    await expect.poll(()=>images.evaluateAll(imgs=>imgs.every(img=>img.naturalWidth>0))).toBe(true)
+    await expect.poll(()=>images.evaluateAll(imgs=>imgs.every(img=>!img.getAnimations().length))).toBe(true)
+    for (const width of [320,390,430,1280,1440]) {
+      await page.setViewportSize({width,height:844})
+      await expect.poll(()=>images.evaluateAll(imgs=>imgs.every(img=>img.naturalWidth>0&&!img.getAnimations().length))).toBe(true)
+      const bad=await links.evaluateAll(rows=>rows.flatMap(a=>{
+        const r=a.getBoundingClientRect(), img=a.querySelector('img'), mark=img.getBoundingClientRect()
+        const fits=r.width>=44&&r.height>=44&&r.left>=0&&r.right<=innerWidth+1&&a.scrollWidth<=a.clientWidth+1
+          &&img.alt===''&&mark.width>=23&&mark.height>=23&&a.contains(img)
+        return fits?[]:[a.textContent]
+      }))
+      assert.deepEqual(bad,[],`catalog at ${width}px in ${colorScheme}`)
+      const autohand=links.filter({hasText:'Autohand Code'}).locator('img')
+      await expect.poll(()=>autohand.evaluate(img=>img.currentSrc.split('/').at(-1))).toBe(colorScheme==='dark'?'autohand-dark.svg':'autohand.svg')
+      assert.ok(await autohand.evaluate(img=>img.clientWidth>=50&&img.clientHeight>=24&&Math.abs(img.clientWidth/img.clientHeight-img.naturalWidth/img.naturalHeight)<.03))
     }
+    await expect(links.filter({hasText:'Colab GPUs'}).locator('img')).toHaveAttribute('src','/marks/google-colab.png')
   }))
 
   test('Every page fits into the window', async () => {

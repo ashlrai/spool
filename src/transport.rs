@@ -174,6 +174,9 @@ fn itself(file: &Path) -> bool {
     named && read.is_ok() && &start != b"#!"
 }
 
+/// A small program of Spool's own. It gets no variable that could change what it does or hold
+/// a key. Only the person, never a project, says which certificates count besides those of the
+/// system, as on a computer of a company.
 pub(crate) fn isolated_python(script: &str) -> Option<Command> {
     let python = program(PYTHON)?;
     let mut cmd = Command::new(&python);
@@ -184,6 +187,9 @@ pub(crate) fn isolated_python(script: &str) -> Option<Command> {
         for name in ["PATH", "HOME"] {
             cmd.envs(std::env::var_os(name).map(|value| (name, value)));
         }
+    }
+    for name in ["SSL_CERT_FILE", "SSL_CERT_DIR"] {
+        cmd.envs(std::env::var_os(name).map(|value| (name, value)));
     }
     #[cfg(windows)]
     cmd.env("SystemRoot", std::env::var_os("SystemRoot")?);
@@ -464,6 +470,14 @@ pub(crate) fn network() -> impl Iterator<Item = String> {
         "SSL_CERT_FILE",
         "SSL_CERT_DIR",
         "NODE_EXTRA_CA_CERTS",
+        // What installs packages has names of its own for the same file.
+        "PIP_CERT",
+        "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE",
+        "GIT_SSL_CAINFO",
+        "CARGO_HTTP_CAINFO",
+        "NPM_CONFIG_CAFILE",
+        "npm_config_cafile",
     ];
     let set = |name: &&str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
     names.into_iter().filter(set).map(String::from)
@@ -808,6 +822,37 @@ fn own_ssh(repo: &Path) -> Option<String> {
     own.next().map(|[_, command]| (*command).to_owned())
 }
 
+/// How Git itself reaches a server by the person's own settings, as a file with nothing else in
+/// it. In a company the proxy and the certificate can stand only there. Asked outside of every
+/// repository, because one must not be able to name them.
+pub(crate) fn git_network() -> &'static str {
+    static SAID: OnceLock<String> = OnceLock::new();
+    const WANTED: &str = r"^http\.(.*\.)?(proxy|proxyauthmethod|proxysslcainfo|sslcainfo|sslcapath|sslbackend|schannelusesslcainfo|schannelcheckrevoke)$";
+    SAID.get_or_init(|| {
+        let ask = ["git", "config", "-z", "--get-regexp", WANTED].map(String::from);
+        let told = command(&ask, &crate::storage::temp(), &CONFIGS.map(String::from));
+        let told = told.and_then(|mut git| {
+            git.env("GIT_DIR", git_null());
+            run(git, &[], 10_000, 1 << 16)
+        });
+        let told = told.ok().filter(|out| out.success);
+        let told = told.and_then(|out| String::from_utf8(out.stdout).ok());
+        let text = told.unwrap_or_default();
+        let plain = |text: &str| text.replace('\\', r"\\").replace('"', r#"\""#);
+        let rows = text.split_terminator('\0').filter_map(|row| {
+            let (name, value) = row.split_once('\n')?;
+            let (_, rest) = name.split_once('.')?;
+            let (place, name) = match rest.rsplit_once('.') {
+                Some((place, name)) => (format!("http \"{}\"", plain(place)), name),
+                None => ("http".into(), rest),
+            };
+            let value = plain(value).replace('\n', r"\n");
+            Some(format!("[{place}]\n{name} = \"{value}\"\n"))
+        });
+        rows.collect()
+    })
+}
+
 /// Git reads no folder of somebody else unless its reader trusts it. Spool keeps the
 /// person's settings out of Git, so it passes on this one. It asks outside of every
 /// repository, because one must not be able to name itself.
@@ -914,7 +959,8 @@ fn git_defaults() -> Vec<String> {
         "-c".into(),
         "gc.auto=0".into(),
         "-c".into(),
-        "core.sshCommand=ssh".into(),
+        // A connection that is gone does not end by itself while Git waits for an answer.
+        "core.sshCommand=ssh -oServerAliveInterval=15 -oServerAliveCountMax=4".into(),
         "-c".into(),
         "core.pager=cat".into(),
         "-c".into(),

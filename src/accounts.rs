@@ -46,6 +46,9 @@ pub struct Add {
 pub struct As {
     /// The account. Without it, the repository decides.
     name: Option<String>,
+    /// Go by the owner of this Git remote, and not by that of origin.
+    #[arg(long)]
+    remote: Option<String>,
     /// The program to run. Without one, shows which account would be used.
     #[arg(last = true)]
     command: Vec<String>,
@@ -134,7 +137,9 @@ pub(crate) fn signs_in(name: &str) -> bool {
 
 /// Variables that would quietly sign a tool in as somebody else.
 fn ambient(name: &str) -> bool {
-    vault::secretive(name) || signs_in(name)
+    // These stay. They say which project on which GitHub gh asks about, not who asks.
+    let place = ["GH_HOST", "GH_REPO"].iter();
+    vault::secretive(name) || signs_in(name) && !place.clone().any(|p| name.eq_ignore_ascii_case(p))
 }
 
 /// An address in Git's settings without the name and password in front of its
@@ -237,19 +242,62 @@ fn owner(url: &str) -> Option<(String, String)> {
     Some((host.to_ascii_lowercase(), owner.to_ascii_lowercase()))
 }
 
-/// The project on GitHub that a Git address names, as `gh` takes it. Whoever has two accounts
-/// often calls the host github.com-work or the like in the settings of ssh. Another host can be
-/// such a name too, so it is none here.
-pub(crate) fn on_github(url: &str) -> Option<String> {
+pub(crate) const GITHUB: &str = "github.com";
+
+/// A project and the host that has it, as `gh` takes both.
+#[derive(Clone)]
+pub(crate) struct Place {
+    pub(crate) host: String,
+    pub(crate) name: String,
+}
+
+/// Where a Git address leads. None for a folder, and for a name that no host on a network has.
+pub(crate) fn place(url: &str) -> Option<Place> {
     let (host, _) = owner(url)?;
-    let known = ["github.com", "www.github.com", "ssh.github.com"].contains(&&*host);
-    if !known && !host.starts_with("github.com-") {
-        return None;
-    }
+    let by_ssh = url
+        .split_once("://")
+        .is_none_or(|(way, _)| way.contains("ssh"));
+    let host = match known(&host) {
+        None if by_ssh => behind(&host)?,
+        None => host,
+        Some(known) => known.into(),
+    };
     let mut parts = url.trim().trim_end_matches('/').rsplit(['/', ':']);
     let name = parts.next()?;
     let (name, owner) = (name.strip_suffix(".git").unwrap_or(name), parts.next()?);
-    (!name.is_empty() && !owner.is_empty()).then(|| format!("{owner}/{name}"))
+    let whole = !name.is_empty() && !owner.is_empty();
+    whole.then(|| Place {
+        host,
+        name: format!("{owner}/{name}"),
+    })
+}
+
+/// Whoever has two accounts often calls the host github.com-work or the like in the settings of
+/// ssh.
+fn known(host: &str) -> Option<&'static str> {
+    let same = [GITHUB, "www.github.com", "ssh.github.com"].contains(&host);
+    (same || host.starts_with("github.com-")).then_some(GITHUB)
+}
+
+/// The host that ssh goes to for any other name, which can stand in its settings too. `gh` asks
+/// it the same way.
+fn behind(name: &str) -> Option<String> {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"._-".contains(&b);
+    if name.starts_with('-') || !name.bytes().all(plain) {
+        return None;
+    }
+    let ask = ["ssh", "-G", name].map(String::from);
+    let home = ["HOME".to_owned()];
+    let said = transport::invoke(&ask, &crate::storage::temp(), &[], 10_000, 1 << 16, &home);
+    let said = String::from_utf8(said.ok()?.stdout).ok()?;
+    let host = said
+        .lines()
+        .find_map(|line| line.strip_prefix("hostname "))?;
+    let host = host.trim().to_ascii_lowercase();
+    match known(&host) {
+        Some(known) => Some(known.into()),
+        None => host.contains('.').then_some(host),
+    }
 }
 
 impl Account {
@@ -298,12 +346,8 @@ fn edit<T>(change: impl FnOnce(&mut Accounts, &Path) -> Result<T>) -> Result<T> 
     Ok(done)
 }
 
-fn here() -> Result<Option<(String, String)>> {
-    at(&std::env::current_dir()?)
-}
-
-/// The owner of this repository's origin, or of its only remote.
-fn at(dir: &Path) -> Result<Option<(String, String)>> {
+/// The owner of this repository's origin, or of its only remote, unless one is named.
+fn at(dir: &Path, named: Option<&str>) -> Result<Option<(String, String)>> {
     let git = |args: &[&str]| {
         let out = transport::project_command(dir, args)
             .and_then(|command| transport::run(command, &[], 10_000, 1 << 14));
@@ -319,10 +363,19 @@ fn at(dir: &Path) -> Result<Option<(String, String)>> {
         return Ok(None);
     };
     let remotes: Vec<&str> = remotes.lines().collect();
-    let name = match remotes.as_slice() {
-        [] => return Ok(None),
-        [only] => only,
-        many => {
+    let name = match (named, remotes.as_slice()) {
+        (Some(named), all) if all.contains(&named) => named,
+        // Git takes an address in its place.
+        (Some(named), _) => {
+            ensure!(
+                named.contains(['/', ':', '\\']),
+                "this repository has no Git remote called {named}"
+            );
+            return Ok(owner(named));
+        }
+        (None, []) => return Ok(None),
+        (None, [only]) => only,
+        (None, many) => {
             ensure!(
                 many.contains(&"origin"),
                 "this repository has several Git remotes and none is called origin, so it is not clear whose it is. Say so with: git remote rename NAME origin"
@@ -341,6 +394,8 @@ fn at(dir: &Path) -> Result<Option<(String, String)>> {
 #[derive(Clone, Copy)]
 pub enum Whose<'a> {
     Folder(&'a Path),
+    /// The same folder, and the Git remote there that it is about.
+    Remote(&'a Path, &'a str),
     Project(&'a str),
 }
 impl<'a> From<&'a Path> for Whose<'a> {
@@ -357,7 +412,7 @@ impl<'a> Whose<'a> {
     /// Where it runs. A project needs a place that belongs to no other repository.
     pub fn dir(self) -> &'a Path {
         match self {
-            Self::Folder(dir) => dir,
+            Self::Folder(dir) | Self::Remote(dir, _) => dir,
             Self::Project(_) => Path::new("/"),
         }
     }
@@ -374,7 +429,8 @@ impl<'a> Whose<'a> {
             return Ok(None);
         }
         let owner = match self {
-            Self::Folder(dir) => at(dir)?,
+            Self::Folder(dir) => at(dir, None)?,
+            Self::Remote(dir, remote) => at(dir, Some(remote))?,
             Self::Project(name) => owner(&format!("https://github.com/{name}")),
         };
         let covered = |a: &Account| owner.as_ref().is_some_and(|owner| a.covers(owner));
@@ -435,7 +491,7 @@ fn choose<'a>(
 
 pub fn act(options: As) -> Result<Value> {
     let accounts = load()?;
-    let repo = here()?;
+    let repo = at(&std::env::current_dir()?, options.remote.as_deref())?;
     let name = choose(&accounts, options.name.as_deref(), repo.as_ref())?;
     let account = &accounts.accounts[name];
     let Some(program) = options.command.first() else {
@@ -507,7 +563,8 @@ pub fn act(options: As) -> Result<Value> {
         command.env(
             "GIT_SSH_COMMAND",
             format!(
-                "ssh -o IdentitiesOnly=yes -o IdentityAgent=none -o ControlPath=none -i '{key}'"
+                "ssh -o IdentitiesOnly=yes -o IdentityAgent=none -o ControlPath=none \
+                 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -i '{key}'"
             ),
         );
     }
@@ -623,6 +680,31 @@ mod tests {
         ] {
             assert_eq!(of(none), None, "{none}");
         }
+        let leads = |url: &str| place(url).map(|place| format!("{} {}", place.host, place.name));
+        for (url, there) in [
+            (
+                "git@github.com-work:AshlrAI/spool.git",
+                "github.com AshlrAI/spool",
+            ),
+            (
+                "ssh://git@ssh.github.com:443/ashlrai/spool",
+                "github.com ashlrai/spool",
+            ),
+            (
+                "https://ghe.corp.example/acme/app/",
+                "ghe.corp.example acme/app",
+            ),
+        ] {
+            assert_eq!(leads(url).as_deref(), Some(there));
+        }
+        // No name may be taken for an option of ssh.
+        for none in [
+            "../x/y",
+            "-oProxyCommand=x:acme/app",
+            "https://github.com/a",
+        ] {
+            assert_eq!(leads(none), None, "{none}");
+        }
         let account = |owners: &[&str]| Account {
             owners: owners.iter().map(|o| o.to_string()).collect(),
             email: None,
@@ -670,6 +752,8 @@ mod tests {
     fn sign_ins_from_elsewhere_do_not_come_along() {
         for name in [
             "GH_TOKEN",
+            "GH_ENTERPRISE_TOKEN",
+            "GH_CONFIG_DIR",
             "AWS_PROFILE",
             "aws_region",
             "OPENAI_API_KEY",
@@ -689,6 +773,8 @@ mod tests {
             "SSH_AUTH_SOCK",
             "EDITOR",
             "DOCKER_HOST",
+            "GH_HOST",
+            "GH_REPO",
             "npm_config_registry",
         ] {
             assert!(!ambient(name), "{name}");

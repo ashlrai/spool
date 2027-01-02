@@ -823,6 +823,80 @@ fn a_job_does_not_land_without_what_it_needs_of_one_that_was_left_out() {
     assert_eq!(out, json!([]));
 }
 
+/// Newer commits can push a job off the branch, and take away what another one reads.
+#[test]
+fn what_needs_a_job_that_no_longer_fits_goes_with_it_and_nothing_else() {
+    let shop = Shop::new();
+    fs::write(shop.project().join("price.txt"), START).unwrap();
+    let style = "import sys\nsys.exit('bad' in open('money.txt').read())";
+    let checks = json!({"version":1,"groups":[{"id":"style","run":[PYTHON,"-c",style],
+        "needs":["money.txt"]}]});
+    fs::write(shop.project().join("checks.json"), checks.to_string()).unwrap();
+    shop.git(&["init", "-q"]);
+    shop.git(&["add", "."]);
+    shop.git(&["commit", "-qm", "start"]);
+    shop.mission("new", &["money.txt"], ["cents\n", "cents\nminor\n"], &[]);
+    shop.add("new", "");
+    for (name, files, needs, after) in [
+        (
+            "stock",
+            ["stock.txt", "money.txt"],
+            &["money.txt", "minor"][..],
+            "new",
+        ),
+        ("orders", ["orders.txt", "money.txt"], &[], "new"),
+        (
+            "last",
+            ["bills.txt", "stock.txt"],
+            &["stock.txt", "units"],
+            "stock",
+        ),
+        (
+            "price",
+            ["price.txt", "money.txt"],
+            &["money.txt", "three"],
+            "",
+        ),
+    ] {
+        shop.mission(name, &files, ["cents", "units"], needs);
+        shop.add(name, after);
+    }
+    assert_eq!(shop.work()["counts"], json!({"verified":5}));
+    let done = shop.run(&["queue", "land", "last", "orders", "price"]);
+    assert_eq!(done["landed"].as_array().unwrap().len(), 5, "{done}");
+
+    let mine = START.replace("cents", "euros").replace("three", "bad");
+    fs::write(shop.project().join("money.txt"), &mine).unwrap();
+    shop.git(&["commit", "-qam", "mine"]);
+    let done = shop.run(&["queue", "land", "orders"]);
+    assert_eq!(done["landed"], json!([]), "{done}");
+    assert_eq!(done["already_there"], json!(["orders"]));
+    assert_eq!(done["left_out_by_conflict"][0]["id"], "new");
+    let why = |id: &str, other: &str| json!({"id":id,"reason":format!("its own check fails without {other}")});
+    assert_eq!(
+        done["left_out"],
+        json!([why("stock", "new"), why("last", "stock")])
+    );
+    // The change of this one is right where it is. Only what it reads is another thing now.
+    let price = json!([{"id":"price","with":null}]);
+    assert_eq!(done["no_longer_passes"], price);
+    assert_eq!(done["failing"], json!(["style"]));
+    let units = START.replace("cents", "units");
+    for (name, text) in [
+        ("money", &*mine),
+        ("stock", START),
+        ("bills", START),
+        ("orders", &units),
+        ("price", &units),
+    ] {
+        let name = format!("spool/ready:{name}.txt");
+        assert_eq!(shop.git(&["show", &name]), text, "{name}");
+    }
+    let again = shop.run(&["queue", "land", "orders"]);
+    assert_eq!(again["commit"], done["commit"]);
+    assert_eq!(again["already_there"], json!(["orders"]), "{again}");
+}
+
 /// One that waits for it only through others, which are done by then, takes the new version too.
 #[test]
 fn a_job_that_is_sent_back_counts_for_all_that_have_not_begun() {
@@ -987,11 +1061,68 @@ fn a_whole_plan_is_added_with_one_command_and_lands_with_one() {
     assert_eq!(landed["landed"].as_array().unwrap().len(), 5, "{landed}");
 }
 
+/// The full check passes as long as the old way is still there.
+#[test]
+fn the_last_job_of_a_plan_can_take_something_away() {
+    let parts = [
+        "money.txt",
+        "one",
+        "stock.txt",
+        "units",
+        "orders.txt",
+        "units",
+    ];
+    for (own, other, status) in [
+        (None, None, "already_passing"),
+        (Some("gone"), None, "verified"),
+        // Its own check alone is not enough.
+        (Some("gone"), Some("one\ncents\nminor"), "failed"),
+    ] {
+        let mut both = plan();
+        both[1]["checks"]["all"] = json!([&[PYTHON, "-c", HAS][..], &parts].concat());
+        both[1]["checks"]["gone"] = json!([PYTHON, "-c", HAS, "money.txt", "only-minor"]);
+        if let Some(own) = own {
+            both[0]["jobs"][4]["check"] = json!(own);
+        }
+        let shop = Shop::planned(&both);
+        if let Some(from) = other {
+            let other = json!({"file":"money.txt","from":from,"to":"only-minor"});
+            shop.mark("other-old", &other.to_string());
+        }
+        shop.run(&ADD);
+        let work = shop.work();
+        let row = shop.row("big-old");
+        assert_eq!(row["status"], status, "{work}");
+        let asked = shop.calls().contains(&"old".into());
+        assert_eq!(asked, own.is_some());
+        if !asked {
+            let why = "The check passed before anyone started. Write a check that fails without \
+                       the change.";
+            assert_eq!(row["why"], why);
+            let land = shop.run(&["queue", "land", "big-old", "--plan"]);
+            let left = land["left_out"].as_array().unwrap().last().unwrap();
+            assert_eq!(left["reason"], why, "{land}");
+        }
+    }
+}
+
 #[test]
 fn a_plan_that_was_added_in_part_gets_the_rest_and_nothing_twice() {
     let shop = Shop::planned(&plan());
     shop.run(&ADD);
     assert_eq!(shop.run(&ADD)["added"], json!([]));
+    shop.run(&["queue", "cancel", "big-stock"]);
+    let again = shop.run(&ADD);
+    assert_eq!(again["added"], json!([]));
+    assert_eq!(
+        again["summary"],
+        "big was added already. big-stock was cancelled. `spool queue retry big-stock` puts that \
+         back in line. Once all have passed: `spool queue land big-old`"
+    );
+    shop.run(&["queue", "retry", "big-stock"]);
+    let again = shop.run(&ADD);
+    let says = again["summary"].as_str().unwrap();
+    assert!(says.starts_with("All of big is in the queue already. Once"));
     // Whoever added it was cut off before the last one.
     fs::remove_dir_all(shop.job("big-old")).unwrap();
     let _ = fs::remove_file(shop.root().join(".spool/queue/active/big-old"));
@@ -1011,7 +1142,7 @@ fn a_plan_that_was_added_in_part_gets_the_rest_and_nothing_twice() {
 #[test]
 fn a_plan_can_use_only_what_the_limits_allow() {
     type Change = fn(&mut [Value; 2]);
-    let cases: [(&str, Change); 15] = [
+    let cases: [(&str, Change); 14] = [
         ("new reads secret.txt", |p| {
             p[0]["jobs"][0]["files"] = json!(["money.txt", "secret.txt"])
         }),
@@ -1044,9 +1175,6 @@ fn a_plan_can_use_only_what_the_limits_allow() {
         }),
         ("old does not wait for bills", |p| {
             p[0]["jobs"][4]["after"] = json!(["stock", "orders"])
-        }),
-        ("has to run your full check, all", |p| {
-            p[0]["jobs"][4]["check"] = json!("new")
         }),
         ("old does not get stock.txt", |p| {
             p[0]["jobs"][4]["files"] = json!(["money.txt", "orders.txt", "bills.txt"]);

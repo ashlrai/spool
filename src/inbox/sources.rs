@@ -664,6 +664,9 @@ impl<'a> See<'a> {
                 let words = many(draft.more as u64, "word");
                 write!(why, " It also has {words} of text. {rest}").expect("a string");
             }
+            if !draft.note.is_empty() {
+                write!(why, " {}", draft.note).expect("a string");
+            }
             let mission = draft.mission.to_str()?;
             let add = ["queue", "add", mission, "--id", &draft.id];
             let mut answers = vec![Answer::new("yes", "", &add), Answer::go("")];
@@ -947,6 +950,29 @@ impl<'a> See<'a> {
                     format!(
                         "It looks where your terminal looked when you began it. This terminal \
                          finds that in another folder. To let it look there too, type: {again}"
+                    ),
+                )
+            });
+        }
+        // Nobody waits for a proxy that is gone while all goes well.
+        let lost = self.jobs.iter().any(|row| row["reason"] == "lost_calls");
+        let gone = lost.then(|| service::cut_off(self.state));
+        for (name, proxy, again) in gone.into_iter().flatten() {
+            let what = if name == "queue" { "the queue" } else { &name };
+            out.push(Entry {
+                waiting,
+                answers: vec![
+                    Answer::open("See what runs", "queue", &["service", "status"]),
+                    Answer::go("Not now"),
+                ],
+                ..Entry::new(
+                    "proxy",
+                    &format!("{name}-{proxy}"),
+                    format!("Tell {what} how to reach the internet here."),
+                    format!(
+                        "It goes through the proxy {proxy}, as your terminal did when you began \
+                         it, and that gives no answer. Calls to agents broke off. If a terminal \
+                         reaches the internet now, type there: {again}"
                     ),
                 )
             });

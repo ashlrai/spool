@@ -177,14 +177,14 @@ class WorkflowTests(unittest.TestCase):
                 row.write_text(content, encoding="utf-8")
                 self.assertEqual(newcomer.trouble(newcomer.received(result))[systems[0]], {"result": ""})
 
-    def test_request_checks_split_over_four_linux_and_three_interface_parts(self):
+    def test_request_checks_split_over_six_linux_and_three_interface_parts(self):
         text = (FOLDER / "ci.yml").read_text(encoding="utf-8")
         rows = re.findall(r"\{name: ((?:Linux|Interface) \d), .*part: (\d)/(\d)", text)
         linux = [(int(k), int(n)) for name, k, n in rows if name.startswith("Linux")]
         interface = [(int(k), int(n)) for name, k, n in rows if name.startswith("Interface")]
-        self.assertEqual(linux, [(k, 4) for k in range(1, 5)])
+        self.assertEqual(linux, [(k, 6) for k in range(1, 7)])
         self.assertEqual(interface, [(k, 3) for k in range(1, 4)])
-        self.assertIn("name: Linux 1, os: ubuntu-latest, build: engine, part: 1/4", text)
+        self.assertIn("name: Linux 1, os: ubuntu-latest, build: engine, part: 1/6", text)
         self.assertIn("needs: [linux, interface, mac, mac_daily, windows, prove]", text)
         self.assertIn("if: github.event_name != 'merge_group' && github.event_name != 'schedule'", text)
         linux_job = text.split("\n  linux:\n", 1)[1].split("\n  interface:\n", 1)[0]
@@ -198,7 +198,12 @@ class WorkflowTests(unittest.TestCase):
         main = "if: github.event_name == 'push' && github.ref == 'refs/heads/main' && "
         self.assertEqual(save.splitlines()[0], main + "startsWith(matrix.part, '1/')")
         self.assertIn("-${{ github.sha }}", save)
-        clean, = [s for s in steps[:steps.index(save)] if "cargo clean" in s]
+        # The first drops the builds of older versions before anything is built, the second runs once all is.
+        older, clean = [s for s in steps[:steps.index(save)] if "cargo clean" in s]
+        self.assertEqual(older.splitlines()[:2], ["id: older", " " * 8 + main + "startsWith(matrix.part, '1/')"])
+        checks, = [s for s in steps if "target/debug/spool check --jobs" in s]
+        self.assertLess(steps.index(older), steps.index(checks))
+        self.assertLess(steps.index(checks), steps.index(clean))
         self.assertEqual(clean.splitlines()[0], main + "matrix.name == 'Linux 1'")
         self.assertIn('cargo clean --frozen --package ashlr-spool --target x86_64-pc-windows-gnu '
                       '--target-dir "$RUNNER_TEMP/checks/built/windows"', clean)

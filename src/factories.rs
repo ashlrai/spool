@@ -317,6 +317,28 @@ fn said(repo: &Path, args: &[&str]) -> Option<String> {
     Some(text.trim().to_owned()).filter(|text| out.success && !text.is_empty())
 }
 
+/// What helps where there is no pool. Whoever has a factory needs no second one.
+pub(crate) fn instead() -> String {
+    let mut all = registered();
+    all.retain(|one| one.pool.is_file());
+    match &all[..] {
+        [] => {
+            let make = crate::help::command().unwrap_or("spool init FOLDER".into());
+            format!(
+                "Make a factory with `{make}`, or name yours with --pool. `spool factories` \
+                 lists the ones you have"
+            )
+        }
+        [one] => format!(
+            "The pool of your factory is {}. Go to its folder, or name it with --pool. `spool \
+             factories` lists the ones you have",
+            one.pool.display()
+        ),
+        _ => "`spool factories` lists yours. Go to the folder of one, or name its pool with --pool"
+            .into(),
+    }
+}
+
 /// What this factory is called, and what another one does while it rests.
 pub(crate) fn beside(pool: &Path) -> (String, Option<String>) {
     let all = known(Some(pool));

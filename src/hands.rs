@@ -329,11 +329,16 @@ trait Desk {
     fn picture(&self, window: u32, to: &Path) -> Result<()>;
 }
 
+/// A desk that is a file, for tests. Nobody sits behind its apps.
+fn on_paper() -> Option<std::ffi::OsString> {
+    std::env::var_os("SPOOL_HANDS_DESK")
+}
+
 /// Why nothing happens in an app on any other computer.
 pub(crate) const NO_MAC: &str = "Hands need macOS. They do not work on this system yet.";
 
 fn desk() -> Result<Box<dyn Desk>> {
-    if let Some(path) = std::env::var_os("SPOOL_HANDS_DESK") {
+    if let Some(path) = on_paper() {
         return Ok(Box::new(file::FileDesk::open(path)?));
     }
     real_desk()

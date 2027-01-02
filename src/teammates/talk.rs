@@ -1,6 +1,6 @@
 //! What Spool writes to a persistent agent. It writes only where a person put an
 //! address into the pool, says that it is Spool, and never sends the same twice.
-use super::{DAY, Seen, Teammate};
+use super::{DAY, Seen, Teammate, page_of};
 use crate::{
     accounts::Whose,
     agents, hands,
@@ -71,7 +71,7 @@ pub(super) fn check_feed(of: &Teammate, name: &str) -> Result<()> {
         );
     } else {
         ensure!(
-            of.channel.is_none() && of.idle.is_none() && (of.app.is_none() || of.worker.is_some()),
+            of.channel.is_none() && of.idle.is_none(),
             "`channel` and `idle` of teammate {name} need `unlimited`"
         );
     }
@@ -452,14 +452,14 @@ pub fn address(text: &str) -> bool {
 fn words(
     name: &str,
     of: &Teammate,
-    project: &str,
+    (project, page): (&str, &str),
     issue: u64,
     lines: &[Line],
     over: Option<u64>,
 ) -> String {
     let branch = &of.branches[..];
     let branch = branch.first().map_or(name, String::as_str);
-    let what = format!("issue #{issue} of {project}\nhttps://github.com/{project}/issues/{issue}");
+    let what = format!("issue #{issue} of {project}\n{page}/issues/{issue}");
     // What a person wrote to it said nothing of that.
     let knows = |l: &Line| l.step == Step::Hand && l.issue.is_some() && l.sent == Some(true);
     if lines.iter().any(knows) {
@@ -496,7 +496,14 @@ fn words(
 }
 
 /// What it hears when nothing moves. `reads` says whether Spool sees its answers there.
-fn again(name: &str, project: &str, issue: u64, quiet: &str, asked: usize, reads: bool) -> String {
+fn again(
+    name: &str,
+    (project, page): (&str, &str),
+    issue: u64,
+    quiet: &str,
+    asked: usize,
+    reads: bool,
+) -> String {
     let only = match reads {
         true => "",
         false => " I see only what is on GitHub, not what you answer here.",
@@ -507,7 +514,7 @@ fn again(name: &str, project: &str, issue: u64, quiet: &str, asked: usize, reads
     };
     format!(
         "This is Spool. You have issue #{issue} of {project} from me, and I have seen nothing from \
-         you there for {quiet}.\nhttps://github.com/{project}/issues/{issue}\n\n\
+         you there for {quiet}.\n{page}/issues/{issue}\n\n\
          Please write in the issue how far you are, and end with \"{name}\" in a line of its own. If \
          something is missing, begin with \"Waiting for\" and what you need.{only}{last}"
     )
@@ -1095,12 +1102,14 @@ pub fn hand(pool: &Pool, state: &Path, name: &String, issue: u64, out: bool) -> 
     let _lock = lock(&state.join("talks.lock"))?;
     let mut all = talks(state)?;
     let lines = all.get(name).map(Vec::as_slice).unwrap_or_default();
-    let text = words(name, of, project, issue, lines, None);
+    let page = page_of(project);
+    let text = words(name, of, (project, &page), issue, lines, None);
     if !out {
         // GitHub fills in this page from its address. A person picks the repository there.
         let owner = project.split('/').next().unwrap_or_default();
+        let site = page.trim_end_matches(project.as_str());
         let token = format!(
-            "https://github.com/settings/personal-access-tokens/new?name={}&target_name={owner}\
+            "{site}settings/personal-access-tokens/new?name={}&target_name={owner}\
              &expires_in=90&contents=write&pull_requests=write&issues=write",
             &name[..name.len().min(40)]
         );
@@ -1519,7 +1528,7 @@ fn keep(
             line = Some(Line::new(
                 again(
                     name,
-                    project,
+                    (project, &page_of(project)),
                     issue,
                     &quiet,
                     asked,
@@ -1579,7 +1588,7 @@ fn keep(
                         updated_at: at,
                     },
                 );
-                let text = words(name, of, project, next, lines, over);
+                let text = words(name, of, (project, &page_of(project)), next, lines, over);
                 Some(Line::new(text, project, next, Step::Hand))
             }
             (None, Some(over)) => Some(Line::new(
@@ -1651,7 +1660,7 @@ fn supply(
             line = Some(Line::new(
                 again(
                     name,
-                    project,
+                    (project, &page_of(project)),
                     issue,
                     &quiet,
                     asked,
@@ -1677,7 +1686,7 @@ fn supply(
         let next = ready.into_iter().find(|n| !theirs.contains(n) && !had(n));
         match (next, over) {
             (Some(next), _) => {
-                let text = words(name, of, project, next, lines, over);
+                let text = words(name, of, (project, &page_of(project)), next, lines, over);
                 Some(Line::new(text, project, next, Step::Hand))
             }
             (None, Some(over)) => Some(Line::new(
@@ -1802,7 +1811,16 @@ mod tests {
     #[test]
     fn it_hears_where_spool_looks_for_its_answer() {
         let only = "not what you answer here";
-        let text = |reads| again("dot", "acme/app", 12, "5 hours", 1, reads);
+        let text = |reads| {
+            again(
+                "dot",
+                ("acme/app", "https://github.com/acme/app"),
+                12,
+                "5 hours",
+                1,
+                reads,
+            )
+        };
         assert!(text(false).contains(only));
         assert!(!text(true).contains(only));
         assert!(text(true).contains("what you need. If I see nothing by tomorrow"));
