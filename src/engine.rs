@@ -614,7 +614,11 @@ fn nobody(
         on = excluded;
     }
     let mut text = "Nobody can take this job now.".to_owned();
-    if let Some(note) = size_note(&on, sizes) {
+    // Whom the job may not ask says nothing about its size.
+    let may = |key: &String| m.permits(key, &pool.resources[key]);
+    let mut asked = on.clone();
+    asked.retain(|id, _| workers(&pool.actions[id]).all(may));
+    if let Some(note) = size_note(&asked, sizes) {
         text.push('\n');
         text.push_str(&note);
         if let Ok(Some(reason)) = InputSizes::too_large(pool, m, files) {

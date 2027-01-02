@@ -4679,6 +4679,27 @@ fn a_split_job_spends_no_more_than_its_budget() {
 }
 
 #[test]
+fn a_job_too_large_for_the_workers_that_it_names_is_split_whoever_else_there_is() {
+    let q = oversized_queue(393_216);
+    q.edit_pool(|pool| {
+        pool["resources"]["b"] = pool["resources"]["a"].clone();
+        pool["resources"]["b"]["context_bytes"] = json!(900_000);
+    });
+    add_split_job(&q, "any", 10, 10);
+    let mut mission: Value =
+        serde_json::from_slice(&fs::read(q.root().join("any/m.json")).unwrap()).unwrap();
+    for name in ["a", "b"] {
+        fs::write(q.root().join("any").join(name), "x".repeat(220_000)).unwrap();
+    }
+    mission["allow_resources"] = json!(["a"]);
+    fs::write(q.root().join("any/m.json"), mission.to_string()).unwrap();
+    q.invoke(&["add", "any/m.json", "--id", "wide"], 0);
+    shift_ends(&q);
+    q.status("wide", "verified", 2);
+    q.status("wide-s1", "verified", 1);
+}
+
+#[test]
 fn a_job_whose_budget_does_not_pay_for_smaller_ones_is_not_split() {
     let q = oversized_queue(393_216);
     add_job_within(&q, "wide", [220_000; 2], BOTH_OK, (1, 1));
