@@ -2524,7 +2524,10 @@ fn a_chat_hears_how_much_waits_but_never_what_and_a_number_answers_it() {
     );
     assert_eq!(chat.ask("inbox"), said);
     assert!(chat.pick("2").contains("leader"), "there is no second one");
-    assert_eq!(chat.pick("1."), "Done\n\nNothing needs you");
+    // What stands below it can change what they mean. A name below a mail does not.
+    assert!(chat.pick("1\nor is that wrong?").contains("leader"));
+    let signed = chat.pick("1.\n\nSam");
+    assert_eq!(signed, "Done\n\nNothing needs you");
     assert_eq!(factory.json(&["inbox"])["entries"], json!([]));
 
     // In quiet hours nothing comes, and afterwards both at once.

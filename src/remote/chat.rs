@@ -642,13 +642,19 @@ enum Order {
     Ask,
 }
 
-/// Only a message that is exactly a command acts as one. Anything longer or
-/// looser is a question for the leader, who can suggest but never act. Only a
-/// mail signature may follow, after an empty line or its own "--".
-fn order(text: &str) -> Order {
+/// The first line, if nothing of a person stands below it. Only a mail signature may
+/// follow, after an empty line or its own "--".
+fn alone(text: &str) -> Option<&str> {
     let mut lines = text.trim().lines();
     let first = lines.next().unwrap_or_default().trim();
     let more = lines.next().is_some_and(|l| !matches!(l.trim(), "" | "--"));
+    (!more).then_some(first)
+}
+
+/// Only a message that is exactly a command acts as one. Anything longer or
+/// looser is a question for the leader, who can suggest but never act.
+fn order(text: &str) -> Order {
+    let first = text.trim().lines().next().unwrap_or_default().trim();
     let bare = first
         .strip_prefix('/')
         .unwrap_or(first)
@@ -658,7 +664,7 @@ fn order(text: &str) -> Order {
     // IDs keep the case they were written in.
     let written: Vec<_> = bare.split_whitespace().collect();
     // Only a note goes on below its first line.
-    if more && words.first() != Some(&"note") {
+    if alone(text).is_none() && words.first() != Some(&"note") {
         return Order::Ask;
     }
     match words[..] {
@@ -1693,7 +1699,9 @@ impl Server {
 
     /// The answer that a number or its words stand for in this chat.
     fn picked(&self, device: &Device, text: &str, at: u64, blur: u64) -> Option<Order> {
-        let text = text.trim().trim_end_matches(['.', '!', ')']).to_lowercase();
+        let text = alone(text)?
+            .trim_end_matches(['.', '!', ')'])
+            .to_lowercase();
         let numbers = self.numbers.lock().expect("chat numbers");
         chosen(numbers.get(&device.id)?, &text, at, blur)
     }
