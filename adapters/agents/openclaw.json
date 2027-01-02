@@ -1,0 +1,17 @@
+{
+  "agent": "openclaw",
+  "version": "2026.12.27",
+  "argv": [
+    "openclaw",
+    "agent",
+    "exec",
+    "--json",
+    "{prompt}"
+  ],
+  "stdout": "{\n  \"ok\": true,\n  \"status\": \"ok\",\n  \"final\": \"I wrote OK into answer.txt. I am done.\",\n  \"payloads\": [\n    {\n      \"text\": \"I wrote OK into answer.txt. I am done.\",\n      \"mediaUrl\": null\n    }\n  ],\n  \"usage\": {\n    \"usageReport\": {\n      \"state\": \"available\"\n    },\n    \"input\": 6100,\n    \"output\": 80,\n    \"cacheTelemetry\": {\n      \"state\": \"available\"\n    },\n    \"cacheRead\": 4000,\n    \"cacheWrite\": 0,\n    \"total\": 10180\n  },\n  \"codeModeEngaged\": false,\n  \"assistantTurns\": 2,\n  \"bridgeCalls\": {\n    \"search\": 0,\n    \"describe\": 0,\n    \"call\": 0\n  },\n  \"toolSummary\": {\n    \"calls\": 1,\n    \"tools\": [\n      \"exec\"\n    ],\n    \"failures\": 0\n  },\n  \"model\": \"stand-in\",\n  \"provider\": \"standin\",\n  \"sessionId\": \"f15c9330-5bd5-4d72-a754-f64109dc7018\"\n}\n",
+  "expect": {
+    "model": "stand-in",
+    "said": "I wrote OK into answer.txt. I am done.",
+    "tokens": 10180
+  }
+}
