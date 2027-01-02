@@ -489,6 +489,10 @@ pub struct Ledger {
     pub first: bool,
     pub spent: Map<u64>,
     pub pending: Map<Reservation>,
+    /// What another computer had used in all when that was added here. Only until the queue that
+    /// comes with it notes that too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counted: Option<(Map<u64>, crate::quota::Usage)>,
     /// Places that accounts have beside `slots`, as something of them would be lost.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub extra: Map<crate::extra::Extra>,

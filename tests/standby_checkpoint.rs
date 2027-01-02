@@ -1564,7 +1564,12 @@ fn a_standby_that_was_tried_by_hand_takes_over_and_all_calls_add_up() {
     work(laptop);
     add(laptop, "three", 10);
     let checkpoint = export(laptop);
-    // The first try ends after the calls were counted.
+    // The first try ends right after the calls were counted, and the next one a little later.
+    let paused = state(standby).join("queue/paused");
+    fs::create_dir_all(&paused).unwrap();
+    assert!(!restore(standby, &checkpoint).status.success());
+    assert_eq!(spent(standby), 3);
+    fs::remove_dir(paused).unwrap();
     let plans = state(standby).join("queue/plans");
     write(&plans, "in the way");
     assert!(!restore(standby, &checkpoint).status.success());
@@ -1606,6 +1611,43 @@ fn a_limit_counts_each_call_once_however_often_the_two_meet() {
         assert_eq!(used(laptop), made);
         assert_eq!(calls(laptop) + calls(standby), made);
     }
+}
+
+/// The ledger has the calls of the other computer then, and nothing else says so yet.
+#[test]
+fn a_takeover_that_was_cut_off_after_it_counted_does_not_count_again() {
+    let (laptop, standby) = limited(20);
+    let (laptop, standby) = (laptop.path(), standby.path());
+    let job = |root: &Path, id: &str| {
+        add(root, id, 10);
+        work(root);
+    };
+    job(laptop, "first");
+    // An older program did not say so. Into an empty factory it is the same ledger then.
+    let ledger = |root: &Path| state(root).join("capacity.json");
+    fs::copy(ledger(laptop), ledger(standby)).unwrap();
+    hand_over(laptop, standby);
+    assert_eq!((spent(standby), used(standby)), (json!(1), json!(1)));
+    job(standby, "second");
+    job(standby, "third");
+    // A folder where a file belongs ends it there.
+    let paused = state(laptop).join("queue/paused");
+    fs::create_dir(&paused).unwrap();
+    for _ in 0..2 {
+        assert!(!restore(laptop, &export(standby)).status.success());
+        assert_eq!((spent(laptop), used(laptop)), (json!(3), json!(3)));
+    }
+    // What the other one takes from here meanwhile is nothing new to it.
+    hand_over(laptop, standby);
+    assert_eq!((spent(standby), used(standby)), (json!(3), json!(3)));
+    fs::remove_dir(&paused).unwrap();
+    job(standby, "fourth");
+    for _ in 0..2 {
+        hand_over(standby, laptop);
+        assert_eq!((spent(laptop), used(laptop)), (json!(4), json!(4)));
+    }
+    assert_eq!(work(laptop)["counts"], json!({"verified":4}));
+    assert_eq!(calls(laptop) + calls(standby), 4);
 }
 
 #[test]

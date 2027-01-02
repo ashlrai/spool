@@ -442,9 +442,12 @@ pub(crate) fn take(
         }
         store::change(&root, |here| {
             here.off = choice.off.clone();
+            // If this is cut off right after that, the next try must not count it again.
+            here.counted = Some((marks.spent.clone(), marks.usage.clone()));
             if alone {
                 // What a person chose on this computer stays.
                 spent.off = choice.off.clone();
+                spent.counted = here.counted.clone();
                 spent.uses.append(&mut here.uses.clone());
                 let unused = here.spent.is_empty() && here.pending.is_empty();
                 if unused || json!(&*here) == json!(spent) {
@@ -493,6 +496,10 @@ pub(crate) fn take(
     };
     store::save(&elsewhere, &guests)?;
     store::save(&dir.join(COMMON), &halfway)?;
+    store::change(&root, |here| {
+        here.counted = None;
+        Ok(())
+    })?;
     // A shift that waits here looks only at the lists of what is open. Whatever stands there
     // and has no job or plan yet keeps it waiting until this ends. The lists in the checkpoint
     // can be a moment older than the jobs, and what is missing there would never be done.
@@ -720,13 +727,20 @@ fn paused(root: &Path) -> Result<bool> {
     Ok(inspect(root, &path)?.is_some_and(|meta| meta.is_file()))
 }
 
-/// What was in the checkpoint that was restored here last.
+/// What was in the checkpoint that was restored here last. If that was cut off, its calls can be in
+/// the ledger already.
 fn common_of(root: &Path) -> Result<Option<Common>> {
     let path = root.join("queue").join(COMMON);
-    match inspect(root, &path)? {
-        Some(_) => Ok(Some(serde_json::from_value(read_json(root, &path)?)?)),
-        None => Ok(None),
+    let mut common: Option<Common> = match inspect(root, &path)? {
+        Some(_) => Some(serde_json::from_value(read_json(root, &path)?)?),
+        None => None,
+    };
+    let counted = capacity(root)?.map(|mut ledger| ledger["counted"].take());
+    if let Some((spent, usage)) = serde_json::from_value(counted.unwrap_or_default())? {
+        let common = common.get_or_insert_default();
+        (common.spent, common.usage) = (spent, usage);
     }
+    Ok(common)
 }
 
 fn capacity(root: &Path) -> Result<Option<Value>> {
