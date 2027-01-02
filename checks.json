@@ -151,7 +151,7 @@
     {
       "id": "page",
       "run": ["node", "--test", "site/page.test.mjs"],
-      "needs": ["site/**", "docs/**", "adapters/*.json", "desktop/src/brands/catalog.ts", "desktop/public/brands/**", "desktop/src/markdown.mjs", "desktop/src/fonts.css", "desktop/package.json", "skills/spool/**", "README.md", "CHANGELOG.md"],
+      "needs": ["site/**", "brand/author-night-receipt.json", "docs/**", "adapters/*.json", "desktop/src/brands/catalog.ts", "desktop/public/brands/**", "desktop/src/markdown.mjs", "desktop/src/fonts.css", "desktop/package.json", "skills/spool/**", "README.md", "CHANGELOG.md"],
       "from": "types",
       "env": ["SPOOL_TEST_CHROME"],
       "cores": 2

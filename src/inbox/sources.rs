@@ -1874,6 +1874,42 @@ impl<'a> See<'a> {
                     )
                 });
             }
+            if let Some(failing) = row["left_aside"][1].as_str() {
+                out.push(Entry {
+                    case: "loop.aside",
+                    answers: look("See which"),
+                    ..Entry::new(
+                        "loop",
+                        &key(&row["left_aside"].to_string()),
+                        "Repair the last commit of your project.",
+                        format!("It fails {failing}. The loop {name} goes on without it."),
+                    )
+                });
+            }
+            // With `trouble` it is mostly the same, and where changes go out to GitHub, `main`
+            // itself gets one more repair in this time.
+            let ships = !said(d, "there").is_empty();
+            let parts = row["broken"].as_array().into_iter().flatten();
+            for part in parts.filter(|_| row["trouble"].is_null()) {
+                let (area, at) = (said(part, "area"), part["at"].as_u64());
+                if ships && self.at.saturating_sub(at.unwrap_or(0)) < 30 * 60 {
+                    continue;
+                }
+                out.push(Entry {
+                    since: at,
+                    case: "loop.part",
+                    answers: look("See why"),
+                    ..Entry::new(
+                        "loop",
+                        &format!("{name}-{}", said(part, "job")),
+                        format!("Repair the tests of {area}."),
+                        format!(
+                            "They passed before and fail now, and the repair of an agent did not \
+                             land. Nothing else is done in {area} until they pass."
+                        ),
+                    )
+                });
+            }
             // The loop writes `red` while the checks of its own request fail, with the time it
             // began. That says nothing about the branch that the request goes to.
             let listed = |list: &Value, between: &str| {

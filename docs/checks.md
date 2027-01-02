@@ -21,7 +21,8 @@ these runs the tests of a Cargo project, a Go module, pytest or Python's own `un
 it adds the usual command. For Python that is pytest where its settings, a `conftest.py`,
 the requirements or a test ask for it. It does the same for CMake with CTest, Meson, Maven,
 Gradle, sbt, .NET, Swift, Elixir, PHPUnit, Pest, RSpec, Rake, Deno, Dart and Flutter where the
-file that begins such a project lies at the top. Where nothing there runs the tests of a
+file that begins such a project lies at the top. In Python and Node that command is there before
+the first test, and passes until you have one. Where nothing there runs the tests of a
 language, it looks in the folders below, such as `backend` and `frontend`. Then it tries each
 one:
 
@@ -54,7 +55,7 @@ Read the result before you commit it. What was left out may only need your help:
 | It asks for Git | Start with `git init`, as in `["sh", "-c", "git init -q && git add -A && npm test"]` |
 | It fails here, or `npm ci` does | `end` has what it said. It gets no file that Git ignores and does not track, and only the variables that `env` names |
 | It passes without opening any of the code here | It may do nothing yet, or use an installed copy |
-| It ran no test here | Write a first test. Until then it only shows that the code compiles |
+| It ran no test here yet | Write a first test, or let the [improvement loop](improve.md#start) write it. Until then it shows at most that the code compiles |
 | No check here reads its code | It names a folder. Add a command that tests what is in there |
 | Spool cannot tell that it only checks | If you can, add it yourself |
 | Only pytest finds this test | Add a command that runs it |
