@@ -1047,7 +1047,7 @@ fn a_project_with_links_is_proven_like_any_other() {
 }
 
 #[test]
-fn the_tests_as_they_were_are_tried_once_on_the_new_code() {
+fn the_tests_as_they_were_are_tried_on_the_new_code() {
     let old = "import unittest\nfrom code_ import mean, spread\n\nclass Own(unittest.TestCase):\n    def test_mean(self):\n        self.assertEqual(mean([1, 3]), 2)\n\n    def test_spread(self):\n        self.assertEqual(spread([1, 5]), 4)\n";
     let code_ = "def mean(rows):\n    return sum(rows) / len(rows)\n\ndef spread(rows):\n    return max(rows) - min(rows)\n";
     let fixed = code_.replace("len(rows)", "(len(rows) or 1)");
@@ -1131,14 +1131,100 @@ fn the_tests_as_they_were_are_tried_once_on_the_new_code() {
             assert_eq!(said["old_tests_that_fail"], fails, "{name} {way}: {out:?}");
             // Once with the change, twice without it because that fails, and once more. From its
             // files alone they also run with the change in the copy, or that could be to blame.
+            // The old ones get a second try too, if they fail.
             let runs = fs::read_to_string(&log).unwrap().lines().count();
-            let wanted = if way % 3 == 0 { 5 } else { 4 };
+            let wanted = if way % 3 == 0 { 5 } else { 4 } + usize::from(!fails.is_null());
             assert_eq!(runs, wanted, "{name} {way}");
             // Nobody writes into the folders of a person.
             let here = fs::read_to_string(root.join("changed/test_code.py")).unwrap();
             assert_eq!(here, files[0].1);
         }
     }
+}
+
+/// What is said of the old tests, when a good change leaves these files. The test file is
+/// `test_app.py`, and it gets one more test.
+fn old_tests(was: &[(&str, &str)], is: &[(&str, &str)], more: &str) -> Value {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (original, changed) = (root.join("original"), root.join("changed"));
+    put(&original, was);
+    put(&changed, was);
+    put(&changed, is);
+    let test = fs::read_to_string(original.join("test_app.py")).unwrap();
+    put(&changed, &[("test_app.py", &format!("{test}\n{more}"))]);
+    let args = ["--original", "../original", "--test-file", "test_app.py"];
+    let check = ["--", "python3", "-B", "-m", "unittest"];
+    let out = prove(&changed, &[&args[..], &check].concat());
+    let said = said(&out);
+    assert_eq!(said["status"], "proven", "{out:?}");
+    said["old_tests_that_fail"].clone()
+}
+
+#[test]
+fn what_the_change_makes_is_no_old_test_though_one_names_it() {
+    let page = "def page(name):\n    return open('page.html').read().replace('{name}', name)\n";
+    let greets = "import unittest\nfrom app import page\n\nclass Own(unittest.TestCase):\n    def test_page(self):\n        open('page.html').close()\n        self.assertIn('Hello Ann', page('Ann'))\n";
+    let other = page.replace("{name}", "[name]");
+    let other = other.replace(", name)", ", name.title())");
+    let said = old_tests(
+        &[
+            ("app.py", page),
+            ("page.html", "Hello {name}"),
+            ("test_app.py", greets),
+        ],
+        &[("app.py", &other), ("page.html", "Hello [name]")],
+        "    def test_title(self):\n        self.assertIn('Hello Ann', page('ann'))\n",
+    );
+    assert_eq!(said, Value::Null, "a page");
+    let names = "import unittest\nfrom app import ALL\n\nclass Own(unittest.TestCase):\n    def test_readme(self):\n        text = open('README.md').read()\n        self.assertEqual([one for one in ALL if one not in text], [])\n";
+    let said = old_tests(
+        &[
+            ("app.py", "ALL = ['add']\n"),
+            ("README.md", "add"),
+            ("test_app.py", names),
+        ],
+        &[
+            ("app.py", "ALL = ['add', 'list']\n"),
+            ("README.md", "add, list"),
+        ],
+        "    def test_list(self):\n        self.assertIn('list', ALL)\n",
+    );
+    assert_eq!(said, Value::Null, "a page for people");
+    // What a test holds can stand in a file of its own, and the change can take it away there.
+    for held in ["tests/mean.json", "fixtures/mean.json", "expected.txt"] {
+        let test = format!(
+            "import unittest\nfrom app import mean\n\nclass Own(unittest.TestCase):\n    def test_mean(self):\n        self.assertEqual(str(mean([2, 4])), open('{held}').read())\n"
+        );
+        let code = "def mean(rows):\n    return sum(rows) // len(rows)\n";
+        let said = old_tests(
+            &[("app.py", code), (held, "3"), ("test_app.py", &test)],
+            &[
+                ("app.py", "def mean(rows):\n    return sum(rows)\n"),
+                (held, "6"),
+            ],
+            "    def test_none(self):\n        self.assertEqual(mean([]), 0)\n",
+        );
+        assert_eq!(said, json!(["test_mean"]), "{held}");
+    }
+}
+
+#[test]
+fn an_old_test_that_fails_once_in_a_while_is_not_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let runs = dir.path().join("runs");
+    // As one that waits for a port: the fifth run is the first one of the old tests.
+    let busy = format!(
+        "import unittest\nfrom app import one\n\nclass Own(unittest.TestCase):\n    def test_busy(self):\n        with open({runs:?}, 'a+') as file:\n            file.write('x')\n            file.seek(0)\n            self.assertNotEqual(len(file.read()), 5)\n"
+    );
+    let was = [
+        ("app.py", "def one():\n    return 0\n"),
+        ("test_app.py", &busy),
+    ];
+    let is = [("app.py", "def one():\n    return 1\n")];
+    let more = "    def test_one(self):\n        self.assertEqual(one(), 1)\n";
+    assert_eq!(old_tests(&was, &is, more), Value::Null);
+    assert_eq!(fs::read_to_string(&runs).unwrap().len(), 6);
 }
 
 #[test]

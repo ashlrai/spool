@@ -861,10 +861,8 @@ impl Proof {
         cached: Option<&(&Vec<String>, Vec<tempfile::TempDir>)>,
         took: u64,
     ) -> Vec<String> {
-        let most = self
-            .until
-            .and_then(|until| last_run(until, self.seconds, took));
-        let (Some((files, names)), Some(most)) = (&self.old, most) else {
+        let most = || last_run(self.until?, self.seconds, took);
+        let (Some((files, names)), Some(_)) = (&self.old, most()) else {
             return vec![];
         };
         let mut tried = || {
@@ -878,7 +876,7 @@ impl Proof {
                     (&self.command, &*kept.dir)
                 }
             };
-            names.run(tests(command, dir, None), most)
+            names.run(|| Some((tests(command, dir, None), most()?)))
         };
         tried().unwrap_or_default()
     }
@@ -1096,7 +1094,7 @@ fn refusal(opts: &Options, old: &mut Vec<String>) -> Result<Option<&'static str>
         return Ok(None);
     }
     let mut passed = || {
-        *old = before(opts, &here, last_run(until, opts.seconds, took));
+        *old = before(opts, &here, || last_run(until, opts.seconds, took));
         Ok(None)
     };
     // Everything as it was, except the tests.
@@ -1170,10 +1168,10 @@ fn refusal(opts: &Options, old: &mut Vec<String>) -> Result<Option<&'static str>
 }
 
 /// The same as in a project, in one more copy of the changed folder.
-fn before(opts: &Options, here: &Path, most: Option<u64>) -> Vec<String> {
-    let Some(most) = most else {
+fn before(opts: &Options, here: &Path, most: impl Fn() -> Option<u64>) -> Vec<String> {
+    if most().is_none() {
         return vec![];
-    };
+    }
     let tried = || {
         let own = gather(here)?;
         let (was, own) = (former(opts, &own)?.files, own.files);
@@ -1192,8 +1190,8 @@ fn before(opts: &Options, here: &Path, most: Option<u64>) -> Vec<String> {
                 None => fs::remove_file(folder.path().join(name))?,
             }
         }
-        let run = tests(&opts.command, folder.path(), None);
-        old::Names::of(&back, &was, &opts.test_file).run(run, most)
+        let run = || Some((tests(&opts.command, folder.path(), None), most()?));
+        old::Names::of(&back, &was, &opts.test_file).run(run)
     };
     tried().unwrap_or_default()
 }
