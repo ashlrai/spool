@@ -2146,15 +2146,20 @@ fn consume(
                         }
                     }
                     if lost_calls {
-                        let Some(rec) = queue.record(&e).filter(|_| other.is_none()) else {
+                        let Some(mut rec) = queue.record(&e).filter(|_| other.is_none()) else {
                             continue;
                         };
                         // Its agent did not start in an earlier shift. This one may find it,
-                        // so the job need not wait for that to be over.
+                        // so the job need not wait for an answer of somebody else.
                         let found = rec.not_started().is_some_and(|(at, id)| {
                             at <= began_at && pool.resources.get(id).is_some_and(finds)
                         });
-                        if !found && !rec.worker_answers(&calls) {
+                        if found {
+                            let dir = run_dir(queue.state, &e.run)?;
+                            let _lock = lock(&dir.join("lock"))?;
+                            rec.event(&dir, RETRY, json!({"found":true}))?;
+                        }
+                        if !rec.worker_answers(&calls) {
                             // If all agents are out of reach, one job is enough to see
                             // when that is over. Its answer brings the others back.
                             let pause = Duration::from_secs(crate::rests::pause(0));
