@@ -1548,10 +1548,34 @@ impl Record {
         // Keep them while it can go on, but not in a finished checkpoint.
         if !self.open() {
             self.unfinished.clear();
+        } else if !self.unfinished.is_empty() {
+            self.bound_unfinished()?;
         }
         save(&dir.join("record.json"), self)?;
         if !self.open() {
             crate::trace::remember_finished(dir, self);
+        }
+        Ok(())
+    }
+
+    /// Keep the newest consecutive unfinished drafts that can fit in one wire's
+    /// worth of compact JSON. The actual request has other fields, so it may use less.
+    fn bound_unfinished(&mut self) -> Result<()> {
+        let (mut bytes, mut keep) = (2usize, 0usize); // Array brackets.
+        for edits in self.unfinished.iter().rev() {
+            let comma = if keep == 0 { 0 } else { 1 };
+            let next = bytes
+                .saturating_add(serde_json::to_vec(edits)?.len())
+                .saturating_add(comma);
+            if next > MAX {
+                break;
+            }
+            bytes = next;
+            keep += 1;
+        }
+        let old = self.unfinished.len() - keep;
+        if old > 0 {
+            drop(self.unfinished.drain(..old));
         }
         Ok(())
     }
@@ -1950,6 +1974,68 @@ mod tests {
             assert_eq!(&events[..previous.len()], previous.as_slice());
             assert_eq!(events.len(), previous.len() + 1);
             assert_eq!(events.last().unwrap()["event"], status);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pending_drafts_keep_the_newest_consecutive_wire_sized_history() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("record.json");
+        let mut exact: Vec<Map<Option<String>>> = vec![
+            Map::from([("code".into(), Some("older".into()))]),
+            Map::from([
+                ("code".into(), Some("\\\"\n🙂".into())),
+                ("gone".into(), None),
+            ]),
+        ];
+        let fill = MAX - serde_json::to_vec(&exact)?.len();
+        let older = exact[0].get_mut("code").unwrap().as_mut().unwrap();
+        older.push_str(&"a".repeat(fill));
+        assert_eq!(serde_json::to_vec(&exact)?.len(), MAX);
+        let mut overflow = exact.clone();
+        overflow[0].get_mut("code").unwrap().as_mut().unwrap().push('a');
+        assert_eq!(serde_json::to_vec(&overflow)?.len(), MAX + 1);
+        let newest = vec![overflow[1].clone()];
+        let tightest = vec![overflow[0].clone()];
+        assert!(serde_json::to_vec(&tightest)?.len() <= MAX);
+        let mut cannot_skip = vec![Map::from([("code".into(), Some("tiny prior".into()))])];
+        cannot_skip.extend(overflow.clone());
+        let repeated = vec![newest[0].clone(), newest[0].clone()];
+        for status in ["running", "paused", "uncertain", "held"] {
+            for (before, expected) in [
+                (&exact, &exact),
+                (&overflow, &newest),
+                (&cannot_skip, &newest),
+                (&tightest, &tightest),
+                (&repeated, &repeated),
+            ] {
+                let mut rec: Record = serde_json::from_value(json!({
+                    "id":"fixture","input_sha256":"","pool_sha256":"","policy_sha256":"",
+                    "action":"fixture","status":status,"units":3,"events":[],
+                    "candidate_sha256":null,
+                    "replies":{"1-reader-fixture":{"brief":"review","edits":{}}}
+                }))?;
+                rec.unfinished = before.to_vec();
+                // A synthetic older checkpoint may still contain more than the limit.
+                save(&path, &rec)?;
+                let mut resumed: Record = read(&path)?;
+                assert_eq!(&resumed.unfinished, before);
+                resumed.event(dir.path(), status, json!({}))?;
+                let saved: Record = read(&path)?;
+                assert_eq!(&saved.unfinished, expected, "{status}");
+                assert_eq!(&resumed.unfinished, expected);
+                assert!(serde_json::to_vec(&saved.unfinished)?.len() <= MAX);
+                assert_eq!(saved.status, status);
+                assert_eq!(saved.units, rec.units);
+                assert_eq!(
+                    serde_json::to_value(&saved.replies)?,
+                    serde_json::to_value(&rec.replies)?
+                );
+                assert_eq!(saved.candidate_sha256, rec.candidate_sha256);
+                assert_eq!(saved.events.len(), 1);
+                assert_eq!(saved.events[0]["event"], status);
+            }
         }
         Ok(())
     }
