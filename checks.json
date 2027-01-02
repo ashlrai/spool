@@ -163,7 +163,7 @@
     },
     {
       "id": "staging",
-      "run": ["node", "--test", "staging/server.test.mjs", "staging/browser.test.mjs"],
+      "run": ["node", "--test", "staging/server.test.mjs", "staging/browser.test.mjs", "staging/billing/test/checkout.test.mjs", "staging/billing/test/isolation.test.mjs", "staging/billing/test/preclaim.test.mjs"],
       "needs": ["staging/**", "site/lib/**", "site/api/account.mjs", "site/api/auth/**", "site/api/cloud/state.mjs", "site/pricing.json", "desktop/package.json", "desktop/package-lock.json"],
       "from": "types",
       "env": ["SPOOL_TEST_CHROME"]
