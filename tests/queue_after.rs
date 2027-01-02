@@ -37,7 +37,9 @@ bad = (root / ("bad-" + name)).exists()
 edits = {}
 for more, old, new in [[file, ask["from"], ask["to"]]] + ask.get("more", []):
     # A part of a job has only some of its files.
-    if more in files:
+    if more in files and new is None:
+        edits[more] = None
+    elif more in files:
         edits[more] = files[more] + "wrong\n" if bad else files[more].replace(old, new)
 print(json.dumps(dict(brief="Change " + file + ".", edits=edits)))
 "#;
@@ -356,6 +358,39 @@ fn changes_that_do_not_go_together_are_said_and_nobody_is_asked() {
         .replace("cents", "euros")
         .replace("end", "end\npounds");
     assert_eq!(shop.saw("three")["money.txt"], both);
+}
+
+/// Whoever does not need it goes on without it.
+#[test]
+fn a_file_that_one_job_takes_away_is_not_there_for_the_next() {
+    let shop = Shop::new();
+    let gone = json!({"name":"gone","file":"stock.txt","from":"","to":null,
+        "more":[["orders.txt","cents","units"]]});
+    let check = "import os; assert not os.path.exists('stock.txt')";
+    let files = ["stock.txt", "orders.txt"];
+    let mission = json!({"version":1,"family":"code","root":"project","goal":gone.to_string(),
+        "files":files,"writable":files,"verify":[PYTHON,"-c",check],"budget":1,"attempts":1});
+    shop.mark("gone.json", &mission.to_string());
+    shop.add("gone", "");
+    let next = ["units", "units\nminor"];
+    shop.mission("orders", &["orders.txt"], next, &[]);
+    shop.add("orders", "gone");
+    shop.mission("stock", &["stock.txt"], ["cents", "units"], &[]);
+    shop.add("stock", "gone");
+    let work = shop.work();
+    assert_eq!(work["counts"], json!({"blocked":1,"verified":2}), "{work}");
+    assert!(
+        shop.saw("orders")["orders.txt"]
+            .as_str()
+            .unwrap()
+            .contains("units")
+    );
+    let why = shop.row("stock")["why"].take();
+    let why = why.as_str().unwrap();
+    assert!(
+        why.contains("gone deleted stock.txt, and this job works on it"),
+        "{why}"
+    );
 }
 
 #[test]

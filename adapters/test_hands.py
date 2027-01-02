@@ -133,6 +133,16 @@ class HandsTests(unittest.TestCase):
         self.assertEqual((self.repo / "sum.py").read_text(), "old\n")
         self.assertEqual(self.git("log", "--format=%s").split(), ["First"])
 
+    def test_a_file_that_the_agent_deletes_is_gone_in_its_proposal(self):
+        # One that it may write and deletes is gone. Of any other it can only say so.
+        code, reply = self.work("os.remove('sum.py'); os.rename('tool.py', 'new.py')")
+        self.assertEqual((code, reply["edits"]), (0, {"sum.py": None, "new.py": "helper\n"}))
+        self.assertTrue(reply["brief"].endswith("Also changed, but not kept: tool.py"), reply)
+        # What nobody took is told to the next one, whoever that is.
+        said = dict(version=1, stage="retry", hints=[], previous_edits={"sum.py": None})
+        self.work("pass", feedback=json.dumps(said))
+        self.assertIn("'rejected_edits': {'sum.py': None}", self.seen["said"])
+
     def test_a_project_of_somebody_else_is_copied_when_this_person_trusts_it(self):
         # Git's own tests say with this variable that a folder belongs to somebody else.
         # The copy belongs to whoever makes it.
