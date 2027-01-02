@@ -60,7 +60,7 @@ def contained(parent, name, kind, cache):
             info = os.lstat(candidate)
         except OSError:
             info = None
-        if info is not None and (info.st_dev, info.st_ino) == identity:
+        if info is not None and same(info) == identity:
             return candidate, found
     resolved = candidate.resolve()
     require(resolved.is_relative_to(parent))
@@ -73,8 +73,13 @@ def contained(parent, name, kind, cache):
     except OSError:
         pass
     else:
-        cache[key] = found, (info.st_dev, info.st_ino)
+        cache[key] = found, same(info)
     return candidate, found
+
+
+def same(info):
+    # A link or a new file can get the number of the one that was just removed.
+    return info.st_dev, info.st_ino, info.st_mode, info.st_ctime_ns
 
 
 def event(name, **fields):
