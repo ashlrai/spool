@@ -221,7 +221,8 @@ and the app stop for good too. They end every kept `queue` and `improve`.
   Spool keeps `PATH`, where your settings are, as in `XDG_CONFIG_HOME`, and [how this computer
   reaches the internet](providers.md#behind-a-web-proxy). If a version manager puts your agents
   into another folder later, `spool service status` in a terminal that finds them names the
-  command that tells it. Put keys for workers in [the vault](vault.md#one-vault-for-everything).
+  command that tells it. It does the same when the proxy gives no answer any more, as on a
+  laptop that left the office, and your inbox says so once calls to agents broke off. Put keys for workers in [the vault](vault.md#one-vault-for-everything).
 - **Sleep.** A queue that never ends [keeps computers awake](#keep-computers-awake) day and
   night. If they may sleep, begin with `spool service start --allow-sleep queue work`.
 - **Mac.** If your files are on the Desktop, in Documents or in Downloads, macOS asks whether

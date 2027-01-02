@@ -891,6 +891,29 @@ impl<'a> See<'a> {
                 )
             });
         }
+        // Nobody waits for a proxy that is gone while all goes well.
+        let lost = self.jobs.iter().any(|row| row["reason"] == "lost_calls");
+        let gone = lost.then(|| service::cut_off(self.state));
+        for (name, proxy, again) in gone.into_iter().flatten() {
+            let what = if name == "queue" { "the queue" } else { &name };
+            out.push(Entry {
+                waiting,
+                answers: vec![
+                    Answer::open("See what runs", "queue", &["service", "status"]),
+                    Answer::go("Not now"),
+                ],
+                ..Entry::new(
+                    "proxy",
+                    &format!("{name}-{proxy}"),
+                    format!("Tell {what} how to reach the internet here."),
+                    format!(
+                        "It goes through the proxy {proxy}, as your terminal did when you began \
+                         it, and that gives no answer. Calls to agents broke off. If a terminal \
+                         reaches the internet now, type there: {again}"
+                    ),
+                )
+            });
+        }
         let damaged = q["unreadable"].as_u64().unwrap_or(0);
         if damaged > 0 {
             out.push(Entry {

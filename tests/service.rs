@@ -7,6 +7,7 @@ mod support;
 use serde_json::{Value, json};
 use std::{
     fs::{self, File},
+    net::TcpListener,
     os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
@@ -247,6 +248,10 @@ impl Place {
             .env("HOME", root.join("home"))
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("XDG_CACHE_HOME")
+            .env_remove("HTTPS_PROXY")
+            .env_remove("https_proxy")
+            .env_remove("ALL_PROXY")
+            .env_remove("all_proxy")
             .env("PLAIN_PATH", &path)
             .env(
                 "PATH",
@@ -1121,6 +1126,54 @@ fn a_kept_shift_whose_agents_moved_says_how_it_finds_them() {
         "summary",
         "does not find"
     ));
+    place.end();
+}
+
+/// As when somebody goes home from an office with a proxy.
+#[test]
+fn a_kept_shift_whose_proxy_is_gone_says_so() {
+    let place = Place::new();
+    let door = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = door.local_addr().unwrap().to_string();
+    let mut start = place.command(
+        &place.program(),
+        &["service", "start", "queue", "work", "--all-in"],
+    );
+    start.env("HTTPS_PROXY", format!("http://ann:hunter2@{proxy}/"));
+    assert!(place.output(start).status.success());
+    assert!(!says(&place.status(), "summary", "proxy"));
+    let entries = |kind: &str| {
+        let inbox = place.json(&["inbox"]);
+        let mut all = inbox["entries"].as_array().unwrap().clone();
+        all.retain(|entry| entry["kind"] == kind);
+        all
+    };
+    drop(door);
+    let status = place.status();
+    let told = format!("queue reaches the internet through the proxy {proxy}, and that gives no");
+    assert!(says(&status, "summary", &told), "{status}");
+    assert_eq!(status["commands"]["queue"]["cannot_reach"], json!(proxy));
+    let again = "spool service start --name queue queue work --all-in";
+    assert!(says(&status, "summary", again), "{status}");
+    assert!(!status.to_string().contains("hunter2"));
+    // Nobody is asked before a call broke off.
+    assert!(entries("proxy").is_empty());
+    let helper = place.0.path().join("agents/helper");
+    executable(
+        &helper,
+        &HELPER.replace("json.load(sys.stdin)\n", "sys.exit(68)\n"),
+    );
+    place.json(&["queue", "add", "m.json", "--id", "job"]);
+    place.until("the end of its calls", || place.job() == "held");
+    let entry = entries("proxy").remove(0);
+    assert!(says(&entry, "why", again), "{entry}");
+
+    // This terminal has none, and then the shift has none either.
+    place.json(&[
+        "service", "start", "--name", "queue", "queue", "work", "--all-in",
+    ]);
+    assert!(!says(&place.status(), "summary", "proxy"));
+    assert!(entries("proxy").is_empty());
     place.end();
 }
 
