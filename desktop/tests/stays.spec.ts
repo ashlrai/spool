@@ -76,6 +76,33 @@ test('comments on a patch stay until it is sent back',async({page})=>{
   await expect(lines).toHaveCount(0)
 })
 
+test('a comment that somebody is still typing stays with its line',async({page})=>{
+  await demo(page,{...calm})
+  const open=async()=>{
+    await visit(page,passed.id)
+    await dialog(page).getByRole('button',{name:'Patch',exact:true}).click()
+  }
+  const line=(name:RegExp)=>dialog(page).getByRole('option',{name}),at=(n:number)=>dialog(page).getByLabel('Note on src/dates.py, line '+n,{exact:true})
+  const lines=dialog(page).getByRole('list',{name:'Notes on lines'}).getByRole('listitem')
+  await open()
+  await line(/year \+= 2000/).click()
+  await at(7).fill('Say what happens to 1999.')
+  await page.keyboard.press('Escape')
+  await expect(dialog(page)).toHaveCount(0)
+  await open()
+  await expect(at(7)).toHaveValue('Say what happens to 1999.')
+  await expect(line(/year \+= 2000/)).toHaveAttribute('aria-selected','true')
+  // Another line begins with nothing, and what was typed about this one joins the others.
+  await line(/if year < 100/).click()
+  await expect(at(6)).toHaveValue('')
+  await expect(lines).toHaveText(['src/dates.py, line 7Say what happens to 1999.'])
+  // So does what somebody leaves with a second press.
+  await at(6).fill('Why 100?')
+  await line(/if year < 100/).click()
+  await expect(at(6)).toHaveCount(0)
+  await expect(lines).toHaveText(['src/dates.py, line 7Say what happens to 1999.','src/dates.py, line 6Why 100?'])
+})
+
 test('what was written to the leader waits in its own factory',async({page})=>{
   const at=(name:string,c:string)=>({name,file:'/work/'+name+'/pool.json',token:c.repeat(64),access:{trusted:true,allIn:false,autoRefresh:false}})
   const says:Record<string,unknown>={...calm}

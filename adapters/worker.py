@@ -2111,15 +2111,24 @@ def looks_like_json(line):
     return line.removeprefix(b"\xef\xbb\xbf").lstrip().startswith(b"{")
 
 
-def one_object(output, steps):
-    """The last words and the tokens of an agent that prints one object about its whole run, as
-    OpenClaw does. None when it is something else."""
-    value = None
-    with suppress(ValueError):
-        value = json.loads(output.read())
-    output.seek(0)
-    if not isinstance(value, dict) or type(value.get("ok")) is not bool or not isinstance(value.get("final"), str):
+def one_object(output, steps, code=0, program=()):
+    """OpenClaw's declared JSON command format, not an identity or permission check.
+    Other command formats keep their ordinary stream or text interpretation."""
+    if not program or Path(program[0]).name not in ("openclaw", "openclaw.exe") \
+            or list(program[1:4]) != ["agent", "exec", "--json"]:
         return None
+    try:
+        raw = output.read(LIMIT + 1)
+        require(len(raw) <= LIMIT, "CLI output too large")
+        value = decode(raw, parse_constant=lambda _: require(False, "invalid JSON constant"))
+    except (ValueError, RecursionError):
+        raise Refusal("invalid OpenClaw output") from None
+    finally:
+        output.seek(0)
+    require(isinstance(value, dict) and type(value.get("ok")) is bool
+            and isinstance(value.get("final"), str) and isinstance(value.get("payloads"), list),
+            "invalid OpenClaw output")
+    require(not value["ok"] or not code, "the agent failed")
     if not value["ok"]:
         error = value.get("error")
         acp_refuses(None, error.get("message") if isinstance(error, dict) else None)
@@ -2959,7 +2968,7 @@ def run_any(args, task, room, env, tmp):
                     pass
                 output.seek(0)
                 code = agent.wait()
-                text, tokens = one_object(output, args.steps) or stream_reply(args.provider, output, code=code) or (None, None)
+                text, tokens = one_object(output, args.steps, code, args.program) or stream_reply(args.provider, output, code=code) or (None, None)
                 if text is None:  # Not events but text. Its answer comes last.
                     require(code == 0, "the agent failed")
                     output.seek(max(0, output.seek(0, os.SEEK_END) - 3000))

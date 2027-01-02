@@ -1121,7 +1121,7 @@ fn app(cli: Cli) -> Result<Value> {
             let workers:Map<_>=pool.resources.iter().map(|(id,r)| (id.clone(),
                 json!({"group":r.group,"units":r.units,"context_bytes":r.context_bytes,"host":r.host,
                     "windows":r.windows,"disabled":r.disabled,"probe":r.probe,"capabilities":r.capabilities,
-                    "cloud":hosted::is(r)}))).collect();
+                    "cloud":hosted::is(r),"own_bill":r.own_settings() && r.windows.is_empty()}))).collect();
             return Ok(
                 json!({"version":1,"pool_sha256":hash(&pool)?,"groups":pool.groups,"windows":pool.windows,
                 "resources":workers,"actions":pool.actions,"default":pool.default,"may_use":l.for_all(at),"accounts":uses,"strays":l.strays(&pool, at),"ledger":l}),

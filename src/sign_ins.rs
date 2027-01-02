@@ -258,6 +258,14 @@ pub(crate) fn kept<'a>(pool: &'a Pool, id: &str) -> Option<(&'a str, String)> {
     ))
 }
 
+/// What `spool access --sign-in` calls the further account of this worker. The command of the
+/// tool alone would sign in the first one again.
+pub(crate) fn own(pool: &Pool, id: &str) -> Option<String> {
+    let (_, name) = kept(pool, id)?;
+    let further = name.contains(':') && signs_in(&name);
+    further.then(|| word(&name).to_owned())
+}
+
 /// Whether this call ended because nobody was signed in. Then nobody worked on it, just as
 /// when a limit was used up.
 pub(crate) fn refused(event: &Value) -> bool {
@@ -387,17 +395,13 @@ pub(crate) fn heard(ledger: &mut Ledger, pool: &Pool, id: &str, works: bool) {
 pub(crate) fn sessions(pool: &Pool, ledger: &Ledger, at: u64) -> Map<Option<String>> {
     let on = |worker: &Resource| !worker.disabled && hosted::is(worker);
     let all = pool.resources.iter().filter(|(_, worker)| on(worker));
-    all.map(|(id, worker)| (id.clone(), held_back(pool, ledger, at, id, worker)))
+    all.map(|(id, _)| (id.clone(), held_back(pool, ledger, at, id)))
         .collect()
 }
 
-fn held_back(
-    pool: &Pool,
-    ledger: &Ledger,
-    at: u64,
-    id: &String,
-    worker: &Resource,
-) -> Option<String> {
+/// The same for one of them.
+pub(crate) fn held_back(pool: &Pool, ledger: &Ledger, at: u64, id: &String) -> Option<String> {
+    let worker = &pool.resources[id];
     let missing = worker.env.iter().filter(|name| !crate::vault::has(name));
     let missing: Vec<_> = missing.collect();
     if !missing.is_empty() {
@@ -415,6 +419,10 @@ fn held_back(
     if matches!(&*group.billing, "api" | "credit") && group.limit >= unlimited() {
         return Some(hosted::PAID.into());
     }
+    // Nobody reads the plan of one that gets no work.
+    if ledger.off.contains(id) {
+        return Some(format!("It has to wait: {id} is turned off."));
+    }
     let units = u64::from(worker.units);
     let spent = ledger.spent.get(&worker.group).copied().unwrap_or(0);
     if group.limit.saturating_sub(spent) < units {
@@ -426,13 +434,19 @@ fn held_back(
     let window = |id: &String| match ledger.usage.remaining(pool, id, at) {
         Ok(left) if left >= units => None,
         Ok(_) => Some(format!("Nothing is left of `{id}` before it starts over.")),
+        // Its source said why, and that comes below.
+        Err(_) if ledger.unavailable.contains(id) => None,
         Err(_) => Some(format!(
             "Nobody read lately what is left of `{id}`. `spool usage --refresh` does."
         )),
     };
     pool.limits(worker).find_map(window).or_else(|| {
         let why = ledger.clone().stage_at(pool, std::slice::from_ref(id), at);
-        why.err().map(|why| format!("It has to wait: {why}."))
+        let plain = |why: anyhow::Error| crate::meter::plain(pool, ledger, &why.to_string());
+        why.err().map(|why| match plain(why) {
+            why if why.ends_with('.') => format!("It has to wait: {why}"),
+            why => format!("It has to wait: {why}."),
+        })
     })
 }
 
@@ -1117,6 +1131,14 @@ mod tests {
             says(&plain, &empty, at),
             "Nothing is left of `week` before it starts over."
         );
+        // Asking once more helps nobody before that is repaired.
+        for mut failed in [Ledger::default(), read.clone()] {
+            failed.unavailable.insert("week".into());
+            assert_eq!(
+                says(&plain, &failed, at),
+                "It has to wait: how much is left of week could not be read."
+            );
+        }
         let mut spent = read.clone();
         spent.spent.insert("cloud".into(), 9);
         assert_eq!(

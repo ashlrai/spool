@@ -348,6 +348,7 @@ fn called(kind: &str) -> (&'static str, &'static str) {
         "oversized" => ("a job that is too large", "jobs that are too large"),
         "script" => ("a changed script", "changed scripts"),
         "mac" => ("a permission", "permissions"),
+        "moved" => ("a factory that was moved", "factories that were moved"),
         "paused" => ("a paused queue", "paused queues"),
         "start" | "off" | "allow" | "nobody" => (
             "work that no agent does",

@@ -354,11 +354,36 @@ pub(crate) fn command() -> Option<String> {
     if let Some(agents) = planned() {
         return Some(format!("spool init factory --all-in {agents}"));
     }
-    let agents = here(&mut crate::agents::programs().filter(|(id, _)| {
+    let agents = here(&mut programs());
+    (!agents.is_empty()).then(|| format!("spool init factory --connect {agents} --project PATH"))
+}
+
+/// The command that gives this factory an agent it does not have yet, for this project. One
+/// that is installed here comes first.
+pub(crate) fn another(pool: &crate::spec::Pool, project: &std::path::Path) -> Option<String> {
+    let installed = |program: &str| crate::transport::program(program).is_some();
+    let later = |id: &str| crate::init::later(pool, id);
+    let plans = ["codex", "claude", "grok", "agy"].into_iter();
+    let new = programs().filter(|(id, _)| !pool.resources.contains_key(*id));
+    let mut new = new.filter(|(_, program)| installed(program));
+    let project = project.to_string_lossy();
+    let connect = |id| {
+        let project = crate::service::quote(&project);
+        format!("spool pool --connect {id} --project {project}")
+    };
+    plans
+        .filter(|id| installed(id))
+        .find_map(later)
+        .or_else(|| new.next().map(|(id, _)| connect(id)))
+        .or_else(|| ["codex", "claude"].into_iter().find_map(later))
+}
+
+/// The agents that a factory can have with `--project`, and the program of each.
+fn programs() -> impl Iterator<Item = (&'static str, &'static str)> {
+    crate::agents::programs().filter(|(id, _)| {
         let agent = crate::agents::get(id);
         agent.is_some_and(|agent| agent.kind.is_some() && !agent.persistent())
-    }));
-    (!agents.is_empty()).then(|| format!("spool init factory --connect {agents} --project PATH"))
+    })
 }
 
 /// How to make a factory with what is installed on this computer.

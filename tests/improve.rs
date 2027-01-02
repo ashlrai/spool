@@ -1479,12 +1479,19 @@ fn a_running_loop_sees_what_is_committed_meanwhile() {
     let said = || fs::read_to_string(&log).unwrap();
     soon(&|| said().contains("goes on without the last commit"));
     assert!(!has("main"));
+    let asks = || {
+        let inbox = f.json(&["inbox"])["entries"].to_string();
+        inbox.contains("Repair the last commit of your project.")
+            && inbox.contains("It fails whole.")
+    };
+    soon(&asks);
     sleep(Duration::from_secs(3));
     assert_eq!(said().matches("goes on without the last commit").count(), 1);
 
     fs::write(app.join("whole.py"), whole).unwrap();
     breaks("b");
     soon(&|| open().as_array().unwrap().len() == 2);
+    soon(&|| !asks());
     running.kill().unwrap();
     running.wait().unwrap();
     let parts = open()
@@ -1495,38 +1502,6 @@ fn a_running_loop_sees_what_is_committed_meanwhile() {
         .collect();
     assert_eq!(Value::Array(parts), json!(["a", "b"]));
     assert!(has("main") && !has("aside"));
-}
-
-#[test]
-fn a_loop_that_starts_again_goes_on_without_a_commit_that_fails_its_checks() {
-    // Its branch has nothing of its own yet, or a change that landed.
-    for landed in [0, 1] {
-        let f = Factory::new();
-        f.turns(if landed == 1 { 3 } else { 1 });
-        assert_eq!(f.pass()["landed"], landed);
-        let whole = f.root().join("app/whole.py");
-        fs::write(&whole, "raise SystemExit(1)\n").unwrap();
-        f.commit("Broken");
-        let head = f.git(&["rev-parse", "spool/improve"]);
-        let asked = f.asked(false).len();
-        let out = f.run(&["improve", "run", "improve.json"]);
-        let said = String::from_utf8_lossy(&out.stderr);
-        assert!(out.status.success(), "{said}");
-        assert!(
-            said.contains("goes on without the last commit of the project: the project's l")
-                && said.contains("its own checks"),
-            "{said}"
-        );
-        assert_eq!(f.git(&["rev-parse", "spool/improve"]), head);
-        // It writes and lands as before.
-        f.turns(3);
-        assert!(f.asked(false).len() > asked);
-
-        fs::write(&whole, "import code_\n").unwrap();
-        f.commit("Repaired");
-        f.pass();
-        f.git(&["merge-base", "--is-ancestor", "main", "spool/improve"]);
-    }
 }
 
 /// The part that each open job is for.
