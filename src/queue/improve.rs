@@ -29,7 +29,7 @@ use super::{
     tree::{Glance, Tree, Trial},
     *,
 };
-use crate::{checks, cores, engine::billing, flow, pace, transport};
+use crate::{checks, cores, engine::billing, flow, pace, prove::planted, transport};
 pub(crate) use issues::{RIGHTS, seen, unlinked};
 pub(crate) use issues::{ready, ready_issues};
 #[cfg(test)]
@@ -96,6 +96,8 @@ const ANGLES: &[(&str, &str)] = &[
     ),
 ];
 const SIMPLIFY: &str = "simplify";
+/// What an area gets first that has no test yet.
+const FIRST_TESTS: &str = "first_tests";
 const TENFOLD: &str = "tenfold";
 const VERDICT: &str = "verdict.json";
 const FORM: &str = "verdict.json needs exactly verdict (land or refuse), reason (40 to 600 characters), quote (one exact line from change.diff) and optionally next, with public (true or false).";
@@ -1199,7 +1201,9 @@ impl Round<'_> {
     /// agent could get it.
     fn source(&self, area: &Area) -> Result<std::result::Result<String, String>> {
         let mut files = Map::new();
-        let own = area.own();
+        // A job can make the first tests.
+        let bare = self.bare(area);
+        let own = area.own().filter(|name| !bare || area.files.contains(name));
         // A request goes without what it could read there, if that is gone.
         let read = area.read.iter().map(|name| (name, false));
         for (name, needed) in own.map(|name| (name, true)).chain(read) {
@@ -1217,6 +1221,35 @@ impl Round<'_> {
             }
         }
         hash(&files).map(Ok)
+    }
+
+    /// Whether nobody has written a test for this area yet, and a job can: one that somebody
+    /// has an idea for, or one where Spool can tell whether the tests are good.
+    fn bare(&self, area: &Area) -> bool {
+        let at = |name: &String| self.tree.dir.join(name);
+        if area.tests.iter().any(|name| at(name).exists()) {
+            return false;
+        }
+        let track = self.progress.areas.get(&area.id);
+        if track.is_some_and(|track| !track.ideas.is_empty()) {
+            return true;
+        }
+        let text = |name| Some((String::as_str(name), fs::read_to_string(at(name)).ok()?));
+        let texts: Vec<_> = area.files.iter().filter_map(text).collect();
+        planted::fits(texts.iter().map(|(name, text)| (*name, &**text)))
+    }
+
+    /// Whether one more area may get its first tests. Where none can run, for example because
+    /// a program is missing, no such job comes to anything. So the first one goes alone, and
+    /// after three in a row that failed there is none for a day.
+    fn may_test(&self) -> bool {
+        let log = self.progress.log.iter().rev();
+        let all = || log.clone().filter(|c| c.angle == FIRST_TESTS);
+        if !all().any(|c| c.state == State::Landed) && all().any(|c| c.state.open()) {
+            return false;
+        }
+        let failed = |c: &&Change| c.state == State::Nothing && c.at + 86_400 > now();
+        all().take(3).filter(failed).count() < 3
     }
 
     /// How much an agent that changes this area has to read.
@@ -1667,6 +1700,7 @@ impl Round<'_> {
         // the loop asks for no more of them, unless a person wants to know.
         let stuck = if others { vec![] } else { self.stuck_with() };
         let head = self.tree.head()?;
+        let may_test = !others && self.may_test();
         let (mut open, mut broken) = (BTreeMap::new(), None);
         for index in 0..self.program.areas.len() {
             let area = &self.program.areas[index];
@@ -1683,6 +1717,7 @@ impl Round<'_> {
                 continue;
             }
             let source = self.source(area)?;
+            let bare = self.bare(area);
             let track = self.progress.areas.entry(area.id.clone()).or_default();
             let missing = source.as_ref().err().cloned();
             if let Some(name) = missing.as_ref().filter(|_| track.missing != missing) {
@@ -1693,6 +1728,9 @@ impl Round<'_> {
             let Ok(source) = source else {
                 continue;
             };
+            if bare && (others || track.ideas.is_empty() && !may_test) {
+                continue;
+            }
             if !stuck.is_empty() && !track.ideas.first().is_some_and(Idea::once) {
                 let size = self.reads(area);
                 let same = |(requires, least): &(Vec<String>, usize)| {
@@ -1702,9 +1740,13 @@ impl Round<'_> {
                     continue;
                 }
             }
-            let ok = self.known(area, &source, &head)?;
+            // There is no test that could fail.
+            let ok = match bare {
+                true => Some(true),
+                false => self.known(area, &source, &head)?,
+            };
             // An older Spool did not write down when.
-            if ok == Some(true) {
+            if ok == Some(true) && !bare {
                 let track = self.progress.areas.entry(area.id.clone()).or_default();
                 let now = || (head.clone(), area.test.clone());
                 track.passed_on.get_or_insert_with(now);
@@ -1749,16 +1791,28 @@ impl Round<'_> {
                 open.insert(turn, (source, false));
             }
         };
+        let area = &self.program.areas[index];
+        let bare = self.bare(area);
         let track = self
             .progress
             .areas
-            .get_mut(&self.program.areas[index].id)
+            .get_mut(&area.id)
             .context("missing area")?;
         if !track.ideas.is_empty() {
             return Ok(Some(Next {
                 index,
                 idea: Some(track.ideas.remove(0)),
                 angle: "idea",
+                text: "",
+            }));
+        }
+        if bare {
+            // Nothing else can be proven before, and once for each version of the code is enough.
+            track.tried = ANGLES.len();
+            return Ok(Some(Next {
+                index,
+                idea: None,
+                angle: FIRST_TESTS,
                 text: "",
             }));
         }
@@ -1840,7 +1894,8 @@ impl Round<'_> {
         if !area.aim.trim().is_empty() {
             goal.push_str(&format!("About this part: {}\n\n", area.aim.trim()));
         }
-        goal.push_str(ONE);
+        let first = next.angle == FIRST_TESTS;
+        goal.push_str(if first { NO_TEST } else { ONE });
         match &next.idea {
             Some(i) if i.repairs.is_some() => goal.push_str(&look::repair(self, i)),
             Some(i) if i.judge => goal.push_str(&format!(
@@ -1875,15 +1930,25 @@ impl Round<'_> {
             goal.push_str("\n\nThe tests of this part fail as the project is now, without any change. They have to pass with yours.");
         }
         let tests = area.tests.join(" or ");
-        goal.push_str(STYLE);
-        goal.push_str(" and with the helpers it already has. ");
-        // What a person asked for can be a rename, an option or another library.
-        let asked = next.idea.as_ref().is_some_and(Idea::asked);
-        goal.push_str(match asked {
-            true => "No dependency, option, rename or reformatting that this does not need. ",
-            false => "No new dependencies, options, renames or reformatting. ",
-        });
-        goal.push_str(&if next.angle == SIMPLIFY {
+        if first {
+            goal.push_str(&format!(
+                "They go into {tests}, which is empty now. Change nothing else. \
+                 Write them like the other tests of this project, with what it already uses.\n\
+                 Test what somebody who calls this code can see: what it gives back for an ordinary input, on both sides of each limit, for an empty one and for one that is wrong. No test may depend on the time, on the network or on another test.\n\
+                 Spool runs them on the code as it is, and there they have to pass. Then it puts small faults into the code, one at a time, such as a comparison turned round or a number that is one off. At least half of these have to make your tests fail.\n\
+                 If the code does something wrong, leave that out of the tests and say it in your brief.\n\
+                 Start your brief with one plain sentence of at most 70 characters saying what is tested now, such as \"Test how a row with an empty cell is read\". It becomes the commit title. Then say what your tests leave out."
+            ));
+        } else {
+            goal.push_str(STYLE);
+            goal.push_str(" and with the helpers it already has. ");
+            // What a person asked for can be a rename, an option or another library.
+            let asked = next.idea.as_ref().is_some_and(Idea::asked);
+            goal.push_str(match asked {
+                true => "No dependency, option, rename or reformatting that this does not need. ",
+                false => "No new dependencies, options, renames or reformatting. ",
+            });
+            goal.push_str(&if next.angle == SIMPLIFY {
             format!(
                 "Prefer one real simplification over many small ones.\n\
                  Leave the tests in {tests} as they are. They have to pass with your change.\n\
@@ -1905,6 +1970,7 @@ impl Round<'_> {
                  Start your brief with one plain sentence of at most 70 characters saying what the project does now, such as \"Resume a paused job after the computer restarts\". It becomes the commit title. Then say which input or state went wrong before."
             )
         });
+        }
         let names: Vec<String> = area.own().cloned().collect();
         goal.push_str(&look::recent(&self.tree, &names));
         let required = goal.len();
@@ -2012,6 +2078,7 @@ impl Round<'_> {
             files: area.own().chain(&read).cloned().collect(),
             writable: match tests.is_empty() {
                 true => area.files.clone(),
+                false if next.angle == FIRST_TESTS => area.tests.clone(),
                 false => area.own().cloned().collect(),
             },
             verify: area.test.clone(),
@@ -2046,6 +2113,11 @@ impl Round<'_> {
         let job = self.id("improve", &area);
         let (goal, lot, history) = self.goal(&next, Some(&job));
         let (mission, tests) = self.mission(&next, goal);
+        let shows = match next.angle {
+            FIRST_TESTS => Shows::Faults,
+            _ if heals && !tests.is_empty() => Shows::Failing,
+            _ => Shows::New,
+        };
         let path = self.dir.join("mission.json");
         save(&path, &mission)?;
         // Recorded before it is queued, so no crash can lose track of a job.
@@ -2087,7 +2159,7 @@ impl Round<'_> {
             &job,
             self.pool,
             &path,
-            (&tests, heals && !tests.is_empty()),
+            (&tests, shows),
             &history,
             Some((project, lot, parallel)),
         )?;
@@ -2267,6 +2339,11 @@ impl Round<'_> {
                 "It is meant to do exactly the same in less code. The tests pass, and none that Spool found was changed, neither in a file of its own nor beside the code.",
                 "Land it only if all of this is true: every input and state you can think of still ends the same way, including errors, limits and order; it is easier to read, not just denser; no comment or message that helps is lost; and a careful maintainer would be glad to have fewer lines this way. Name the riskiest input you compared. Refuse it if anything behaves differently, or if you are not sure.",
             )
+        } else if change.angle == FIRST_TESTS {
+            (
+                "It only brings tests, the first ones of this part. They pass on the code as it is, and fail for at least half of the small faults that Spool put into it.",
+                "Land it only if all of this is true: each test says what the code should do, and not only what it does now; none holds on to something that is wrong; none depends on the time, the network or another test; they read like the other tests of the project; and a careful maintainer would be glad to have them. Refuse it if a test would have to change with every change of the code, or if you are not sure.",
+            )
         } else if change.heals {
             (
                 "The tests of this part failed before and pass with it, so it needs no new one.",
@@ -2429,6 +2506,8 @@ impl Round<'_> {
             let track = self.progress.areas.entry(change.area).or_default();
             if let Some(idea) = change.idea {
                 track.ideas.insert(0, idea);
+            } else if change.angle == FIRST_TESTS {
+                track.tried = 0;
             } else if let Some(at) = ANGLES.iter().position(|(id, _)| *id == change.angle) {
                 track.next = at;
                 track.tried = track.tried.saturating_sub(1);
@@ -3001,6 +3080,8 @@ fn keep_reasons(progress: &mut Progress, q: &Queue) {
 }
 
 const STYLE: &str = "\n\nWrite in the style of the file";
+const NO_TEST: &str =
+    "Nobody has written a test for this part of the project yet. Write its first ones. ";
 const ONE: &str = "Make one improvement to this part of the project. ";
 
 /// An older Spool did not keep the words of a person beside the job that it made of them. Its
@@ -3870,7 +3951,8 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             let id = p.program.areas[one.index].id.clone();
             let goal = p.goal(&one, None).0;
             let mut row = json!({"area":id,"angle":one.angle,"goal":goal});
-            let mission = p.mission(&one, goal).0;
+            let mut mission = p.mission(&one, goal).0;
+            let _room = room_for_new(&mut mission)?;
             let files = mission.snapshot(&p.dir)?;
             if let Some(why) = InputSizes::too_large(pool, &mission, &files)? {
                 row["too_large"] = json!(why);

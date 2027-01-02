@@ -102,6 +102,44 @@ fn an_unsteady_test_proves_nothing_by_failing_once_without_the_change() {
 }
 
 #[test]
+fn first_tests_have_to_find_half_of_the_faults_that_spool_puts_into_the_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git_repo(&root.join("app"));
+    // One fault in it makes a loop that never ends.
+    let code = "def low(n):\n    at = 0\n    while at < n:\n        at += 2\n    return at == n\n";
+    for side in ["original", "changed"] {
+        put(&root.join(side), &[("low.py", code), ("check.py", "")]);
+    }
+    let changed = root.join("changed");
+    let ways = ["--test-file", "check.py", "--planted", "--seconds", "2"];
+    let says = |test: &str| {
+        fs::write(changed.join("check.py"), test).unwrap();
+        // Python may keep what it made of a file, as it does by itself.
+        in_project(root, &[&ways[..], &["--", "python3", "check.py"]].concat())
+    };
+    let failed = |why: &str| json!({"version":1,"failed":[why]});
+    assert_eq!(says(""), failed("no-new-test"));
+    assert_eq!(
+        says("from low import low\nassert low(3)\n"),
+        failed("tests-fail")
+    );
+    assert_eq!(says("import low\n"), failed("misses-faults"));
+    let good = "from low import low\nassert low(4) and not low(3)\n";
+    assert_eq!(says(good), json!({"version":1,"status":"proven"}));
+    // It leaves the code as it is, and there has to be something to find.
+    fs::write(changed.join("low.py"), code.replace("2", "1")).unwrap();
+    assert_eq!(says(good), failed("changes-code"));
+    for side in ["original", "changed"] {
+        put(&root.join(side), &[("low.py", "NAME = 'low'\n")]);
+    }
+    assert_eq!(
+        says("from low import NAME\nassert NAME == 'low'\n"),
+        failed("misses-faults")
+    );
+}
+
+#[test]
 fn a_change_that_holds_only_a_test_proves_nothing_whatever_that_test_says() {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let dir = tempfile::tempdir().unwrap();

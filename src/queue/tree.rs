@@ -807,7 +807,8 @@ impl Tree {
             if there.is_none() && next.is_none() {
                 continue;
             }
-            if let Some(old) = old {
+            // A job makes a new file out of an empty one.
+            if let Some(old) = old.filter(|old| there.is_some() || !old.is_empty()) {
                 if there.as_deref() != Some(old.as_bytes()) {
                     let args = ["hash-object", "-w", "--no-filters", "--stdin"];
                     let kept = self.git(&args, old.as_bytes())?;
