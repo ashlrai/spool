@@ -223,7 +223,7 @@ const stars = starSnapshot(numbers)
 const facts = {
   ...files,
   'night landed': night.landed, 'night verified': night.verified, 'night receipt': night.receipt,
-  'night hours': night.hours, 'night marked': night.marked, 'night marked hours': night.markedHours,
+  'night hours': night.hours, 'night prs': night.prs, 'night pr hours': night.prHours, 'night marked': night.marked, 'night marked hours': night.markedHours,
   version: release.version,
   day: long(release.date),
   sizes: `${Math.min(...sizes)} to ${Math.max(...sizes)} MB`,
