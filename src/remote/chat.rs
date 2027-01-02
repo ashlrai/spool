@@ -198,13 +198,8 @@ fn launch(adapter: Option<&Path>, setup: &Value) -> Result<Child> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    // Python's own search path and nothing else, not even a token meant for
-    // another part of Spool.
-    for key in ["PATH", "SSL_CERT_FILE", "SSL_CERT_DIR"] {
-        if let Some(value) = std::env::var_os(key) {
-            command.env(key, value);
-        }
-    }
+    // Not even a token meant for another part of Spool.
+    command.envs(std::env::var_os("PATH").map(|path| ("PATH", path)));
     let mut child = command.spawn()?;
     let mut input = child.stdin.take().context("missing adapter input")?;
     input.write_all(format!("{}\n{code}{setup}\n", code.chars().count()).as_bytes())?;

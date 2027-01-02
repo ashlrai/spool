@@ -164,6 +164,9 @@ fn itself(file: &Path) -> bool {
     named && read.is_ok() && &start != b"#!"
 }
 
+/// A small program of Spool's own. It gets no variable that could change what it does or hold
+/// a key. Only the person, never a project, says which certificates count besides those of the
+/// system, as on a computer of a company.
 pub(crate) fn isolated_python(script: &str) -> Option<Command> {
     let python = program(PYTHON)?;
     let mut cmd = Command::new(&python);
@@ -174,6 +177,9 @@ pub(crate) fn isolated_python(script: &str) -> Option<Command> {
         for name in ["PATH", "HOME"] {
             cmd.envs(std::env::var_os(name).map(|value| (name, value)));
         }
+    }
+    for name in ["SSL_CERT_FILE", "SSL_CERT_DIR"] {
+        cmd.envs(std::env::var_os(name).map(|value| (name, value)));
     }
     #[cfg(windows)]
     cmd.env("SystemRoot", std::env::var_os("SystemRoot")?);

@@ -288,6 +288,33 @@ fn a_python_of_a_version_manager_finds_its_real_one() {
     assert!(told.contains("SUBSCRIPTION_TIER_PRO"), "{told}");
 }
 
+/// Only such a file names the certificate of a company.
+#[test]
+fn spools_own_programs_hear_which_certificates_count_and_nothing_else() {
+    let place = Place::new("app", "true", "");
+    let path = std::env::var_os("PATH").unwrap();
+    let python = std::env::split_paths(&path).map(|dir| dir.join("python3"));
+    let python = python.into_iter().find(|file| file.is_file()).unwrap();
+    let asks = "$SSL_CERT_FILE|$SSL_CERT_DIR|$HTTPS_PROXY|$SSLKEYLOGFILE|$OTHER";
+    let script = format!(
+        "#!/bin/sh\necho \"{asks}\" > {:?}\nexec {python:?} \"$@\"\n",
+        place.path("log")
+    );
+    place.script("bin/python3", &script);
+    fs::write(place.path("plan"), r#"{"name":"subscription"}"#).unwrap();
+    let mut asks = place.spool("pool", &["integrations", "--colab-stdin"]);
+    let dirs = std::iter::once(place.path("bin")).chain(std::env::split_paths(&path));
+    asks.env("PATH", std::env::join_paths(dirs).unwrap())
+        .env("SSL_CERT_FILE", "/etc/company.pem")
+        .env("SSL_CERT_DIR", "/etc/company")
+        .env("HTTPS_PROXY", "http://ann:secret@proxy.example:3128")
+        .env("SSLKEYLOGFILE", "/tmp/keys")
+        .env("OTHER", "stays here")
+        .stdin(fs::File::open(place.path("plan")).unwrap());
+    asks.output().unwrap();
+    assert_eq!(place.log(), "/etc/company.pem|/etc/company|||\n");
+}
+
 #[test]
 fn a_reader_that_leaves_early_is_no_error_of_a_trace() {
     let place = Place::new("app", "true", "");
