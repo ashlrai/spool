@@ -95,19 +95,19 @@
   .nowList{grid-template-columns:minmax(0,1fr)}}
 @media(prefers-reduced-motion:reduce){.lanePlot .call.working{animation:none;background-image:none}}
 
-.graphChecks{margin-top:20px;padding:12px 0;border-top:1px solid var(--rule)}
+.graphChecks{margin-top:24px;padding:12px 0;border-top:1px solid var(--rule)}
 .graphChecks .sectionHead{gap:8px;flex-wrap:wrap}
-.graphChecks h3{font-size:14px;margin:0}
+.graphChecks h3{font-size:16px;margin:0}
 .graphCheckTotal{display:flex;align-items:center;gap:4px;color:var(--soft);font-size:12px;flex-wrap:wrap}
 .graphCheckTotal i{display:inline-block;width:9px;height:9px;border-radius:2px}
 .graphCheckTotal .passed{background:var(--callpass)}.graphCheckTotal .failed{background:var(--callfail)}
-.graphBins{display:grid;gap:4px;margin-top:8px;font-size:11px;font-variant-numeric:tabular-nums}
+.graphBins{display:grid;gap:4px;margin-top:8px;font-size:12px;font-variant-numeric:tabular-nums}
 .graphBin{display:grid;grid-template-rows:32px auto auto;gap:2px;min-width:0;text-align:center}
-.graphBars{display:flex;align-items:end;justify-content:center;gap:3px;min-width:0;border-bottom:1px solid var(--rule)}
+.graphBars{display:flex;align-items:end;justify-content:center;gap:4px;min-width:0;border-bottom:1px solid var(--rule)}
 .graphBars i{display:block;width:12px;max-width:42%;border-radius:3px 3px 0 0}
 .graphBars .passed{background:var(--callpass)}
 .graphBars .failed{background:var(--callfail);background-image:repeating-linear-gradient(135deg,transparent 0 3px,#ffffff4d 3px 5px)}
-.graphCounts{display:flex;justify-content:center;flex-wrap:wrap;gap:2px 7px;font-weight:650;overflow-wrap:anywhere}
+.graphCounts{display:flex;justify-content:center;flex-wrap:wrap;gap:4px 8px;font-weight:550;overflow-wrap:anywhere}
 .graphCounts span:first-child{color:var(--good)}.graphCounts span:last-child{color:var(--warn)}
 .graphBin time{color:var(--soft);overflow-wrap:anywhere}
-.graphChecks>.caption{margin-top:10px}
+.graphChecks>.caption{margin-top:12px}
