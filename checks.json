@@ -119,8 +119,8 @@
     },
     {
       "id": "exam",
-      "run": ["sh", "-c", "cd bench && SPOOL_BIN=$PWD/../target/debug/spool python3 -B -m unittest test_leader"],
-      "needs": ["bench/leader.py", "bench/test_leader.py", "bench/first_change.py"],
+      "run": ["sh", "-c", "cd bench && SPOOL_BIN=$PWD/../target/debug/spool python3 -B -m unittest test_leader test_storm"],
+      "needs": ["bench/leader.py", "bench/test_leader.py", "bench/first_change.py", "bench/storm.py", "bench/test_storm.py", "tests/support/github.py"],
       "from": "engine"
     },
     {
