@@ -4300,6 +4300,8 @@ fn an_oversized_job_splits_and_keeps_the_original_checks() {
     );
     let patch = q.invoke(&["patch", "wide"], 0);
     assert!(patch.contains("ok"), "{patch}");
+    // The last job asked nobody, so an agent of the parts is its writer.
+    assert_eq!(q.json(&["status", "wide"])["writer"], "a");
     assert_eq!(
         q.json(&["status", "wide"])["parts"],
         json!({"wide-join":{"status":"already_passing","units":0},
