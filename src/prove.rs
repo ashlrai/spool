@@ -379,15 +379,51 @@ fn lay(here: &Path, name: &str, top: &Path) -> Result<()> {
     place(&here.join(name), &to)
 }
 
-/// What a named test file holds without the change, if that is not all that it holds now.
-fn tests_alone(here: &Path, name: &str, original: &Path) -> Option<inline::Mixed> {
-    let read = |top: &Path| fs::read_to_string(top.join(name)).ok();
-    inline::with_tests_of(name, &read(original)?, &read(here)?)
+/// What the named test files hold without the change, where that is not all that they hold now. A
+/// new one in Rust runs only if the file above it names it, so that line comes along.
+fn mixed(opts: &Options, here: &Path) -> BTreeMap<String, inline::Mixed> {
+    let read = |top: &Path, name: &str| fs::read_to_string(top.join(name)).ok();
+    let there = |name: &str| opts.original.join(name).exists();
+    let named = opts.test_file.iter();
+    let mut files: BTreeMap<_, _> = named.map(|n| (n.clone(), inline::Modules::new())).collect();
+    let mut look = opts.test_file.clone();
+    while let Some(name) = look.pop() {
+        if there(&name) {
+            continue;
+        }
+        let found = inline::above(&name).and_then(|(module, above)| {
+            let names = |at: String| Some((inline::names(&read(here, &at)?, &module)?, at));
+            Some((above.into_iter().find_map(names)?, module))
+        });
+        let Some(((tests, at), module)) = found else {
+            files.remove(&name);
+            continue;
+        };
+        if tests {
+            files.remove(&name);
+        }
+        let holds = || read(here, &name).is_some_and(|text| !inline::apart(&text).is_empty());
+        let code = !tests && (!opts.test_file.contains(&name) || holds());
+        if !files.contains_key(&at) {
+            look.push(at.clone());
+        }
+        files.entry(at).or_default().insert(module, code);
+    }
+    let all = files.iter().filter_map(|(name, modules)| {
+        let was = match there(name) {
+            true => read(&opts.original, name)?,
+            false => String::new(),
+        };
+        let named = opts.test_file.contains(name);
+        let mixed = inline::mixed(name, &was, &read(here, name)?, named, modules)?;
+        Some((name.clone(), mixed))
+    });
+    all.collect()
 }
 
 type Texts = BTreeMap<String, String>;
 
-/// The named files that hold tests beside their code.
+/// The files that hold named tests beside their code.
 struct Apart {
     /// As they are without the change.
     texts: Texts,
@@ -399,13 +435,9 @@ struct Apart {
 
 impl Apart {
     fn of(opts: &Options, here: &Path) -> Self {
-        let all = opts.test_file.iter();
-        let all = all.filter_map(|name| Some((name, tests_alone(here, name, &opts.original)?)));
-        let all: BTreeMap<_, _> = all.collect();
+        let all = mixed(opts, here);
         let each = |text: &dyn Fn(&inline::Mixed) -> String| {
-            let each = all
-                .iter()
-                .map(|(name, mixed)| ((*name).clone(), text(mixed)));
+            let each = all.iter().map(|(name, mixed)| (name.clone(), text(mixed)));
             each.collect::<Texts>()
         };
         // Nobody has seen the tests from before pass where they are known to fail.
@@ -1232,9 +1264,8 @@ fn refused(opts: &Options, here: &Path) -> Result<Option<&'static str>> {
         return Ok(Some("no-new-test"));
     }
     if opts.planted {
-        let alone = |name: &String| {
-            !inline::is_source(name) || tests_alone(here, name, &opts.original).is_some()
-        };
+        let mixed = mixed(opts, here);
+        let alone = |name: &String| !inline::is_source(name) || mixed.contains_key(name);
         let only = opts.test_file.iter().all(alone) && only_tests(opts, here)?;
         return Ok((!only).then_some("changes-code"));
     }
@@ -1278,11 +1309,11 @@ fn only_tests(opts: &Options, here: &Path) -> Result<bool> {
         });
         was == is
     };
+    let mixed = mixed(opts, here);
     // Tests can stand in the file with the code. If they do not come alone, both runs have all of it.
     let code = |name: &String| {
         let text = |top: &Path| fs::read_to_string(top.join(name)).unwrap_or_default();
-        tests_alone(here, name, &opts.original).is_some()
-            && !inline::same_code(&text(&opts.original), &text(here))
+        mixed.contains_key(name) && !inline::same_code(&text(&opts.original), &text(here))
     };
     let same = was.files == is.files && was.links == is.links;
     Ok(same && was.files.keys().chain(&was.links).all(like) && !opts.test_file.iter().any(code))

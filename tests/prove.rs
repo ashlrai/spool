@@ -1039,6 +1039,113 @@ fn what_only_tests_need_among_the_code_is_refused_with_that_reason() {
     }
 }
 
+/// Without the change nothing names the new file, so its tests would not even run.
+#[test]
+fn a_new_module_in_rust_is_proven_by_the_tests_that_it_holds() {
+    let lib = "pub fn size(text: &str) -> usize {\n    text.len()\n}\n";
+    let slug = "pub fn slug(text: &str) -> String {\n    text.to_lowercase()\n}\n";
+    let within = |says: &str| {
+        format!(
+            "#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn one() {{\n        {says}\n    }}\n}}\n"
+        )
+    };
+    let (good, blind) = ("assert_eq!(slug(\"A\"), \"a\");", "assert_eq!(1, 1);");
+    let all = |says: &str| format!("{slug}{}", within(says));
+    let named = |line: &str| format!("{line}\n{lib}");
+    let apart = |says: &str| format!("#[test]\nfn one() {{\n    {says}\n}}\n");
+    for (files, tests, result) in [
+        (
+            vec![
+                ("src/lib.rs", named("pub mod slug;")),
+                ("src/slug.rs", all(good)),
+            ],
+            &["src/slug.rs"][..],
+            "proven",
+        ),
+        (
+            vec![
+                ("src/lib.rs", named("pub mod slug;")),
+                ("src/slug.rs", all(good)),
+            ],
+            &["src/slug.rs", "src/lib.rs"],
+            "proven",
+        ),
+        (
+            vec![
+                ("src/lib.rs", named("pub mod slug;")),
+                ("src/slug.rs", all(blind)),
+            ],
+            &["src/slug.rs"],
+            "test-proves-nothing",
+        ),
+        // The folder that it is in is new as well.
+        (
+            vec![
+                ("src/lib.rs", named("pub mod text;")),
+                (
+                    "src/text/mod.rs",
+                    "pub mod slug;\npub use slug::slug;\n".into(),
+                ),
+                ("src/text/slug.rs", all(good)),
+            ],
+            &["src/text/slug.rs"],
+            "proven",
+        ),
+        // It is for tests alone.
+        (
+            vec![
+                ("src/lib.rs", named("#[cfg(test)]\nmod more;") + slug),
+                (
+                    "src/more.rs",
+                    apart("assert_eq!(crate::slug(\"A\"), \"a\");"),
+                ),
+            ],
+            &["src/more.rs"],
+            "proven",
+        ),
+        (
+            vec![
+                ("src/lib.rs", named("#[cfg(test)]\nmod more;") + slug),
+                ("src/more.rs", apart("assert_eq!(crate::size(\"A\"), 1);")),
+            ],
+            &["src/more.rs"],
+            "test-proves-nothing",
+        ),
+        // Nobody named the file that holds them, and without it nothing builds.
+        (
+            vec![
+                ("src/lib.rs", named("#[cfg(test)]\nmod more;") + slug),
+                ("src/more.rs", apart(blind)),
+            ],
+            &["src/lib.rs"],
+            "tests-in-code",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git_repo(&root.join("app"));
+        put(&root.join("original"), &[("src/lib.rs", lib)]);
+        for (name, text) in &files {
+            put(&root.join("changed"), &[(name, text)]);
+        }
+        let build = "rustc -A warnings --edition 2021 --test src/lib.rs -o program && ./program -q";
+        let mut check: Vec<_> = tests
+            .iter()
+            .flat_map(|name| ["--test-file", name])
+            .collect();
+        check.extend(["--", "sh", "-c", build]);
+        let alone = [&["--original", "../original"][..], &check].concat();
+        for said in [
+            in_project(root, &check),
+            said(&prove(&root.join("changed"), &alone)),
+        ] {
+            let why = said["failed"][0].as_str();
+            let why = why.or(said["status"].as_str());
+            assert_eq!(why, Some(result), "{tests:?} {files:?}: {said}");
+        }
+    }
+}
+
 /// A build that fails is no answer of a test. Each of these passes on the code from before, or
 /// nobody can tell.
 #[test]

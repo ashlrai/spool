@@ -1,6 +1,9 @@
 //! In Rust, most tests stand in the source file, below `#[cfg(test)]`. To see whether they fail
 //! without the change, only they may come from the changed file.
-use std::{collections::BTreeSet, ops::Range};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 
 /// A source file as it was, with the tests that it has now.
 pub(super) struct Mixed {
@@ -15,31 +18,73 @@ pub(super) struct Mixed {
     pub stirred: bool,
 }
 
+/// What else a file has to name for the tests in new files, such as `mod slug`, and whether there
+/// is code in that one, too. Then it comes without.
+pub(super) type Modules = BTreeMap<String, bool>;
+
 /// The file as it was, with the tests that it has now. None if the whole file counts as the test:
 /// there are no such tests in it, or this cannot tell them from the code.
 pub(super) fn with_tests_of(name: &str, was: &str, is: &str) -> Option<Mixed> {
+    mixed(name, was, is, true, &Modules::new())
+}
+
+/// The same with these modules, and only with them if the file is not `named` for its tests.
+pub(super) fn mixed(
+    name: &str,
+    was: &str,
+    is: &str,
+    named: bool,
+    modules: &Modules,
+) -> Option<Mixed> {
     if !is_source(name) {
         return None;
     }
     let (old, new) = (Tests::find(was)?, Tests::find(is)?);
+    let wanted = |item: &Item| named && item.tests || modules.contains_key(&item.name(is));
     // One inside the code belongs to it, such as a method for tests alone. A test that needs it
     // would not even build without it, which says nothing about the change.
-    if !new.items.iter().any(|item| item.tests) || old.within(was) != new.within(is) {
+    let among = named && !was.is_empty() && old.within(was) != new.within(is);
+    if among || !new.items.iter().any(wanted) {
         return None;
     }
-    let text = old.with(was, (&new, is), &|item| item.tests, false);
+    let text = old.with(was, (&new, is), &wanted, false);
     let beside = |own: &Tests, of: &str| {
-        let take = |item: &Item| item.tests && !item.name(of).starts_with("mod ");
+        // The test in a file of its own goes, and what names it. That of a file that is missing
+        // without the change stays, because that is no fault of the code.
+        let take = |item: &Item| match modules.get(&item.name(of)) {
+            Some(code) => *code,
+            None => named && item.tests && !item.is_module(of),
+        };
         old.with(was, (own, of), &take, true)
     };
     let (bare, own) = (beside(&new, is), beside(&old, was));
-    let named = new.brings(is, &old, was).map(|names| text.clone() + &names);
+    let brought = new.brings(is, &old, was).filter(|_| named);
     Some(Mixed {
         stirred: bare.split_whitespace().ne(own.split_whitespace()),
+        named: brought.map(|names| text.clone() + &names),
         text,
-        named,
         bare,
     })
+}
+
+/// The module of this file, and the files that can name it.
+pub(super) fn above(name: &str) -> Option<(String, [String; 4])> {
+    let path = name.strip_suffix(".rs")?;
+    let (at, module) = path.strip_suffix("/mod").unwrap_or(path).rsplit_once('/')?;
+    let files = ["/lib.rs", "/main.rs", "/mod.rs", ".rs"];
+    Some((
+        format!("mod {module}"),
+        files.map(|file| format!("{at}{file}")),
+    ))
+}
+
+/// Whether this text names that module as a file, and if so whether for tests alone.
+pub(super) fn names(text: &str, module: &str) -> Option<bool> {
+    let items = Tests::find(text)?.items;
+    let item = items
+        .iter()
+        .find(|item| !item.is_module(text) && item.name(text) == module);
+    item.map(|item| item.tests)
 }
 
 /// Whether something inside the code is for tests alone and another one than before.
@@ -83,6 +128,11 @@ struct Item {
 }
 
 impl Item {
+    /// Whether it is a module that stands here, and not in a file of its own.
+    fn is_module(&self, text: &str) -> bool {
+        self.name(text).starts_with("mod ") && text[..self.all.end].ends_with('}')
+    }
+
     /// What no other item beside it has, whoever may see it. An import has nothing but itself.
     fn name(&self, text: &str) -> String {
         let text = &text[self.at..self.all.end];
