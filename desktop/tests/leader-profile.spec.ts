@@ -340,3 +340,23 @@ test('the leader keeps the selected text and explains a file '+action,async({pag
   await expect(notice).toBeEmpty()
   expect(sent).toBe(0)
 })
+
+test('what was copied from a spreadsheet or a document goes into the question, and a picture with a name does not',async({page})=>{
+  await demo(page,{...calm,history:{turns:[],unreadable:0}})
+  const box=page.getByRole('textbox',{name:'Message the leader'}),notice=page.locator('.composer').getByRole('status')
+  // Each comes with a picture too. `true` says that the page leaves the text to the browser, which puts it in.
+  const paste=(kinds:Record<string,string>)=>box.evaluate((field,kinds)=>{
+    const data=new DataTransfer()
+    for(const [kind,text] of Object.entries(kinds))data.setData(kind,text)
+    data.items.add(new File(['fixture'],'copied.png',{type:'image/png'}))
+    return field.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}))
+  },kinds)
+  const picture='<meta charset="utf-8"><img src="https://example.com/chart.png" alt="A chart">'
+  expect(await paste({'text/plain':'Job\tDays\nexport\t3','text/html':'<table><tr><td>Job<td>Days<tr><td>export<td>3</table>'})).toBe(true)
+  expect(await paste({'text/plain':'Keep the order.','text/html':'<p>Keep the <b>order</b>.</p>'+picture})).toBe(true)
+  expect(await paste({'text/plain':'Keep the order.','text/rtf':'{\\rtf1 Keep the order.}'})).toBe(true)
+  await expect(notice).toBeEmpty()
+  expect(await paste({'text/plain':'https://example.com/chart.png','text/html':picture})).toBe(false)
+  await expect(notice).toContainText('Files can’t be attached')
+  expect(await paste({'text/plain':' ','text/html':'<p> </p>'+picture,'text/rtf':'{\\rtf1 }'})).toBe(false)
+})

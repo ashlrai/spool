@@ -206,10 +206,13 @@ function LeaderPanel({app,state,close,dock,carry,drop,input,setInput,wrote}:Lead
     if(alert){watch.observe(alert);watch.observe(document.documentElement);fit()}
     return()=>{watch.disconnect();panel.style.removeProperty('--leader-alert')}
   },[app.panel,ready,app.error,app.sheet,state.layout,state.mini])
+  // Cells of a spreadsheet and passages of a document often come with a picture of themselves. Their text is what was copied.
+  const passage=(data:DataTransfer)=>!!data.getData('text/plain').trim()&&(data.types.includes('text/rtf')||
+    !!new DOMParser().parseFromString(data.getData('text/html'),'text/html').body.textContent?.trim())
   // A copied picture can also carry text. Don't let that text silently replace part of a draft.
   function textOnly(e:ClipboardEvent|DragEvent){
     const data='clipboardData' in e?e.clipboardData:e.dataTransfer
-    if(!data?.types.includes('Files'))return
+    if(!data?.types.includes('Files')||'clipboardData' in e&&passage(data))return
     e.preventDefault()
     if(e.type!=='dragover')setFileNotice(true)
   }
