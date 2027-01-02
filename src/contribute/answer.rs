@@ -312,13 +312,12 @@ impl Pull {
         self.maintains(word) && yes.is_none_or(|yes| word.after(yes.published_at.as_ref()))
     }
 
-    /// The last no of a maintainer, also if somebody answered it.
+    /// The last no of a maintainer for the whole project, also if somebody answered it. A comment
+    /// on a line is about the code.
     fn no(&self, url: &str) -> Option<No> {
         let general = self.reviews.nodes.iter().chain(&self.comments.nodes);
-        let lines = self.review_threads.nodes.iter();
-        let all = general.chain(lines.flat_map(|thread| &thread.comments.nodes));
-        let all = all.filter(|word| self.stands(word));
-        let no = all.filter(|word| person::said(&seen(&word.body)) == Some(person::NO));
+        let all = general.filter(|word| self.stands(word));
+        let no = all.filter(|word| person::ends(&seen(&word.body)));
         let last = no.max_by_key(|word| &word.published_at)?;
         let at = last.published_at.as_deref().and_then(moment);
         let words = line(&unlinked(&seen(&last.body)), 300);

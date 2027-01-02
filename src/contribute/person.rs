@@ -21,6 +21,12 @@ pub(super) fn said(text: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether this no is for all that comes from Spool. Whoever also asks for a change can mean a
+/// part of the code, unless they speak of agents.
+pub(super) fn ends(text: &str) -> bool {
+    unwanted::said(text, false).is_some() || sentences(text).iter().any(no) && !asks(text)
+}
+
 /// Whether a name or a sentence is about a licence or an agreement.
 pub(super) fn signs(words: &[String]) -> bool {
     const SIGNS: &[&str] = &[
@@ -332,6 +338,17 @@ mod tests {
             ("Please don't clone it.", false),
         ] {
             assert_eq!(said(text), no.then_some(NO), "{text}");
+        }
+        for (text, no) in [
+            ("Sorry, but we won't merge this.", true),
+            (
+                "We do not accept pull requests from AI agents. Please use the forum.",
+                true,
+            ),
+            ("The rename is out of scope, please drop that part.", false),
+            ("Please rename this.", false),
+        ] {
+            assert_eq!(ends(text), no, "{text}");
         }
         assert!(signs(&parts("license/cla")) && signs(&parts("DCO")));
         assert!(!signs(&parts("build (clang)")));

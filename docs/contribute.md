@@ -91,8 +91,9 @@ What you write there yourself counts as your answer to all that was said before.
 what you answered or what landed. `--results` looks at once.
 
 If somebody there says no to a request, or two in a row are closed and none of them landed, that
-project gets nothing more until you decide. Your inbox has their words and asks once, and
-`--results` says it too:
+project gets nothing more until you decide. A comment on a line, or one that also asks for a
+change, stops only its own request. Your inbox has their words and asks once, and `--results`
+says it too:
 
 ```sh
 spool contribute OWNER/REPO --go-on

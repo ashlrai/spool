@@ -2272,8 +2272,13 @@ fn what_only_a_person_can_say_is_left_to_them() {
     for (case, said, why) in [
         ("question", line("Why is it new?"), "owner asks a question."),
         (
-            "no",
+            "no on a line",
             line("Sorry, we will not merge this."),
+            "owner says no to it.",
+        ),
+        (
+            "no",
+            json!({"comments":[{"body":"Sorry, we will not merge this."}]}),
             "owner says no to it.",
         ),
         (
@@ -2792,6 +2797,26 @@ fn a_project_that_says_no_gets_nothing_until_the_person_answers() {
     let result = report(&lab.run(scenario, &["--yes", "--limit", "2"], ""));
     assert_eq!(result["status"], "turned_away", "{result}");
     assert_eq!(result["opened"].as_array().unwrap().len(), 1);
+}
+
+/// It can stop one request, and the person hears of that. The project did not say no.
+#[test]
+fn an_ordinary_remark_stops_no_project() {
+    for said in [
+        asks("Please stop using `unwrap` here."),
+        asks("This line is a duplicate of the one above. Please remove it."),
+        json!({"comments":[{"body":"The rename is out of scope, please drop that part."}]}),
+        json!({"reviews":[{"body":"I would rather not add a helper. Please inline it."}]}),
+    ] {
+        let lab = Lab::open();
+        let scenario = json!({"became":"OPEN","issues":[2],"said":said});
+        let result = report(&lab.run(scenario, &["--yes"], ""));
+        assert_eq!(result["opened"][0]["issue"], 2, "{said}: {result}");
+        let [entry] = &lab.inbox()[..] else {
+            panic!("{said}: {:?}", lab.inbox());
+        };
+        assert_eq!(entry["why"], "owner says no to it.", "{said}");
+    }
 }
 
 #[test]
