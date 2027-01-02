@@ -493,9 +493,12 @@ impl View<'_> {
             if users.is_empty() && !off.is_empty() && row["percent_left"].is_null() {
                 continue;
             }
-            let part = !users.is_empty() && users.len() < on.len();
+            // Keep known readings of disabled-only models, but do not say they limit the workers that are on.
+            let only_off = users.is_empty() && !off.is_empty() && !on.is_empty();
+            let part = only_off || !users.is_empty() && users.len() < on.len();
             if part {
-                row["only_for"] = users.iter().map(|(id, _)| id.as_str()).collect();
+                let scope = if only_off { &off } else { &users };
+                row["only_for"] = scope.iter().map(|(id, _)| id.as_str()).collect();
             }
             limits.push((part, length(pool, window).unwrap_or(WEEK), row));
         }
@@ -520,7 +523,17 @@ impl View<'_> {
         if on.is_empty() && limits.is_empty() && (local || nobody && !dot && mate.is_none()) {
             return None;
         }
-        let read = limits.iter().any(|row| row["state"] != "unread");
+        let applies = |row: &Value| {
+            row["only_for"].as_array().is_none_or(|scope| {
+                scope.iter().any(|id| {
+                    on.iter()
+                        .any(|(worker, _)| id.as_str() == Some(worker.as_str()))
+                })
+            })
+        };
+        let read = limits
+            .iter()
+            .any(|row| applies(row) && row["state"] != "unread");
         let never = !local && !read && (on.is_empty() && !(dot && nobody) || !limits.is_empty());
         // A number that a person set for Spool. It stands beside the limit of the maker only when
         // it holds all work back, since two limits for one plan read like a mistake. The largest
@@ -546,27 +559,29 @@ impl View<'_> {
             limits.push(own(least));
         }
         // The one to watch: of those that hold for the whole account, what runs out first.
-        let tightest = (0..limits.len()).min_by_key(|n| {
-            let row = &limits[*n];
-            let rank = match row["state"].as_str() {
-                // While it has room, it says nothing about what a plan still holds.
-                Some("current") if row["id"] == OWN => 4,
-                Some("current" | "used_up" | "blocked") => 0,
-                Some("ended") if row["id"] == OWN => 0,
-                Some("old") => 1,
-                Some("unread") => 3,
-                _ => 2,
-            };
-            let left = row["percent_left"]
-                .as_f64()
-                .map(|left| (left * 100.0) as u64);
-            (
-                row["only_for"].is_array(),
-                rank,
-                left.unwrap_or(u64::MAX),
-                Reverse(row["resets_at"].as_u64()),
-            )
-        });
+        let tightest = (0..limits.len())
+            .filter(|n| applies(&limits[*n]))
+            .min_by_key(|n| {
+                let row = &limits[*n];
+                let rank = match row["state"].as_str() {
+                    // While it has room, it says nothing about what a plan still holds.
+                    Some("current") if row["id"] == OWN => 4,
+                    Some("current" | "used_up" | "blocked") => 0,
+                    Some("ended") if row["id"] == OWN => 0,
+                    Some("old") => 1,
+                    Some("unread") => 3,
+                    _ => 2,
+                };
+                let left = row["percent_left"]
+                    .as_f64()
+                    .map(|left| (left * 100.0) as u64);
+                (
+                    row["only_for"].is_array(),
+                    rank,
+                    left.unwrap_or(u64::MAX),
+                    Reverse(row["resets_at"].as_u64()),
+                )
+            });
         if let Some(n) = tightest {
             limits[n]["tightest"] = json!(true);
         }
