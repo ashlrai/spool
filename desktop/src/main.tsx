@@ -10,7 +10,7 @@ import { FleetView, UsageView } from './FleetView'
 import { Community, Home, Work } from './Overview'
 import { Resources, Routes, Together } from './Resources'
 import { Leader, leaderPart, looking, whoAnswers } from './Leader'
-import { LeaderOrb } from './LeaderPlace'
+import { chatStyle, LeaderOrb } from './LeaderPlace'
 import { LeaderIdentity, useLeaderIdentity } from './LeaderProfile'
 import { Live } from './Live'
 import { Improve } from './Improve'
@@ -250,7 +250,7 @@ function Desktop(){
     {app.loading?<Spin text="Opening Spool…"/>:!app.session&&app.barred?<BarredPage app={app}/>:!app.session?
       app.page==='community'?<main className="publicView"><button className="link" onClick={()=>app.navigate('overview')}>← Back to Spool</button><Community app={app}/></main>:<Welcome app={app}/>:
       <div className={'shell'+(app.panel?' showLeader':'')+(state.mini?' mini':'')+(orb?' leaderFloat leaderUndocked':({right:'',left:' leaderLeft',bottom:' leaderBottom',float:' leaderFloat'})[side])}
-        style={placed(state.layout)}>
+        style={{...placed(state.layout),...chatStyle(state.layout)}}>
         <Navigation app={app} state={state} customize={customize}/>
         <Resize name="Resize sidebar" of=".rail" variable="--wide" range={railRange} most={.3} usual={210} width={state.layout.wide} grows={1}
           save={wide=>state.change({wide})} folded={state.mini} fold={away=>state.change({rail:away?'mini':'open'})}/>

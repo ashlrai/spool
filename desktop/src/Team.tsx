@@ -17,7 +17,7 @@ import type { ExecutionTarget, InboxThread, Operation } from './types'
 
 type ReplyReceipt={run:string; writer:string; units:number; handoffs:number}
 export type TeamReport={
-  version:1; pool_sha256:string; enabled:boolean; share_all:boolean; revision:number
+  version:1; pool_sha256:string; enabled:boolean; share_all:boolean; revision:number; bus_head?:number
   agents:{id:string; role:string; provider:string; parent?:string; worker?:string; channel:string; pending:number}[]
   memories:{id:string; author:string; source:string; revision:number; updated_at:number; expires_at?:number; bytes:number; sha256:string}[]
   messages:{id:string; from:string; to:string; at:number; acknowledged_at?:number; reply_to?:string; receipt?:ReplyReceipt;job?:string;transport?:string;outbound?:boolean
@@ -64,9 +64,48 @@ export function Team({app,thread,back}:TeamProps){
   return <TeamView key={JSON.stringify([app.session.token,app.snapshot?.pool_sha256])} app={app} thread={thread} back={back}/>
 }
 
+// An event only asks for a new metadata snapshot. Its cursor belongs to
+// that snapshot, even if a manual reload overtakes the outstanding wait.
+function useTeamReport(app:App){
+  const view=useReport<TeamReport>(app,{op:'team'})
+  const {data,busy,error,load}=view
+  const {call}=app
+  const pending=useRef<Promise<number>|null>(null)
+  const missed=useRef(false)
+  useEffect(()=>{
+    if(busy||(!data&&!error))return
+    let live=true,timer=0
+    const refresh=()=>{if(live&&!document.hidden)void load({op:'team'},false)}
+    const after=data?.bus_head
+    const watch=data?.enabled&&data.share_all&&!error&&after!=null&&Number.isSafeInteger(after)&&after>=0
+    async function follow(){
+      if(!watch||!live||document.hidden)return
+      const read=pending.current??=call<number>({op:'teamWait',poolSha256:data.pool_sha256,after})
+      const head=await read.catch(()=>null)
+      if(pending.current===read)pending.current=null
+      if(!live||document.hidden)return
+      // A lost cursor needs a snapshot. If the reader stays down, let the
+      // ordinary refresh try again instead of spinning on the same failure.
+      if(head===null&&missed.current)return
+      missed.current=head===null
+      if(head!=null&&head<=after)timer=window.setTimeout(follow,250)
+      else refresh()
+    }
+    // Cover changes with no event and older engines without a cursor.
+    const fallback=setInterval(refresh,watch&&!missed.current?30000:10000)
+    if(watch)timer=window.setTimeout(follow,250)
+    document.addEventListener('visibilitychange',refresh)
+    return ()=>{
+      live=false;clearTimeout(timer);clearInterval(fallback)
+      document.removeEventListener('visibilitychange',refresh)
+    }
+  },[data,busy,error,call,load])
+  return view
+}
+
 function TeamView({app,thread,back}:TeamProps){
   const name=useMemberName()
-  const {data,error,busy,load}=useReport<TeamReport>(app,{op:'team'},10000)
+  const {data,error,busy,load}=useTeamReport(app)
   const [receipt,setReceipt]=useState<TeamReport|null>(null)
   // A poll started before a change may finish after its receipt. Never let
   // that older response hide the new mailbox or undo a sharing decision.
@@ -97,9 +136,9 @@ function TeamView({app,thread,back}:TeamProps){
   const memories=report.memories.filter(m=>match(m.id,m.author,m.source)).sort((a,b)=>b.updated_at-a.updated_at)
   const inThread=(m:Mail)=>thread&&thread.pool===report.pool_sha256&&m.id.startsWith('inbound-')&&
     m.reply_to===thread.root&&m.from===thread.agent&&m.to===operator
+  // The engine orders by durable events and thread history. Clocks can go backwards.
   const mail=report.messages.filter(m=>match(m.id,m.from,m.to,m.reply_to)&&
     (filter==='all'||(filter==='thread'&&inThread(m))||(filter==='inbox'&&m.to===operator)||(filter==='sent'&&m.from===operator)||(filter==='pending'&&pending(m))))
-    .sort((a,b)=>b.at-a.at)
   const agents=report.agents.filter(a=>match(a.id,a.role,a.provider,a.parent,a.worker,a.channel))
   const kind=page==='memory'?'memories':page==='mail'?'messages':'members'
   const total=page==='memory'?memories.length:page==='mail'?mail.length:agents.length

@@ -131,6 +131,17 @@ test('a model names the agents that use it, and what nobody uses has no section'
   expect(errors).toEqual([])
 })
 
+test('an included SWE model is said to cover Devin CLI and Desktop, not Devin Cloud',async({page})=>{
+  const {button,calls,errors}=await resources(page,true,['devin'])
+  const model=page.getByRole('complementary',{name:'Selected Devin model'})
+  await button('swe-2-max Free').click()
+  await expect(model).toContainText('Included in your plan in Devin CLI and Devin Desktop. This does not cover Devin Cloud sessions.')
+  await button('glm-5.2 Low').click()
+  await expect(model).not.toContainText('Included in your plan')
+  expect(calls).toEqual([{op:'providers',refresh:false}])
+  expect(errors).toEqual([])
+})
+
 test('each maker says whether its cloud sessions are set up, and looking starts none',async({page})=>{
   const {calls,errors,copies,button}=await resources(page)
   const makers=page.getByRole('region',{name:'Cloud sessions'}).getByRole('listitem')

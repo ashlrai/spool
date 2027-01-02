@@ -70,6 +70,16 @@ struct Ended {
     used: Option<u64>,
 }
 
+/// Whether only a person can say what is left of this one.
+pub(crate) fn by_hand(pool: &Pool, id: &str) -> bool {
+    meter::is_observed(pool, id) && !meter::collected(pool, id) && holdings::is_credit(pool, id)
+}
+
+/// The command with which a person says it.
+pub(crate) fn enter(id: &str) -> String {
+    format!("spool credit --left LEFT --of ALL --ends DAY -- {id}")
+}
+
 /// The most that a call can cost: all the text that it may have, of which each token is
 /// at least one byte, and the longest answer. An agent with tools has no such end.
 pub(crate) fn most(r: &Resource, at: u64) -> Result<u64> {
@@ -246,7 +256,12 @@ impl Credit {
 
 /// Whether nobody took a call, by the event that says how it ended. Then it cost nothing.
 pub(crate) fn refused(event: &str, stage: Option<&str>) -> bool {
-    matches!(event, "quota_paused" | "dispatch_declined") || stage == Some("signed_out")
+    matches!(event, "quota_paused" | "dispatch_declined") || unasked(stage)
+}
+
+/// Whether somebody has to sign in first or name another model, so that no model worked.
+pub(crate) fn unasked(stage: Option<&str>) -> bool {
+    matches!(stage, Some("signed_out" | "no_model"))
 }
 
 /// What a call cost, from the event that says how it ended.
@@ -347,9 +362,7 @@ pub fn run(options: Options, pool: &Pool, state: &Path) -> Result<Value> {
         came,
         ended,
     } = options;
-    let credits = pool.windows.keys().filter(|id| {
-        meter::is_observed(pool, id) && !meter::collected(pool, id) && holdings::is_credit(pool, id)
-    });
+    let credits = pool.windows.keys().filter(|id| by_hand(pool, id));
     let credits: Vec<_> = credits.map(String::as_str).collect();
     let id = credits
         .iter()

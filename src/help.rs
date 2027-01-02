@@ -457,6 +457,7 @@ spool doctor --all-in
 spool doctor --all-in --live
 spool queue add mission.json --id first
 spool queue add mission.json --id first --workspace ../try
+spool queue add mission.json --id second --after first
 spool queue add --group change.json
 spool queue work --all-in --live
 spool queue status
@@ -727,6 +728,7 @@ spool bus device --agent room --hosted linux
 spool bus share --owner room --agent codex
 spool bus --expect-pool=DIGEST relay --source MESSAGE --agent desk
 spool bus claim --id ask --expect DIGEST
+spool bus unclaim --id ask --expect DIGEST
 spool bus pending --id ask
 spool bus deliver --id ask --expect DIGEST < receipt.json
 spool bus thread --id ask

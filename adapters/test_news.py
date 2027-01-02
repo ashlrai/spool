@@ -3632,6 +3632,15 @@ class DeepWikiTests(unittest.TestCase):
 
 
 class AdvisoryTests(unittest.TestCase):
+    def setUp(self):
+        self.go = patch.dict(os.environ, {"GOENV": "off"})
+        self.go.start()
+        for name in ("GOPRIVATE", "GONOPROXY", "GONOSUMDB"):
+            os.environ.pop(name, None)
+
+    def tearDown(self):
+        self.go.stop()
+
     def test_checks_exact_pypi_pins_and_uses_normalized_fix_evidence(self):
         pypi = {"name": "public", "url": "https://pypi.org/simple", "verify_ssl": True}
         pin = {"index": "public", "version": "==1!2.0rc1.post2.dev3"}
@@ -3736,6 +3745,46 @@ exclude(
 """
         self.assertEqual(news.go_mod_versions(lock), ({("example.org/plain", "1.0.0"),
                                                        ("example.net/fork", "1.1.0")}, 1))
+
+    def test_go_modules_that_go_calls_private_stay_here(self):
+        names = ["git.acme.example/billing", "git.acme.example/billing/v2", "eu.corp.example/a", "corp.example/a",
+                 "github.com/acme/tool", "github.com/acme-open/tool", "github.com/pkg/errors"]
+        mod = "module example.org/project\nrequire (\n" + "".join(f"\t{name} v1.2.3\n" for name in names) + ")\n"
+        sums = "".join(f"{name} v1.2.3 h1:a=\n" for name in names)
+
+        def asked(env, kept=None):
+            with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {"HOME": home, "USERPROFILE": home, **env}):
+                for name in ("GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOENV", "XDG_CONFIG_HOME", "APPDATA"):
+                    if name not in env:
+                        os.environ.pop(name, None)
+                if kept:
+                    os.environ["GOENV"] = str(Path(home, "told"))
+                    Path(home, "told").write_text(kept)
+                found = [news.go_mod_versions(mod.encode()), news.go_sum_versions(sums.encode())]
+                told = {}
+                with patch.object(news, "repair_command", lambda *_, env, **__: told.update(env)):
+                    news.go_repair_command(Path(home), Path(home), ["list"])
+            self.assertEqual(*found)
+            versions, skipped = found[0]
+            self.assertEqual(len(versions) + skipped, len(names))
+            return [name for name in names if (name, "1.2.3") not in versions], told
+
+        for env, private in (
+            ({}, []), ({"GOPRIVATE": "none"}, []),
+            # A pattern fits the beginning of a name, part by part.
+            ({"GOPRIVATE": "git.acme.example,*.corp.example, github.com/acme/"}, names[:3] + names[4:5]),
+            ({"GONOSUMDB": "github.com/acme*"}, names[4:6]), ({"GONOPROXY": "git.acme.example/billing"}, names[:2]),
+            ({"GOPRIVATE": "github.com/[^x]*"}, names[4:]),
+            ({"GOPRIVATE": "git.acme.example", "GONOPROXY": "none"}, names[:2]),
+        ):
+            with self.subTest(env=env):
+                hidden, told = asked(env)
+                self.assertEqual(hidden, private)
+                # Go itself asks nobody else about them either.
+                self.assertEqual({told[key] for key in ("GONOPROXY", "GONOSUMDB")}, {told["GOPRIVATE"] or "none"})
+        self.assertEqual(asked({}, "GOPROXY=direct\nGOPRIVATE=*.corp.example\n")[0], names[2:3])
+        # The environment counts more than what was written once.
+        self.assertEqual(asked({"GOPRIVATE": "github.com/acme"}, "GOPRIVATE=*.corp.example\n")[0], names[4:5])
 
     def test_checks_go_sum_archives_and_uses_go_fix_evidence(self):
         lock = """golang.org/x/net v0.12.0 h1:a=

@@ -2,8 +2,7 @@
 //! messages. A consumer can replay a page, but doing so cannot spend units.
 use super::*;
 use std::{
-    collections::BTreeSet,
-    collections::VecDeque,
+    collections::{BTreeMap, BTreeSet, VecDeque},
     time::{Duration, Instant},
 };
 
@@ -26,6 +25,7 @@ pub(in crate::team) struct Before {
     agents: Map<String>,
     memories: Map<u64>,
     messages: Map<bool>,
+    corrected: Map<u64>,
     roster: Option<u64>,
     routes: BTreeSet<String>,
     deliveries: Map<bool>,
@@ -52,6 +52,9 @@ impl Before {
             },
             memories: snapshot(&team.memories, |n| n.revision),
             messages: snapshot(&team.messages, |m| m.acknowledged_at.is_some()),
+            corrected: (team.bus.corrected())
+                .map(|(id, at)| (id.clone(), *at))
+                .collect(),
             roster: team.roster.as_ref().map(|r| r.observed_at),
             routes: team.bus.routes.keys().cloned().collect(),
             deliveries: snapshot(&team.bus.deliveries, |d| d.delivered.is_some()),
@@ -67,6 +70,11 @@ impl Before {
     pub(in crate::team) fn record(self, team: &mut Team) -> Result<()> {
         let at = now();
         let messages = team.bus.ordered(&team.messages);
+        // An answer that was corrected came in once more.
+        let again: BTreeSet<String> = (team.bus.corrected())
+            .filter(|(id, at)| self.corrected.get(*id) != Some(at))
+            .map(|(id, _)| id.clone())
+            .collect();
         let bus = &mut team.bus;
         let mut emit =
             |kind: &str, from: Option<&str>, to: Option<&str>, id: Option<&str>| -> Result<()> {
@@ -133,7 +141,7 @@ impl Before {
             emit("memory_forgotten", Some(OPERATOR), None, Some(id))?;
         }
         for (id, m) in messages {
-            if !self.messages.contains_key(id) {
+            if !self.messages.contains_key(id) || again.contains(id) {
                 let kind = if m.receipt.is_some() {
                     "reply_verified"
                 } else if id.starts_with("inbound-") {
@@ -168,6 +176,15 @@ impl Before {
                 )?;
             }
         }
+        // Whoever looked before must not go on as if it were still there.
+        for id in self
+            .devices
+            .keys()
+            .filter(|id| !bus.devices.contains_key(*id))
+        {
+            let agent = id.split(':').next();
+            emit("profile_changed", agent, None, None)?;
+        }
         // A live telemetry refresh on an already-observed computer updates
         // metrics without flooding the timeline with repeated observations.
         for (id, d) in &bus.devices {
@@ -193,6 +210,15 @@ impl Before {
         }
         Ok(())
     }
+}
+
+/// Which event began each message. An ID that was free again counts from its last beginning.
+pub(super) fn written(events: &VecDeque<Event>) -> BTreeMap<&str, u64> {
+    let began = |e: &&Event| matches!(&*e.kind, "queued" | "reply_verified" | "received");
+    let events = events.iter().filter(began);
+    events
+        .filter_map(|e| Some((e.id.as_deref()?, e.seq)))
+        .collect()
 }
 
 pub(super) const RETAIN: usize = 4096;

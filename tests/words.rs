@@ -8,6 +8,7 @@ use waiting::{REQUESTS, WAITING, waiting as phrase};
 fn every_waiting_reason_has_its_phrase() {
     let all = [
         ("asked", "Its agent asked you something"),
+        ("changes_do_not_fit", "Changes it needs do not fit"),
         ("checkpoint_mismatch", "Its checkpoint does not match"),
         ("checkpoint_requested", "You stopped the queue"),
         ("disk_full", "No space left on its computers"),
@@ -25,6 +26,7 @@ fn every_waiting_reason_has_its_phrase() {
         ("signed_out", "An agent is signed out"),
         ("unconfirmed_dispatch", "An agent call broke off"),
         ("waiting_for_capacity", "No account has room now"),
+        ("waits_for_jobs", "It waits for other jobs"),
     ];
     assert_eq!(WAITING, all);
     for (code, said) in all {

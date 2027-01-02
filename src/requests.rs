@@ -37,7 +37,7 @@ pub struct Options {
     #[command(subcommand)]
     from: Place,
     /// Look again every five minutes for so long. `spool service start requests` keeps it going.
-    #[arg(long, global = true, default_value_t = 0, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(0..=604800))]
+    #[arg(long, global = true, default_value_t = 0, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(0..=31_536_000))]
     for_seconds: u64,
 }
 
@@ -402,6 +402,8 @@ pub(crate) struct Draft {
     pub place: String,
     pub link: String,
     pub request: String,
+    /// How many words the job gets besides these.
+    pub more: usize,
 }
 
 pub(crate) fn waiting(state: &Path) -> Vec<Draft> {

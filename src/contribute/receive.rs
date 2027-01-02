@@ -63,7 +63,7 @@ pub struct Options {
     #[arg(value_name = "PROJECT", value_parser = super::repository)]
     repo: String,
     /// Look again each minute for so long. `spool service start receive` keeps it going.
-    #[arg(long, default_value_t = 0, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(0..=604800))]
+    #[arg(long, default_value_t = 0, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(0..=31_536_000))]
     for_seconds: u64,
     /// Show what is known and contact nobody.
     #[arg(long, conflicts_with = "for_seconds")]
@@ -601,6 +601,12 @@ impl<'a> Desk<'a> {
                 issue.number
             );
         }
+        for text in self.texts(&asked, sent)? {
+            told += &format!(
+                "\nIts commit says, and that stays with it:\n\n{}\n",
+                seen(&text)
+            );
+        }
         // The project went on meanwhile, something else of this person landed, or it says
         // something else of itself.
         let read = spec::digest(format!("{}\0{earlier}\0{told}", sent.diff).as_bytes());
@@ -689,6 +695,16 @@ impl<'a> Desk<'a> {
         Ok(asked)
     }
 
+    /// What its commits say, where the project keeps that.
+    fn texts(&self, asked: &Now, sent: &Sent) -> Result<Vec<String>> {
+        if asked.way == Way::Own {
+            return Ok(vec![]);
+        }
+        let own = format!("refs/spool/main..{}", sent.head);
+        let texts = self.text(&["log", "-z", "--format=%B", &own])?;
+        Ok(texts.split_terminator('\0').map(String::from).collect())
+    }
+
     /// Reasons in what comes into the project beside the lines that it changes.
     fn comes_along(&self, asked: &Now, sent: &Sent) -> Result<Vec<String>> {
         let mut why = vec![];
@@ -715,9 +731,25 @@ impl<'a> Desk<'a> {
         }
         let mut words = vec![asked.title.clone()];
         if asked.way != Way::Own {
-            let own = format!("refs/spool/main..{}", sent.head);
-            let texts = self.text(&["log", "-z", "--format=%B", &own])?;
-            let texts: Vec<_> = texts.split_terminator('\0').map(String::from).collect();
+            let texts: Vec<_> = self
+                .texts(asked, sent)?
+                .iter()
+                .map(|text| seen(text))
+                .collect();
+            if let Some(said) = texts.iter().find_map(|text| rule::orders(text)) {
+                why.push(format!(
+                    "Its commit speaks to the agents that read it (\"{said}\")."
+                ));
+            }
+            if let Some(key) = texts.iter().find_map(|text| rule::ours(text)) {
+                why.push(format!(
+                    "Its commit has a line that only Spool writes, {}.",
+                    code(&key)
+                ));
+            }
+            if texts.iter().any(|text| text.chars().count() > TOLD) {
+                why.push(format!("Its commit says more than {TOLD} letters."));
+            }
             if asked.way != Way::One && texts.len() != 1 {
                 why.push(format!(
                     "It has {} commits, and this project keeps each of them. Only what they come to was read.",
@@ -1104,7 +1136,7 @@ impl<'a> Desk<'a> {
         {
             let mut text = format!(
                 "It landed: {}. You are the {} person whose change is in this project. Thank you!",
-                sent.title,
+                code(&sent.title),
                 nth(place)
             );
             if self.gh.repo.eq_ignore_ascii_case(SPOOL) {

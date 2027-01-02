@@ -87,6 +87,10 @@ def end_time(label, zone, now, *, pacific=False):
     raise ValueError("date not within 100 days")
 
 
+class IncompleteWeeklyRow(ValueError):
+    pass
+
+
 def parse(panel, now):
     require(isinstance(panel, dict))
     require(set(panel) == {"timezone", "rows", "weekly_reset", "boost_until", "claim_by"})
@@ -98,7 +102,7 @@ def parse(panel, now):
     require(all(tz.split("/")) and "." not in tz and "\\" not in tz and ":" not in tz)
     zone = _zone(tz)
     rows = panel["rows"]
-    require(isinstance(rows, list) and 1 <= len(rows) <= 5)
+    require(isinstance(rows, list) and len(rows) <= 5)
     keys = {}
     for row in rows:
         require(isinstance(row, list) and len(row) == 3)
@@ -108,15 +112,16 @@ def parse(panel, now):
         row = [v.strip() for v in row]
         require(row[0] in {"This week", "Claude Duet credit", "24-hour limit", "Fable", "Claude Fable"})
         require(row[0] not in keys)
-        # A blank Duet or Fable cell must not hide the separate weekly meter.
-        require(all(row[:2]) or row[0] != "This week")
         keys[row[0]] = row
-    require("This week" in keys)
-    weekly = keys["This week"]
+    weekly = keys.get("This week")
+    if weekly is None or not weekly[1]:
+        raise IncompleteWeeklyRow
     require(weekly[1].endswith("% used"))
     bps = _claude_meter(weekly[1])
     # Its time starts with the first use, as with Duet's day below.
-    reset = METER["next_reset"](weekly[2], zone, now) if weekly[2] or bps != 10000 else now + 900
+    if not weekly[2] and bps != 10000:
+        raise IncompleteWeeklyRow
+    reset = METER["next_reset"](weekly[2], zone, now) if weekly[2] else now + 900
     require(all(type(panel[k]) is str for k in ["weekly_reset", "boost_until", "claim_by"]))
     expires = end_time(panel["weekly_reset"], zone, now) if panel["weekly_reset"] else None
     boost = deadline = None
@@ -180,8 +185,17 @@ if __name__ == "__main__":
             os.close(devnull)
             sys.exit("Claude offer output could not be written. "
                      "Check the output destination and run the command again.")
-    except (json.JSONDecodeError, UnicodeDecodeError):
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        # Input that stops early fails at its end, or inside a string or an escape.
+        if (isinstance(exc, json.JSONDecodeError) and exc.pos < len(exc.doc.rstrip())
+                and not exc.msg.startswith(("Unterminated string", "Invalid \\uXXXX"))):
+            sys.exit("Claude offer labels were not valid JSON. "
+                     "Pipe one Usage dialog JSON object to standard input.")
         sys.exit("Claude offer labels arrived empty or cut short. Read the Usage dialog again.")
+    except IncompleteWeeklyRow:
+        sys.exit('The "This week" row is missing or incomplete. '
+                 "Send the full row from the Claude Usage dialog, "
+                 "including the percentage used and reset time when shown.")
     except ZoneInfoNotFoundError:
         sys.exit("Claude offer time zone was not found. Send a name such as America/New_York, "
                  "or install this computer's time zone data.")

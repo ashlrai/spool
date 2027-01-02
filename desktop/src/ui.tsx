@@ -126,7 +126,8 @@ export function ModelLine({id,work}:{id:string;work?:Work}){
 }
 /** The thread around a mark is as long as what is left. Without a number there are only the stitches. */
 export function RingThread({left,second,showSecond=second!=null}:{left?:number|null;second?:number|null;showSecond?:boolean}){
-  return <svg className="ringThread" viewBox="0 0 36 36" aria-hidden="true">{(!showSecond?[{r:16,left}]:[{r:17,left},{r:14,left:second}]).map(({r,left})=><g key={r}><circle className={left==null?'unread':''} cx="18" cy="18" r={r}/>
+  // Leave one unit outside the paint. Two concentric limits share the usual four-unit stroke.
+  return <svg className="ringThread" viewBox="-1 -1 38 38" aria-hidden="true">{(!showSecond?[{r:16,left}]:[{r:17,left},{r:14,left:second}]).map(({r,left})=><g key={r} strokeWidth={showSecond?2:undefined}><circle className={left==null?'unread':''} cx="18" cy="18" r={r}/>
     {!!left&&<circle className="left" cx="18" cy="18" r={r} pathLength="100" strokeDasharray={left+' 100'}/>}</g>)}</svg>
 }
 /** What a job is called. Those of a series differ in how they end, so a long name gives way before that. */

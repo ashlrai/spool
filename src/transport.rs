@@ -86,6 +86,15 @@ pub(crate) fn leave_if_interrupted() {
     unix::leave_if_interrupted();
 }
 
+/// End this program and all calls that it started, as a request from the system does.
+#[cfg(unix)]
+pub(crate) fn leave() {
+    // SAFETY: it only sends this process a signal.
+    unsafe {
+        libc::raise(libc::SIGTERM);
+    }
+}
+
 // Use the standard local installer name when generating commands. Literal
 // commands supplied by operators, including SSH argv, are never rewritten.
 pub const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
@@ -112,6 +121,13 @@ pub(crate) fn with_runtime(script: &str) -> String {
     }
     out.push_str(&body);
     out
+}
+
+/// An adapter without its comments. Windows takes 32,767 letters for a whole command line, and
+/// the paths and options need some of them.
+pub(crate) fn uncommented(script: &str) -> String {
+    let code = |line: &&str| !line.trim_start().starts_with('#');
+    script.lines().filter(code).collect::<Vec<_>>().join("\n")
 }
 
 pub(crate) fn with_runtime_bytes(script: &[u8]) -> Vec<u8> {
@@ -304,6 +320,38 @@ pub(crate) fn holder(argv: &[String], pass_env: &[String]) -> Result<Command> {
     command(argv, &std::env::temp_dir(), pass_env)
 }
 
+/// Each names the settings folder of a tool, with the sign-in in it. A pool names one for a
+/// second account of that tool.
+const FOLDERS: [&str; 3] = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME"];
+
+/// The variable that says which account is meant, if it has no value here. Without it the tool
+/// would take the first account.
+pub(crate) fn unnamed_account(env: &[String], command: &[String]) -> Option<&'static str> {
+    FOLDERS.iter().copied().find(|name| {
+        let named = env.iter().any(|given| given == name);
+        let given = command
+            .iter()
+            .any(|word| word.starts_with(&format!("{name}=")));
+        named && !given && !crate::vault::has(name)
+    })
+}
+
+/// The same for a worker on this computer.
+pub(crate) fn unnamed_worker(r: &crate::spec::Resource) -> Option<&'static str> {
+    r.host
+        .is_none()
+        .then(|| unnamed_account(&r.env, &r.command))
+        .flatten()
+}
+
+/// What a person can do about that.
+pub(crate) fn name_account(variable: &str) -> String {
+    format!(
+        "`{variable}` is not set where Spool runs, and without it this would be your first \
+         account. Set it there, or put `env {variable}=FOLDER` in front of its command in pool.json"
+    )
+}
+
 /// A probe shares the exact route with dispatch. No mission bytes are
 /// accessible through this variant and its output limit is independent. A call
 /// can keep the worker's steps in a file, and beside it the group that works
@@ -315,6 +363,9 @@ pub fn worker(
     ear: Option<crate::trace::Ear>,
     hands: Option<String>,
 ) -> Result<Output> {
+    if let Some(variable) = unnamed_worker(r) {
+        anyhow::bail!(name_account(variable));
+    }
     let mut argv = vec![];
     let mut env = r.env.clone();
     if let Some(alias) = &r.host {

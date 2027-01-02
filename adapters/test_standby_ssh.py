@@ -391,6 +391,8 @@ class OverSshTests(OverSsh):
         text = book.read_text()
         book.write_text(text[:len(text) // 2])
         self.until("the end of its turn", lambda: not standby.turn()["works"])
+        # Its supervisor sees that up to half a second later, and its shift lets go once it heard of it.
+        self.until("the end of its shift", lambda: not standby.spool("queue", "status")["consumer_active"])
         self.assertIn("Say spool cloud standby --off on both computers", standby.says())
         standby.add("third")
         time.sleep(3)

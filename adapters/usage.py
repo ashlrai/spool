@@ -645,6 +645,9 @@ def fetch(provider, timeout, *, want_models=True):
     command = {"codex": ["codex", "app-server"], "agy": ["agy", "usage", "--json"], "muse": ["muse", "serve"]}[provider]
     read = {"codex": read_codex, "muse": read_muse}.get(provider)
     env = {"HOME": os.environ.get("HOME"), "PATH": os.environ.get("PATH")}
+    # The settings folder of a second account. It is here only if the pool names it.
+    if provider == "codex" and os.environ.get("CODEX_HOME"):
+        env["CODEX_HOME"] = os.environ["CODEX_HOME"]
     if not env["PATH"]:
         not_started(provider)
     # Keep shell launchers on Windows and relative PATH entries out of the trusted command path.

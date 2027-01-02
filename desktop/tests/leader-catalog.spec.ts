@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test'
 import type { Account, Snapshot } from '../src/types'
 import { expect, test } from './app'
-import { demo, offered } from './demo'
+import { calm, demo, offered } from './demo'
 
 const personal={...offered.accounts!.find(a=>a.id==='grok')!,name:'Personal'}
 const team={...personal,id:'team',name:'Team',workers:['team'],groups:['team'],
@@ -104,4 +104,32 @@ test('the same model on two recent accounts has two keyboard choices',async({pag
   await page.keyboard.press('Enter')
   await who(page).click()
   await expect(row('Team')).toHaveAccessibleName('Grok 4.7, chosen')
+})
+
+for(const bottom of [false,true])
+test('resizing keeps Who answers and the highlighted model in view '+(bottom?'when the leader stacks':'at the side'),async({page})=>{
+  let calls=0
+  await demo(page,{snapshot:bottom?both:{...both,inbox:calm.snapshot.inbox},history:{turns:[],unreadable:0},get lead(){calls++;return null}})
+  const message=page.getByRole('textbox',{name:'Message the leader'}),menu=list(page),find=menu.getByRole('combobox')
+  if(bottom){
+    await page.getByRole('button',{name:'Move leader'}).click()
+    await page.getByRole('button',{name:'Bottom',exact:true}).press('Enter')
+  }
+  await message.fill('Keep this draft')
+  await who(page).press('Enter')
+  await find.fill('Grok')
+  await find.press('ArrowUp')
+  const choice=menu.getByRole('group',{name:/^Team,/}).getByRole('option',{name:'Grok 4.6',selected:true})
+  for(const [width,height] of [[790,580],[585,430],[1440,930]]){
+    await page.setViewportSize({width,height})
+    await expect(menu).toBeInViewport({ratio:1})
+    await expect(choice).toBeInViewport({ratio:1})
+    await expect(find).toBeFocused()
+    await expect(find).toHaveValue('Grok')
+  }
+  await page.keyboard.press('Enter')
+  await expect(who(page)).toHaveAccessibleName('Who answers: Grok 4.6')
+  await expect(message).toBeFocused()
+  await expect(message).toHaveValue('Keep this draft')
+  expect(calls).toBe(0)
 })

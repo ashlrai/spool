@@ -636,7 +636,7 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
     // none of them would wait for good.
     let room = solo(p.pool).map(|(_, r)| r.input_limit()).min();
     let longest = LONGEST.min(room.unwrap_or(0) / 8);
-    let mut unsorted = None;
+    let (mut unsorted, mut theirs) = (None, BTreeMap::new());
     for (number, offer) in &mut tracker.offers.jobs {
         offer.teammate = watch.teammates.get(number).cloned();
     }
@@ -758,8 +758,14 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
                 format!("{LINES_UP}{area}.")
             }
         };
+        let files = offer::named(&found.text);
+        if found.doubt.is_none() && !files.is_empty() {
+            let taken = status == offer::TAKEN;
+            theirs.insert(number, offer::Theirs { files, taken });
+        }
         issue.status = Some(status);
     }
+    tracker.offers.theirs = theirs;
     Ok(unsorted)
 }
 
@@ -855,10 +861,9 @@ fn hear(p: &mut Round) -> Result<bool> {
     Ok(true)
 }
 
-/// Bring the ideas from issues up to date. What `gh` does or says never stops
-/// the loop. Returns true when something moved.
-pub fn step(p: &mut Round, watch: &mut Watch, held: bool) -> Result<bool> {
-    let mut moved = hear(p)?;
+/// Bring the ideas from issues up to date, with what GitHub says if it is time to ask. Returns
+/// the first one without an area.
+pub fn refresh(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
     let last = watch.at;
     look(&mut p.progress.tracker, watch, || match &p.program.issues {
         Some(label) => {
@@ -873,7 +878,14 @@ pub fn step(p: &mut Round, watch: &mut Watch, held: bool) -> Result<bool> {
     if watch.at > last && p.program.issues.is_some() {
         withdraw(p, watch)?;
     }
-    let unsorted = line_up(p, watch)?;
+    line_up(p, watch)
+}
+
+/// Take in what the issues ask for, and look after the jobs for others. What `gh` does or
+/// says never stops the loop. Returns true when something moved.
+pub fn step(p: &mut Round, watch: &mut Watch, held: bool) -> Result<bool> {
+    let mut moved = hear(p)?;
+    let unsorted = refresh(p, watch)?;
     if p.program.offer > 0 {
         take(p);
     }

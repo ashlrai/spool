@@ -267,6 +267,18 @@ class Site(unittest.TestCase):
         self.assertTrue(all("form-action 'none'" in value or "form-action 'self'" in value for value in policies))
         self.assertTrue(all("form-action 'none'" in value for r in json.loads((SITE / "vercel.json").read_text())["headers"] if r.get("source") not in ("/account", "/account/device", "/cloud/device") for h in r["headers"] if h["key"] == "Content-Security-Policy" for value in [h["value"]]))
 
+    def test_cloud_account_guest_explains_the_private_beta(self):
+        page = PAGES["/account"]
+        guest = page.source.split('<div id="account-guest">', 1)[1].split('<div id="account-user"', 1)[0]
+        self.assertIn("Spool Cloud is a paid private beta. Public signup is closed.", guest)
+        self.assertIn('<a href="/contact?topic=spool-cloud">Request beta access</a>', guest)
+        self.assertIn('<a class="button" href="/api/auth/github">Sign in with GitHub</a>', guest)
+        self.assertEqual(page.source.count('href="/api/auth/github"'), 1)
+        self.assertNotIn("Request beta access", page.source.split('<div id="account-user"', 1)[1])
+        markdown = (OUT / "account.md").read_text()
+        self.assertIn("Spool Cloud is a paid private beta. Public signup is closed.", markdown)
+        self.assertIn("[Request beta access](https://spoolsf.com/contact?topic=spool-cloud)", markdown)
+
     def test_home_links_to_pairing_for_a_running_factory(self):
         self.assertIn('<a href="/docs/phone">Pair your phone</a>', HOME.source)
         self.assertIn("Its host must stay online and reachable.", HOME.source)
@@ -311,6 +323,19 @@ class Site(unittest.TestCase):
         self.assertIn(f"<!-- {OURS}{address} -->", (OUT / "llms-full.txt").read_text())
         rows = ElementTree.parse(OUT / "sitemap.xml").getroot()
         self.assertEqual(sum(row[0].text == OURS + address for row in rows), 1)
+
+    def test_the_scripts_table_previews_the_plan_and_the_working_copy(self):
+        guide = PAGES["/docs/scripts"].source.replace("<wbr>", "")
+        table, text = guide.split('id="projects-and-computers"')[1].split("</table>", 1)
+        (example,) = re.findall(r"<code>([^<]*plan_graph\.py [^<]+)</code>", table)
+        self.assertIn("--step", example.split())
+        self.assertNotIn("--submit", example.split())
+        self.assertIn("<code>would_add</code>", text)
+        self.assertIn("<code>--submit</code>", text)
+
+        (workspace,) = re.findall(r"<code>(spool queue add [^<]+ --workspace [^<]+)</code>", table)
+        examples = re.sub(r"</?span>", "", text)
+        self.assertIn(f"<pre><code>{workspace}\n", examples)
 
     def test_every_page_says_what_it_is(self):
         # A page of `docs` is here as soon as the index lists it, and `tests/docs.py` asks for that.
@@ -495,6 +520,24 @@ class Site(unittest.TestCase):
             file.write_text(json.dumps(RELEASE))
         self.assertNotIn("Open Anyway", text)
         self.assertIn("macOS asks once", text)
+
+    def test_manual_linux_archive_selects_the_unpacked_cli_for_a_second_check(self):
+        page = PAGES["/docs/releases"]
+        unpack = 'gzip -dk -- "$file" && file=${file%.gz}'
+        blocks = re.findall(r'<div class="copy"><pre><code>(.*?)</code>', page.source, re.S)
+        self.assertIn(unpack, [html.unescape(re.sub(r"</?span>", "", block)) for block in blocks])
+        before, _, after = "".join(page.text).partition(unpack)
+        self.assertIn('gh attestation verify "$file"', before)
+        self.assertIn("gh attestation verify", after.partition("chmod +x")[0])
+
+        with tempfile.TemporaryDirectory(prefix="manual download ") as room:
+            archive = Path(room) / "spool-v1.2.3-x86_64-unknown-linux-gnu.gz"
+            archive.write_bytes(gzip.compress(b"standalone command line"))
+            result = subprocess.run(["sh", "-c", unpack + ' && printf "%s" "$file"'], cwd=room,
+                                    env=ENV | {"file": str(archive)}, capture_output=True, text=True, check=True)
+            self.assertEqual(Path(result.stdout), archive.with_suffix(""))
+            self.assertEqual(Path(result.stdout).read_bytes(), b"standalone command line")
+            self.assertTrue(archive.exists())
 
     def test_windows_downloads_lead_to_the_release_and_its_checks(self):
         panel = HOME.source.split('<div data-system="Windows">')[1].split("</div>")[0]
@@ -810,6 +853,42 @@ class Site(unittest.TestCase):
         thread = {a["data-mark"]: a.get("data-thread") for _, a in HOME.tags if "data-mark" in a}
         self.assertEqual(thread["claude"], thread["claude-code"], "Claude is orange, as an agent and as a model")
 
+    def test_readme_tour_selects_motion_and_screen_size_before_the_theme_fallback(self):
+        source = (REPO / "README.md").read_text()
+        markdown = (OUT / "index.md").read_text()
+        pictures = re.findall(r"<picture>(.*?)</picture>", source, re.S)
+        dark = "(prefers-color-scheme: dark)"
+        self.assertEqual(source.partition("\n# ")[0].count("<picture>"), 2)
+        self.assertTrue(source.startswith("<picture>"))
+        logo, story = pictures[:2]
+        lockup = "https://raw.githubusercontent.com/ashlrai/spool/main/brand/spool-lockup"
+        self.assertIn(f'<source media="{dark}" srcset="{lockup}-dark.svg">', logo)
+        self.assertIn(f'<img src="{lockup}.svg" width="260"', logo)
+        self.assertIn(f"]({lockup}.svg)", markdown)
+
+        def check(picture, media, preferred, fallback):
+            # A browser takes the first matching source, even if a later one fits better.
+            self.assertEqual(re.findall(r'<source media="([^"]+)" srcset="([^"]+)"', picture), [
+                (f"{media} and {dark}", preferred.format("-dark")),
+                (media, preferred.format("")),
+                (dark, fallback.format("-dark")),
+            ])
+            default = fallback.format("")
+            self.assertIn(f'<img src="{default}"', picture)
+            self.assertIn(f"]({OURS}/{default.removeprefix('site/')})", markdown)
+
+        check(story, "(prefers-reduced-motion: reduce)",
+              "docs/images/story-still{}.svg", "docs/images/story{}.svg")
+        self.assertNotIn("readme-app-loop", source)
+        for view in ("live", "changes"):
+            stem = f"site/images/workshop/{view}"
+            picture, = [part for part in pictures if f'src="{stem}.webp"' in part]
+            # At 768px, GitHub's sidebar leaves just 406px for the README.
+            check(picture, "(max-width: 1024px)", stem + "-narrow{}.webp", stem + "{}.webp")
+            for theme in ("", "-dark"):
+                self.assertIn(f'srcset="{stem}-narrow{theme}.webp" width="420"', picture)
+            self.assertIn(f'<img src="{stem}.webp" width="860"', picture)
+
     def test_readme_product_pictures_are_small_in_both_themes(self):
         source = (REPO / "README.md").read_text()
         markdown = (OUT / "index.md").read_text()
@@ -908,16 +987,15 @@ class Site(unittest.TestCase):
         coding = [row | {"name": labels.get(row["id"], row["name"])} for row in programs.values()]
         examples = json.loads((REPO / "site/workspace-examples.json").read_text())
         workbenches = read("workbenches")
-        cloud = {"name": "Spool Cloud", "mark": "spool", "how": "Sign in with GitHub to use a hosted Spool factory.",
+        cloud = {"name": "Spool Cloud", "mark": "spool", "how": "Sign in with GitHub if invited.",
                  "page": "docs/hosted.md#spool-cloud"}
         wanted = [coding, alone, workbenches + examples, others["models"], others["chat"], [cloud] + others["places"], others["requests"]]
         collections = page.partition('<div class="works">')[2].partition('<p class="yours">')[0]
         parts = re.findall(r'<div><h3>([^<]+)</h3><p>(.*?)</p></div><ul[^>]*>(.*?)</ul>', collections)
         self.assertEqual([title for title, _, _ in parts], [
             "Coding agents", "Persistent agents", "Apps for many agents", "Models", "Chat", "Where it runs", "Work requests"])
-        beta_link = ' <a href="/account">Sign in</a>.'
-        self.assertTrue(parts[5][1].endswith(beta_link))
-        self.assertIn("Spool Cloud is available with GitHub sign-in.", parts[5][1])
+        beta_link = ' <a href="/account">Sign in</a> with GitHub if invited.'
+        self.assertEqual(parts[5][1], "Spool Cloud is a paid private beta. Public signup is closed." + beta_link)
         self.assertNotIn("Related guides", collections)
         self.assertNotIn("More agent tools", collections)
         # Independent read of the contribution column, not the runner's tried flag.
@@ -938,8 +1016,6 @@ class Site(unittest.TestCase):
                     return ("Contribution recorded" if row["name"] in recorded else "Contribution not yet recorded") + ". "
                 if group == 2:
                     return ("Recognized workspace" if row["name"] in {one["name"] for one in workbenches} else "Independent tool") + ". "
-                if group == 5 and row["name"] == cloud["name"]:
-                    return "Sign in. "
                 return ""
             def guide(row):
                 path, _, part = row["href"].partition("#")
