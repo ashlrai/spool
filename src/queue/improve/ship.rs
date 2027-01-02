@@ -47,6 +47,8 @@ struct About {
     place: Option<Place>,
     /// That is GitHub for certain.
     sure: bool,
+    /// Nobody said that it is, but the project has no checks that could run here instead.
+    bare: bool,
 }
 
 fn known(dir: &Path) -> Option<About> {
@@ -143,6 +145,7 @@ pub(super) fn goes_to(tree: &Path, remote: &str) -> Result<()> {
     let about = About {
         remote: remote.into(),
         sure: place.as_ref().is_some_and(|place| place.host == GITHUB),
+        bare: false,
         place,
     };
     let mut all = ABOUT.lock().unwrap_or_else(PoisonError::into_inner);
@@ -165,11 +168,15 @@ pub(super) fn meets(tree: &Path, ship: &Ship, d: &Delivery) -> Result<()> {
     // This is answered at once. If it is not, nothing else here waits for GitHub.
     _ = Hub::call(tree, &["git", "ls-remote", &ship.remote, "HEAD"], &[]);
     if !about.sure && !d.opened() {
-        let ask = ["gh", "pr", "list", "--limit", "1", "--json", "number"];
+        let name = about.place.map(|place| place.name);
+        let path = format!("repos/{}", name.as_deref().unwrap_or("{owner}/{repo}"));
+        let ask = ["gh", "api", &path, "--jq", ".full_name"];
         let sure = Hub::call(tree, &ask, &[]).is_ok_and(|out| out.success);
+        let own = format!("HEAD:{}", checks::FILE);
+        let own = transport::project_git(tree, &["cat-file", "-e", &own], &[], None)?;
         let mut all = ABOUT.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(about) = tree.parent().and_then(|dir| all.get_mut(dir)) {
-            about.sure = sure;
+            (about.sure, about.bare) = (sure, !sure && !own.success);
         }
     }
     Ok(())
@@ -3321,7 +3328,7 @@ fn found(d: &mut Delivery, watch: &mut Watch) {
 /// until a request got no checks there, and once it is clear that it goes to GitHub.
 pub fn checked(program: &Program, progress: &super::Progress, tree: &Path) -> bool {
     let d = &progress.delivery;
-    let there = || d.opened() || known(tree).is_some_and(|about| about.sure);
+    let there = || d.opened() || known(tree).is_some_and(|about| about.sure || about.bare);
     program.ship.is_some() && !d.unchecked && there()
 }
 
