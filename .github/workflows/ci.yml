@@ -31,7 +31,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: Linux 1, os: ubuntu-latest, build: engine, part: 1/6, groups: &linux --except app --except ui --except screens --except page --except types --except bridge --long lint --long engine/away --long engine/outside --long engine/improve_land --long engine/newest --long engine/improve_repairs --long engine/improve --long engine/contribute --long engine/queue --long engine/improve_red --long engine/feeds --long unit --long adapters-with-engine --long engine/improve_ship --long engine/keep --long engine/terminal --long engine/improve_issues --long engine/service}
+          - {name: Linux 1, os: ubuntu-latest, build: engine, part: 1/6, groups: &linux --except app --except ui --except screens --except page-1 --except page-2 --except page-3 --except types --except bridge --long lint --long engine/away --long engine/outside --long engine/improve_land --long engine/newest --long engine/improve_repairs --long engine/improve --long engine/contribute --long engine/queue --long engine/improve_red --long engine/feeds --long unit --long adapters-with-engine --long engine/improve_ship --long engine/keep --long engine/terminal --long engine/improve_issues --long engine/service}
     steps: &steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -158,7 +158,7 @@ jobs:
           - {name: Linux 4, os: ubuntu-latest, build: engine, part: 4/6, groups: *linux}
           - {name: Linux 5, os: ubuntu-latest, build: engine, part: 5/6, groups: *linux}
           - {name: Linux 6, os: ubuntu-latest, build: engine, part: 6/6, groups: *linux}
-          - {name: Interface 1, os: ubuntu-latest, build: ui, part: 1/4, groups: &interface --only ui --only screens --only page --only types --only bridge --long screens/pool --long ui/resources --long screens/access-matrix --long screens/leader-placement --long ui/improve --long ui/inbox --long screens/leader-profile --long screens/team --long screens/look --long ui/phone --long screens/design --long screens/stays --long ui/customize --long screens/maintenance --long page --long ui/leader}
+          - {name: Interface 1, os: ubuntu-latest, build: ui, part: 1/4, groups: &interface --only ui --only screens --only page-1 --only page-2 --only page-3 --only types --only bridge --long ui/phone --long ui/inbox --long ui/live --long ui/factories --long screens/access-matrix --long page-2 --long ui/resources --long screens/team --long screens/pool --long page-1 --long ui/leader --long screens/leader-placement --long ui/improve --long screens/maintenance --long ui/keys --long page-3 --long screens/leader-profile --long screens/design --long screens/look --long ui/customize --long screens/stays}
           - {name: Interface 2, os: ubuntu-latest, build: ui, part: 2/4, groups: *interface}
           - {name: Interface 3, os: ubuntu-latest, build: ui, part: 3/4, groups: *interface}
           - {name: Interface 4, os: ubuntu-latest, build: ui, part: 4/4, groups: *interface}

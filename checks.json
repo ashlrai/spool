@@ -149,8 +149,24 @@
       "needs": ["site/**", "brand/**", "desktop/src-tauri/icons/**", "desktop/src-tauri/dmg/**", "desktop/src-tauri/tauri.conf.json", "desktop/src-tauri/tauri.macos.conf.json", "desktop/public/spool.svg", "docs/**", "adapters/*.json", "desktop/src/brands/catalog.ts", "desktop/public/brands/**", "desktop/public/fonts/**", "desktop/src/fonts.css", "desktop/src/Loop.tsx", "desktop/src/markdown.mjs", "skills/spool/**", "release/newcomer.py", "*.md"]
     },
     {
-      "id": "page",
-      "run": ["node", "--test", "site/page.test.mjs"],
+      "id": "page-1",
+      "run": ["sh", "-c", "SPOOL_PART=1/3 node --test site/page.test.mjs"],
+      "needs": ["site/**", "brand/website-marks/**", "brand/author-night-receipt.json", "brand/observed-local-spool-work.json", "docs/**", "adapters/*.json", "desktop/src/brands/catalog.ts", "desktop/public/brands/**", "desktop/src/markdown.mjs", "desktop/src/fonts.css", "desktop/package.json", "skills/spool/**", "README.md", "CHANGELOG.md"],
+      "from": "types",
+      "env": ["SPOOL_TEST_CHROME"],
+      "cores": 2
+    },
+    {
+      "id": "page-2",
+      "run": ["sh", "-c", "SPOOL_PART=2/3 node --test site/page.test.mjs"],
+      "needs": ["site/**", "brand/website-marks/**", "brand/author-night-receipt.json", "brand/observed-local-spool-work.json", "docs/**", "adapters/*.json", "desktop/src/brands/catalog.ts", "desktop/public/brands/**", "desktop/src/markdown.mjs", "desktop/src/fonts.css", "desktop/package.json", "skills/spool/**", "README.md", "CHANGELOG.md"],
+      "from": "types",
+      "env": ["SPOOL_TEST_CHROME"],
+      "cores": 2
+    },
+    {
+      "id": "page-3",
+      "run": ["sh", "-c", "SPOOL_PART=3/3 node --test site/page.test.mjs"],
       "needs": ["site/**", "brand/website-marks/**", "brand/author-night-receipt.json", "brand/observed-local-spool-work.json", "docs/**", "adapters/*.json", "desktop/src/brands/catalog.ts", "desktop/public/brands/**", "desktop/src/markdown.mjs", "desktop/src/fonts.css", "desktop/package.json", "skills/spool/**", "README.md", "CHANGELOG.md"],
       "from": "types",
       "env": ["SPOOL_TEST_CHROME"],

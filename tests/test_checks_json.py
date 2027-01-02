@@ -195,6 +195,20 @@ class ChecksJsonTests(unittest.TestCase):
         self.assertIn("adapters/agents.json", outside)
         self.assertEqual([path for path in sorted(outside) if not finds(screens, path)], [])
 
+    def test_the_shares_of_the_website_are_all_of_its_tests_on_runners_of_their_own(self):
+        # In one check they kept a runner busy for three minutes while the others were done.
+        runs = {group["id"]: re.search(r"SPOOL_PART=(\d)/(\d) node --test site/page.test.mjs$", group["run"][-1])
+                for group in GROUPS if group["id"].startswith("page")}
+        self.assertEqual([share and share.groups() for share in runs.values()],
+                         [(str(k), str(len(runs))) for k in range(1, len(runs) + 1)])
+        text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        interface = text[text.index("groups: &interface"):].splitlines()[0]
+        self.assertEqual(re.findall(r"--only (page\S*)", interface), list(runs))
+        runners = len(re.findall(r"part: \d/\d, groups: [&*]interface", text))
+        slow = re.findall(r"--long ([\w/-]+)", interface)
+        ways = [*range(runners), *reversed(range(runners))]
+        self.assertEqual(len({ways[slow.index(name) % len(ways)] for name in runs}), len(runs))
+
     def test_the_slowest_checks_go_to_different_runners(self):
         # `--part` deals out what `--long` names there and back again, and all others by their name. One file
         # of tests of the improvement loop once kept a runner busy until its limit while the others were done.
