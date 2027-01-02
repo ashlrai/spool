@@ -348,6 +348,13 @@ def at_the_end(event):
     return list(filter(None, rows if any(rows) else [counts(event.get("usage"))]))
 
 
+def acp_model(name):
+    """The ID in what an agent of the protocol calls its model. Qwen Code puts around it where it
+    found the model and how it signs in: `$runtime|openai|ID(openai)`."""
+    found = re.fullmatch(r"(?:\$runtime\|[\w-]+\|)?(\S+)\([\w-]+\)", name or "")
+    return found[1] if found else name
+
+
 def acp_usage(usage):
     """What an agent of the protocol used. In its newer drafts the cache is a part of the input,
     and what the model thought one of the output. Some older agents have them beside these two.
@@ -445,7 +452,7 @@ class Steps:
         change = event.get("step_update") or event.get("params", {}).get("update") or {}
         end, usage = event.get("result"), change.get("usage") or (change.get("_meta") or {}).get("usage")
         if "jsonrpc" in event and isinstance(end, dict):
-            self.setting = (end.get("models") or {}).get("currentModelId") or self.setting
+            self.setting = acp_model((end.get("models") or {}).get("currentModelId")) or self.setting
             if rows := acp_end(end, self.setting):
                 self.tell(model=rows[0].get("model"))
                 self.spent, self.sums, self.recount = dict(enumerate(rows)), None, True
@@ -724,11 +731,23 @@ def model_feedback(request):
     if "proposal_rejections" in info:
         require(strings(info["proposal_rejections"]))
         feedback["proposal_rejections"] = info["proposal_rejections"]
+    if "hints_for_original_files" in info:
+        require(strings(info["hints_for_original_files"]))
+        feedback["verifier_hints_for_original_files"] = info["hints_for_original_files"]
     if request["role"] == "writer" and info["stage"] == "retry":
+        edits = lambda each: string_map(each, gone=True) and each.keys() <= set(request["writable"])
         if "previous_edits" in info:
-            previous = info["previous_edits"]
-            require(string_map(previous, gone=True) and previous.keys() <= set(request["writable"]))
-            feedback["rejected_edits"] = previous
+            require(edits(info["previous_edits"]))
+            feedback["rejected_edits"] = info["previous_edits"]
+        if "previous_edits_omitted" in info:
+            require(strings(info["previous_edits_omitted"]))
+            feedback["rejected_files"] = info["previous_edits_omitted"]
+        if "earlier_edits" in info:
+            # Each is whole, or its diff, or only the names of its files.
+            earlier = info["earlier_edits"]
+            named = lambda each: isinstance(each, dict) and [*each] == ["earlier_failed_files"] and strings(*each.values())
+            require(isinstance(earlier, list) and all(isinstance(each, str) or named(each) or edits(each) for each in earlier))
+            feedback["earlier_rejected_edits"] = earlier
         for name, shown in (("previous_diff", "rejected_diff"), ("message", "message")):
             if name in info:
                 require(isinstance(info[name], str))
@@ -2589,7 +2608,9 @@ def hands_prompt(request, args, apps):
         said = model_feedback(request)
         first = isinstance(said, dict) and said["stage"] == "baseline" and not said.get("proposal_rejections")
         what = "What the checks say before anything is changed" if first else "The last attempt was not accepted. What the checks said"
-        parts.append(f"{what}:\n{said}")
+        # A leader gets here what it looked up.
+        answers = isinstance(said, str) and said.startswith("The map answers ")
+        parts.append(said if answers else f"{what}:\n{said}")
     return "\n\n".join([*parts, end, ASK]).encode()
 
 
@@ -2857,10 +2878,11 @@ def acp_step(steps, message):
     anything, so only its kind, a file and what command_step keeps are told."""
     given = message.get("result") or message.get("params", {}).get("update") or {}
     for option in given.get("configOptions") or ():
-        part = {"model": "model", "thought_level": "effort"}.get(option.get("category"))
-        if part:
-            steps.tell(**{part: option.get("currentValue")})
-    steps.tell(model=(given.get("models") or {}).get("currentModelId"))
+        if option.get("category") == "model":
+            steps.tell(model=acp_model(option.get("currentValue")))
+        elif option.get("category") == "thought_level":
+            steps.tell(effort=option.get("currentValue"))
+    steps.tell(model=acp_model((given.get("models") or {}).get("currentModelId")))
     if message.get("method") != "session/update":
         return
     change = message["params"]["update"]

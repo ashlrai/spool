@@ -39,9 +39,13 @@ impl Shown {
         let commit = change.commit.as_deref().context("missing commit")?;
         let said = p.tree.text(&["log", "-1", "--format=%B", commit])?;
         let said = said.split("\n\nSpool-Job: ").next().unwrap_or_default();
-        let aim = match change.angle == SIMPLIFY {
-            true => "This was only meant to say the same in less code.\n\n",
-            false => "",
+        let aim = match &*change.angle {
+            SIMPLIFY => "This was only meant to say the same in less code.\n\n",
+            FIRST_TESTS => {
+                "These are the first tests of this code, which stayed as it was. Look for one that \
+                 holds on to something wrong.\n\n"
+            }
+            _ => "",
         };
         Ok(Self {
             head: format!("{aim}{said}{}\n\n", takes_back(p, change)),

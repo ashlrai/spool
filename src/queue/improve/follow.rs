@@ -46,8 +46,9 @@ impl Follow {
         // the work.
         self.next = Instant::now() + 10 * start.elapsed();
         if let Err(error) = taken {
-            eprintln!("the loop goes on without the last commit of the project: {error:#}");
+            // Said last, so that it is true for whoever reads it.
             p.tree.text(&["reset", "--hard", &head])?;
+            eprintln!("the loop goes on without the last commit of the project: {error:#}");
             return Ok(false);
         }
         Ok(true)

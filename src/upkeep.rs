@@ -63,7 +63,7 @@ pub enum Action {
         #[arg(long)]
         expect_available: String,
         /// Restart an app that has its update ready, though it is in use. What works
-        /// in it ends.
+        /// in it ends. This also tries an update again that broke off or that you took back.
         #[arg(long)]
         now: bool,
     },

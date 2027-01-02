@@ -2,7 +2,7 @@
 //! contacts nobody.
 use super::*;
 use crate::{
-    access,
+    access, agents,
     contribute::{receive, turned_away, waiting},
     engine,
     fleet::LOCAL,
@@ -23,6 +23,19 @@ use std::{cell::OnceCell, collections::BTreeMap, time::UNIX_EPOCH};
 /// Whether Spool itself reads Claude's usage page here. Elsewhere Chrome's extension does.
 pub(super) fn has_page(pool: &Pool) -> bool {
     cfg!(target_os = "macos") && offers::tracks_duet(pool)
+}
+
+/// Why none of the agents may do a job.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Bar<'a> {
+    /// No agent of this pool can.
+    Nobody,
+    /// Somebody can, once the agents start again.
+    Start,
+    /// Those who can are switched off.
+    Off(Vec<&'a str>),
+    /// Those who can are paid for each call, as far as Spool knows. No start allows that by itself.
+    Costs(Vec<&'a str>),
 }
 
 struct See<'a> {
@@ -128,6 +141,17 @@ fn on(host: &str) -> String {
         LOCAL => "this computer".into(),
         host => host.into(),
     }
+}
+
+/// That this one may work although it can cost money. Nobody says that from a phone.
+fn may_cost(agent: &agents::Agent) -> Answer {
+    let run = ["pool", "--connect", &agent.id, "--may-cost-money"];
+    let label = format!("Let {} work", agent.name);
+    let answer = Answer {
+        id: agent.id.clone(),
+        ..Answer::new("", &label, &run)
+    };
+    answer.here()
 }
 
 /// A person signs in in a terminal, which Spool opens where it can. A second account of a tool
@@ -730,17 +754,29 @@ impl<'a> See<'a> {
     }
 
     /// Jobs that nobody may take as things are, by those who could if they were on.
-    fn barred(&self) -> BTreeMap<Option<Vec<&str>>, Vec<&'a Value>> {
+    fn barred(&self) -> BTreeMap<Bar<'a>, Vec<&'a Value>> {
         let mut out = BTreeMap::<_, Vec<_>>::new();
         let off = |id: &&str| self.data["workers"][*id]["off"] == true;
+        let costs = |id: &&str| {
+            let group = &self.pool.resources[*id].group;
+            self.pool.groups[group].billing == "api"
+        };
         for (row, mission) in self.stuck() {
             if row["reason"] == "no_agent_allowed" {
                 let able = self.pool.resources.iter();
                 let able = able.filter(|(id, r)| !r.disabled && mission.permits(id, r));
                 let able: Vec<_> = able.map(|(id, _)| id.as_str()).collect();
-                let some = !able.is_empty();
-                let ids = some.then(|| able.into_iter().filter(off).collect());
-                out.entry(ids).or_default().push(*row);
+                let ids: Vec<_> = able.iter().copied().filter(off).collect();
+                let bar = if able.is_empty() {
+                    Bar::Nobody
+                } else if !ids.is_empty() {
+                    Bar::Off(ids)
+                } else if able.iter().all(costs) {
+                    Bar::Costs(able)
+                } else {
+                    Bar::Start
+                };
+                out.entry(bar).or_default().push(*row);
             }
         }
         out
@@ -779,7 +815,7 @@ impl<'a> See<'a> {
         let barred = if working {
             None
         } else {
-            self.barred().remove(&Some(vec![]))
+            self.barred().remove(&Bar::Start)
         };
         let added: Vec<_> = added.chain(barred.into_iter().flatten()).collect();
         let plans = q["ready_plans"].as_u64().unwrap_or(0) as usize;
@@ -1448,8 +1484,8 @@ impl<'a> See<'a> {
     /// One entry for all jobs that the same would help.
     fn agents(&self) -> Vec<Entry> {
         let mut out = vec![];
-        for (ids, mut rows) in self.barred() {
-            let Some(ids) = ids else {
+        for (bar, mut rows) in self.barred() {
+            if bar == Bar::Nobody {
                 out.extend(rows.into_iter().map(|row| Entry {
                     job: Some(said(row, "id").into()),
                     waiting: 1,
@@ -1461,32 +1497,51 @@ impl<'a> See<'a> {
                     ..Entry::new("nobody", said(row, "id"), "", "")
                 }));
                 continue;
-            };
-            if ids.is_empty() && !self.working() {
+            }
+            if bar == Bar::Start && !self.working() {
                 continue;
             }
             rows.sort_by_key(|row| row["submitted_ns"].as_u64());
             // Not now means these jobs, and not the next ones.
+            let ids = match &bar {
+                Bar::Off(ids) | Bar::Costs(ids) => &ids[..],
+                _ => &[],
+            };
             let key = digest(format!("{ids:?}{}", said(rows[0], "id")).as_bytes());
             let turn_on = |id: &&str| Answer {
                 id: (*id).into(),
                 ..Answer::new("", &format!("Turn on {id}"), &["pool", "--on", id])
             };
             let run = ["queue", "work", "--all-in", "--live"];
-            let (kind, ask, why, mut answers) = if ids.is_empty() {
-                (
-                    "allow",
-                    "Allow an agent for what waits?",
-                    "Those who could do it were not allowed when the agents started.",
-                    vec![Answer::open("Choose who may work", "work", &run)],
-                )
-            } else {
-                (
+            let choose = |run: &[&str]| Answer::open("Choose who may work", "work", run);
+            let (kind, ask, why, mut answers) = match bar {
+                Bar::Off(_) => (
                     "off",
                     "Turn an agent on again?",
                     "Those who could do what waits are off.",
                     ids.iter().map(turn_on).collect(),
-                )
+                ),
+                Bar::Costs(_) => {
+                    // Nobody sees who pays for these, and a person can say that they may.
+                    let own = ids.iter().filter_map(|id| agents::get(id));
+                    let own = own.filter(|agent| agent.kind.is_some());
+                    let mut answers: Vec<_> = own.map(may_cost).collect();
+                    let run = ["queue", "work", "--all-in", "--allow", "api", "--live"];
+                    answers.push(choose(&run));
+                    (
+                        "allow",
+                        "Let an agent work that can cost money?",
+                        "Nobody else may do what waits. These are paid for each call, or Spool \
+                         cannot see who pays, so they only work if you say so.",
+                        answers,
+                    )
+                }
+                _ => (
+                    "allow",
+                    "Allow an agent for what waits?",
+                    "Those who could do it were not allowed when the agents started.",
+                    vec![choose(&run)],
+                ),
             };
             answers.push(Answer::go("Not now"));
             out.push(Entry {

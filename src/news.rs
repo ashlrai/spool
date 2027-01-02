@@ -6,7 +6,7 @@ use crate::{
     Permissions,
     engine::Engine,
     lead, meter, offers,
-    queue::Queue,
+    queue::{Queue, Shows},
     spec::{Map, Mission, Pool, digest, hash},
     store::{self, Ledger, lock, now, run_dir, save},
     transport,
@@ -950,7 +950,7 @@ fn improve(pool: &Pool, state: &Path, id: &str, with: &Template) -> Result<Value
         &job,
         pool,
         &with.mission,
-        (&with.test_file, false),
+        (&with.test_file, Shows::New),
         &note,
         None,
     )?;

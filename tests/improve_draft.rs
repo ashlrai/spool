@@ -210,6 +210,84 @@ fn each_source_with_a_test_of_its_own_becomes_an_area() {
             "mvn -q verify",
             &["mean: src/main/java/a/Mean.java | src/test/java/a/MeanTest.java | mvn -q verify"],
         ),
+        (
+            &[
+                "pom.xml",
+                "core/pom.xml",
+                "core/src/main/java/a/Mean.java",
+                "core/src/test/java/a/MeanTest.java=class MeanTest {}\n",
+            ],
+            "./mvnw -B test",
+            &[
+                "mean: core/src/main/java/a/Mean.java | core/src/test/java/a/MeanTest.java | \
+               ./mvnw -B test -Dtest=MeanTest -Dsurefire.failIfNoSpecifiedTests=false -pl core -am",
+            ],
+        ),
+        (
+            &[
+                "build.gradle.kts",
+                "src/main/kotlin/a/Rows.kt",
+                "src/test/kotlin/a/RowsTest.kt=class RowsTest\n",
+                "web/api/build.gradle.kts",
+                "web/api/src/main/kotlin/a/Mean.kt",
+                "web/api/src/test/kotlin/a/MeanTest.kt=class MeanTest\n",
+                "web/api/src/test/kotlin/b/MeanSpec.kt=class MeanSpec\n",
+            ],
+            "gradle test --no-daemon",
+            &[
+                "rows: src/main/kotlin/a/Rows.kt | src/test/kotlin/a/RowsTest.kt | \
+                 gradle :test --tests RowsTest --no-daemon",
+                "mean: web/api/src/main/kotlin/a/Mean.kt | web/api/src/test/kotlin/a/MeanTest.kt \
+                 web/api/src/test/kotlin/b/MeanSpec.kt | gradle :web:api:test --tests MeanTest \
+                 --tests MeanSpec --no-daemon",
+            ],
+        ),
+        (
+            &[
+                "build.sbt",
+                "src/main/scala/Mean.scala",
+                "src/test/scala/MeanSpec.scala=class MeanSpec\n",
+            ],
+            "sbt test",
+            &[
+                "mean: src/main/scala/Mean.scala | src/test/scala/MeanSpec.scala | \
+               sbt testOnly *MeanSpec",
+            ],
+        ),
+        (
+            &[
+                "Sums.sln",
+                "src/Mean.cs",
+                "tests/MeanTests.cs=class MeanTests {}\n",
+            ],
+            "dotnet test",
+            &["mean: src/Mean.cs | tests/MeanTests.cs | \
+               dotnet test --filter FullyQualifiedName~MeanTests"],
+        ),
+        (
+            &[
+                "Package.swift",
+                "Sources/Sums/Mean.swift",
+                "Tests/SumsTests/MeanTests.swift=class MeanTests {}\n",
+            ],
+            "swift test",
+            &[
+                "mean: Sources/Sums/Mean.swift | Tests/SumsTests/MeanTests.swift | \
+               swift test --filter MeanTests",
+            ],
+        ),
+        (
+            &["mix.exs", "lib/sums/mean.ex", "test/sums/mean_test.exs"],
+            "mix test",
+            &[
+                "mean: lib/sums/mean.ex | test/sums/mean_test.exs | mix test test/sums/mean_test.exs",
+            ],
+        ),
+        (
+            &["lib/mean.rb", "test/mean_test.rb"],
+            "rake test",
+            &["mean: lib/mean.rb | test/mean_test.rb | rake test TEST=test/mean_test.rb"],
+        ),
     ];
     for (files, check, areas) in rows {
         let f = Factory::with(files, json!(["python3 lint.py", check]));

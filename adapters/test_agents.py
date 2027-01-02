@@ -271,7 +271,7 @@ say("something/new", more=1)
         self.program("muse", """#!/bin/sh
 [ "$1" = --version ] && echo "Muse Code 1.5.2 (abc)" && exit
 echo OK > answer.txt
-echo '{"method":"item/completed","params":{"item":{"kind":"agentMessage","text":"Done in '$HOME'/x for me@example.com."}}}'
+echo '{"method":"item/completed","params":{"item":{"kind":"agentMessage","text":"Done in '$HOME'/x, /Users/ann/bin, /home/ben/lib and '$PWD' for me@example.com."}}}'
 echo '{"method":"session/tokenUsage","params":{"modelId":"muse-spark-1.3","viewCursor":"1","promptTokens":7,"usage":{"cachedTokens":0,"outputTokens":2,"reasoningTokens":0}}}'
 echo '{"method":"turn/completed","params":{"terminal":"completed"}}'
 """)
@@ -283,7 +283,7 @@ echo '{"method":"turn/completed","params":{"terminal":"completed"}}'
         done = subprocess.run([sys.executable, self.home / "adapters/agents/record.py", "muse"], env=env, capture_output=True, text=True)
         self.assertIn("Muse Code 1.5.2 did it", done.stdout, done.stderr)
         kept = json.loads((self.home / "adapters/agents/muse.json").read_text())
-        self.assertEqual(kept["expect"], {"model": "muse-spark-1.3", "said": "Done in ~/x for someone.", "tokens": 9})
+        self.assertEqual(kept["expect"], {"model": "muse-spark-1.3", "said": "Done in ~/x, ~/bin, ~/lib and ~/t/project for someone.", "tokens": 9})
         table = (self.home / "adapters/agents.json").read_text()
         self.assertEqual({row["id"]: row for row in json.loads(table)}["muse"], {**TABLE["muse"], "tried": "1.5.2"})
         self.assertEqual(len(table.splitlines()), len((ROOT / "adapters/agents.json").read_text().splitlines()))

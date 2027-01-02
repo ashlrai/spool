@@ -44,10 +44,10 @@ function takeLast():Last|null{
 function keepLast(session:Workspace,snapshot:Snapshot){
   // Of what is over only what a list shows, so that ten thousand jobs have room. Without the counts all is asked for again.
   const jobs=snapshot.queue.jobs.map(j=>{
-    const {id,status,writer,units,notes,reason,updated_at,submitted_ns,pool_sha256}=j
-    return closed.includes(status)?{id,status,writer,units,notes,reason,updated_at,submitted_ns,pool_sha256}:j
+    const {id,status,writer,units,notes,reason,updated_at,submitted_ns,pool_sha256,piece}=j
+    return closed.includes(status)?{id,status,writer,units,notes,reason,updated_at,submitted_ns,pool_sha256,piece}:j
   })
-  try{localStorage.setItem(lastKey,JSON.stringify({of:import.meta.url,session,snapshot:{...snapshot,queue:{...snapshot.queue,all_counts:{},jobs}}}))}catch{/* Too much, or no room. The next start waits for the engine. */}
+  try{localStorage.setItem(lastKey,JSON.stringify({of:import.meta.url,session,snapshot:{...snapshot,queue:{...snapshot.queue,all_counts:{},pieces:0,jobs}}}))}catch{/* Too much, or no room. The next start waits for the engine. */}
 }
 /** The order of leaders that this person chose for a factory. */
 function routeOf(of:Workspace):string[]|null{
