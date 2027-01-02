@@ -17,6 +17,7 @@ import tempfile
 import unittest
 import zlib
 from datetime import datetime, timezone
+from decimal import Decimal
 from html.parser import HTMLParser
 from pathlib import Path
 from xml.etree import ElementTree
@@ -882,6 +883,35 @@ class Site(unittest.TestCase):
         self.assertEqual((SITE / "logos.svg").read_text(), logos.picture(), "run python3 brand/logos.py")
         thread = {a["data-mark"]: a.get("data-thread") for _, a in HOME.tags if "data-mark" in a}
         self.assertEqual(thread["claude"], thread["claude-code"], "Claude is orange, as an agent and as a model")
+
+    def test_story_mark_decimal_compaction_preserves_every_vector_token(self):
+        original = logos.picture(compact=False).encode()
+        compact = logos.picture().encode()
+        self.assertEqual(hashlib.sha256(original).hexdigest(), "e603de830082ca3b39cc6d5808efdc8e60bee194ee3f8db150c2d03139e32707")
+        self.assertEqual(compact, (SITE / "logos.svg").read_bytes())
+        self.assertLess(len(gzip.compress(compact)), len(gzip.compress(original)))
+        before, after = [list(ElementTree.fromstring(value).iter()) for value in (original, compact)]
+        self.assertEqual(len(before), len(after))
+        tokens = re.compile(r"[A-DF-Za-df-z]|[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?")
+        def path(value):
+            self.assertFalse(re.sub(r"[\s,]", "", tokens.sub("", value)))
+            return [part if part.isalpha() else Decimal(part) for part in tokens.findall(value)]
+        for a, b in zip(before, after):
+            self.assertEqual((a.tag, a.text, a.tail), (b.tag, b.text, b.tail))
+            self.assertEqual({k: v for k, v in a.attrib.items() if k != "d"}, {k: v for k, v in b.attrib.items() if k != "d"})
+            self.assertEqual("d" in a.attrib, "d" in b.attrib)
+            if "d" in a.attrib:
+                self.assertEqual(path(a.attrib["d"]), path(b.attrib["d"]))
+
+    def test_grok_bot_header_mark_is_the_existing_source_derived_mask(self):
+        # rsvg-convert -w 24 -h 24 desktop/public/brands/grokbot.svg -o mark.png
+        # magick mark.png -alpha extract -threshold 50% -depth 1 gray:mark.mask
+        source = ROOT / "desktop/public/brands/grokbot.svg"
+        self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), "f9a0eb8ce13421e9b5e372b6e60401600c05484a35aaadc65a539ec7b9f891e6")
+        encoded, = re.findall(r'grok=atob\("([A-Za-z0-9+/=]+)"\)', (SITE / "story.js").read_text())
+        mask = base64.b64decode(encoded, validate=True)
+        self.assertEqual(len(mask), 72)
+        self.assertEqual(hashlib.sha256(mask).hexdigest(), "f176a02a151723cd3c7fb6cf18b8eab4f4033646ea24eade1f8d15a29ee35979")
 
     def test_readme_tour_selects_motion_and_screen_size_before_the_theme_fallback(self):
         source = (REPO / "README.md").read_text()

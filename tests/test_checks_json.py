@@ -77,6 +77,55 @@ class ChecksJsonTests(unittest.TestCase):
             save = before.splitlines()[-2]
             self.assertTrue("github.event_name == 'push'" in save or "head.repo.full_name == github.repository)" in save, save)
 
+    def test_a_release_candidate_gets_the_push_sha_group(self):
+        text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        group = next(line.strip() for line in text.splitlines() if line.startswith("  group: verify-"))
+        # Recognize the actual expression's structure, then exercise its captured
+        # operands on synthetic events. No runner or release is started here.
+        shape = re.fullmatch(
+            r"group: verify-\$\{\{ github\.event_name == '(?P<schedule>[^']+)' && '(?P<daily>[^']+)' \|\| "
+            r"\(github\.event_name == '(?P<push>[^']+)' && github\.ref == '(?P<main>[^']+)' && "
+            r"\(startsWith\(github\.event\.head_commit\.message, '(?P<legacy>[^']+)'\) \|\| "
+            r"contains\(github\.event\.head_commit\.message, '(?P<marker>[^']+)'\) \|\| "
+            r"\(github\.event\.commits && contains\(join\(github\.event\.commits\.\*\.message, '(?P<sep>[^']+)'\), "
+            r"'(?P=marker)'\)\)\)\) && github\.sha \|\| github\.ref \}\}", group)
+        self.assertIsNotNone(shape, group)
+        words = shape.groupdict()
+        sha = "a" * 40
+        main = "refs/heads/main"
+        marker = "[spool-release-candidate]"
+
+        def chosen(event, ref, message="", commits=None):
+            if event == words["schedule"]:
+                return words["daily"]
+            match = message.lower()
+            batch = words["sep"].join(commits or ()).lower()
+            if event == words["push"] and ref == words["main"] and (
+                match.startswith(words["legacy"].lower()) or words["marker"].lower() in match
+                or words["marker"].lower() in batch
+            ):
+                return sha
+            return ref
+
+        for event, ref, head, commits, expected in [
+            ("push", main, "ordinary", ["ordinary"], main),
+            ("push", main, "Spool v0.1.63", [], sha),
+            ("push", main, marker, [], sha),
+            ("push", main, "newer", [marker, "newer"], sha),
+            ("push", main, "newer", None, main),
+            ("push", main, "newer", ["newer"], main),
+            ("schedule", main, marker, [marker], "mac-daily"),
+            ("pull_request", "refs/pull/1/merge", marker, [marker], "refs/pull/1/merge"),
+            ("merge_group", "refs/heads/queue", marker, [marker], "refs/heads/queue"),
+            ("push", "refs/heads/other", marker, [marker], "refs/heads/other"),
+        ]:
+            with self.subTest(event=event, ref=ref, head=head, commits=commits):
+                self.assertEqual(chosen(event, ref, head, commits), expected)
+        self.assertIn("  cancel-in-progress: ${{ github.event_name == 'pull_request' }}", text)
+        self.assertIn("on:\n  push:\n    branches: [main]\n  pull_request:", text)
+        self.assertIn("  merge_group:\n  schedule:", text)
+        self.assertIn("    needs: [linux, interface, mac, mac_daily, windows, prove]", text)
+
     def test_the_checker_of_main_is_ready_for_whoever_begins_next(self):
         # Of 206 jobs on January 2, 129 built it again, a minute each. `main` had it only once all its checks
         # were through, and that run waits for the one before it.
