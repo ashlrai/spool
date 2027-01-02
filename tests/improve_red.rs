@@ -79,6 +79,111 @@ fn the_same_red_request_gets_one_repair_that_can_change_other_files() {
 }
 
 #[cfg(unix)]
+fn externally_merged_failed_request(on_target: bool) -> Factory {
+    let f = on_github();
+    f.program(json!({"ship":{"every_minutes":0}}));
+    f.checks(json!([{"name":"Linux","status":"IN_PROGRESS","conclusion":""}]));
+    let checking = f.round();
+    assert_eq!(checking["delivery"]["stage"], "checking");
+    let sent = checking["delivery"]["commit"].as_str().unwrap();
+    let base = f.git(&["rev-parse", "origin/main"]);
+    f.json(&["improve", "pause"]);
+    let checks = json!([{"name":"Linux","conclusion":"FAILURE"}]);
+    f.remember(|old| {
+        let d = &mut old["delivery"];
+        d["stage"] = json!("failing");
+        d["why"] = json!("Delivery repair did not land");
+        d["red"] = json!({"names":["Linux"],"since":1,"head":sent,"ids":[],
+            "repair":{"sent":sent,"head":sent,"base":base,"checks":checks,
+                       "job":null,"done":true,"why":"Delivery repair did not land"}});
+    });
+    let hub = f.root().join("hub.git");
+    let here = hub.to_str().unwrap();
+    let tree = f.git(&["-C", here, "rev-parse", &format!("{sent}^{{tree}}")]);
+    // Another maintainer merged this exact failed request. The check of the
+    // old head is still red, not new evidence that the merge passed.
+    let merged = f.git(&[
+        "-C",
+        here,
+        "commit-tree",
+        &tree,
+        "-p",
+        &base,
+        "-p",
+        sent,
+        "-m",
+        "External merge",
+    ]);
+    let target = if on_target {
+        merged.clone()
+    } else {
+        f.git(&[
+            "-C",
+            here,
+            "commit-tree",
+            &tree,
+            "-p",
+            &base,
+            "-m",
+            "Different update",
+        ])
+    };
+    f.git(&["-C", here, "update-ref", "refs/heads/main", &target, &base]);
+    edit(&f.root().join("request"), |row| {
+        row["state"] = json!("MERGED");
+        row["mergeCommit"] = json!({"oid":merged});
+    });
+    f.checks(checks);
+    let fake = f.root().join("bin/gh");
+    let script = fs::read_to_string(&fake).unwrap().replace(
+        "verb = argv[1]",
+        "verb = argv[1]\nif argv[0] == 'pr' and verb in ('create', 'edit', 'merge', 'close'): sys.exit(89)"
+    );
+    fs::write(fake, script).unwrap();
+    f
+}
+
+#[cfg(unix)]
+#[test]
+fn a_finished_failed_repair_reconciles_an_externally_merged_request_before_resending() {
+    let f = externally_merged_failed_request(true);
+    let created = f.called("\"create\"");
+    let status = f.pass();
+    assert_eq!(status["delivery"]["stage"], "idle", "{status}");
+    assert_eq!(status["delivery"]["merged"], 1);
+    assert_eq!(status["delivery"]["why"], Value::Null);
+    assert_eq!(f.called("\"create\""), created);
+    assert_eq!(f.pass()["delivery"]["merged"], 1);
+    let inbox = f.json(&["inbox"]);
+    assert!(
+        !inbox["entries"].as_array().unwrap().iter().any(|row| {
+            row["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("red-main-"))
+        }),
+        "{inbox}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_reported_merge_not_on_the_target_cannot_clear_the_failure() {
+    let f = externally_merged_failed_request(false);
+    let created = f.called("\"create\"");
+    let status = f.pass();
+    assert_eq!(status["delivery"]["stage"], "failing", "{status}");
+    assert_eq!(status["delivery"]["merged"], 0);
+    assert_eq!(f.called("\"create\""), created);
+    assert!(
+        status["delivery"]["why"]
+            .as_str()
+            .unwrap()
+            .contains("not on the delivery target"),
+        "{status}"
+    );
+}
+
+#[cfg(unix)]
 #[test]
 fn delivery_repair_status_distinguishes_waiting_from_queued() {
     let f = four_wait("import a, b, c, d");
