@@ -61,11 +61,13 @@ const DAY: u64 = 86_400;
 
 mod answer;
 mod ask;
+mod packages;
 mod person;
 pub(crate) mod receive;
 mod unwanted;
 mod weekly;
 use ask::{Answer, Helpers, ask, call};
+use packages::Packages;
 pub(crate) use weekly::{follow, told, turned_away, waiting};
 
 /// The label of issues that anybody's agents may take.
@@ -102,6 +104,9 @@ pub struct Options {
     for_seconds: Option<u64>,
     #[arg(skip)]
     standing: bool,
+    /// The yes to this is from before Spool could load packages.
+    #[arg(skip)]
+    no_packages: bool,
     /// Take at most so many jobs.
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
     limit: u32,
@@ -1297,6 +1302,16 @@ fn stage(clone: &Path, edits: &Map<Option<String>>) -> Result<()> {
     Ok(())
 }
 
+/// Copy these files of the project.
+fn lay(clone: &Path, names: &[String], to: &Path) -> Result<()> {
+    for name in names {
+        let to = to.join(name);
+        fs::create_dir_all(to.parent().context("a file without a folder")?)?;
+        fs::copy(clone.join(name), to)?;
+    }
+    Ok(())
+}
+
 /// Whether the project's check passes on a fresh copy with these edits. Code of
 /// strangers runs here, so it always has the sandbox of the pool around it.
 fn passes(
@@ -1305,22 +1320,21 @@ fn passes(
     clone: &Path,
     names: &[String],
     check: &Check,
+    packages: Option<&Packages>,
     edits: &Map<Option<String>>,
 ) -> Result<bool> {
     let copy = tempfile::tempdir()?;
-    for name in names {
-        let to = copy.path().join(name);
-        fs::create_dir_all(to.parent().context("a file without a folder")?)?;
-        fs::copy(clone.join(name), to)?;
-    }
+    lay(clone, names, copy.path())?;
     write(copy.path(), edits)?;
+    let argv = packages.map(|packages| packages.put(copy.path(), &check.argv));
+    let argv = argv.transpose()?.unwrap_or_else(|| check.argv.clone());
     if check.label == "spool check" {
         let failed = "could not prepare the copy for its check";
         git(copy.path(), &["init", "--template="], failed)?;
         git(copy.path(), &["add", "--force", "--all"], failed)?;
     }
     let _turn = (!storage::trial(state)).then(|| cores::take(None));
-    let run = || sandbox::run(pool, &check.argv, copy.path(), CHECK_MS, &[]);
+    let run = || sandbox::run(pool, &argv, copy.path(), CHECK_MS, &[]);
     let out = transport::ends_with_spool(run);
     Ok(out.is_ok_and(|out| out.success))
 }
@@ -1416,7 +1430,9 @@ fn consent(
     }
     writeln!(
         out,
-        "- runs the project's check in the sandbox of your pool,\n\
+        "- loads the packages that the project's check needs from their registry, and runs nothing\n\
+         \x20 of them,\n\
+         - runs that check in the sandbox of your pool,\n\
          - opens a pull request in your name, from a fork if you cannot write to the project.\n\
          Nobody reads the change before it is public. While {} of your requests are open in a project,\n\
          it gets no other one.",
@@ -1502,6 +1518,8 @@ struct Site<'a> {
     clone: PathBuf,
     names: Vec<String>,
     check: Check,
+    /// Loaded once, and not before something is checked.
+    packages: std::cell::OnceCell<Option<Packages>>,
 }
 
 /// What Spool sent before: from where, its branch and its newest commit.
@@ -1556,16 +1574,22 @@ impl<'a> Site<'a> {
             clone,
             names,
             check,
+            packages: Default::default(),
         }))
     }
 
     fn passes(&self, edits: &Map<Option<String>>) -> Result<bool> {
+        if self.packages.get().is_none() && !self.options.no_packages {
+            let packages = Packages::get(&self.clone, &self.names, &self.check.argv)?;
+            _ = self.packages.set(packages);
+        }
         passes(
             self.pool,
             self.state,
             &self.clone,
             &self.names,
             &self.check,
+            self.packages.get().and_then(Option::as_ref),
             edits,
         )
     }
