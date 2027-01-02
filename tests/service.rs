@@ -2305,9 +2305,18 @@ fn started_commands_are_recorded_even_when_a_later_begin_fails() {
     let place = Place::new();
     fs::create_dir(place.at(".spool")).unwrap();
     let vanish = place.tools().join("vanish");
+    // The temporary folder is still there then, but nobody can write into it. The name of the
+    // link changes its meaning in one step: the first `mv` is for Linux, the other for a Mac.
+    let nobodys = ["/proc", "/"]
+        .into_iter()
+        .find(|dir| Path::new(dir).is_dir());
+    let nobodys = nobodys.unwrap();
     executable(
         &vanish,
-        "#!/bin/sh\nmv \"$TMPDIR\" \"$TMPDIR.gone\" 2>/dev/null\n",
+        &format!(
+            "#!/bin/sh\nln -s {nobodys} \"$TMPDIR.$$\"\nmv -fT \"$TMPDIR.$$\" \"$TMPDIR\" 2>/dev/null \
+             || mv -fh \"$TMPDIR.$$\" \"$TMPDIR\"\n"
+        ),
     );
     let mut commands = serde_json::Map::new();
     for i in 0..100 {
@@ -2330,7 +2339,7 @@ fn started_commands_are_recorded_even_when_a_later_begin_fails() {
     fs::write(place.at(".spool/service.json"), record.to_string()).unwrap();
 
     let tmp = place.0.path().join("vanish-tmp");
-    fs::create_dir(&tmp).unwrap();
+    std::os::unix::fs::symlink(std::env::temp_dir(), &tmp).unwrap();
     let out = place
         .command(&place.program(), &["service", "run"])
         .env("TMPDIR", &tmp)
