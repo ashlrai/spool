@@ -82,6 +82,15 @@ after(async () => {
 })
 
 /** Open the first page from disk, with the server's security policy. */
+// The preview loads once the phone is scrolled to, and building it can move the screen
+// out of view, where its entry turn never starts. So look again.
+async function showPhone(page) {
+  const phone = page.locator('.phone-device')
+  await phone.scrollIntoViewIfNeeded()
+  await expect(phone.locator('.phone-tabs')).toBeAttached()
+  await phone.scrollIntoViewIfNeeded()
+}
+
 async function withPage({ missing, requests, canonicalContact, ...options }, fn, first = '') {
   const context = await browser.newContext({ baseURL: canonicalContact ? 'https://spoolsf.com' : 'https://spool.ashlr.ai', ...options })
   const wrong = []
@@ -637,7 +646,7 @@ describe('site pages', { concurrency: 6 }, () => {
     viewport: { width, height: 844 }, colorScheme, hasTouch: width < 900, isMobile: width < 900,
   }, async page => {
     const phone = page.locator('.phone-device'), image = phone.locator('img'), tabs = phone.getByRole('group', { name: 'Explore phone views' })
-    await phone.scrollIntoViewIfNeeded()
+    await showPhone(page)
     await expect(tabs).toBeVisible()
     await expect(phone.locator('.phone-camera')).toBeVisible()
     await expect(page.locator('.phone-back')).toHaveAttribute('aria-hidden', 'true')
@@ -672,7 +681,7 @@ describe('site pages', { concurrency: 6 }, () => {
     viewport: { width: 390, height: 844 }, hasTouch: true, reducedMotion: 'reduce',
   }, async page => {
     const frame = page.locator('.phone-device'), rear = page.locator('.phone-back')
-    await frame.scrollIntoViewIfNeeded()
+    await showPhone(page)
     await expect(frame.locator('.phone-controls')).toHaveAttribute('aria-hidden', 'true')
     await expect(rear.locator('.phone-lenses i')).toHaveCount(3)
     await expect(rear.locator('.phone-flash, .phone-mic, .phone-depth')).toHaveCount(3)
@@ -702,7 +711,7 @@ describe('site pages', { concurrency: 6 }, () => {
     viewport: { width: 280, height: 670 }, hasTouch: true, isMobile: true,
   }, async page => {
     const frame = page.locator('.phone-device')
-    await frame.scrollIntoViewIfNeeded()
+    await showPhone(page)
     await expect(page.locator('.phone-stage')).toHaveClass(/revealed/)
     await expect.poll(() => page.evaluate(() => window.turns)).toBe(1)
     await expect(frame).toHaveCSS('transform', 'none')
@@ -732,7 +741,7 @@ describe('site pages', { concurrency: 6 }, () => {
     viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true,
   }, async page => {
     const frame = page.locator('.phone-device'), loop = frame.locator('.phone-motion'), groups = loop.locator('.home-bead')
-    await frame.scrollIntoViewIfNeeded()
+    await showPhone(page)
     await expect(loop).toHaveAccessibleName('Pause example animation')
     await expect(loop).toBeVisible()
     assert.deepEqual(await groups.locator('text').allTextContents(), ['2', '2', '1', '1'])
@@ -777,7 +786,7 @@ describe('site pages', { concurrency: 6 }, () => {
   }, async page => {
     const frame = page.locator('.phone-device'), inbox = frame.getByRole('button', { name: 'Open the example inbox' })
     const active = name => expect(frame.locator('[aria-pressed=true]')).toHaveAccessibleName(name)
-    await frame.scrollIntoViewIfNeeded()
+    await showPhone(page)
     await expect(frame.locator('.phone-motion')).toBeHidden()
     await inbox.click()
     await active('Inbox')
@@ -805,7 +814,7 @@ describe('site pages', { concurrency: 6 }, () => {
     let light, dark
     await page.route('**/images/phone-inbox.webp', route => { light = route })
     await page.route('**/images/phone-inbox-dark.webp', route => { dark = route })
-    await frame.scrollIntoViewIfNeeded()
+    await showPhone(page)
     await tab('Home').press('ArrowRight')
     await expect.poll(() => Boolean(light)).toBe(true)
     await page.emulateMedia({ colorScheme: 'dark' })
@@ -827,7 +836,7 @@ describe('site pages', { concurrency: 6 }, () => {
     const frame = page.locator('.phone-device'), shortcut = frame.locator('.phone-inbox')
     const tab = name => frame.getByRole('button', { name, exact: true })
     const showShortcut = () => shortcut.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }))
-    await frame.scrollIntoViewIfNeeded()
+    await showPhone(page)
     await shortcut.focus()
     await showShortcut()
     await expect(tab('Inbox')).not.toBeInViewport()
@@ -858,7 +867,7 @@ describe('site pages', { concurrency: 6 }, () => {
       el.dispatchEvent(new PointerEvent('pointerup', { ...point, clientX: x, clientY: y }))
     }, [dx, dy])
     const active = name => expect(frame.locator('[aria-pressed=true]')).toHaveAccessibleName(name)
-    await frame.scrollIntoViewIfNeeded()
+    await showPhone(page)
     await active('Home')
     await swipe(-110, 4)
     await active('Inbox')
@@ -875,7 +884,7 @@ describe('site pages', { concurrency: 6 }, () => {
     viewport: { width: 390, height: 844 }, colorScheme: 'light', missing: /^\/(images\/phone-usage\.webp|marks\/devin\.svg)$/,
   }, async page => {
     const frame = page.locator('.phone-device')
-    await frame.scrollIntoViewIfNeeded()
+    await showPhone(page)
     await frame.getByRole('button', { name: 'Usage' }).click()
     await expect(page.locator('.phone-preview figcaption')).toContainText('could not load')
     await expect(frame.locator('.phone-motion')).toBeHidden()
