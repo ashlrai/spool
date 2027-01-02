@@ -141,8 +141,7 @@ def open_flags():
     )
 
 
-def fingerprint(path, collect=None, renamed=False):
-    """With `renamed` the file may get or lose another name while it is read."""
+def _read_fingerprint(path, collect):
     digest = hashlib.sha256()
     before = stamp(path)
     if collect is not None and before[2] > MAX:
@@ -162,10 +161,24 @@ def fingerprint(path, collect=None, renamed=False):
             if collect is not None and len(collect) <= MAX:
                 collect.extend(block[: MAX + 1 - len(collect)])
     after = stamp(path)
-    # A shift of the queue gives the program another name. That changes the last two and not what
-    # is in it. The stamp from before is kept, so the next look reads it again and compares.
-    require(before == after or renamed and before[:4] == after[:4])
-    return before, digest.digest()
+    return before, after, digest.digest()
+
+
+def fingerprint(path, collect=None, renamed=False):
+    """All reads need a stable full stamp; only the controller may retry a link change."""
+    previous = None
+    for _ in range(3 if renamed else 1):
+        before, after, digest = _read_fingerprint(path, collect)
+        if previous is not None:
+            require((before, digest) == previous)
+        if before == after:
+            return before, digest
+        # A shift can add or remove another name for its program, but that is no
+        # proof that the bytes stayed the same. Re-read until one full stamp and
+        # the digest agree. Never retry a non-controller pin or a collected body.
+        require(renamed and collect is None and before[:4] == after[:4] and before[5] != after[5])
+        previous = after, digest
+    raise ValueError()
 
 
 class Pins:
@@ -191,7 +204,7 @@ class Pins:
             raise Refused("missing", kind)
         contents = bytearray() if kind == "mission" else None
         try:
-            self.files[path] = (target, *fingerprint(target, contents, True), kind)
+            self.files[path] = (target, *fingerprint(target, contents, kind == "spool"), kind)
         except TooLarge:
             raise Refused("invalid", "mission",
                           action="shrink the mission file to at most 2 MiB, then restart watch") from None
@@ -231,9 +244,10 @@ class Pins:
                     changed = (info.st_dev, info.st_ino) != before[:2]
                 if changed:
                     require(path.resolve(strict=True) == target)
-                    if target not in rehashed:
-                        rehashed[target] = fingerprint(target, None, True)
-                    now, current = rehashed[target]
+                    key = (target, kind == "spool")
+                    if key not in rehashed:
+                        rehashed[key] = fingerprint(target, None, kind == "spool")
+                    now, current = rehashed[key]
                     require(digest == current)
             except PermissionError:
                 raise Refused("unreadable", kind) from None

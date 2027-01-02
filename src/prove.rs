@@ -137,7 +137,7 @@ pub fn hints() -> Map<String> {
         ),
         (
             "tests-hang",
-            "The test command does not come to an end with your change. Something in it waits for what never happens.",
+            "A required test command did not finish within its time or resource limit, so its result is unknown.",
         ),
         (
             "test-proves-nothing",
@@ -1225,9 +1225,10 @@ struct Without {
 /// Why tests that fail without the change are no proof of it, after a look at one of the other
 /// texts of `Apart`.
 fn doubt(passed: Option<bool>, passes: bool) -> Option<&'static str> {
-    match (passed == Some(true), passes) {
-        (true, false) => Some("test-proves-nothing"),
-        (false, true) => Some("tests-in-code"),
+    match (passed, passes) {
+        (None, _) => Some("tests-hang"),
+        (Some(true), false) => Some("test-proves-nothing"),
+        (Some(false), true) => Some("tests-in-code"),
         _ => None,
     }
 }
@@ -1722,6 +1723,16 @@ pub fn run(opts: &Options) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unconfirmed_run_is_not_evidence_of_its_own_failure() {
+        assert_eq!(doubt(None, false), Some("tests-hang"));
+        assert_eq!(doubt(None, true), Some("tests-hang"));
+        assert_eq!(doubt(Some(false), false), None);
+        assert_eq!(doubt(Some(true), true), None);
+        assert_eq!(doubt(Some(true), false), Some("test-proves-nothing"));
+        assert_eq!(doubt(Some(false), true), Some("tests-in-code"));
+    }
 
     #[test]
     #[cfg(unix)]

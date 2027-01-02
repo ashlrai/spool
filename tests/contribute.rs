@@ -1082,6 +1082,51 @@ fn what_else_names_the_tests_of_a_project_is_its_check() {
 }
 
 #[test]
+fn a_prior_package_approval_does_not_load_node_dependencies() {
+    // Approved Cargo/Go preparation is not consent to another network package manager.
+    for tool in ["npm", "npx", "node"] {
+        let lab = Lab::new();
+        let source = lab.dir().join("source");
+        fs::write(
+            source.join("package.json"),
+            r#"{"name":"fixture","version":"1.0.0","dependencies":{"left":"1.0.0"}}"#,
+        )
+        .unwrap();
+        fs::write(source.join("package-lock.json"), json!({"name":"fixture","version":"1.0.0","lockfileVersion":3,
+            "packages":{"":{"name":"fixture","version":"1.0.0","dependencies":{"left":"1.0.0"}},
+            "node_modules/left":{"version":"1.0.0","resolved":"https://registry.npmjs.org/left/-/left-1.0.0.tgz"}}}).to_string()).unwrap();
+        git(&source, &["add", "--all"]);
+        lab.rules("Run the tests.\n");
+        // Every possible Node entry point is a local stub; no real package program runs.
+        for name in ["npm", "npx", "node"] {
+            let path = lab.dir().join(name);
+            fs::write(
+                &path,
+                r#"#!/usr/bin/env python3
+import sys
+from pathlib import Path
+with (Path(__file__).parent / 'detected').open('a') as log:
+    print(Path(sys.argv[0]).name, *sys.argv[1:], file=log)
+sys.exit(1)
+"#,
+            )
+            .unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        lab.yes(&["owner/project"]);
+        let yes = lab.dir().join(".spool/leftovers.json");
+        let mut said: Value = serde_json::from_slice(&fs::read(&yes).unwrap()).unwrap();
+        said["packages"] = json!(true);
+        said["check"] = json!([tool, "test"]);
+        fs::write(yes, said.to_string()).unwrap();
+        let round =
+            lab.round(json!({"issues":[1],"manifests":["package.json","package-lock.json"]}));
+        assert_eq!(lab.records("detected"), [format!("{tool} test")], "{round}");
+        assert_eq!(round["opened"], json!([]));
+    }
+}
+
+#[test]
 fn a_project_without_a_detected_check_needs_an_override() {
     let lab = Lab::new();
     let out = lab.invoke(
