@@ -995,10 +995,39 @@ impl Queue<'_> {
         {
             e.update_route(&rec);
             e.units = rec.units;
-            e.status = Status::Abandoned;
+            // Somebody cancelled it, and the shift was killed before it wrote that down.
+            let wish = self.wish(&e.run).filter(|wish| wish.exists());
+            e.status = wish.map_or(Status::Abandoned, |_| Status::Cancelled);
             e.reason = None;
         }
         Ok(e)
+    }
+    /// The same for a list, where an open job counts as one that nobody can read if its folder
+    /// is closed.
+    fn usable(&self, id: &str, snapshot: Option<&Ledger>) -> Result<Entry> {
+        let e = self.get_at(id, snapshot)?;
+        ensure!(!e.open() || !self.shut(id), "its folder is closed");
+        Ok(e)
+    }
+    /// Whether nothing can be written into the folder of this job, as into those of others.
+    fn shut(&self, id: &str) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let closed = |path: &Path| {
+                let path = std::ffi::CString::new(path.as_os_str().as_bytes());
+                let all = libc::W_OK | libc::X_OK;
+                // SAFETY: the path ends with a zero and lives as long as the call.
+                path.is_ok_and(|path| unsafe { libc::access(path.as_ptr(), all) } != 0)
+            };
+            closed(&self.path(id)) && !closed(&self.dir.join("jobs"))
+        }
+        // The rights of a folder do not say that on Windows.
+        #[cfg(not(unix))]
+        {
+            let _ = id;
+            false
+        }
     }
     fn entries(&self) -> Result<(Vec<Entry>, Vec<String>)> {
         self.entries_at(None)
@@ -1159,7 +1188,7 @@ impl Queue<'_> {
 
     pub(crate) fn active_entries(&self) -> Result<Vec<Entry>> {
         let ids = self.active_ids(true)?;
-        let found = spread(&ids, |id| self.get(id));
+        let found = spread(&ids, |id| self.usable(id, None));
         let mut entries = Vec::new();
         let mut stale = Vec::new();
         for (id, receipt) in ids.into_iter().zip(found) {
@@ -2230,6 +2259,8 @@ pub(crate) fn activity(
     let mut last_verified = None;
     let mut last_finished = known.last_finished;
     let mut all_counts = Map::<usize>::new();
+    // Smaller pieces that ended. They are listed like any job, and none of the counts has them.
+    let mut pieces = 0;
     let mut jobs = Vec::new();
     let over = |e: &Entry| e.closed() && !e.in_hand(ledger);
     let ended = entries.iter().filter(|e| over(e)).map(|e| e.updated_at);
@@ -2242,6 +2273,7 @@ pub(crate) fn activity(
         older = too_many;
     }
     for (pool, sums) in &known.rest {
+        pieces += sums.pieces.values().sum::<usize>();
         let whole = sums.statuses.iter().map(|(status, n)| {
             let pieces = sums.pieces.get(status).copied().unwrap_or(0);
             (status, n.saturating_sub(pieces))
@@ -2282,6 +2314,8 @@ pub(crate) fn activity(
         let counts_too = !e.over_as_a_piece();
         if counts_too {
             *all_counts.entry(status.into()).or_default() += 1;
+        } else {
+            pieces += 1;
         }
         // The next shift takes the others along to its pool.
         if e.identity.pool_sha256 == pool_hash || e.open() && !e.pinned() {
@@ -2312,6 +2346,9 @@ pub(crate) fn activity(
         "last_finished_at":last_finished,
         "other_pool_pending":other_pending + skipped.len(), "unreadable":unreadable.len()
     });
+    if pieces > 0 {
+        report["pieces"] = json!(pieces);
+    }
     q.tell_hold(&mut report)?;
     q.computers(active, &mut report);
     report["jobs"] = Value::Array(jobs);

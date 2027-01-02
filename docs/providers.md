@@ -465,6 +465,9 @@ them.
 
 - The copy shares the original's history but cannot change it, has no remote and
   is deleted afterwards.
+- When the checks turn its work down, the next attempt gets a new copy with the original files.
+  What each attempt before it changed is there on a branch, such as `attempt-1`, whoever
+  wrote it. So the agent can take over what was right.
 - The agent's own sandbox keeps its writes inside the copy and `/tmp`. It can still
   **read** what your account can read, and its provider sees what it reads. Use an
   account or a computer that holds only what it may see.
@@ -565,8 +568,8 @@ command for each.
 | --- | --- | --- |
 | [Muse Code](https://dev.meta.ai/docs/muse-code) | `muse` |  |
 | [Cursor](https://docs.grok.com/build) | `cursor` | Yes, 2026.12.15 |
-| [GitHub Copilot](https://docs.github.com/en/copilot/how-tos/copilot-cli) | `copilot` |  |
-| [Gemini CLI](https://geminicli.com/docs/) | `gemini` |  |
+| [GitHub Copilot](https://docs.github.com/en/copilot/how-tos/copilot-cli) | `copilot` | Yes, 1.0.129 |
+| [Gemini CLI](https://geminicli.com/docs/) | `gemini` | Yes, 0.74.1 |
 | [OpenCode](https://opencode.ai/docs/cli) | `opencode` | Yes, 1.19.6 |
 | [Goose](https://goose-docs.ai/docs/quickstart) | `goose` | Yes, 1.64.0 |
 | [Aider](https://aider.chat/docs/install.html) | `aider` | Yes, 0.86.2 |
@@ -576,7 +579,7 @@ command for each.
 | [Kiro](https://kiro.dev/docs/cli) | `kiro` |  |
 | [Kimi Code](https://moonshotai.github.io/kimi-code/) | `kimi` |  |
 | [Qwen Code](https://qwenlm.github.io/qwen-code-docs/) | `qwen-code` | Yes, 0.31.0 |
-| [Mistral Vibe](https://docs.mistral.ai/vibe/code/overview) | `vibe` |  |
+| [Mistral Vibe](https://docs.mistral.ai/vibe/code/overview) | `vibe` | Yes, 3.2.10 |
 | [Droid](https://docs.factory.ai/cli/getting-started/quickstart) | `droid` |  |
 | [Auggie](https://docs.augmentcode.com/cli/overview) | `auggie` |  |
 | [Junie](https://junie.jetbrains.com/docs/junie-cli.html) | `junie` |  |
@@ -587,7 +590,7 @@ command for each.
 | [Continue](https://docs.continue.dev/cli/headless-mode) | `continue` | Yes, 1.5.47 |
 | [Warp](https://docs.warp.dev/reference/cli/) | `warp` |  |
 | [OpenClaw](https://docs.openclaw.ai/cli/agent) | `openclaw` |  |
-| [Crush](https://github.com/charmbracelet/crush) | `crush` |  |
+| [Crush](https://github.com/charmbracelet/crush) | `crush` | Yes, 1.2.1 |
 | [Qoder](https://docs.qoder.com/cli/acp) | `qoder` |  |
 | [CodeBuddy](https://www.workbuddy.ai/docs/cli/acp) | `codebuddy` |  |
 | [IBM Bob](https://bob.ibm.com/docs/shell/features/acp) | `ibm-bob` |  |
@@ -612,7 +615,17 @@ use. So a terminal asks you once whether Spool may give it work although that ca
 - **Yes**, or `--may-cost-money`: it works like a plan, until its provider refuses it. Say
   this also if you know that its plan stops by itself.
 - **No**, or nobody there to ask: it only works where you [allow](all-in.md#what-you-allow)
-  `api`. Its `billing` in `pool.json` says so, and `subscription` there means yes.
+  `api`, for example with `spool queue work --all-in --allow api --live`. `--all-in` alone
+  leaves it out.
+
+A "no" can become a "yes" later. The inbox asks once work waits that nobody else may do, and
+this says it at any time:
+
+```sh
+spool pool --connect opencode --may-cost-money
+```
+
+For a "no" again, write `api` as the `billing` of its group in `pool.json`.
 
 Spool sets no number of calls. Would you like one? Write a `limit` for its group.
 
@@ -784,7 +797,9 @@ app's settings works as well. The [guide to apps for many agents](apps-many-agen
 ## Give a worker more room
 
 A new worker takes 32 KB of input. For larger files, raise its `context_bytes` in
-`pool.json`. A local model also needs a context with room for them and for the answer. Spool
+`pool.json`. An agent with [`--project`](#let-an-agent-use-its-own-tools) opens the files
+itself, so for it only the goal, the notes of others and what the checks said count.
+A local model also needs a context with room for them and for the answer. Spool
 tells Ollama how much. Any other server has an option for it, such as `-c` of llama-server.
 When it is too little, `spool trace` says so. How long an answer may take is up to the job, in its
 [`timeout_ms`](protocol.md#the-mission). An agent that fails or takes longer is ended.

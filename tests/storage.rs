@@ -5,6 +5,7 @@
 #![cfg(unix)]
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     env,
     fs::{self, File},
     os::unix::fs::PermissionsExt,
@@ -225,13 +226,18 @@ fn project(place: &Place, run: &str) {
         "first":["sh","-c","mkdir -p out; dd if=/dev/zero of=out/big bs=1024 count=3000 2>&1"],
         "run":["sh","-c",run]}]});
     place.write("app/checks.json", checks.to_string());
+    commit(&place.path("app"));
+}
+
+/// All that is in this folder as the first commit of a repository.
+fn commit(dir: &Path) {
     for args in [
         &["init", "-q", "-b", "main"][..],
         &["add", "-A"],
         &["commit", "-qm", "Start"],
     ] {
         let out = Command::new("git")
-            .current_dir(place.path("app"))
+            .current_dir(dir)
             .args(["-c", "user.name=Op", "-c", "user.email=op@localhost"])
             .args(["-c", "commit.gpgsign=false"])
             .args(args)
@@ -746,6 +752,61 @@ fn local_models_are_told_with_what_they_take_and_whether_the_pool_uses_them() {
 }
 
 #[test]
+fn more_local_models_than_it_lists_are_counted_and_hide_nothing_else() {
+    let place = Place::new();
+    place.stand_ins();
+    let model = |n: u64| {
+        json!({"name":format!("org/n{n}"),"keeper":"Hugging Face","bytes":n * 1_000_000_000,
+            "memory_bytes":null,"ids":[],"used_at":null,"folder":null,"prompts":false})
+    };
+    let mut models: Vec<_> = (1..=514).map(model).collect();
+    // A name that could steer a terminal is not shown, and not a reason to show none.
+    models[513]["name"] = json!("org/\u{1b}[2J");
+    let disk = json!({"left":500 * GIB,"frees":0,"models":models});
+    place.write("disk-local.json", disk.to_string());
+    let told = place.json("pool", &["storage"]);
+    let row = &told["machines"]["local"];
+    assert!(row["look"].is_object(), "{}", told["summary"]);
+    let rows = row["models"].as_array().unwrap();
+    assert_eq!((rows.len(), &row["more_models"]), (512, &json!(2)));
+    assert!(rows.iter().all(|row| row["name"] != "org/n1"));
+    let text = told["summary"].as_str().unwrap();
+    assert!(text.contains("\n  and 2 more\n"), "{text}");
+}
+
+#[test]
+fn a_model_that_worked_while_the_clock_was_ahead_did_not_work_just_now() {
+    let place = Place::new();
+    place.stand_ins();
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    let now = now.unwrap().as_secs();
+    let worked = |model: Value| {
+        let disk = json!({"left":500 * GIB,"frees":0,"models":[model]});
+        place.write("disk-local.json", disk.to_string());
+        let told = place.json("pool", &["storage"]);
+        told["machines"]["local"]["models"][0]["used_at"].clone()
+    };
+    let model = json!({"name":"big:7b","keeper":"Ollama","bytes":5_000_000_000_u64,
+        "memory_bytes":null,"ids":[],"used_at":null,"folder":null,"prompts":false});
+    let mut ran = model.clone();
+    ran["used_at"] = json!(now - 60);
+    assert_eq!(worked(ran), now - 60);
+    assert_eq!(worked(model.clone()), now - 60);
+    // What a look kept of that moment does not stay either.
+    let shelf = fs::read_dir(place.path("pool/.spool/inventory")).unwrap();
+    let mut shelf = shelf.map(|file| file.unwrap().path());
+    let shelf = shelf.find(|path| {
+        let name = path.file_name().unwrap().to_string_lossy();
+        name.starts_with("models-") && name.ends_with(".json")
+    });
+    let shelf = shelf.unwrap();
+    let mut kept: Value = serde_json::from_slice(&fs::read(&shelf).unwrap()).unwrap();
+    kept["models"][0]["used_at"] = json!(now + 30 * 86_400);
+    fs::write(&shelf, kept.to_string()).unwrap();
+    assert_eq!(worked(model), Value::Null);
+}
+
+#[test]
 fn a_peer_with_an_impossible_or_later_time_does_not_break_growth() {
     let place = Place::new();
     place.stand_ins();
@@ -807,6 +868,78 @@ fn a_check_leaves_nothing_in_the_temp_folder_and_a_killed_run_can_be_told() {
             cfg!(target_os = "macos").then_some(b"".as_slice())
         );
     }
+}
+
+/// Adds a line with the goal to the list, and begins every other file anew.
+const ADDING_WORKER: &str = r#"
+import json, sys
+if "--probe" in sys.argv:
+    print(json.dumps(dict(version=1, state="available", evidence="worker_ready")))
+    sys.exit(0)
+request = json.load(sys.stdin)
+goal = request["goal"].split("\n")[0] + "\n"
+text = lambda name: request["files"][name] + goal if name == "list" else "fixed\n"
+print(json.dumps(dict(brief="Done.", edits={name: text(name) for name in request["writable"]})))
+"#;
+
+/// The names of all folders that are in the temp folder while this command works.
+fn folders_of(place: &Place, args: &[&str]) -> BTreeSet<String> {
+    let mut command = place.command("pool", args);
+    let mut child = command.stdout(Stdio::null()).spawn().unwrap();
+    let mut seen = BTreeSet::new();
+    while child.try_wait().unwrap().is_none() {
+        let items = fs::read_dir(place.path("tmp")).unwrap().flatten();
+        let folders = items.filter(|item| item.file_type().is_ok_and(|kind| kind.is_dir()));
+        seen.extend(folders.map(|item| item.file_name().into_string().unwrap()));
+    }
+    assert!(child.wait().unwrap().success(), "{args:?}");
+    seen
+}
+
+/// Only such a folder has a note, so only that is removed when Spool was killed in between.
+#[test]
+fn copies_of_the_files_of_a_job_lie_only_where_a_sweep_finds_them() {
+    let place = Place::new();
+    place.stand_ins();
+    for host in ["local", "studio"] {
+        place.disk(host, 500, 0);
+    }
+    place.write("worker.py", ADDING_WORKER);
+    let mut pool: Value =
+        serde_json::from_slice(&fs::read(place.path("pool/pool.json")).unwrap()).unwrap();
+    pool["resources"]["here"]["context_bytes"] = json!(300_000);
+    place.write("pool/pool.json", pool.to_string());
+    for name in ["a", "b"] {
+        place.write(&format!("pool/app/{name}"), "x = 1\n".repeat(40_000));
+    }
+    place.write("pool/app/list", "zero\n");
+    commit(&place.path("pool/app"));
+    for (id, files, check) in [
+        (
+            "wide",
+            &["a", "b"][..],
+            "grep -qx fixed a && grep -qx fixed b",
+        ),
+        ("one", &["list"], "grep -qx one list"),
+        ("two", &["list"], "grep -qx two list"),
+    ] {
+        let mission = json!({"version":1,"family":"repair","goal":id,"root":"app","files":files,
+            "writable":files,"verify":["sh","-c",check],"budget":2,"timeout_ms":30000,
+            "allow_resources":["here"]});
+        place.write("pool/m.json", mission.to_string());
+        place.json("pool", &["queue", "add", "m.json", "--id", id]);
+    }
+    for args in [
+        &["queue", "work", "--live", "--allow-sleep"][..],
+        &["queue", "patch", "wide"],
+        &["queue", "land", "one,two"],
+    ] {
+        let mut seen = folders_of(&place, args);
+        seen.retain(|name| !name.starts_with("spool-"));
+        assert!(seen.is_empty(), "{args:?} {seen:?}");
+    }
+    assert_eq!(place.job("wide").0, "verified");
+    assert_eq!(names(&place.path("tmp")), [""; 0]);
 }
 
 #[test]

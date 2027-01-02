@@ -331,6 +331,7 @@ pub(super) const WORDS: &[Words] = &[
         ask: "", why: "",
         answers: &[
             way("open", "", "You see who may work, and what that can cost.", ""),
+            way("*", "", "It works until its provider refuses it, and that can cost money.", "It takes this work next."),
             NOT_NOW,
         ],
         best: "It comes first because work waits.",

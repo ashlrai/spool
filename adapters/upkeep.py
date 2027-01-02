@@ -1961,6 +1961,11 @@ BY_HAND = {
 }
 
 
+def unseen(args):
+    """The state after a look that failed. Before an update it means that nothing was touched."""
+    return "blocked" if args.apply else "unknown"
+
+
 def inspect(tool, args, scan):
     install = None
     target = None
@@ -2019,7 +2024,7 @@ def inspect(tool, args, scan):
         state = "running" if str(exc) == "process_running" else "blocked"
         return install, report(state, str(exc), install, target)
     except Exception:
-        return install, report("unknown", "check_failed", install, target)
+        return install, report(unseen(args), "check_failed", install, target)
 
 
 def apply(install, target):
@@ -2185,7 +2190,7 @@ def main(argv=None):
     tools = {}
     for tool, task in tasks.items():
         if task not in done or task.exception():
-            result = report("unknown", "check_incomplete")
+            result = report(unseen(args), "check_incomplete")
         else:
             install, result = task.result()
             if args.apply and result["detail"] == "restart_to_update":

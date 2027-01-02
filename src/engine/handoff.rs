@@ -204,7 +204,7 @@ impl Engine<'_> {
             return Ok((full?, briefs.len()));
         }
         let base = self.writer_request(key, &[], feedback, extra)?;
-        let mut spare = self.pool.resources[key].input_limit() - base.len();
+        let mut spare = self.takes(key) - base.len();
         let mut kept = Vec::new();
         for brief in briefs {
             let bytes = serde_json::to_vec(brief)?.len() + usize::from(!kept.is_empty());
@@ -306,11 +306,7 @@ impl Engine<'_> {
         let before = rec.units;
         let mut checked = Map::new();
         if review && !missing.is_empty() && !unread(rec) {
-            let limit = missing
-                .iter()
-                .map(|id| pool.resources[id].input_limit())
-                .min()
-                .unwrap_or(0);
+            let limit = missing.iter().map(|id| self.takes(id)).min().unwrap_or(0);
             let (input, delivery) = with_extra(self.mission, &attempt.notes(rec)?, |extra| {
                 let most = self.most(&missing);
                 let request = self.request("reader", &[], &feedback.reader, most, extra)?;
@@ -323,7 +319,7 @@ impl Engine<'_> {
             if !flexible
                 || missing
                     .iter()
-                    .all(|id| supports_mode(id) && input.len() <= pool.resources[id].input_limit())
+                    .all(|id| supports_mode(id) && input.len() <= self.takes(id))
             {
                 let alternatives = pool.actions.values().filter(|a| {
                     flexible && a.readers == initial.readers && step <= a.attempts(self.mission)
@@ -572,6 +568,7 @@ impl Engine<'_> {
                 Err(_) if flexible => continue,
                 Err(error) => return Err(error),
             };
+            let request = self.with_attempts(key, request, &feedback)?;
             // A later explicit solo action using the same writer can fit even
             // when its team action could not. Dispatch each writer at most once.
             seen.insert(key);

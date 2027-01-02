@@ -881,16 +881,30 @@ fn wrote(body: &str) -> Option<(String, String)> {
     if said.len() == body.len() {
         return None;
     }
-    let mut parts = said.split("\n\n");
-    let title = parts.next()?.trim();
+    let (title, below) = said.split_once("\n\n").unwrap_or((said, ""));
+    let title = title.trim();
     if title.is_empty() {
         return None;
     }
-    let brief = parts.next().unwrap_or(title);
-    let judged = parts.find_map(|part| part.strip_prefix("Reviewed by ")?.split_once(": "));
-    let reason = judged.map(|(_, why)| why);
-    let reason = reason.unwrap_or_else(|| after_first(brief).unwrap_or(brief));
-    Some((title.to_owned(), line(reason, 300)))
+    let judged = |part: &str| {
+        Some(
+            part.strip_prefix("Reviewed by ")?
+                .split_once(": ")?
+                .1
+                .into(),
+        )
+    };
+    let reason = below.split("\n\n").find_map(judged).unwrap_or_else(|| {
+        // Older versions say the title once more below it.
+        let first = below.split("\n\n").next().unwrap_or_default();
+        let plain = title.rsplit_once(" (#").map_or(title, |(title, _)| title);
+        match super::below(plain, first) {
+            all if title.ends_with('…') => after_first(&all).map_or(all.clone(), str::to_owned),
+            rest if rest.is_empty() => title.to_owned(),
+            rest => rest,
+        }
+    });
+    Some((title.to_owned(), line(&reason, 300)))
 }
 
 /// What the one who repairs it is told.
@@ -947,6 +961,36 @@ mod tests {
             after_first("Return 0.5 for half. One was wrong."),
             Some("One was wrong.")
         );
+    }
+
+    #[test]
+    fn the_reason_of_a_commit_leaves_out_its_title() {
+        let long = format!("Raise on {}", "an empty list and on ".repeat(5));
+        let cut = super::super::title(&long);
+        for (said, reason) in [
+            (
+                "Raise on a\n\nZero hid it. So did one.",
+                "Zero hid it. So did one.",
+            ),
+            (
+                "Raise on a\n\nIt helps.\n\nReviewed by b: I ran it.",
+                "I ran it.",
+            ),
+            ("Raise on a\n\nReviewed by b: I ran it.", "I ran it."),
+            ("Raise on a", "Raise on a"),
+            // What older versions wrote, also once GitHub put a number behind it.
+            ("Raise on a\n\nRaise on a. Zero hid it.", "Zero hid it."),
+            ("Raise on a\n\nRaise on a Zero hid it.", "Zero hid it."),
+            ("Raise on a\n\nRaise on a.", "Raise on a"),
+            (
+                "Raise on a (#7)\n\nRaise on a. Zero hid it.",
+                "Zero hid it.",
+            ),
+            (&format!("{cut}\n\n{long}. Zero hid it."), "Zero hid it."),
+        ] {
+            let told = wrote(&format!("{said}\n\nSpool-Job: job-1\n")).unwrap();
+            assert_eq!(told.1, reason, "{said}");
+        }
     }
 
     #[test]

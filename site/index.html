@@ -206,7 +206,7 @@
             <tr data-state="broke"><td>Keep observed readings valid when max_age_seconds changes</td><td><span data-lane="agy" data-tool="antigravity">Antigravity <time datetime="2026-12-22T02:37:41-05:00">2:37</time> to <time datetime="2026-12-22T02:38:37-05:00">2:38</time></span></td><td><span data-lane="grok" data-tool="grok">Grok <time datetime="2026-12-22T02:39:01-05:00">2:39</time> to <time datetime="2026-12-22T02:40:12-05:00">2:40</time></span></td><td>Broke a check</td></tr>
             <!-- /night -->
             </tbody>
-          </table></div>
+          </table></div><a href="#change">Later: {{night verified}} checked commits.</a>
         </details>
       </section>
 
@@ -249,15 +249,15 @@
     <section class="change" id="change">
       <div class="beside">
         <h2><span>{{night verified}}</span> verified changes overnight</h2>
-        <p class="lede">7 PM on December 22 to 7 AM on December 23, 2026 (EST): {{night landed}} changes reached main.</p>
+        <p class="lede">Dec 22 to 23, 2026, 7 PM to 7 AM EST: {{night landed}} changes landed.</p>
         <figure>
-          <img src="/images/overnight.svg" alt="7 PM EST, hourly verified commits: {{night hours}}; marked: {{night marked hours}}; checked PRs: {{night pr hours}}." width="720" height="665" loading="lazy">
+          <img src="/images/overnight.svg" alt="7 PM EST, hourly verified commits: {{night hours}}; marked: {{night marked hours}}; PRs: {{night pr hours}}." width="720" height="665" loading="lazy">
           <figcaption>Dots: commits. Bars: {{night prs}} checked PRs. {{night marked}} white dots: <a href="/docs/numbers#the-other-numbers">Spool’s job marker</a>.</figcaption>
         </figure>
         <details>
           <summary>How we counted</summary>
-          <p><a href="{{night receipt}}/verified.tsv?plain=1#L49-L348">{{night prs}} pull requests</a> passed checks before merge. Their non-merge commits count as verified. 72 commits lack that record.</p>
-          <p><a href="{{night receipt}}/numbers.json#L353-L430">Hours</a> use Git landing times. Of the verified commits, 71 name no known agent. A <code>Spool-Job</code> may mark many commits. <a href="/numbers">See the project totals</a>.</p>
+          <p><a href="{{night receipt}}/verified.tsv?plain=1#L49-L348">{{night prs}} pull requests</a> passed checks before merge. Their non-merge commits count; 72 commits lack proof.</p>
+          <p><a href="{{night receipt}}/numbers.json#L353-L430">Hours</a> use Git landing times. Of verified commits, 71 name no known agent. A job marker may span commits. <a href="/numbers">See the project totals</a>.</p>
         </details>
       </div>
       <div class="phone">

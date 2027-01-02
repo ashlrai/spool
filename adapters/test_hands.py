@@ -1,4 +1,5 @@
 """An agent works in a copy with its own tools. Only a proposal comes out."""
+import ast
 import io
 import json
 import os
@@ -141,7 +142,33 @@ class HandsTests(unittest.TestCase):
         # What nobody took is told to the next one, whoever that is.
         said = dict(version=1, stage="retry", hints=[], previous_edits={"sum.py": None})
         self.work("pass", feedback=json.dumps(said))
-        self.assertIn("'rejected_edits': {'sum.py': None}", self.seen["said"])
+        self.assertIn('"rejected_edits": {"sum.py": null}', self.seen["said"])
+
+    def test_the_attempts_before_are_branches_and_not_in_its_files(self):
+        (self.repo / "sum.py").chmod(0o755)
+        self.git("-c", "user.name=a", "-c", "user.email=a@b", "-c", "commit.gpgsign=false", "commit", "-qam", "Second")
+        attempts = [{"sum.py": "a + 1\n"}, {"sum.py": None, "new.py": "x" * 9000 + "\n"}]
+        show = lambda *words: f"git({', '.join(map(repr, words))})"
+        do = ("text = repr([" + ", ".join((
+            show("show", "--format=%s", "attempt-1", "--", "sum.py"), show("show", "--format=", "--stat=100", "attempt-2"),
+            show("status", "--short"), show("log", "--format=%s", "-1"), "oct(os.stat('sum.py').st_mode)[-3:]",
+            "pathlib.Path('sum.py').read_text()", "pathlib.Path('new.py').read_text()")) + "]); pathlib.Path('sum.py').write_text('a + b')")
+        said = json.dumps(dict(version=1, stage="retry", hints=["Add a test.\nThere is none."], message="Try another way."))
+        for agent in ("grok", "claude", "codex"):
+            with self.subTest(agent):
+                code, reply = self.work(do, agent, feedback=said, attempts=attempts)
+                self.assertEqual((code, reply["edits"]), (0, {"sum.py": "a + b"}), reply)
+                first, second, status, log, mode, text, new = ast.literal_eval(reply["brief"])
+                self.assertTrue(first.startswith("Attempt 1\n") and first.endswith("-a - b\n+a + 1"), first)
+                self.assertTrue("2 files changed" in second and "sum.py" in second, second)
+                self.assertEqual((status, log, mode, text, new), ("", "Start here", "755", "a - b\n", ""))
+                words = self.seen["said"]
+                self.assertIn("2 attempts before this one were not accepted", words)
+                self.assertIn("`git show attempt-2`", words)
+                self.assertIn("Try another way.\n\n- Add a test.\nThere is none.\n", words)
+        for bad in ([{"other.py": "x"}], [{"sum.py": 1}], {"sum.py": "x"}):
+            self.assertNotEqual(self.start("pass", attempts=bad).returncode, 0)
+            self.assertIsNone(self.seen)
 
     def test_a_project_of_somebody_else_is_copied_when_this_person_trusts_it(self):
         # Git's own tests say with this variable that a folder belongs to somebody else.
@@ -804,6 +831,14 @@ sys.exit()
                 self.assertIn("The sum is wrong.", self.seen["said"])
                 self.assertEqual("The last attempt was not accepted" in self.seen["said"], not first)
                 self.assertEqual("before anything is changed" in self.seen["said"], first)
+
+    def test_what_the_map_answers_is_not_called_a_refusal(self):
+        said = "The map answers what you asked. Answer now. You cannot ask again. []"
+        for more, refused in (("", False), ("Previous proposal rejected. It was cut off. ", True)):
+            with self.subTest(more):
+                self.work("pass", feedback=more + said)
+                self.assertIn(more + said, self.seen["said"])
+                self.assertEqual("The last attempt was not accepted" in self.seen["said"], refused)
 
     def test_an_agent_that_needs_a_person_can_ask_and_leave_all_as_it_is(self):
         ask = "**Ask the operator:** May it be negative? I would say no.\n- yes\n- no"

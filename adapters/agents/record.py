@@ -28,6 +28,11 @@ import worker  # noqa: E402
 def clean(text, *folders):
     for path in sorted({str(p) for folder in folders for p in (folder, Path(folder).resolve())}, key=len, reverse=True):
         text = text.replace(path, "~")
+    # The copy that it worked in, and a program in a home that is not this one.
+    temp = tempfile.gettempdir()
+    for folder in sorted({temp, str(Path(temp).resolve())}, key=len, reverse=True):
+        text = re.sub(rf"{re.escape(folder)}/spool-\w+", "~", text)
+    text = re.sub(r"(?<![\w.~-])/(?:home|Users)/[\w.-]+", "~", text)
     text = re.sub(r"[\w.+-]+@[\w-]+(\.[\w-]+)+", "someone", text)
     return re.sub(rf"\b{re.escape(getpass.getuser())}\b", "someone", text)
 
