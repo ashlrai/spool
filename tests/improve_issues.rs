@@ -1385,6 +1385,29 @@ print(json.dumps(dict(version=1, state=said, id="session-13")))
     assert_eq!(hosted_asks(&f), ["stop"]);
     assert!(!why().contains("session-12"));
     assert_eq!(hosted_asks(&f), ["start"]);
+
+    // A person saw it end, and nobody else can know.
+    fs::write(root.join("look"), "unknown").unwrap();
+    begin(json!({}));
+    assert_eq!(hosted_asks(&f), ["stop"]);
+    let asks = || {
+        let inbox = f.json(&["inbox"]);
+        let mut all = inbox["entries"].as_array().unwrap().iter();
+        all.find(|e| e["kind"] == "session").cloned()
+    };
+    let id = asks().unwrap()["id"].take();
+    f.json(&["inbox", "answer", id.as_str().unwrap(), "ended"]);
+    assert_eq!(asks(), None, "it is heard only with the next look");
+    assert_eq!(hosted_asks(&f), ["start"]);
+    assert!(!why().contains("session-12"));
+
+    // So it is for one that has a job still, and came to nothing.
+    f.issues(&[12, 13].map(|n| issue(n, "Hosted work", &[])));
+    begin(json!({}));
+    assert_eq!(hosted_asks(&f), [""; 0]);
+    assert!(!f.run(&["improve", "ended", "14"]).status.success());
+    f.json(&["improve", "ended", "12"]);
+    assert_eq!(hosted_asks(&f), ["start"]);
 }
 
 #[cfg(unix)]
