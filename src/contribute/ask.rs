@@ -191,7 +191,22 @@ pub(super) fn call(
     let ms = began.elapsed().as_millis() as u64;
     // Somebody ended it, so how it went says nothing about the agent.
     let stopped = transport::interrupted();
-    let (answer, limit, signed_in) = heard(out.ok(), ms);
+    let (mut answer, limit, signed_in) = heard(out.ok(), ms);
+    if let Answer::Reply(reply) = &mut answer {
+        let files = serde_json::from_slice::<serde_json::Value>(request)
+            .ok()
+            .and_then(|asked| asked.get("files").cloned());
+        let had = |path: &str, key: &str| {
+            files
+                .as_ref()
+                .and_then(|files| files.get(path))
+                .and_then(|text| text.as_str())
+                .is_some_and(|text| text.contains(key))
+        };
+        if reply.keep_keys(&resource, had).is_some() {
+            answer = Answer::Unusable;
+        }
+    }
     store::change(state, |ledger| {
         ledger.pending.remove(&run);
         if stopped {

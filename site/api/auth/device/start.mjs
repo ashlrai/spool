@@ -1,4 +1,4 @@
-import { fail, json, origin, randomToken, sha256, userCode } from '../../../lib/cloud.mjs'
+import { codeHash, fail, json, origin, randomToken, userCode } from '../../../lib/cloud.mjs'
 import { guard, runtime } from '../../../lib/runtime.mjs'
 
 export function handler(options = {}) {
@@ -12,7 +12,7 @@ export function handler(options = {}) {
     if (await ctx.store.deviceByUserCode(code, ctx.now())) return fail('Sign-in is unavailable', 503)
     const expiresIn = 600, interval = 5
     await ctx.store.createDevice({
-      device_hash: sha256(device), user_code: code, status: 'pending',
+      device_hash: codeHash('account', device), user_code: code, status: 'pending',
       expires_at: Math.floor(ctx.now() / 1000) + expiresIn,
     })
     return json({

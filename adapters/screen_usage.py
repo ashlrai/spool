@@ -175,6 +175,8 @@ def read(tool, folder=None):
         raise Reason(f"{name} needs an empty folder that it trusts: {usual}, or the one after --folder.")
     env = {"HOME": os.environ["HOME"], "PATH": os.environ["PATH"], "TERM": "xterm-256color", "LC_ALL": "en_US.UTF-8",
            **(QUIET if tool == "grok" else {})}
+    if tool == "grok" and os.environ.get("GROK_HOME"):  # The settings folder of a second account.
+        env["GROK_HOME"] = os.environ["GROK_HOME"]
     child, terminal = pty.fork()
     if not child:
         try:

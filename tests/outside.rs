@@ -554,6 +554,56 @@ fn the_loop_leaves_alone_what_somebody_does_for_another_factory() {
     assert_eq!(open(), ["top", "mean"]);
 }
 
+/// Everybody can read the issue.
+#[test]
+fn a_job_for_others_names_the_program_of_its_test_without_its_place() {
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("client/venv/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let found = Command::new("sh")
+        .args(["-c", "command -v python3"])
+        .output();
+    let found = String::from_utf8(found.unwrap().stdout).unwrap();
+    std::os::unix::fs::symlink(found.trim(), bin.join("python3")).unwrap();
+    let mut mean = area("mean", "code_.py", "check.py");
+    mean["test"][0] = json!(bin.join("python3"));
+    let f = Outside::new(json!({"areas":[mean, area("top", "top.py", "check_top.py")]}));
+    f.pass();
+    let issues = f.read("issues");
+    let text = issues[0]["bodyText"].as_str().unwrap();
+    assert!(text.contains("```sh\npython3 -B check.py\n```"), "{text}");
+    assert!(!text.contains("client"), "{text}");
+
+    let mut wrapped = area("mean", "code_.py", "check.py");
+    wrapped["test"] = json!([
+        "sh",
+        "-c",
+        format!("{} -B check.py", bin.join("python3").display())
+    ]);
+    let f = Outside::new(json!({"areas":[wrapped, area("top", "top.py", "check_top.py")]}));
+    f.pass();
+    let issues = f.read("issues");
+    let text = issues[0]["bodyText"].as_str().unwrap();
+    assert!(
+        text.contains("```sh\nsh -c 'python3 -B check.py'\n```"),
+        "{text}"
+    );
+    assert!(!text.contains("client"), "{text}");
+
+    let spaced = home.path().join("Jane Doe/venv/bin");
+    fs::create_dir_all(&spaced).unwrap();
+    std::os::unix::fs::symlink(found.trim(), spaced.join("python3")).unwrap();
+    let mut named = area("mean", "code_.py", "check.py");
+    named["test"][0] = json!(spaced.join("python3"));
+    let f = Outside::new(json!({"areas":[named, area("top", "top.py", "check_top.py")]}));
+    f.pass();
+    let issues = f.read("issues");
+    let text = issues[0]["bodyText"].as_str().unwrap();
+    assert!(text.contains("```sh\npython3 -B check.py\n```"), "{text}");
+    assert!(!text.contains("Jane"), "{text}");
+    assert!(!text.contains("Doe"), "{text}");
+}
+
 #[test]
 fn one_round_fills_several_free_offers() {
     // Five parts of the project, each with an idea somebody else may do, and
@@ -1007,6 +1057,139 @@ fn what_one_merge_closes_is_not_merged_for_a_second_time() {
         "{:?}",
         f.said(51)
     );
+}
+
+/// Three jobs for others, each about a file of its own.
+fn three_jobs() -> Outside {
+    let f = three(json!({"cloud":[],"offer":3,"backlog":1}));
+    for _ in 0..3 {
+        f.pass();
+    }
+    let issues = f.read("issues");
+    let numbers = issues.as_array().unwrap().iter();
+    let numbers: Vec<_> = numbers.map(|i| i["number"].as_u64()).collect();
+    assert_eq!(numbers, [Some(41), Some(42), Some(43)], "{issues}");
+    f
+}
+
+/// What the answer to each of them changes, and which of them it is.
+fn answer(f: &Outside, number: u64, more: &str) {
+    let job = number - 9;
+    let title = &f.read("issues")[usize::try_from(job - 41).unwrap()]["title"];
+    let title = title.as_str().unwrap().to_owned();
+    let closes = json!({"closingIssuesReferences":[
+        {"number":job,"url":format!("https://github.com/acme/app/issues/{job}")}]});
+    f.hand_in(number, closes, |project| {
+        match title.split_once(':').unwrap().0 {
+            "mean" => {
+                good(project);
+                let test = fs::read_to_string(project.join("check.py")).unwrap();
+                fs::write(project.join("check.py"), test + more).unwrap();
+            }
+            name => {
+                let least = if name == "low" { "min" } else { "max" };
+                let code = format!("def {name}(rows):\n    return {least}(rows, default=0)\n");
+                fs::write(project.join(format!("{name}.py")), code).unwrap();
+                let was = fs::read_to_string(project.join(format!("check_{name}.py"))).unwrap();
+                let test = format!("{was}assert {name}([]) == 0\n{more}");
+                fs::write(project.join(format!("check_{name}.py")), test).unwrap();
+            }
+        }
+    });
+}
+
+#[test]
+fn several_answers_are_tried_at_once_and_land_in_one_look() {
+    let f = three_jobs();
+    for number in 50..53 {
+        answer(&f, number, "");
+    }
+    f.pass();
+    assert_eq!([50, 51, 52].map(|n| f.state(n)), ["OPEN"; 3]);
+    f.pass();
+    assert_eq!([50, 51, 52].map(|n| f.state(n)), ["MERGED"; 3]);
+    let all = f.git(
+        "hub.git",
+        &["grep", "-h", "-c", "== 0", "main", "--", "check*.py"],
+    );
+    assert_eq!(all.lines().count(), 3, "{all}");
+}
+
+/// Each of them is good by itself. Whoever tries them only like that lands both.
+#[test]
+fn of_two_answers_that_do_not_work_together_only_the_first_lands() {
+    let f = three_jobs();
+    let other = |n: u64| {
+        let title = f.read("issues")[usize::try_from(n).unwrap()]["title"].clone();
+        let title = title.as_str().unwrap().to_owned();
+        title.split_once(':').unwrap().0.to_owned()
+    };
+    answer(&f, 50, "");
+    // The second one counts on what the first one repairs.
+    let name = other(0);
+    let file = if name == "mean" { "code_" } else { &name };
+    let counts = format!(
+        "from {file} import {name}\ntry:\n    {name}([])\nexcept (ValueError, ZeroDivisionError):\n    pass\nelse:\n    raise AssertionError\n"
+    );
+    answer(&f, 51, &counts);
+    fs::write(f.root().join("rule"), "").unwrap();
+    for _ in 0..3 {
+        f.pass();
+    }
+    fs::remove_file(f.root().join("rule")).unwrap();
+    for _ in 0..3 {
+        f.pass();
+    }
+    assert_eq!([50, 51].map(|n| f.state(n)), ["MERGED", "OPEN"]);
+    assert_eq!(f.said(51).len(), 1, "{:?}", f.said(51));
+}
+
+#[test]
+fn an_answer_that_was_tried_together_with_a_bad_one_is_tried_again_without_it() {
+    let f = three_jobs();
+    answer(&f, 50, "raise AssertionError\n");
+    answer(&f, 51, "");
+    f.pass();
+    f.pass();
+    assert_eq!([50, 51].map(|n| f.state(n)), ["OPEN"; 2]);
+    f.pass();
+    assert_eq!([50, 51].map(|n| f.state(n)), ["OPEN", "MERGED"]);
+}
+
+#[test]
+fn a_merge_queue_gets_several_answers_in_one_look() {
+    let f = three_jobs();
+    f.write("queue", &json!([]));
+    for number in 50..53 {
+        answer(&f, number, "");
+    }
+    f.pass();
+    f.pass();
+    assert_eq!(f.read("queue"), json!([50, 51, 52]));
+    f.later(60);
+    f.pass();
+    assert_eq!(f.called("pr", "merge"), 3, "each goes there once");
+}
+
+/// A computer that restarts loses the trials that ran, and what was tried together with them.
+#[test]
+fn trials_that_were_cut_off_are_made_again() {
+    let f = three_jobs();
+    for number in 50..52 {
+        answer(&f, number, "");
+    }
+    f.pass();
+    let file = ".spool/improve/main/progress.json";
+    let mut all = f.read(file);
+    let cut = &mut all["tracker"]["offers"]["jobs"]["41"]["pulls"]["50"]["proof"];
+    assert!(cut.is_object(), "{cut}");
+    *cut = Value::Null;
+    f.write(file, &all);
+    // The second one passed beside the first, and nobody knows any more how that did.
+    f.pass();
+    assert_eq!([50, 51].map(|n| f.state(n)), ["OPEN"; 2]);
+    f.pass();
+    assert_eq!([50, 51].map(|n| f.state(n)), ["MERGED"; 2]);
 }
 
 #[test]

@@ -41,6 +41,9 @@ else:
     wrong = root / "wrong"
     edits = {"code": "wrong\n" if wrong.exists() else "fixed\n"}
     wrong.unlink(missing_ok=True)
+    if (root / "asks").exists():
+        print(json.dumps(dict(brief="Ask the operator: Which one?", edits={})))
+        sys.exit(0)
 print(json.dumps(dict(brief="done", edits=edits)))
 "#;
 
@@ -244,6 +247,37 @@ fn a_phone_does_what_the_leader_offers_and_takes_it_back() {
     assert_eq!(status, 409, "{why}");
     assert!(why["error"].as_str().unwrap().contains("turned off"));
     assert_eq!(press(3, false).0, 409);
+}
+
+#[test]
+fn the_answers_of_the_leader_name_no_file_on_a_phone() {
+    let factory = Factory::new(&["--leader", "solo", "--live"]);
+    let token = factory.join();
+    let step = json!({"do":"pause", "why":"See src/pay/keys.py."});
+    let says = "The login failed, because /Users/me/client/billing_acme.py is gone. See test_a.py.";
+    let more = json!({"answer":says, "action":"pause", "do":[step]});
+    fs::write(factory.root().join("offers.json"), more.to_string()).unwrap();
+    let ask = "Why did src/login.py fail?";
+    let sent = factory.post("/api/leader", &token, json!({"message":ask}));
+    assert_eq!(sent.0, 200);
+    let turn = factory.get("/api/leader", &token).1["turns"][0].take();
+    assert_eq!(turn["message"], ask);
+    assert_eq!(
+        turn["answer"],
+        "The login failed, because a file is gone. See a file."
+    );
+    assert_eq!(turn["steps"][0]["why"], "See a file.");
+    // A follow-up still reaches the leader with the names that the first answer used.
+    let sent = factory.post(
+        "/api/leader",
+        &token,
+        json!({"message":"Use the second file."}),
+    );
+    assert_eq!(sent.0, 200);
+    let goals = fs::read_to_string(factory.root().join("goals")).unwrap();
+    assert!(goals.contains("test_a.py"), "{goals}");
+    let turn = factory.get("/api/leader", &token).1["turns"][0].take();
+    assert_eq!(turn["message"], "Use the second file.");
 }
 
 #[test]
@@ -1520,6 +1554,17 @@ fn a_phone_hears_why_nobody_works_after_it_started_work() {
     );
 
     again(&mut factory, &on);
+    // An agent that only asks something leaves the job where it was.
+    fs::write(factory.root().join("asks"), "").unwrap();
+    assert_eq!(start(&factory), (200, json!({"started":true})));
+    factory.until("asked", || {
+        let jobs = listed(&factory, &token);
+        !jobs.is_empty() && jobs.iter().all(|(_, status)| status == "held")
+    });
+    fs::remove_file(factory.root().join("asks")).unwrap();
+    for id in ["one", "two"] {
+        factory.json(&["queue", "retry", id]);
+    }
     // Work that is over in a moment was started all the same.
     assert_eq!(start(&factory), (200, json!({"started":true})));
     factory.until("done", || {
