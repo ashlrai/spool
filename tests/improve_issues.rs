@@ -1385,6 +1385,29 @@ print(json.dumps(dict(version=1, state=said, id="session-13")))
     assert_eq!(hosted_asks(&f), ["stop"]);
     assert!(!why().contains("session-12"));
     assert_eq!(hosted_asks(&f), ["start"]);
+
+    // A person saw it end, and nobody else can know.
+    fs::write(root.join("look"), "unknown").unwrap();
+    begin(json!({}));
+    assert_eq!(hosted_asks(&f), ["stop"]);
+    let asks = || {
+        let inbox = f.json(&["inbox"]);
+        let mut all = inbox["entries"].as_array().unwrap().iter();
+        all.find(|e| e["kind"] == "session").cloned()
+    };
+    let id = asks().unwrap()["id"].take();
+    f.json(&["inbox", "answer", id.as_str().unwrap(), "ended"]);
+    assert_eq!(asks(), None, "it is heard only with the next look");
+    assert_eq!(hosted_asks(&f), ["start"]);
+    assert!(!why().contains("session-12"));
+
+    // So it is for one that has a job still, and came to nothing.
+    f.issues(&[12, 13].map(|n| issue(n, "Hosted work", &[])));
+    begin(json!({}));
+    assert_eq!(hosted_asks(&f), [""; 0]);
+    assert!(!f.run(&["improve", "ended", "14"]).status.success());
+    f.json(&["improve", "ended", "12"]);
+    assert_eq!(hosted_asks(&f), ["start"]);
 }
 
 #[cfg(unix)]
@@ -1880,6 +1903,128 @@ fn a_part_that_came_to_nothing_holds_back_only_what_needs_it() {
     let parts = |file| parts_asked(&f, file).len();
     assert_eq!((parts("a.py"), parts("b.py"), parts("c.py")), (1, 0, 1));
     assert_eq!(f.still_open(), [12]);
+}
+
+/// Your ideas that are not done, as the status has them.
+#[cfg(unix)]
+fn ideas(f: &Factory) -> Vec<Value> {
+    let status = f.json(&["improve", "status"]);
+    status["ideas"].as_array().cloned().unwrap_or_default()
+}
+
+#[cfg(unix)]
+#[test]
+fn your_own_idea_needs_no_area() {
+    let f = with_issues(&[]);
+    f.sorts("mean");
+    let text = "Give zero for an empty list.";
+    let said = f.json(&["improve", "idea", text]);
+    assert_eq!(
+        (&said["noted"], &said["waiting"]),
+        (&Value::Null, &json!(1))
+    );
+    f.pass();
+    assert_eq!(
+        ideas(&f)[0]["status"],
+        "A worker has to find its area first."
+    );
+    assert_eq!(f.json(&["improve", "status"])["waiting"], 1);
+    for _ in 0..4 {
+        f.turns(1);
+    }
+    assert_eq!(f.requests("area").len(), 1);
+    assert_eq!(f.asked_for(text), 1);
+    assert!(ideas(&f).is_empty(), "{:?}", ideas(&f));
+}
+
+#[cfg(unix)]
+#[test]
+fn your_own_idea_for_several_areas_lands_part_by_part() {
+    let f = split(
+        &issue(12, "Something else", &["d"]),
+        json!([
+            {"area":"a","what":"Let value return one in a.py."},
+            {"area":"b","what":"Let value return one in b.py.","after":[1]}
+        ]),
+    );
+    f.issues(&[]);
+    f.json(&["improve", "idea", "Let value say one everywhere."]);
+    let mut seen = vec![];
+    for _ in 0..12 {
+        f.turns(1);
+        let Some(idea) = ideas(&f).pop() else {
+            break;
+        };
+        seen.push(idea["status"].as_str().unwrap().to_owned());
+    }
+    assert!(ideas(&f).is_empty(), "{seen:?}");
+    let half = "It is being worked on. 1 of 2 parts landed.".to_owned();
+    assert!(seen.contains(&half), "{seen:?}");
+    for (file, number) in [("a.py", 1), ("b.py", 2)] {
+        let asked = parts_asked(&f, file);
+        assert_eq!(asked.len(), 1, "{file}");
+        assert!(asked[0].contains("Let value say one everywhere."));
+        assert!(
+            asked[0].contains(&format!("Yours is part {number}:")),
+            "{}",
+            asked[0]
+        );
+    }
+    // It is from no issue, so no request speaks of one.
+    let body = f.request()["body"].as_str().unwrap().to_owned();
+    assert!(!body.contains('#') || !body.contains("Part of"), "{body}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_idea_that_fits_nowhere_asks_where_it_belongs() {
+    let f = with_issues(&[]);
+    f.sorts("none");
+    f.json(&["improve", "idea", "Paint the door."]);
+    f.json(&["improve", "idea", "Paint the window."]);
+    f.turns(3);
+    f.pass();
+    let waits = || {
+        let inbox = f.json(&["inbox"]);
+        let all = inbox["entries"].as_array().unwrap().iter();
+        all.filter(|e| e["kind"] == "idea")
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let asked = waits();
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    let door = asked
+        .iter()
+        .find(|e| e["ask"].as_str().unwrap().contains("door"));
+    let door = door.unwrap();
+    assert_eq!(
+        door["ask"],
+        "Where does your idea belong? “Paint the door.”"
+    );
+    let answers: Vec<_> = door["answers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].clone())
+        .collect();
+    assert_eq!(answers, ["mean", "drop"]);
+    // Nobody asks an agent again.
+    assert_eq!(f.requests("area").len(), 2);
+
+    f.json(&["inbox", "answer", door["id"].as_str().unwrap(), "mean"]);
+    let window = asked.iter().find(|e| *e != door).unwrap();
+    f.json(&["inbox", "answer", window["id"].as_str().unwrap(), "drop"]);
+    for _ in 0..3 {
+        f.turns(1);
+    }
+    assert!(waits().is_empty(), "{:?}", waits());
+    assert_eq!(
+        (
+            f.asked_for("Paint the door."),
+            f.asked_for("Paint the window.")
+        ),
+        (1, 0)
+    );
 }
 
 #[cfg(unix)]

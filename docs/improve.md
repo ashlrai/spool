@@ -162,7 +162,17 @@ Have an idea of your own? It goes first:
 spool improve idea mean "Skip rows that are empty instead of failing."
 ```
 
-It has room for 2,000 characters. Spool refuses a longer one, so nothing of it gets lost.
+Leave the area out if you do not know it, or if your idea needs several:
+
+```sh
+spool improve idea "Say amount in place of cents everywhere."
+```
+
+An agent finds the area then, or [splits your idea into parts](#take-work-from-issues) that are
+done one after the other. `ideas` in `spool improve status` says how far each one is. If yours
+fits nowhere, your [inbox](inbox.md) asks where it belongs.
+
+An idea has room for 2,000 characters. Spool refuses a longer one, so nothing of it gets lost.
 
 It goes out again if its change no longer fits what landed meanwhile, if the shift began
 again with other options, or if an error stopped the job or no agent gave an answer that
