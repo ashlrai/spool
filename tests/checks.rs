@@ -1402,6 +1402,7 @@ fn shares_deal_out_the_long_checks_and_move_no_other() {
         &["1/2", "2/2"][..],
         &["1/3", "2/3", "3/3"],
         &["1/4", "2/4", "3/4", "4/4"],
+        &["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"],
     ] {
         let usual: Vec<_> = parts.iter().map(|part| share(part, &[])).collect();
         let dealt: Vec<_> = parts.iter().map(|part| share(part, &long)).collect();
@@ -1415,7 +1416,8 @@ fn shares_deal_out_the_long_checks_and_move_no_other() {
         let there_and_back = match parts.len() {
             2 => [0, 1, 1, 0, 0],
             3 => [0, 1, 2, 2, 1],
-            _ => [0, 1, 2, 3, 3],
+            4 => [0, 1, 2, 3, 3],
+            _ => [0, 1, 2, 3, 4],
         };
         assert_eq!(turns, there_and_back);
         for id in ["b", "d", "g"] {
@@ -1465,7 +1467,11 @@ fn request_parts_run_every_check_once() {
         }
         seen.into_keys().collect::<std::collections::BTreeSet<_>>()
     };
-    let linux_ids = once(&["1/4", "2/4", "3/4", "4/4"], &linux, &linux_long);
+    let linux_ids = once(
+        &["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"],
+        &linux,
+        &linux_long,
+    );
     let interface_ids = once(&["1/3", "2/3", "3/3"], &interface, &interface_long);
     assert!(linux_ids.is_disjoint(&interface_ids));
     assert_eq!(linux_ids.len() + interface_ids.len() + 1, ids.len());
