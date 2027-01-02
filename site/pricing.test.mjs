@@ -53,6 +53,18 @@ test('the pricing page lists every plan id from site/pricing.json', () => {
     }
     assert.match(readFileSync(join(out, 'index.html'), 'utf8'), /id="get"/)
     assert.match(readFileSync(join(out, 'contact.html'), 'utf8'), /id="enterprise-form"/)
+    const agentPage = readFileSync(join(out, 'agents.html'), 'utf8')
+    const agentText = readFileSync(join(out, 'agents.md'), 'utf8')
+    const setupText = readFileSync(join(out, 'llms.txt'), 'utf8')
+    const betaAccess = 'https://spoolsf.com' + inquiry
+    for (const guide of [agentPage, agentText, setupText]) {
+      assert.match(guide, /Spool Cloud is a paid private beta\./)
+      assert.match(guide, /Public signup is closed\./)
+      assert.ok(guide.includes(betaAccess))
+    }
+    assert.ok(agentPage.includes(`<a href="${betaAccess}">Request beta access</a>`))
+    assert.match(agentText, /needs a hosted service that anyone can sign up for today/)
+    assert.match(setupText, /The local setup\s+below does not activate a hosted factory\./)
     assert.doesNotMatch(main, /<form|<script|\/api\/|checkout/i)
     assert.ok(page.includes('rel="canonical" href="https://spoolsf.com/pricing"'))
     // The build publishes site/pricing.md below its directory link. Refresh it with

@@ -16,7 +16,7 @@ use crate::{
     cores, prove, sandbox,
     spec::{Map, materialize},
     storage::Folder,
-    store::now,
+    store::{now, went_by},
 };
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
@@ -415,7 +415,7 @@ impl Desk<'_, '_> {
                     since: now(),
                     ..Pull::default()
                 };
-            } else if now() < pull.looked + rest {
+            } else if !went_by(pull.looked, rest, now()) {
                 offer.pulls.insert(*id, pull);
                 continue;
             }
@@ -984,7 +984,7 @@ impl Desk<'_, '_> {
             }
             return Ok(());
         }
-        if self.held || now() < offer.judged + DAY || !self.p.affords(2) {
+        if self.held || !went_by(offer.judged, DAY, now()) || !self.p.affords(2) {
             return Ok(());
         }
         let diff = patch::readable(&fit.was, &fit.with)?;

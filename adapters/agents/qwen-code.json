@@ -9,6 +9,6 @@
   "expect": {
     "model": "$runtime|openai|qwen2.5-coder-1.5b-instruct(openai)",
     "said": "OK",
-    "tokens": null
+    "tokens": 10448
   }
 }

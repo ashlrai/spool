@@ -23,7 +23,11 @@ async function loadAccount() {
     status(refused === 'csrf' ? 'Sign-in was refused. Try again.' : refused ? 'Sign-in did not finish. Try again.' : '')
     return { signedOut: true }
   }
-  if (!response.ok) { status(body.error || REFUSED.unavailable); return {} }
+  if (!response.ok) {
+    show('account-guest', true)
+    status(body.error || 'Could not read your account. Reload this page to try again.')
+    return {}
+  }
   status('')
   show('account-guest', false); show('account-user', true)
   // A page that only takes a code has no place for the rest.
@@ -253,7 +257,7 @@ async function approve(csrf) {
 }
 
 if (location.origin === 'https://spoolsf.com') {
-  // Without this script the page still has its link to sign in. With it, that waits until nobody is found.
+  // Without this script the page still has its link to sign in. With it, that waits for the answer.
   show('account-guest', false)
   status('Looking for your account…')
   if ($('account-page')) loadAccount().then(({ account }) => account && confirming && confirmPayment())
