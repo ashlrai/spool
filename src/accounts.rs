@@ -563,7 +563,8 @@ pub fn act(options: As) -> Result<Value> {
         command.env(
             "GIT_SSH_COMMAND",
             format!(
-                "ssh -o IdentitiesOnly=yes -o IdentityAgent=none -o ControlPath=none -i '{key}'"
+                "ssh -o IdentitiesOnly=yes -o IdentityAgent=none -o ControlPath=none \
+                 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -i '{key}'"
             ),
         );
     }

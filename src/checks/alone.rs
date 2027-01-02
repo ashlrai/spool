@@ -28,6 +28,7 @@ const TOOLS: &[(&str, &str)] = &[
     ("dotnet test", "cs"),
     ("swift test", "swift"),
     ("mix test", "exs"),
+    ("prove", "t"),
     ("rake test", "rb"),
     ("deno test", "ts"),
     ("deno task test", "ts"),

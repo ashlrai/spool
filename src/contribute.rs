@@ -6,7 +6,7 @@ use crate::{
     models::name,
     prices,
     prove::beside,
-    queue::improve::{Hub, called_test, code, seen, unlinked},
+    queue::improve::{Hub, called_test, code, patience, said, seen, unlinked},
     sandbox, service,
     spec::{self, Map, Pool, Reply, Request, hash},
     storage,
@@ -206,13 +206,23 @@ impl<'a> GitHub<'a> {
         )
     }
 
-    /// Their own Git settings stay out of it. A filter there would change files.
+    /// Their own Git settings stay out of it, except for how it reaches GitHub. A filter there
+    /// would change files.
     fn command(&self, argv: &[&str], failed: &'static str) -> Result<Vec<u8>> {
+        // It can hold the password of a proxy, and only this user can read such a file.
+        let mut settings = tempfile::NamedTempFile::new()?;
+        settings.write_all(transport::git_network().as_bytes())?;
         let mut cmd = Hub::command(self.cwd, argv)?;
         cmd.env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", transport::git_null());
-        let out = transport::run(cmd, &[], GITHUB_MS, ANSWER).context(failed)?;
-        ensure!(out.success, failed);
+            .env("GIT_CONFIG_GLOBAL", settings.path());
+        let time = patience(argv, GITHUB_MS);
+        let (out, why) = transport::heard(cmd, &[], time, ANSWER).context(failed)?;
+        if !out.success {
+            return Err(match said(&why) {
+                Some(why) => anyhow::anyhow!(why).context(failed),
+                None => anyhow::anyhow!(failed),
+            });
+        }
         Ok(out.stdout)
     }
 
@@ -280,17 +290,34 @@ impl<'a> GitHub<'a> {
         )
     }
 
-    /// Tell the others. Returns the number of the comment that says it.
-    fn claim(&self, number: u64) -> Result<u64> {
+    fn view(&self, number: u64, failed: &'static str) -> Result<Issue> {
         let number = number.to_string();
-        let link = self.gh(
-            &[
-                "issue", "comment", &number, "--repo", self.repo, "--body", CLAIM,
-            ],
-            "could not take the issue",
-        )?;
-        claim_id(std::str::from_utf8(&link)?.trim())
-            .context("GitHub did not say which comment it wrote")
+        let args = [
+            "issue", "view", &number, "--repo", self.repo, "--json", FIELDS,
+        ];
+        self.json(&args, failed)
+    }
+
+    /// Tell the others. Returns the number of the comment that says it, or nothing if GitHub
+    /// takes none.
+    fn claim(&self, number: u64, login: &str) -> Result<Option<u64>> {
+        let (issue, began) = (number.to_string(), now());
+        let args = [
+            "issue", "comment", &issue, "--repo", self.repo, "--body", CLAIM,
+        ];
+        let link = self.gh(&args, "could not take the issue").ok();
+        let claim = link.and_then(|link| claim_id(std::str::from_utf8(&link).ok()?.trim()));
+        if claim.is_some() {
+            return Ok(claim);
+        }
+        // Only the answer can be lost. Then it stands there, and everybody leaves the issue to
+        // somebody who does not know it. Nobody had it a moment ago, so a new one is this one.
+        let failed = "could not check whether this issue is taken now";
+        let view = again(&SOON, || self.view(number, failed))?;
+        let new = |c: &&Comment| moment(&c.created_at).is_some_and(|at| at + CLOCKS > began);
+        let own = view.comments.iter().filter(|c| c.author.is(login));
+        let own = own.filter(|c| c.takes(began)).filter(new);
+        Ok(own.filter_map(|c| claim_id(&c.url)).max())
     }
 
     /// Whether an issue is still open with this label, and says what it said.
@@ -320,13 +347,7 @@ impl<'a> GitHub<'a> {
 
     /// Whether nobody took it before this comment did.
     fn first(&self, number: u64, claim: u64, login: &str) -> Result<bool> {
-        let number = number.to_string();
-        let view: Issue = self.json(
-            &[
-                "issue", "view", &number, "--repo", self.repo, "--json", FIELDS,
-            ],
-            "could not check who took the issue first",
-        )?;
+        let view = self.view(number, "could not check who took the issue first")?;
         let at = now();
         if view.claimed_in_body(at) {
             return Ok(false);
@@ -480,6 +501,8 @@ impl<'a> GitHub<'a> {
 
 /// GitHub or the network can be gone for a moment.
 const SOON: [u64; 2] = [2, 4];
+/// By how many seconds the clock here can differ from GitHub's.
+const CLOCKS: u64 = 600;
 
 /// Try something once more after each of these seconds, until it works.
 fn again<T>(pauses: &[u64], mut work: impl FnMut() -> Result<T>) -> Result<T> {
@@ -2051,7 +2074,7 @@ fn visit<'a>(
         let work = store::lock_file(&state.join(weekly::WORK))?;
         work.lock_shared()?;
         // The issue can be locked, or the project lets only people comment that it knows.
-        let Ok(claim) = gh.claim(number) else {
+        let Some(claim) = gh.claim(number, login)? else {
             report.skipped.push(skip(NO_COMMENT));
             continue;
         };

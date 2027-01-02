@@ -556,10 +556,14 @@ Any other server can be one of GitHub. Until `gh` says something about the proje
 there, all checks run here before a change lands.
 
 If nothing can go out, changes go on landing here, and Spool tries again every five
-minutes. The [inbox](inbox.md) says since when that is so. `spool improve status` has the
-first line that `git` or `gh` said about it, without keys, and the rules that GitHub names
-there. After a call that gets no answer at all, for example because a VPN is down, nothing
-here asks GitHub for five minutes.
+minutes. While only the connection is missing, `spool improve run` goes on with that until
+its `--for-seconds` are over, also with nothing else to do. The [inbox](inbox.md) says since
+when that is so. `spool improve status` has the first line that `git` or `gh` said about it,
+without keys, and the rules that GitHub names there. After a call that gets no answer at all,
+for example because a VPN is down, nothing here asks GitHub for five minutes. On a slow line
+Git may load or send for an hour, as long as something arrives within two minutes. If you
+reach GitHub with a `core.sshCommand` of your own, give it `-oServerAliveInterval=15`, or a
+connection that is gone ends only after that hour.
 
 ## Run the Spool that this loop improves
 

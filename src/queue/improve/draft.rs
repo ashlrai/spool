@@ -87,7 +87,7 @@ fn plain(name: &str) -> String {
 }
 
 /// What a test is for, by its own name: `test_mean.py`, `mean_test.go`, `mean.spec.ts` and
-/// `MeanTest.java` are for `mean`. Nothing if the file is no test.
+/// `MeanTest.java` are for `mean`, and so is `01-mean.t`. Nothing if the file is no test.
 fn subject(path: &str, every: &BTreeSet<String>) -> Option<String> {
     let name = stem(path);
     let ends = [
@@ -97,6 +97,12 @@ fn subject(path: &str, every: &BTreeSet<String>) -> Option<String> {
     let bare = bare.or_else(|| name.strip_prefix("test_"));
     if let Some(bare) = bare.filter(|bare| !bare.is_empty()) {
         return Some(plain(bare));
+    }
+    if path.ends_with(".t") {
+        // Perl runs them by their names, so a number can say when.
+        let bare = name.trim_start_matches(|c: char| c.is_ascii_digit());
+        let bare = bare.trim_start_matches(['-', '_']);
+        return Some(plain(bare)).filter(|bare| !bare.is_empty());
     }
     // In these languages every file in such a folder is one.
     let kind = language(path)?;

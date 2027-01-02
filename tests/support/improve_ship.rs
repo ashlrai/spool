@@ -730,6 +730,8 @@ fn what_does_not_go_out_says_why_and_since_when() {
                  remote: Review all repository rules at https://github.com/acme/app/rules\nremote: \n\
                  remote: - Commits must have verified signatures.\nremote:   Found 1 violation:\n\
                  error: failed to push some refs to 'origin'";
+    let slow = "error: RPC failed; curl 28 Operation too slow. Less than 1 bytes/sec transferred the last \
+                120 seconds";
     for (tool, script, says) in [
         (
             "git",
@@ -747,6 +749,11 @@ fn what_does_not_go_out_says_why_and_since_when() {
             refused("push", rules),
             "`git push` failed: error: GH013: Repository rule violations found for \
              refs/heads/spool/improve. Commits must have verified signatures.",
+        ),
+        (
+            "git",
+            refused("push", slow),
+            "GitHub gives no answer.",
         ),
         (
             "gh",
@@ -769,6 +776,9 @@ fn what_does_not_go_out_says_why_and_since_when() {
         f.before(tool, &script);
         let done = f.pass();
         assert_eq!(done["delivery"]["why"], says);
+        // It goes on without a person only where a connection is all that is missing.
+        let waits = says.contains("resolve host") || says.contains("no answer");
+        assert_eq!(done["status"] == "working", waits, "{done}");
         let inbox = f.json(&["inbox"]);
         let mut all = inbox["entries"].as_array().unwrap().iter();
         let entry = all.find(|e| e["ask"] == "Look at why nothing goes out to GitHub.");

@@ -183,9 +183,8 @@ fn marks(name: &str) -> [&'static str; 3] {
         // Without an ending it is a script or a file such as `Makefile`.
         "" | "awk" | "bash" | "bzl" | "cfg" | "cmake" | "conf" | "cr" | "ex" | "exs" | "fish"
         | "gd" | "ini" | "jl" | "ksh" | "mk" | "nim" | "nix" | "nu" | "pl" | "pm" | "ps1"
-        | "py" | "pyi" | "r" | "rb" | "sh" | "tcl" | "tf" | "toml" | "yaml" | "yml" | "zsh" => {
-            ["#", NONE, NONE]
-        }
+        | "py" | "pyi" | "r" | "rb" | "sh" | "t" | "tcl" | "tf" | "toml" | "yaml" | "yml"
+        | "zsh" => ["#", NONE, NONE],
         "adb" | "ads" | "elm" | "hs" | "lua" | "vhd" | "vhdl" => ["--", NONE, NONE],
         "sql" => ["--", "/*", "*/"],
         "css" => [NONE, "/*", "*/"],
