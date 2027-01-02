@@ -277,6 +277,7 @@ second [keeps it running](#keep-it-running) beside your shift and looks every mi
 - **The precheck** is a program of yours that starts in the folder of `schedules.json`. Of
   your terminal it sees only `PATH` and `HOME`. Only if it ends with exit code 0 is there
   something to do. It may take 60 seconds, or up to an hour with `precheck_timeout_seconds`.
+  Ctrl-C and `spool queue stop` end it, and then nothing is added.
 - **Never too many.** A schedule has at most one job at a time and adds up to `daily_limit` a
   day. If the computer slept at that time or the queue did not answer, the job is added
   late, but no later than an hour, or as long as `grace_seconds` says. After midnight it

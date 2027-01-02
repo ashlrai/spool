@@ -18,8 +18,8 @@ function merge(old:Job[],news:Job[]){
 }
 /** The queue after an answer that said only what changed. */
 export const follow=(was:Queue,now:Queue):Queue=>({...now,...was.older&&{older:was.older},jobs:merge(was.jobs,now.jobs)})
-/** How many jobs the engine counts, listed or not. */
-const total=(queue:Queue)=>Object.values(queue.all_counts).reduce<number>((n,m)=>n+(m??0),0)
+/** How many jobs the engine has, listed or not. It counts a job that was split as one and says how many pieces there are. */
+const total=(queue:Queue)=>Object.values(queue.all_counts).reduce<number>((n,m)=>n+(m??0),queue.pieces??0)
 
 /** Chooses what to ask the engine for, and when. Mostly it is what changed since the last answer. Where jobs are missing it
  * is all there is. If some are missing again and again right after that, the page and the engine do not count alike. Then

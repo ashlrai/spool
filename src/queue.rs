@@ -2185,6 +2185,8 @@ pub(crate) fn activity(
     let mut last_verified = None;
     let mut last_finished = known.last_finished;
     let mut all_counts = Map::<usize>::new();
+    // Smaller pieces that ended. They are listed like any job, and none of the counts has them.
+    let mut pieces = 0;
     let mut jobs = Vec::new();
     let over = |e: &Entry| e.closed() && !e.in_hand(ledger);
     let ended = entries.iter().filter(|e| over(e)).map(|e| e.updated_at);
@@ -2197,6 +2199,7 @@ pub(crate) fn activity(
         older = too_many;
     }
     for (pool, sums) in &known.rest {
+        pieces += sums.pieces.values().sum::<usize>();
         let whole = sums.statuses.iter().map(|(status, n)| {
             let pieces = sums.pieces.get(status).copied().unwrap_or(0);
             (status, n.saturating_sub(pieces))
@@ -2237,6 +2240,8 @@ pub(crate) fn activity(
         let counts_too = !e.over_as_a_piece();
         if counts_too {
             *all_counts.entry(status.into()).or_default() += 1;
+        } else {
+            pieces += 1;
         }
         // The next shift takes the others along to its pool.
         if e.identity.pool_sha256 == pool_hash || e.open() && !e.pinned() {
@@ -2267,6 +2272,9 @@ pub(crate) fn activity(
         "last_finished_at":last_finished,
         "other_pool_pending":other_pending + skipped.len(), "unreadable":unreadable.len()
     });
+    if pieces > 0 {
+        report["pieces"] = json!(pieces);
+    }
     q.tell_hold(&mut report)?;
     q.computers(active, &mut report);
     report["jobs"] = Value::Array(jobs);
