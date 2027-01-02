@@ -47,6 +47,9 @@ const STOP: Duration = Duration::from_secs(2);
 const SEEN: usize = 256;
 /// Everything has stood still for so many seconds. Then a person hears it once.
 const LONG: u64 = 1800;
+/// So many lists with numbers are kept of a chat, and a number counts for a day.
+const LISTS: usize = 5;
+const DAY: u64 = 86_400;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, ValueEnum, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -141,9 +144,11 @@ enum Event {
     Trouble {
         state: String,
     },
-    /// What waits is told to this device.
+    /// What had this notice is in the chat. Services say since when, and an older adapter
+    /// does not.
     Arrived {
         notice: String,
+        at: Option<u64>,
     },
     /// The adapter moved its reading position without a message to act on.
     Cursor {
@@ -396,6 +401,14 @@ impl Line {
     fn send(&self, chat: &str, text: &str, reply: &str) {
         self.write(&json!({"chat":chat, "text":text, "reply":reply}));
     }
+    /// How far its clock and the one of this computer can be apart. A mail has the time of
+    /// whoever wrote it, and takes a while. The others say when a word arrived there.
+    fn blur(&self) -> u64 {
+        match self.service {
+            Service::Email => 60,
+            _ => 0,
+        }
+    }
     /// Wait until what it already read has been handled. Kill it if it stays.
     fn stop(&self) {
         let wait = || {
@@ -566,7 +579,7 @@ fn connect(server: &Arc<Server>, settings: &Settings) -> Result<Arc<Line>> {
                     server.chat_state(service, &state);
                 }
                 Event::Invite { .. } => {}
-                Event::Arrived { notice } => server.arrived(&notice),
+                Event::Arrived { notice, at } => server.arrived(&notice, at),
                 Event::Cursor { cursor } => {
                     let _ = commit(&server, &mine, &cursor);
                 }
@@ -605,6 +618,9 @@ enum Order {
     Answer(String, String),
     /// Do this step of this turn of the leader.
     Step(String, usize),
+    /// Nobody can tell which list this number is from. Show the last one, which is of this
+    /// turn of the leader or else what waits.
+    Unclear(Option<String>),
     Run(u8),
     Control(&'static str),
     Job(&'static str, String),
@@ -1000,14 +1016,14 @@ impl Server {
             );
             return;
         }
-        let what = self.picked(&device, &message.text);
+        let what = self.picked(&device, &message.text, message.at, line.blur());
         let what = what.unwrap_or_else(|| order(&self.spoken(&message.text)));
         if what != Order::Ask {
             // A person asking "status" means now, not up to a second ago.
             *self.cache.lock().expect("remote cache") = None;
-            let text = self.obey(what, &device).unwrap_or_else(|err| short(&err));
+            let said = self.obey(what, &device);
             *self.cache.lock().expect("remote cache") = None;
-            line.send(&message.chat, &text, &message.id);
+            self.reply(line, &message, &device, said);
             return;
         }
         // An answer can take minutes. "Stop" must still work meanwhile.
@@ -1021,16 +1037,23 @@ impl Server {
                     thread::sleep(Duration::from_secs(5));
                 }
             });
-            let text = server
-                .consult(message.text, &device)
-                .unwrap_or_else(|err| short(&err));
+            let said = server.consult(message.text.clone(), &device);
             done.store(true, Ordering::Release);
             // It may have been unlinked meanwhile. Then the answer is not for it.
             let still = server.linked(line.service, &message.sender);
             if still.is_some_and(|d| d.id == device.id) {
-                line.send(&message.chat, &text, &message.id);
+                server.reply(&line, &message, &device, said);
             }
         });
+    }
+
+    fn reply(&self, line: &Line, message: &Message, device: &Device, said: Result<Words>) {
+        let said = said.unwrap_or_else(|err| short(&err).into());
+        let mut row = json!({"chat":message.chat, "text":said.text, "reply":message.id});
+        if let Some(answers) = said.list {
+            self.lists(&device.id, "list", answers, &mut row);
+        }
+        line.write(&row);
     }
 
     /// A linked chat can be sent a new code. It uses the code up and stays linked.
@@ -1118,8 +1141,8 @@ impl Server {
         crate::words::Names::of(ids).fix(text)
     }
 
-    fn obey(&self, order: Order, device: &Device) -> Result<String> {
-        Ok(match order {
+    fn obey(&self, order: Order, device: &Device) -> Result<Words> {
+        let text = match order {
             Order::Help | Order::Ask => self.help(),
             Order::Status => status_text(&self.state_now()?),
             Order::Usage => {
@@ -1135,16 +1158,24 @@ impl Server {
                 crate::news::known_here(&self.state)?,
             ),
             Order::Jobs => jobs_text(&self.state_now()?),
-            Order::Inbox => self.asks(device, &tell::all(&self.inbox()?)),
+            Order::Inbox => return Ok(asks(&tell::all(&self.inbox()?))),
             Order::Answer(ids, answer) => {
                 self.settle(&ids, Said::Answer(answer), device)?;
                 *self.cache.lock().expect("remote cache") = None;
-                format!("Done\n\n{}", self.asks(device, &tell::all(&self.inbox()?)))
+                return Ok(asks(&tell::all(&self.inbox()?)).after("Done\n\n"));
             }
             Order::Step(turn, n) => {
                 let on = self.step(&turn, n, false, device)?["goes_on"] == true;
-                let left = self.offers(device, &self.turn(&turn)?);
-                format!("{}{left}", if on { "It has begun" } else { "Done" })
+                let left = self.offers(&self.turn(&turn)?);
+                return Ok(left.after(if on { "It has begun" } else { "Done" }));
+            }
+            Order::Unclear(turn) => {
+                let why = "It is not clear which list that is from, so nothing was done. This is \
+                           what you can choose now.";
+                return Ok(match turn {
+                    Some(turn) => self.offers(&self.turn(&turn)?).after(why),
+                    None => asks(&tell::all(&self.inbox()?)).after(&format!("{why}\n\n")),
+                });
             }
             Order::Run(_) if self.paused() => {
                 "The queue is paused, so nothing starts. Send “resume” first".into()
@@ -1206,11 +1237,15 @@ impl Server {
                     book.devices.retain(|d| d.id != device.id);
                     Ok(())
                 })?;
-                self.number(&device.id, vec![]);
+                let mut numbers = self.numbers.lock().expect("chat numbers");
+                numbers.remove(&device.id);
+                self.keep(&numbers);
+                drop(numbers);
                 self.log(&device.id, "unlinked", None);
                 "This chat is no longer linked".into()
             }
-        })
+        };
+        Ok(text.into())
     }
 
     fn paused(&self) -> bool {
@@ -1225,14 +1260,14 @@ impl Server {
     }
 
     /// The steps that the leader offers in this turn, each with a number that does it.
-    fn offers(&self, device: &Device, turn: &Value) -> String {
+    fn offers(&self, turn: &Value) -> Words {
         let steps = turn["steps"].as_array().into_iter().flatten();
         let may =
             |step: &&Value| step["state"] == "offered" && (self.options.start || !begins(step));
         let steps: Vec<_> = steps.filter(may).collect();
         let answer =
             |step: &&Value| json!({"turn":turn["id"], "step":step["n"], "label":step["says"]});
-        self.number(&device.id, steps.iter().map(answer).collect());
+        let list = Some(steps.iter().map(answer).collect());
         let row = |(n, step): (usize, &&Value)| {
             let mut row = format!("{}: {}", n + 1, said(step, "says"));
             if !said(step, "text").is_empty() {
@@ -1244,18 +1279,17 @@ impl Server {
             row
         };
         let rows: Vec<_> = steps.iter().enumerate().map(row).collect();
-        match rows.is_empty() {
+        let text = match rows.is_empty() {
             true => String::new(),
             false => format!("\n\n{}\n\nSend a number to do that", rows.join("\n")),
-        }
+        };
+        Words { text, list }
     }
 
-    fn consult(&self, text: String, device: &Device) -> Result<String> {
+    fn consult(&self, text: String, device: &Device) -> Result<Words> {
         if self.options.leader.is_empty() {
-            return Ok(format!(
-                "Messaging the leader is turned off on your computer.\n\n{}",
-                self.help()
-            ));
+            let off = "Messaging the leader is turned off on your computer.";
+            return Ok(format!("{off}\n\n{}", self.help()).into());
         }
         let left_out = self.left_out(&self.options.leader);
         let asked = self.ask(text, device);
@@ -1265,14 +1299,13 @@ impl Server {
             .as_str()
             .context("The leader could not answer")?;
         // From now on a number means one of its steps. Without any it is meant for the leader.
-        let offers = self.offers(device, &turn);
+        let mut offers = self.offers(&turn);
         if turn["status"] == "map" {
-            return Ok(format!(
-                "Spool, from the map (no model called):\n\n{answer}{left_out}"
-            ));
+            offers.text = format!("Spool, from the map (no model called):\n\n{answer}{left_out}");
+            return Ok(offers);
         }
-        if !offers.is_empty() {
-            return Ok(format!("{answer}{offers}"));
+        if !offers.text.is_empty() {
+            return Ok(offers.after(answer));
         }
         // The leader only suggests. The person's own word starts anything.
         let next = match turn["action"].as_str() {
@@ -1280,9 +1313,10 @@ impl Server {
             Some("pause") => "pause",
             Some("resume") => "resume",
             Some("checkpoint" | "drain") => "stop",
-            _ => return Ok(answer.to_owned()),
+            _ => return Ok(offers.after(answer)),
         };
-        Ok(format!("{answer}\n\nSend “{next}” to do that."))
+        offers.text = format!("{answer}\n\nSend “{next}” to do that.");
+        Ok(offers)
     }
 }
 
@@ -1385,18 +1419,70 @@ fn herald(server: &Weak<Server>) {
     }
 }
 
-/// The answers that have a number in the last message of each chat, by its device.
-pub(super) type Numbers = BTreeMap<String, Vec<Value>>;
+/// What a chat hears, and the answers that have a number in it. Without a list the
+/// numbers of the last one go on.
+struct Words {
+    text: String,
+    list: Option<Vec<Value>>,
+}
+
+impl From<String> for Words {
+    fn from(text: String) -> Self {
+        Self { text, list: None }
+    }
+}
+
+impl Words {
+    fn after(mut self, first: &str) -> Self {
+        self.text.insert_str(0, first);
+        self
+    }
+}
+
+/// The answers that had a number in one message to a chat.
+#[derive(Serialize, Deserialize)]
+pub(super) struct Listed {
+    notice: String,
+    sent: u64,
+    /// Since when it is in the chat, by the clock of the service. Nothing means that nobody
+    /// knows whether it is there.
+    at: Option<u64>,
+    answers: Vec<Value>,
+}
+
+/// The last lists of each chat, by its device, the newest at the end.
+pub(super) type Numbers = BTreeMap<String, Vec<Listed>>;
 const NUMBERS: &str = "chat/numbers.json";
 
 /// As they were when this last ran, because the messages are still there too.
 pub(super) fn numbers(state: &Path) -> Numbers {
-    let raw = fs::read(state.join(NUMBERS)).ok();
-    let kept = raw.and_then(|raw| serde_json::from_slice::<Numbers>(&raw).ok());
+    let path = state.join(NUMBERS);
+    let raw = fs::read(&path).ok();
+    let kept = raw.and_then(|raw| serde_json::from_slice::<BTreeMap<String, Value>>(&raw).ok());
     let devices = load(state).map(|book| book.devices).unwrap_or_default();
-    let mut kept = kept.unwrap_or_default();
-    kept.retain(|id, _| devices.iter().any(|d| d.id == *id));
-    kept
+    // An older Spool kept only the answers of the last list, from when that arrived.
+    let saved = || {
+        let saved = fs::metadata(&path).and_then(|file| file.modified()).ok()?;
+        let since = saved.duration_since(std::time::UNIX_EPOCH).ok()?;
+        Some(since.as_secs())
+    };
+    let lists = |kept: Value| {
+        serde_json::from_value(kept.clone()).unwrap_or_else(|_| {
+            let answers = kept.as_array().cloned().unwrap_or_default();
+            let sent = saved().unwrap_or(0);
+            let notice = String::new();
+            vec![Listed {
+                notice,
+                sent,
+                at: Some(sent),
+                answers,
+            }]
+        })
+    };
+    let kept = kept.unwrap_or_default().into_iter();
+    kept.filter(|(id, _)| devices.iter().any(|d| d.id == *id))
+        .map(|(id, kept)| (id, lists(kept)))
+        .collect()
 }
 
 fn answers(notice: &Value) -> Vec<Value> {
@@ -1424,85 +1510,135 @@ fn asked(notice: &Value) -> String {
     format!("{title}\n{body}\n\n{numbers}{gap}{how} in Spool, on your computer or its phone page")
 }
 
-impl Server {
-    /// What waits, for this chat. From now on a number means one of these answers.
-    fn asks(&self, device: &Device, notice: &Value) -> String {
-        self.number(&device.id, answers(notice));
-        asked(notice)
+/// What waits, with the answers that have a number in it.
+fn asks(notice: &Value) -> Words {
+    Words {
+        text: asked(notice),
+        list: Some(answers(notice)),
     }
+}
 
-    /// The same without having been asked. Its numbers hold once it arrived.
-    pub(super) fn notify(&self, device: &Device, notice: &Value) {
-        let mut coming = self.coming.lock().expect("chat numbers");
-        coming.insert(device.id.clone(), answers(notice));
-        drop(coming);
-        self.write_to(device, json!({"text":asked(notice), "notice":device.id}));
+/// What the number or the words in this message do in such a list.
+fn stands_for(text: &str, answers: &[Value]) -> Option<Order> {
+    let words = |answer: &&Value| {
+        let label = said(answer, "label").to_lowercase();
+        label.split(", all ").next() == Some(text)
+    };
+    let number = text.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+    let answer = match number {
+        Some(n) => answers.get(n)?,
+        None => answers.iter().find(words)?,
+    };
+    let part = |key: &str| answer[key].as_str().map(str::to_owned);
+    if let Some(turn) = part("turn") {
+        return Some(Order::Step(turn, answer["step"].as_u64()? as usize));
     }
+    Some(Order::Answer(part("ids")?, part("id")?))
+}
 
-    fn arrived(&self, device: &str) {
-        let answers = self.coming.lock().expect("chat numbers").remove(device);
-        // Without them the chat got newer ones since.
-        if let Some(answers) = answers {
-            self.number(device, answers);
-        }
-        // If that fails, it is only said twice.
-        let _ = tell::arrived(&self.state, device, true);
-    }
-
-    fn number(&self, device: &str, answers: Vec<Value>) {
-        self.coming.lock().expect("chat numbers").remove(device);
-        let mut numbers = self.numbers.lock().expect("chat numbers");
-        let old = match answers.is_empty() {
-            true => numbers.remove(device).unwrap_or_default(),
-            false => numbers
-                .insert(device.to_owned(), answers.clone())
-                .unwrap_or_default(),
+/// What was chosen with this message, written at that time. It is from the list that was the
+/// last one in the chat then. Where several can be meant, it has to be the same in all.
+fn chosen(lists: &[Listed], text: &str, at: u64, blur: u64) -> Option<Order> {
+    let mut ways: Vec<Order> = vec![];
+    for list in lists.iter().rev() {
+        // One of which nobody knows can be there from when it was sent.
+        let (since, sure) = match list.at {
+            Some(there) => (there, there.saturating_add(blur) < at),
+            None => (list.sent, false),
         };
-        if old != answers {
-            // Without the file they only end with this process.
-            let _ = save(&self.state.join(NUMBERS), &*numbers);
+        if since > at.saturating_add(blur) {
+            continue;
+        }
+        let way = stands_for(text, &list.answers);
+        let old = sure && since.saturating_add(DAY) < at;
+        ways.extend(way.filter(|way| !ways.contains(way)));
+        if old && !ways.is_empty() || ways.len() > 1 {
+            let last = lists.last().and_then(|list| list.answers.first());
+            return Some(Order::Unclear(
+                last.and_then(|answer| answer["turn"].as_str().map(Into::into)),
+            ));
+        }
+        if sure {
+            break;
+        }
+    }
+    ways.pop()
+}
+
+impl Server {
+    /// The same without having been asked.
+    pub(super) fn notify(&self, device: &Device, notice: &Value) {
+        if let Some((line, chat)) = self.way_to(device) {
+            let mut row = json!({"chat":chat, "text":asked(notice)});
+            self.lists(&device.id, "news", answers(notice), &mut row);
+            line.write(&row);
+        }
+    }
+
+    /// This message has a list. Its numbers count once it is in the chat, which the adapter
+    /// says with the notice.
+    fn lists(&self, device: &str, what: &str, answers: Vec<Value>, row: &mut Value) {
+        let mut numbers = self.numbers.lock().expect("chat numbers");
+        let lists = numbers.entry(device.to_owned()).or_default();
+        let (sent, last) = (now(), lists.last());
+        let n = last.and_then(|list| list.notice.rsplit(' ').next()?.parse().ok());
+        let notice = format!("{what} {device} {}", n.unwrap_or(0u64) + 1);
+        (row["notice"], row["stamp"]) = (json!(notice), json!(true));
+        lists.push(Listed {
+            notice,
+            sent,
+            at: None,
+            answers,
+        });
+        let old = lists.len().saturating_sub(LISTS);
+        lists.drain(..old);
+        self.keep(&numbers);
+    }
+
+    fn keep(&self, numbers: &Numbers) {
+        // Without the file they only end with this process.
+        let _ = save(&self.state.join(NUMBERS), numbers);
+    }
+
+    fn arrived(&self, notice: &str, at: Option<u64>) {
+        let mut parts = notice.split(' ');
+        let (Some(what), Some(device)) = (parts.next(), parts.next()) else {
+            return;
+        };
+        let mut numbers = self.numbers.lock().expect("chat numbers");
+        let mut lists = numbers.get_mut(device).into_iter().flatten();
+        if let Some(list) = lists.find(|list| list.notice == notice) {
+            list.at = Some(at.unwrap_or_else(now));
+            self.keep(&numbers);
+        }
+        drop(numbers);
+        if what == "news" {
+            // If that fails, it is only said twice.
+            let _ = tell::arrived(&self.state, device, true);
         }
     }
 
     /// The answer that a number or its words stand for in this chat.
-    fn picked(&self, device: &Device, text: &str) -> Option<Order> {
+    fn picked(&self, device: &Device, text: &str, at: u64, blur: u64) -> Option<Order> {
         let text = text.trim().trim_end_matches(['.', '!', ')']).to_lowercase();
         let numbers = self.numbers.lock().expect("chat numbers");
-        let answers = numbers.get(&device.id)?;
-        let words = |answer: &&Value| {
-            let label = answer["label"].as_str().unwrap_or_default().to_lowercase();
-            label.split(", all ").next() == Some(&text)
-        };
-        let number = text.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
-        let answer = match number {
-            Some(n) => answers.get(n)?,
-            None => answers.iter().find(words)?,
-        };
-        let part = |key: &str| answer[key].as_str().map(str::to_owned);
-        if let Some(turn) = part("turn") {
-            return Some(Order::Step(turn, answer["step"].as_u64()? as usize));
-        }
-        Some(Order::Answer(part("ids")?, part("id")?))
+        chosen(numbers.get(&device.id)?, &text, at, blur)
     }
 
-    /// Send this to the chat, if its service is connected.
-    fn write_to(&self, device: &Device, mut row: Value) {
+    /// The way to this chat, if its service is connected.
+    fn way_to(&self, device: &Device) -> Option<(Arc<Line>, String)> {
         let lines = self.lines.lock().expect("chat lines");
-        let line = lines
-            .values()
-            .find(|line| line.service.owns(device) && !line.ended.load(Ordering::Acquire));
-        let (Some(line), Some(chat)) = (line.cloned(), &device.chat) else {
-            return;
-        };
-        drop(lines);
-        row["chat"] = json!(chat);
-        line.write(&row);
+        let there =
+            |line: &&Arc<Line>| line.service.owns(device) && !line.ended.load(Ordering::Acquire);
+        Some((lines.values().find(there)?.clone(), device.chat.clone()?))
     }
 
     fn tell(&self, text: &str) {
         let Ok(book) = load(&self.state) else { return };
         for device in book.devices.iter().filter(|d| !d.muted) {
-            self.write_to(device, json!({"text":text}));
+            if let Some((line, chat)) = self.way_to(device) {
+                line.send(&chat, text, "");
+            }
         }
     }
 }
@@ -1552,6 +1688,79 @@ mod tests {
         ] {
             assert_eq!(order(text), want, "{text:?}");
         }
+    }
+
+    #[test]
+    fn a_number_is_from_the_list_that_was_in_the_chat_when_it_was_written() {
+        let list = |at: Option<u64>, ids: &[&str]| {
+            let answer = |id: &&str| json!({"id":"retry","label":"Try again","ids":id});
+            Listed {
+                notice: String::new(),
+                sent: at.unwrap_or(500_000),
+                at,
+                answers: ids.iter().map(answer).collect(),
+            }
+        };
+        let answer = |id: &str| Some(Order::Answer(id.into(), "retry".into()));
+        let unclear = Some(Order::Unclear(None));
+        let (old, new) = (list(Some(1000), &["a", "b"]), list(Some(2000), &["b"]));
+        let both = [old, new];
+        for (text, at, want) in [
+            // Nothing was there yet, and then one after the other.
+            ("1", 999, None),
+            ("1", 1000, answer("a")),
+            ("1", 1999, answer("a")),
+            ("1", 2001, answer("b")),
+            ("try again", 2001, answer("b")),
+            ("2", 1999, answer("b")),
+            ("2", 2001, None),
+            ("3", 1999, None),
+            // Written in the second in which the new one came. Only the old one has a second.
+            ("1", 2000, unclear),
+            ("2", 2000, answer("b")),
+            // That message stands far above by now.
+            ("1", 2001 + DAY, Some(Order::Unclear(None))),
+        ] {
+            assert_eq!(chosen(&both, text, at, 0), want, "{text} at {at}");
+        }
+        // A mail has the clock of whoever wrote it.
+        for (at, want) in [
+            (1900, answer("a")),
+            (1950, Some(Order::Unclear(None))),
+            (2050, Some(Order::Unclear(None))),
+            (2100, answer("b")),
+        ] {
+            assert_eq!(chosen(&both, "1", at, 60), want, "{at}");
+        }
+        // Nobody knows whether this one came.
+        let [old, _] = both;
+        let lost = [old, list(None, &["b"])];
+        assert_eq!(chosen(&lost, "1", 3000, 0), answer("a"));
+        let late = chosen(&lost, "1", 500_000, 0);
+        assert_eq!(late, Some(Order::Unclear(None)));
+        // One that stays the same is clear in any case.
+        let same = [list(Some(499_000), &["b"]), list(None, &["b"])];
+        assert_eq!(chosen(&same, "1", 500_001, 0), answer("b"));
+    }
+
+    #[test]
+    fn the_numbers_of_an_older_spool_still_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path();
+        fs::create_dir_all(state.join("chat")).unwrap();
+        let device = json!({"id":"d","name":"Telegram","login":"telegram:7","chat":"7",
+            "token_sha256":"","paired_at":1,"seen_at":1});
+        let book = json!({"version":1,"host":null,"pairing":null,"devices":[device]});
+        save(&state.join("remote.json"), &book).unwrap();
+        let answers = json!([{"id":"retry","label":"Try again","ids":"a"}]);
+        save(&state.join(NUMBERS), &json!({"d":answers,"gone":answers})).unwrap();
+        let kept = numbers(state);
+        assert_eq!(kept.len(), 1);
+        let picked = chosen(&kept["d"], "1", now() + 1, 0);
+        assert_eq!(picked, Some(Order::Answer("a".into(), "retry".into())));
+        // What this one writes is read as it was.
+        save(&state.join(NUMBERS), &kept).unwrap();
+        assert_eq!(chosen(&numbers(state)["d"], "1", now() + 1, 0), picked);
     }
 
     #[test]

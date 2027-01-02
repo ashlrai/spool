@@ -1939,7 +1939,10 @@ if not setup["check"]:
                 with (root / "acks").open("a") as log: log.write(str(row["ack"]) + "\n")
                 continue
             with (root / "out").open("a") as log: log.write(line)
-            if "notice" in row: say(event="arrived", notice=row["notice"])
+            # A test sets this clock of the service. Without one it speaks as an older adapter.
+            at = root / "clock"
+            when = dict(at=int(at.read_text())) if at.exists() else {}
+            if "notice" in row and not (root / "silent").exists(): say(event="arrived", notice=row["notice"], **when)
         (root / "gone").touch()
         import os; os._exit(0)
     threading.Thread(target=replies, daemon=True).start()
@@ -2108,11 +2111,16 @@ fn a_word_that_never_arrived_is_said_again_and_its_numbers_do_not_count() {
     assert_eq!(chats["services"][0]["state"], "offline");
     fs::remove_file(factory.root().join("away")).unwrap();
     assert_eq!((told(), chat.replies().len()), (1, first + 1));
+    // Nobody can know whether it came after all, and a number would be for both of them then.
     let said = chat.ask("1");
-    assert!(
-        said.starts_with("Done\n\nClaude Code asks something"),
-        "{said}"
-    );
+    assert!(said.contains("nothing was done"), "{said}");
+    assert!(said.contains("1: You decide, all 2"), "{said}");
+    let left = factory.json(&["inbox"])["entries"].take();
+    assert_eq!(left.as_array().unwrap().len(), 2, "{left}");
+    let first = left.as_array().unwrap().iter();
+    let mut first = first.filter(|e| e["ask"] == "Is it Monday?");
+    let id = first.next().unwrap()["id"].as_str().unwrap();
+    factory.json(&["inbox", "answer", id, "yes"]);
     let left = factory.json(&["inbox"])["entries"].take();
     assert_eq!(left.as_array().unwrap().len(), 1, "{left}");
     assert_eq!(left[0]["ask"], "May I delete all of it?");
@@ -2330,6 +2338,81 @@ fn a_chat_command_that_goes_on_below_is_a_question_and_does_not_act() {
     let said = chat.ask("pause\n\nSent from my phone");
     assert!(said.contains("Paused"), "{said}");
     assert!(chat.ask("status").contains("is paused"));
+}
+
+#[test]
+fn a_number_means_what_stood_beside_it_when_it_was_written() {
+    let mut factory = linked();
+    factory.json(&["queue", "add", "m.json", "--id", "job"]);
+    let steps = json!([{"do":"pause","why":"The tests fail."},
+        {"do":"note","to":"job","text":"Mind the tests.","why":"So it knows."},
+        {"do":"resume","why":"It can go on."}]);
+    let more = json!({"action":"pause", "do":steps});
+    fs::write(factory.root().join("offers.json"), more.to_string()).unwrap();
+    factory.serve(&["--leader", "solo", "--live", "--chat-adapter", "chat.py"]);
+    let chat = Chat(&factory);
+    let now = Chat::now();
+    // They send this at that second, and what comes back is in the chat at the other one.
+    let sent = |text: &str, at: u64, back: u64| {
+        fs::write(factory.root().join("clock"), (now + back).to_string()).unwrap();
+        let before = chat.replies().len();
+        chat.write("7", now + at, text);
+        factory.until(text, || chat.replies().len() > before);
+        chat.replies()[before].1.clone()
+    };
+    let paused = || factory.json(&["queue", "status"])["paused"] == true;
+    let notes = || {
+        let notes = factory.json(&["queue", "notes", "job"])["notes"].take();
+        notes.as_array().unwrap().len()
+    };
+    let said = sent("What now?", 0, 10);
+    assert!(
+        said.contains("1: Pause the queue\n2: Tell job. “Mind the tests.”"),
+        "{said}"
+    );
+    let said = sent("1", 15, 20);
+    assert!(said.starts_with("Done\n\n1: Tell job"), "{said}");
+    assert!(said.contains("\n2: Allow new jobs again\n"), "{said}");
+    assert!(paused());
+    // They sent both in a row, so the second number is from the first list as well.
+    let said = sent("2", 16, 30);
+    let only = "1: Allow new jobs again\n\nSend a number to do that";
+    assert_eq!(said, format!("Done\n\n{only}"));
+    assert_eq!((paused(), notes()), (true, 1));
+    // In the second in which a list comes, nobody knows which one they had read.
+    let said = sent("1", 30, 40);
+    assert!(said.contains("nothing was done"), "{said}");
+    assert!(said.ends_with(&format!("\n\n{only}")), "{said}");
+    assert_eq!((paused(), notes()), (true, 1));
+    assert_eq!(sent("1", 41, 50), "Done");
+    assert!(!paused());
+}
+
+#[test]
+fn a_number_after_an_answer_that_got_lost_does_nothing_else() {
+    let mut factory = linked();
+    fs::write(factory.root().join("asks"), "").unwrap();
+    for job in ["one", "two"] {
+        factory.json(&["queue", "add", "m.json", "--id", job]);
+    }
+    factory.json(&["queue", "work"]);
+    factory.serve(&["--chat-adapter", "chat.py"]);
+    let chat = Chat(&factory);
+    let open = || {
+        let all = factory.json(&["inbox"])["entries"].take();
+        let all = all.as_array().unwrap().iter();
+        all.filter(|e| e["kind"] == "question").count()
+    };
+    assert!(chat.ask("inbox").contains("1: You decide, all 2"));
+    // A third one comes before they answer, and the word about that never arrives.
+    fs::write(factory.root().join("silent"), "").unwrap();
+    factory.json(&["ask", "May I delete the old exports?", "--from", "claude"]);
+    assert!(chat.ask("inbox").contains("1: You decide, all 3"));
+    fs::remove_file(factory.root().join("silent")).unwrap();
+    let said = chat.ask("1");
+    assert!(said.contains("nothing was done"), "{said}");
+    assert!(said.contains("1: You decide, all 3"), "{said}");
+    assert_eq!(open(), 3);
 }
 
 #[test]

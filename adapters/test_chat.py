@@ -1408,6 +1408,46 @@ class ChatTests(unittest.TestCase):
         said = self.run_until(Fake(), done)
         self.assertEqual([row for row in said if row["event"] == "arrived"], [dict(event="arrived", notice="b")])
 
+    def test_the_engine_hears_since_when_a_list_stands_there_by_the_clock_of_the_service(self):
+        snow = str((1_700_000_000_500 - chat.Discord.epoch) << 22)
+        for setup, room, said, at in [
+            (TELEGRAM, "70", dict(ok=True, result=dict(message_id=3, date=1_700_000_000)), 1_700_000_000),
+            (SLACK, "D1", dict(ok=True, ts="1700000000.000200"), 1_700_000_000),
+            (DISCORD, "12", dict(id=snow), 1_700_000_000),
+            # One that does not say it is there all the same.
+            (TELEGRAM, "70", dict(ok=True, result=dict(message_id=3)), None),
+            (DISCORD, "12", dict(id="odd"), None),
+        ]:
+            _wire, on = through((200, said))
+            link, row = chat.SERVICES[setup["service"]](setup), dict(chat=room, text="1: Try again")
+            link.room = room
+            with on:
+                self.assertIs(chat.deliver(link, row, None), True)
+            self.assertEqual(row["at"], at, setup["service"])
+
+        done = chat.threading.Event()
+
+        class Fake:
+            pause = 0.01
+            # An older engine refuses a word that it does not know, so it gets none.
+            asks = ['{"chat": "1", "text": "old", "notice": "a"}\n',
+                    '{"chat": "1", "text": "new", "notice": "b", "stamp": true}\n', '{"chat": "1", "text": "end"}\n']
+
+            def open(self):
+                return dict(name="spool", link="", chat=None)
+
+            def read(self):
+                return []
+
+            def send(self, _chat, text, _reply):
+                if text == "end":
+                    done.set()
+                return 5
+
+        said = self.run_until(Fake(), done)
+        self.assertEqual([row for row in said if row["event"] == "arrived"],
+                         [dict(event="arrived", notice="a"), dict(event="arrived", notice="b", at=5)])
+
     def test_input_waits_until_the_link_is_open(self):
         calls, sent, left = [], chat.threading.Event(), chat.threading.Event()
 
