@@ -823,6 +823,80 @@ fn a_job_does_not_land_without_what_it_needs_of_one_that_was_left_out() {
     assert_eq!(out, json!([]));
 }
 
+/// Newer commits can push a job off the branch, and take away what another one reads.
+#[test]
+fn what_needs_a_job_that_no_longer_fits_goes_with_it_and_nothing_else() {
+    let shop = Shop::new();
+    fs::write(shop.project().join("price.txt"), START).unwrap();
+    let style = "import sys\nsys.exit('bad' in open('money.txt').read())";
+    let checks = json!({"version":1,"groups":[{"id":"style","run":[PYTHON,"-c",style],
+        "needs":["money.txt"]}]});
+    fs::write(shop.project().join("checks.json"), checks.to_string()).unwrap();
+    shop.git(&["init", "-q"]);
+    shop.git(&["add", "."]);
+    shop.git(&["commit", "-qm", "start"]);
+    shop.mission("new", &["money.txt"], ["cents\n", "cents\nminor\n"], &[]);
+    shop.add("new", "");
+    for (name, files, needs, after) in [
+        (
+            "stock",
+            ["stock.txt", "money.txt"],
+            &["money.txt", "minor"][..],
+            "new",
+        ),
+        ("orders", ["orders.txt", "money.txt"], &[], "new"),
+        (
+            "last",
+            ["bills.txt", "stock.txt"],
+            &["stock.txt", "units"],
+            "stock",
+        ),
+        (
+            "price",
+            ["price.txt", "money.txt"],
+            &["money.txt", "three"],
+            "",
+        ),
+    ] {
+        shop.mission(name, &files, ["cents", "units"], needs);
+        shop.add(name, after);
+    }
+    assert_eq!(shop.work()["counts"], json!({"verified":5}));
+    let done = shop.run(&["queue", "land", "last", "orders", "price"]);
+    assert_eq!(done["landed"].as_array().unwrap().len(), 5, "{done}");
+
+    let mine = START.replace("cents", "euros").replace("three", "bad");
+    fs::write(shop.project().join("money.txt"), &mine).unwrap();
+    shop.git(&["commit", "-qam", "mine"]);
+    let done = shop.run(&["queue", "land", "orders"]);
+    assert_eq!(done["landed"], json!([]), "{done}");
+    assert_eq!(done["already_there"], json!(["orders"]));
+    assert_eq!(done["left_out_by_conflict"][0]["id"], "new");
+    let why = |id: &str, other: &str| json!({"id":id,"reason":format!("its own check fails without {other}")});
+    assert_eq!(
+        done["left_out"],
+        json!([why("stock", "new"), why("last", "stock")])
+    );
+    // The change of this one is right where it is. Only what it reads is another thing now.
+    let price = json!([{"id":"price","with":null}]);
+    assert_eq!(done["no_longer_passes"], price);
+    assert_eq!(done["failing"], json!(["style"]));
+    let units = START.replace("cents", "units");
+    for (name, text) in [
+        ("money", &*mine),
+        ("stock", START),
+        ("bills", START),
+        ("orders", &units),
+        ("price", &units),
+    ] {
+        let name = format!("spool/ready:{name}.txt");
+        assert_eq!(shop.git(&["show", &name]), text, "{name}");
+    }
+    let again = shop.run(&["queue", "land", "orders"]);
+    assert_eq!(again["commit"], done["commit"]);
+    assert_eq!(again["already_there"], json!(["orders"]), "{again}");
+}
+
 /// One that waits for it only through others, which are done by then, takes the new version too.
 #[test]
 fn a_job_that_is_sent_back_counts_for_all_that_have_not_begun() {

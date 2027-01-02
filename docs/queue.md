@@ -422,16 +422,18 @@ it. If you want that one, merge the branch and land it after that.
 | **Already there** | It landed before, or the same change came another way | Nothing |
 | **Left out by checks** | These checks fail with it and did not before. **With** names the job whose own check it was, or that its own check does not go with or needs | See why with `spool check --commit TRIED` in your project |
 | **Left out by conflict** | It does not fit after the job under **With**, or after your own commits if there is none | Try another order on another `--branch`, or merge first and add it again with a new ID |
-| **Left out** | It could not be tried, or your newest commits pushed it out | Read the reason |
+| **Left out** | It could not be tried, or your newest commits pushed it or a job that it needs out | Read the reason |
 | **Failing** | These checks failed before and still do | Land a job that repairs them |
-| **No longer passes** | The own check of this job fails since the job under **With**, and leaving that out does not help | [Send one of them back](#send-a-patch-back) |
+| **No longer passes** | The own check of this job fails since the job under **With**, and leaving that out does not help. If there is none, it fails since your newest commits | [Send one of them back](#send-a-patch-back) |
 | **List of checks** | A job on the branch changed `checks.json`. All jobs were checked with the list as it is now. It names the checks that no longer run and those that run in another way | Read that change before you merge |
 
 A change that you [sent back](#send-a-patch-back) needs no other branch. The new job takes
 the place of the first one there, and what only the first one changed goes back to how it was.
 
 When more jobs are done, run it again. It takes in your newest commits first and
-skips what is there. `--onto` names another branch or commit to start from. A job
+skips what is there. If those commits change a file that a job on the branch needs, or push a job
+out, the own check of each job that this concerns runs once more. One that began with a job that
+is gone goes too if its check fails now. `--onto` names another branch or commit to start from. A job
 that an older Spool added does not know its folder, so run the command there and
 name the pool with `--pool`.
 

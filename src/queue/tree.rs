@@ -355,7 +355,12 @@ impl Tree {
 
     /// Take back what makes a check fail here that nobody ran before it landed.
     pub(super) fn sift(&self, base: &str) -> Result<Vec<String>> {
-        self.go(self.join(base, &[]))
+        self.leave_out(base, &[])
+    }
+
+    /// The same, and these changes in any case. Returns all that are gone with it.
+    pub(super) fn leave_out(&self, base: &str, changes: &[String]) -> Result<Vec<String>> {
+        self.go(self.join(base, changes))
     }
 
     fn go(&self, to: Result<(String, Vec<String>)>) -> Result<Vec<String>> {
@@ -1459,6 +1464,12 @@ impl Tree {
         ensure!(out.success, "git {} failed", args[0]);
         let names = String::from_utf8(out.stdout)?;
         Ok(names.split_terminator('\0').map(str::to_owned).collect())
+    }
+
+    /// The files that are not the same in two commits.
+    pub(super) fn between(&self, a: &str, b: &str) -> Result<BTreeSet<String>> {
+        let names = self.listed(&["diff-tree", "-r", "--name-only", "-z", a, b])?;
+        Ok(names.into_iter().collect())
     }
 
     /// The files that a commit changed.
