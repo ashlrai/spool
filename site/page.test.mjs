@@ -969,7 +969,7 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(page.locator('.stage canvas')).toHaveCount(1)
     await expect(page.locator('.words .hole canvas')).toHaveCount(0)
     await expect(page.locator('.hole canvas')).toHaveCount(1)
-    await expect(page.locator('.step').nth(1).locator('h2')).toHaveCSS('opacity','0')
+    await expect(page.locator('.step').nth(1).locator('h2')).toHaveCSS('opacity','1')
     await expect(page.locator('.step:has(.night) p a')).toHaveCSS('opacity','1')
     const hero=page.locator('.story > .step .hole canvas')
     await expect(hero).toBeVisible()
@@ -989,19 +989,37 @@ describe('site pages', { concurrency: 6 }, () => {
     }))
     const afterHero=()=>canvas.evaluate(el=>el.getBoundingClientRect().top>=document.querySelector('.story > .step').getBoundingClientRect().bottom)
     assert.ok(await afterHero())
-    const [map,night,loop]=await page.locator('.hole').evaluateAll(els=>els.slice(1).map(e=>e.getBoundingClientRect().top+scrollY))
-    const anchors=[map,map+(night-map)*.55,night,loop]
+    const anchors=await page.locator('.track').evaluate(el=>{
+      const top=el.getBoundingClientRect().top+scrollY-document.querySelector('.top').getBoundingClientRect().bottom
+      const travel=el.clientHeight-el.querySelector('.stage').clientHeight
+      return Array.from({length:4},(_,i)=>top+i*travel/3)
+    })
     const captions=await page.locator('.step').evaluateAll(steps=>steps.map(step=>[step.querySelector('h1,h2').textContent,step.querySelector('p').textContent]))
     const caption=page.locator('.stage-caption')
     const scroll=async y=>page.evaluate(y=>scrollTo({top:y,behavior:'instant'}),y)
     const frame=()=>canvas.evaluate(el=>el.frame)
+    let visualTop
     const at=async i=>{
       await scroll(anchors[i]);await expect(canvas).toBeInViewport({ratio:1})
       await expect(caption.locator('h2')).toHaveText(captions[i][0])
       await expect(caption.locator('p')).toHaveText(captions[i][1])
       await expect(caption).toBeInViewport({ratio:1})
-      assert.ok(await caption.evaluate(el=>el.getBoundingClientRect().top>=el.previousElementSibling.getBoundingClientRect().bottom-1))
+      assert.ok(await caption.evaluate(el=>{
+        const box=el.getBoundingClientRect(), visual=el.previousElementSibling.getBoundingClientRect(), stage=el.parentElement.getBoundingClientRect()
+        const header=document.querySelector('.top').getBoundingClientRect(), first=document.querySelector('.words').getBoundingClientRect()
+        const center=(visual.top+box.bottom)/2
+        return box.top>=visual.bottom-1&&header.top>=-1&&stage.top>=header.bottom-1&&
+          stage.bottom>=innerHeight-2&&box.bottom<=innerHeight&&first.top>=stage.bottom-1&&
+          Math.abs(center-(stage.top+stage.bottom)/2)<16
+      }), 'header, whole centered chapter, and next section never overlap')
+      await expect(page.locator('.top .button')).toBeInViewport({ratio:1})
+      const y=await canvas.evaluate(el=>el.getBoundingClientRect().top-el.parentElement.getBoundingClientRect().top)
+      visualTop ??= y
+      assert.ok(Math.abs(y-visualTop)<=1,`chapter copy never shifts the picture: ${y} vs ${visualTop}`)
     }
+    await scroll(anchors[0]-height*.25)
+    await expect(page.locator('.top .button')).toBeInViewport({ratio:1})
+    assert.ok(await page.locator('.stage').evaluate(el=>el.getBoundingClientRect().top>document.querySelector('.top').getBoundingClientRect().bottom))
     await at(0)
     await expect(hero).not.toBeInViewport()
     const restingHero=await hero.evaluate(el=>el.toDataURL())
@@ -1024,18 +1042,51 @@ describe('site pages', { concurrency: 6 }, () => {
     await at(2);await expect.poll(async()=> (await frame()).graph).toBe(1)
     assert.ok(!(await frame()).labels)
     await at(3);await expect.poll(()=>loopDrawn(canvas)).toBe(true)
+    await scroll(anchors[3]+height*.55)
+    assert.ok(await page.locator('.stage').evaluate(el=>{
+      const r=el.getBoundingClientRect()
+      return r.bottom<innerHeight&&document.querySelector('.words').getBoundingClientRect().top>=r.bottom
+    }), 'the rail releases naturally before the real chapter details')
+    await expect(page.locator('.top .button')).toBeInViewport({ratio:1})
     await at(2);await expect.poll(async()=> (await frame()).graph).toBe(1)
     await scroll(mid);await expect.poll(()=>canvas.evaluate(el=>el.toDataURL())).toBe(partial)
     await at(1);await expect.poll(async()=> (await frame()).labels).toBe(1)
     await at(0);await expect.poll(async()=> (await frame()).tilted).toBeGreaterThan(10)
     await scroll(0);await expect.poll(afterHero).toBe(true)
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1))
-    await page.locator('.words summary').first().focus()
+    const disclosure=page.locator('.words summary').first()
+    await disclosure.focus()
+    await expect(disclosure).toBeInViewport({ratio:1})
+    assert.ok(await disclosure.evaluate(el=>{
+      const r=el.getBoundingClientRect()
+      return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))&&
+        r.top>=document.querySelector('.top').getBoundingClientRect().bottom-1
+    }), 'focused disclosure is unobscured after the story')
     await page.keyboard.press(browser.browserType().name()==='webkit'?'Alt+Tab':'Tab')
     await expect(page.locator('.step:has(.night) p a')).toBeFocused()
     await page.emulateMedia({reducedMotion:'reduce'});await expect(page.locator('.hole.live')).toHaveCount(4)
     await expect(page.locator('.stage canvas')).not.toBeVisible()
+    await expect(page.locator('.top')).toHaveCSS('position','absolute')
     await expect(page.locator('.step').nth(1).locator('h2')).toHaveCSS('opacity','1')
+  },providerFrames))
+
+  test('The mobile rail still fits after the visible viewport changes', () => withPage({
+    viewport:{width:320,height:568},reducedMotion:'no-preference',hasTouch:true,
+  },async page=>{
+    const stage=page.locator('.stage'),caption=page.locator('.stage-caption'),hero=page.locator('.story > .step .hole canvas')
+    await expect(hero).toBeVisible()
+    for (const height of [660,568]) {
+      await page.setViewportSize({width:320,height})
+      await expect.poll(()=>stage.evaluate(el=>Math.abs(el.clientHeight+document.querySelector('.top').getBoundingClientRect().height-innerHeight))).toBeLessThan(2)
+      await stage.evaluate(el=>{
+        const track=el.parentElement,r=track.getBoundingClientRect(),head=document.querySelector('.top').getBoundingClientRect().bottom
+        scrollTo({top:r.top+scrollY-head+(track.clientHeight-el.clientHeight)*2/3,behavior:'instant'})
+      })
+      await expect(caption.locator('h2')).toHaveText('A good night’s work')
+      await expect(caption).toBeInViewport({ratio:1})
+      await expect(page.locator('.top .button')).toBeInViewport({ratio:1})
+      assert.ok(await caption.evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight&&el.previousElementSibling.getBoundingClientRect().bottom<=el.getBoundingClientRect().top+1))
+    }
   },providerFrames))
 
   test('A late script resumes the same stage without changing the scroll distance', () => withPage({
@@ -1085,7 +1136,7 @@ describe('site pages', { concurrency: 6 }, () => {
     const canvas=page.locator('.stage canvas')
     await expect(page.locator('.story')).toHaveClass(/continuous/)
     const before=await canvas.evaluate(el=>el.toDataURL())
-    await page.locator('.hole').last().evaluate(el=>scrollTo({top:el.getBoundingClientRect().top+scrollY,behavior:'instant'}))
+    await page.locator('.track').evaluate(el=>scrollTo({top:el.getBoundingClientRect().bottom+scrollY-innerHeight,behavior:'instant'}))
     await expect.poll(()=>canvas.evaluate(el=>el.toDataURL())).not.toBe(before)
     await expect(canvas).toBeInViewport({ratio:1})
     await expect(page.locator('.stage canvas')).toHaveCount(1)

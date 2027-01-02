@@ -13,6 +13,7 @@ function story(canvas) {
   const root = one('.story'), steps = all('.step'), holes = all('.hole'), marks = all('[data-mark]')
   const still = matchMedia('(prefers-reduced-motion: reduce)'), dark = matchMedia('(prefers-color-scheme: dark)'), small = matchMedia('(max-width: 900px)')
   const portrait = matchMedia('(orientation:portrait)')
+  const header=one('.top'),track=one('.track'),stage=one('.stage')
   const POINTS = 24, CELL = 128, ROW = 8
   const sprite = new Image(), logo = new Image(), beads = document.createElement('canvas')
   let films = [], fresh = [], ctx = canvas.getContext('2d'), W, H, wide, whole, color, tools, groups, spots = [], hot = -1, asked = 0, seed
@@ -81,18 +82,30 @@ function story(canvas) {
     seed = 11
     continuous = !wide && portrait.matches && !still.matches
     root.classList.toggle('continuous', continuous)
-    caption.hidden=true
-    for (const [i,hole] of holes.entries()) hole.style.visibility=continuous&&i?'hidden':''
-    for (const [heading,body] of words.slice(1)) {
-      heading.style.opacity=continuous?'0':''
-      if (!one('a,button,input',body)) body.style.opacity=continuous?'0':''
-    }
-    canvas.style.height=continuous?'46svh':''
-    for (const control of all('.story a,.story summary,.story button')) control.style.scrollMarginTop=continuous?'70svh':''
-    const track=one('.track'), stage=one('.stage')
-    Object.assign(track.style,{display:continuous?'block':'',top:continuous?`${holes[1].getBoundingClientRect().top-root.getBoundingClientRect().top}px`:'',zIndex:continuous?'2':'',pointerEvents:continuous?'none':''})
-    Object.assign(stage.style,{height:continuous?'70svh':'',background:continuous?'var(--paper)':'',overflow:continuous?'visible':''})
+    caption.hidden=!continuous
+    // The pinned visual gets its own scroll lane after the hero. The real
+    // chapter controls remain in normal document flow, below that lane.
+    Object.assign(header.style,{position:continuous?'fixed':'',background:continuous?'var(--paper)':'',paddingTop:continuous?'max(12px,env(safe-area-inset-top))':'',paddingBottom:continuous?'12px':''})
+    const top=header.getBoundingClientRect().height, view=CSS.supports('height','100dvh')?'100dvh':'100svh'
+    document.documentElement.style.scrollPaddingTop=continuous?`${top}px`:''
+    for (const [i,hole] of holes.entries()) hole.style.display=continuous&&i?'none':''
+    one('.pin').style.setProperty('--tail',continuous?'0px':'')
+    Object.assign(track.style,{display:continuous?'block':'',position:continuous?'relative':'',inset:continuous?'auto':'',height:continuous?'calc(246svh + 42px)':'',pointerEvents:continuous?'none':''})
+    Object.assign(stage.style,{top:continuous?`${top}px`:'',height:continuous?`calc(${view} - ${top}px)`:'',display:continuous?'flex':'',flexDirection:continuous?'column':'',justifyContent:continuous?'center':'',background:continuous?'var(--paper)':'',overflow:continuous?'visible':''})
+    Object.assign(canvas.style,{height:continuous?`min(54svh,calc(${view} - ${top+150}px))`:'',flexShrink:continuous?'0':''})
+    Object.assign(caption.style,{textAlign:continuous?'center':'',background:continuous?'var(--wash)':'var(--paper)',margin:continuous?'0 16px 12px':'',padding:continuous?'14px 16px':'0 20px 12px',borderRadius:continuous?'20px':'',minHeight:'',display:continuous?'grid':'',alignContent:continuous?'center':''})
     if (continuous) {
+      // Reserve the tallest chapter once, so a text change cannot move the
+      // picture under the reader's eyes at the crossing.
+      let tallest=0
+      for (const [heading,body] of words) {
+        title.textContent=heading.textContent;copy.textContent=body.textContent
+        tallest=max(tallest,Math.ceil(caption.getBoundingClientRect().height))
+      }
+      caption.style.minHeight=`${tallest}px`
+      const [heading,body]=words[Math.round(phoneWhere()??0)]
+      title.textContent=heading.textContent;copy.textContent=body.textContent
+      canvas.style.height=`min(54svh,${max(1,stage.clientHeight-tallest-20)}px)`
       size(canvas)
       const box = {x:16,y:8,w:W-32,h:H-16}
       tell(box)
@@ -381,11 +394,9 @@ function story(canvas) {
 
   function phoneWhere() {
     if (root.getBoundingClientRect().bottom <= 0) return null
-    const [map,night,loop] = holes.slice(1).map(hole=>hole.getBoundingClientRect().top+scrollY)
-    const positions=[map,map+(night-map)*.55,night,loop]
-    for (let i=1;i<positions.length;i++) if (scrollY < positions[i])
-      return i-1+clamp((scrollY-positions[i-1])/(positions[i]-positions[i-1]))
-    return 3
+    const {top,bottom,height}=track.getBoundingClientRect(), head=header.getBoundingClientRect().bottom
+    if (bottom<=head) return null
+    return 3*clamp((head-top)/max(1,height-stage.clientHeight))
   }
 
   function trace(line) {
@@ -753,8 +764,11 @@ function story(canvas) {
     await Promise.race([document.fonts.ready, new Promise(done => setTimeout(done, 1500))])
     if (calm) steps[0].append(play)
     paint()
-    const size = new ResizeObserver(measure)
+    let sizeFrame=0
+    const size = new ResizeObserver(()=>{sizeFrame ||= requestAnimationFrame(()=>{sizeFrame=0;measure()})})
     for (const el of [canvas, ...holes, ...all('.step > :not(details)')]) size.observe(el)
+    size.observe(header)
+    size.observe(stage)
     watch.observe(canvas)
     addEventListener('scroll', () => { wind(); ask() }, {passive: true})
     portrait.addEventListener('change', measure)
