@@ -125,6 +125,14 @@ impl Teammate {
         self.web
     }
 
+    /// How Spool writes to it: as its entry says, or else by the first address that it has.
+    fn writes(&self) -> Option<&str> {
+        let own = self.feed().map(|(_, _, channel)| channel);
+        own.or(self.messages.as_ref().map(|_| "messages"))
+            .or(self.app.as_ref().map(|_| "app"))
+            .or(self.web.then_some("web"))
+    }
+
     pub(crate) fn app(&self) -> Option<(&str, &str)> {
         Some((self.app.as_deref()?, self.worker.as_deref()?))
     }
@@ -143,6 +151,10 @@ const JOBS: &str = "teammate-jobs.json";
 const READER: &str = include_str!("../../adapters/answers.py");
 const WEB: &str = include_str!("../../adapters/duet_web.py");
 const NO_MAC: &str = "Only a Mac can write in Messages.";
+/// Where one of them reads and answers, as people call it.
+pub(crate) const MESSAGES: &str = "Messages";
+const ITS_APP: &str = "its app";
+const ITS_PAGE: &str = "its chat on the web";
 
 /// What a line does with the issue it is about.
 #[derive(Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
@@ -511,7 +523,7 @@ fn send_on(
     name: &str,
     text: &str,
 ) -> Result<Result<(), String>> {
-    match of.feed().map(|(_, _, channel)| channel) {
+    match of.writes() {
         Some("web") => send_web(state, text),
         Some("app") => match send_app(pool, state, name, of, text)? {
             Ok(()) => Ok(Ok(())),
@@ -522,16 +534,6 @@ fn send_on(
             let to = of.messages.as_deref().context("messages")?;
             send(state, to, text)
         }
-        None if of.messages.is_some() => {
-            let to = of.messages.as_deref().context("messages")?;
-            send(state, to, text)
-        }
-        None if of.app.is_some() => match send_app(pool, state, name, of, text)? {
-            Ok(()) => Ok(Ok(())),
-            Err(_) if of.web() => send_web(state, text),
-            Err(why) => Ok(Err(why)),
-        },
-        None if of.web() => send_web(state, text),
         None => {
             bail!("the pool has no address of {name}. Put it there as `messages`, `app` or `web`")
         }
@@ -886,7 +888,7 @@ fn hear_messages(pool: &Pool, state: &Path, heard: &mut Heard) -> Result<bool> {
             Last {
                 at: at.min(now()),
                 asks: needs(&text),
-                place: "Messages",
+                place: MESSAGES,
             },
         );
         let lines = all.get_mut(name).context("talk")?;
@@ -932,7 +934,6 @@ fn hear_apps(pool: &Pool, state: &Path, heard: &mut Heard) -> Result<()> {
         if !of.answers {
             continue;
         }
-        const WEB: &str = "its chat on the web";
         let (text, place) = if let Some(app) = of.app.as_deref() {
             let worker = of.worker.clone().or_else(|| {
                 pool.resources.iter().find_map(|(worker, r)| {
@@ -945,16 +946,16 @@ fn hear_apps(pool: &Pool, state: &Path, heard: &mut Heard) -> Result<()> {
             match worker.zip(of.chat.as_deref()).and_then(|(worker, chat)| {
                 hands::read_app(&hands::pool_file(state), state, &worker, app, chat).ok()
             }) {
-                Some(text) => (text, "its app"),
+                Some(text) => (text, ITS_APP),
                 None if of.web() => match web(state, "read", "") {
-                    Ok(said) => (said.text, WEB),
+                    Ok(said) => (said.text, ITS_PAGE),
                     Err(_) => continue,
                 },
                 None => continue,
             }
         } else if of.web() {
             match web(state, "read", "") {
-                Ok(said) => (said.text, WEB),
+                Ok(said) => (said.text, ITS_PAGE),
                 Err(_) => continue,
             }
         } else {
@@ -1349,7 +1350,9 @@ pub(crate) struct Stop {
     pub name: String,
     pub issue: Option<u64>,
     pub at: u64,
-    /// Why Messages took nothing. Without this it gave no answer and lost its issue.
+    /// Where Spool writes to it.
+    pub place: &'static str,
+    /// Why nothing went out there. Without this it gave no answer and lost its issue.
     pub why: Option<String>,
 }
 
@@ -1362,15 +1365,20 @@ pub(crate) fn stops(pool: &Pool, state: &Path) -> Vec<Stop> {
         let last = all.get_mut(name)?.pop()?;
         // Whoever wrote it heard that it did not go out.
         last.issue?;
-        // Another computer can do nothing about Messages on a Mac.
-        let refused = of.messages.is_some()
-            && last.sent == Some(false)
-            && last.why.as_deref() != Some(NO_MAC);
+        // Another computer can do nothing about Messages or an app on a Mac.
+        let elsewhere = |why: &str| [NO_MAC, hands::NO_MAC].contains(&why);
+        let refused = last.sent == Some(false) && !last.why.as_deref().is_some_and(elsewhere);
         let silent = last.step == Step::Back && (of.work().is_some() || of.feed().is_some());
         (of.reach().is_some() && (refused || silent)).then(|| Stop {
             name: name.clone(),
             issue: last.issue,
             at: last.at,
+            // What its app did not take went to its page after that.
+            place: match of.writes() {
+                Some("messages") => MESSAGES,
+                Some("app") if !of.web() => ITS_APP,
+                _ => ITS_PAGE,
+            },
             why: last.why.filter(|_| refused),
         })
     };

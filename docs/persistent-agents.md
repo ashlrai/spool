@@ -67,8 +67,8 @@ whose list allows the app:
 and not the name of the app itself. Spool writes and listens there only
 while the title of the window, a heading or the selected row says that name. Large and small
 letters and digits do not matter. While another chat is open, Spool writes nothing, keeps
-nothing of what it says, and asks you to open the right one. The same goes for an entry
-without `chat`.
+nothing of what it says, and asks you in [your inbox](#when-it-needs-you) to open the right
+one. The same goes for an entry without `chat`, such as one from before Spool asked for it.
 
 `spool teammates --go-on` then hands over, thanks and asks through that app, and
 opens the app in the background when it has no window.
@@ -235,7 +235,7 @@ goes from there by itself once it is over:
 
 | What happened | What you do |
 | --- | --- |
-| macOS did not let Spool write in Messages, or Messages did not take it | Allow it where the entry says, then **Send it now** |
+| Messages, its app or its page did not take what Spool wrote, or its entry names no `chat` | Do what the entry in the inbox says, then **Send it now** |
 | It gave no answer to two questions and lost its issue | See what is wrong in its app or chat, then **Give it work again** |
 | It wrote "Waiting for" on GitHub, and Spool [does not answer it](#when-it-asks-something) | **Answer it on GitHub**. Spool cannot see your answer before the agent goes on, so **I answered it** takes the entry away |
 | It wrote "Waiting for" in Messages | Answer it there, then **I answered it** |

@@ -1096,6 +1096,135 @@ fn what_messages_refused_waits_in_the_inbox_until_it_went_out() {
 }
 
 #[test]
+fn what_an_app_refused_waits_in_the_inbox_with_its_own_reason_until_it_went_out() {
+    // As the docs had it before an entry named its chat.
+    let mut place = Place::new(json!({
+        "duet":{"kind":"claude-duet","project":"acme/app","app":"Chat","worker":"one","work":"agent ready"},
+        "dot":{"kind":"chatgpt-dot","project":"acme/app","messages":"+15550100000","work":"agent ready"},
+        "scout":{"kind":"instinct","project":"acme/app","app":"Chat","chat":"Scout","worker":"one","work":"agent ready"}}));
+    let root = place.root().canonicalize().unwrap();
+    fs::create_dir_all(root.join("Apps/Chat.app")).unwrap();
+    place.pool["resources"]["one"]["apps"] = json!([root.join("Apps/Chat.app")]);
+    let put = |name: &str, what: &str| fs::write(root.join(name), what).unwrap();
+    let none = json!({"nodes":[]});
+    let ready = [12, 13, 14, 15].map(|n| labeled(n, "Yes."));
+    let quiet = json!({"pullRequests":none,"issues":none,"b0":none,"b1":none,"b2":none});
+    put("answer", &quiet.to_string());
+    put(
+        "ready",
+        &json!({"issues":{"nodes":ready},"refs":none}).to_string(),
+    );
+    put("state", "open");
+    put("says", "-1743");
+    place.run(&["teammates", "--go-on"]).unwrap();
+    let asks = |place: &Place| {
+        let row = |e: &Value| (e["ask"].as_str().unwrap().to_owned(), e["why"].to_string());
+        waits(place).iter().map(row).collect::<Vec<_>>()
+    };
+    let all = asks(&place);
+    for (who, why) in [
+        ("OpenAI Dot in Messages.", "Automation"),
+        (
+            "Claude Duet in its app.",
+            "as `chat` into the entry of duet",
+        ),
+        ("Instinct in its app.", "Open the chat Scout in Chat."),
+    ] {
+        let ask = format!("Let Spool write to {who}");
+        assert!(
+            all.iter().any(|(a, w)| *a == ask && w.contains(why)),
+            "{who} {all:?}"
+        );
+    }
+    assert_eq!(all.len(), 3, "{all:?}");
+    let entry = waits(&place);
+    let entry = entry
+        .iter()
+        .find(|e| e["ask"].as_str().unwrap().contains("Duet"));
+    let id = entry.unwrap()["id"].as_str().unwrap().to_owned();
+    // Nobody named the chat yet, so it still waits.
+    let refused = place.run(&["inbox", "answer", &id, "1"]).unwrap_err();
+    assert!(refused.contains("which chat in Chat"), "{refused}");
+    assert_eq!(asks(&place).len(), 3);
+    place.pool["teammates"]["duet"]["chat"] = json!("Chat");
+    place.run(&["inbox", "answer", &id, "1"]).unwrap();
+    let left = asks(&place);
+    assert!(
+        left.len() == 2 && !left.iter().any(|(ask, _)| ask.contains("Duet")),
+        "{left:?}"
+    );
+    let lines = place.run(&["teammates", "--talk", "duet"]).unwrap()["lines"].take();
+    assert_eq!(lines.as_array().unwrap().len(), 1, "it was said once");
+    assert_eq!(
+        (&lines[0]["step"], &lines[0]["sent"]),
+        (&json!("hand"), &json!(true))
+    );
+}
+
+#[test]
+fn what_the_page_of_one_did_not_take_waits_in_the_inbox_too() {
+    let place = on_the_web(&json!({"reply":"","texts":["Ready."],"off":true}));
+    place.run(&["teammates", "--go-on"]).unwrap();
+    let entry = waits(&place).remove(0);
+    assert_eq!(
+        entry["ask"],
+        "Let Spool write to Claude Duet in its chat on the web."
+    );
+    assert!(
+        entry["why"].as_str().unwrap().contains("a limit"),
+        "{entry}"
+    );
+    let page = json!({"reply":"","texts":["Ready."]}).to_string();
+    fs::write(place.root().join("web.json"), page).unwrap();
+    let id = entry["id"].as_str().unwrap();
+    place.run(&["inbox", "answer", id, "1"]).unwrap();
+    assert_eq!(waits(&place), Vec::<Value>::new());
+}
+
+/// An app of a Mac is out of reach on any other computer, and nobody there can change that.
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn nobody_is_asked_about_an_app_on_a_computer_that_has_none() {
+    let app = App::new("pool.json");
+    let root = app.place.root();
+    let pool = fs::read(root.join("pool.json")).unwrap();
+    let mut pool: Value = serde_json::from_slice(&pool).unwrap();
+    pool["teammates"]["duet"] = json!({"kind":"claude-duet","project":"acme/app","app":"Chat",
+        "chat":"Chat","worker":"one","work":"agent ready"});
+    fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+    let none = json!({"nodes":[]});
+    let ready = json!({"issues":{"nodes":[labeled(12, "Yes.")]},"refs":none});
+    let quiet = json!({"pullRequests":none,"issues":none,"b0":none});
+    for (name, what) in [("answer", quiet), ("ready", ready)] {
+        fs::write(root.join(name), what.to_string()).unwrap();
+    }
+    fs::write(root.join("state"), "open").unwrap();
+    let spool = |args: &[&str]| {
+        let path = std::env::var("PATH").unwrap();
+        let path = format!("{}:{path}", root.join("bin").display());
+        let out = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .args(args)
+            .current_dir(root)
+            .env("HOME", root)
+            .env("PATH", path)
+            .env_remove("SPOOL_HANDS_DESK")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    spool(&["teammates", "--go-on"]);
+    let talk = spool(&["teammates", "--talk", "duet"]);
+    assert!(
+        talk["lines"][0]["why"].as_str().unwrap().contains("macOS"),
+        "{talk}"
+    );
+    let all = spool(&["inbox"]);
+    let mut all = all["entries"].as_array().unwrap().iter();
+    assert!(all.all(|entry| entry["kind"] != "mate"));
+}
+
+#[test]
 fn one_that_lost_its_issue_gets_work_again_when_a_person_says_so() {
     let place = Place::new(json!({"dot":{"kind":"chatgpt-dot","project":"acme/app",
         "messages":"+15550100000","work":"agent ready"}}));

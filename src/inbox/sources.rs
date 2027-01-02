@@ -1863,8 +1863,13 @@ impl<'a> See<'a> {
             .into_iter()
             .partition(|stop| stop.why.is_some());
         let mut out = vec![];
-        // It is one Messages, whoever it is for.
-        if let Some(why) = refused.first().and_then(|stop| stop.why.as_deref()) {
+        // It is one Messages, whoever it is for. In an app or on a page each has a chat of its own.
+        let mut places = BTreeMap::<_, Vec<_>>::new();
+        for stop in &refused {
+            let own = (stop.place != teammates::MESSAGES).then_some(&*stop.name);
+            places.entry((own, stop.place)).or_default().push(stop);
+        }
+        for ((own, place), refused) in places {
             let names: Vec<_> = refused.iter().map(|stop| &*stop.name).collect();
             let titles: Vec<_> = names.iter().map(|name| title(name)).collect();
             let send = resume("Send it now", "Sending…", &names);
@@ -1874,9 +1879,9 @@ impl<'a> See<'a> {
                 answers: vec![send.here()],
                 ..Entry::new(
                     "mate",
-                    "messages",
-                    format!("Let Spool write to {} in Messages.", titles.join(" and ")),
-                    why,
+                    &own.map_or("messages".into(), |name| format!("{name}-refused")),
+                    format!("Let Spool write to {} in {place}.", titles.join(" and ")),
+                    refused[0].why.as_deref().unwrap_or_default(),
                 )
             });
         }

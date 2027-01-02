@@ -99,7 +99,7 @@ other kinds they offer it below the first. In a terminal, put commas between the
 | A full disk | See [what takes the space](storage.md) |
 | [Other apps](hands.md) that this Mac does not let agents use | Allow it in System Settings, or do without it |
 | A message or a change from a [teammate](team.md) | Answer it, or read the change |
-| A [persistent agent](persistent-agents.md#when-it-needs-you) that waits for you on GitHub, that gave no answer and lost its issue, that Messages on this Mac may not write to, or whose answers macOS keeps closed | Answer it on GitHub, give it work again, or send what did not go out |
+| A [persistent agent](persistent-agents.md#when-it-needs-you) that waits for you on GitHub, that gave no answer and lost its issue, that Spool cannot write to in Messages, in its app or on its page, or whose answers macOS keeps closed | Answer it on GitHub, give it work again, or send what did not go out |
 | A message of yours to a [channel](bus.md) | Read and send it, or do not send it |
 | The [improvement loop](improve.md) | Answer a [session in the cloud](hosted.md), or stop one that only you can stop, leave a pull request closed, look at why a release or a check fails, or at what [keeps changes waiting](improve.md#shorten-what-takes-the-longest) |
 | A [change from a stranger](strangers.md) that cannot land by itself | Open it on GitHub, or leave it |

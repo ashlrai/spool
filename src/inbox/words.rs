@@ -599,7 +599,7 @@ pub(super) const WORDS: &[Words] = &[
 
     Words { of: "mate.refused", several: "",
         ask: "", why: "",
-        answers: &[way("resume", "", "Do this once Messages may take it. Spool sends what waits.", "What waited went out in Messages.")],
+        answers: &[way("resume", "", "Do this once that is repaired. Spool sends what waits.", "What waited went out.")],
         best: "",
         nothing: "If you do nothing, it gets no work from Spool. All others go on." },
     Words { of: "mate.silent", several: "",
