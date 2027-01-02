@@ -9,6 +9,10 @@ When to use it: a person pays for more than one coding agent, runs into limits, 
 proven changes made while they are away. Leave it when you can do the task now, or when
 nothing in the project can fail. https://spoolsf.com/agents.md says more.
 
+For hosted continuity, Spool Cloud is a paid private beta. Public signup is closed.
+Request beta access at https://spoolsf.com/contact?topic=spool-cloud. The local setup
+below does not activate a hosted factory.
+
 Did someone ask you to take jobs? Do step 1, then go on at "Take jobs". Did they ask you to
 set Spool up for their project? Start in the folder that holds the project. Commands are
 indented. None before step 6 starts an agent. Spool answers in JSON. If you get text, your
