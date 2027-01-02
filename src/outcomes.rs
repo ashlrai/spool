@@ -973,7 +973,12 @@ mod tests {
     /// Its maker refused the model, or the sign-in was over. No agent worked.
     #[test]
     fn a_call_that_nobody_took_is_no_job_of_its_agent() {
-        for (stage, counts) in [("no_model", 0), ("signed_out", 0), ("invalid_json", 1)] {
+        for (stage, counts) in [
+            ("no_model", 0),
+            ("signed_out", 0),
+            ("no_connection", 0),
+            ("invalid_json", 1),
+        ] {
             let events = json!([
                 event("dispatch", 1, json!({"step":1})),
                 event("worker_stopped", 1, json!({"worker":"fast","stage":stage})),

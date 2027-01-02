@@ -208,6 +208,13 @@ const HARMLESS: &[&[&str]] = &[
     ],
 ];
 
+/// What a check gets that runs in no sandbox. Behind a proxy it can install nothing without the
+/// way to the internet, and would refuse what is right. It has the rights of the person in any
+/// case. The address of a proxy can hold a password, so a sandbox does not get it.
+pub(crate) fn variables(named: impl IntoIterator<Item = String>) -> Vec<String> {
+    named.into_iter().chain(transport::network()).collect()
+}
+
 /// Run one check in its fresh folder, inside the sandbox if the pool names one.
 pub(crate) fn run(
     pool: &Pool,
@@ -218,7 +225,8 @@ pub(crate) fn run(
 ) -> Result<Output> {
     let check = &*crate::upkeep::renewed(check);
     let Some(inside) = &pool.check_inside else {
-        return ends_with_spool(|| checked(check, dir, timeout_ms, env));
+        let env = variables(env.iter().cloned());
+        return ends_with_spool(|| checked(check, dir, timeout_ms, &env));
     };
     // The sandbox would take it for an option of its own, and could open up. The
     // env at the end of one would take it for a variable, and could run nothing.

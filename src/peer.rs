@@ -151,10 +151,11 @@ pub struct Options {
     #[arg(long, conflicts_with = "install")]
     check: bool,
     /// Install or update only the exact standard adapter just reviewed.
-    #[arg(long, requires = "expect")]
+    #[arg(long, requires = "expect", group = "change")]
     install: bool,
-    /// The review_sha256 from --check on this peer.
-    #[arg(long, requires = "install", conflicts_with = "check")]
+    /// The review_sha256 from --check on this peer. With --restore, the sha256 of a checkpoint
+    /// that is newer than it looks, because a clock was set.
+    #[arg(long, requires = "change", conflicts_with = "check")]
     expect: Option<String>,
     /// Refuse a changed pool before connecting.
     #[arg(long)]
@@ -162,14 +163,14 @@ pub struct Options {
     /// Write the allowlisted queue checkpoint for a standby. Offline.
     #[arg(
         long,
-        conflicts_with_all = ["host", "check", "install", "expect", "expect_pool"]
+        conflicts_with_all = ["host", "check", "install", "expect_pool"]
     )]
     checkpoint: bool,
     /// Parse a checkpoint file and reject unknown versions or fields.
     #[arg(long, requires = "checkpoint", conflicts_with = "restore")]
     read_checkpoint: Option<PathBuf>,
     /// Go on with the jobs of a checkpoint file here, or take back what another computer did.
-    #[arg(long, requires = "checkpoint", value_name = "FILE")]
+    #[arg(long, requires = "checkpoint", value_name = "FILE", group = "change")]
     restore: Option<PathBuf>,
 }
 
@@ -507,7 +508,7 @@ pub fn run(pool: &Pool, path: &Path, state: &Path, opts: Options) -> Result<Valu
             return checkpoint::read_file(file);
         }
         if let Some(file) = opts.restore.as_deref() {
-            return checkpoint::restore(state, path, file);
+            return checkpoint::restore(state, path, file, opts.expect.as_deref());
         }
         return checkpoint::export(state);
     }

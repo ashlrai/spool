@@ -12,11 +12,11 @@ const LEAST: usize = 3;
 /// numbers have to stand alone, and signs have spaces around them, as in `a < b` and not `List<A>`.
 const TURNS: &str = "==|!=\n!=|==\n===|!==\n!==|===\n<|>=\n>=|<\n>|<=\n<=|>\n&&|||\n|||&&\n\
     and|or\nor|and\ntrue|false\nfalse|true\nTrue|False\nFalse|True\n0|1\n1|2\n2|3\n*|/\n/|*\n\
-    -|+\n-=|+=";
+    -|+\n-=|+=\neq|ne\nne|eq";
 /// A sum can also be a text or a list, which has nothing to take away. Where no compiler looks,
 /// the tests notice that only if they get there.
 const SUMS: &str = "+|-\n+=|-=";
-const FREE: &str = "py js mjs cjs jsx rb php lua ex exs";
+const FREE: &str = "py js mjs cjs jsx rb php lua ex exs pl pm";
 const TYPED: &str =
     "ts mts cts tsx rs go java kt kts scala c h cc cpp cxx hpp hh cs swift dart zig";
 
@@ -236,6 +236,11 @@ mod tests {
                 "0:1 <:>=",
             ),
             ("a.c", "#include <a.h>\nint *p = a * 2; // 1\n", "*:/ 2:3"),
+            (
+                "a.pm",
+                "return $a eq 'x == 1' && $n > 0 ? 1 : 0; # 1 == 2\n",
+                "eq:ne &&:|| >:<= 0:1 1:2 0:1",
+            ),
             ("a.md", "1 == 2", ""),
             ("Makefile", "a: 1 == 2", ""),
         ] {

@@ -2487,9 +2487,12 @@ fn a_teammate_is_heard_in_its_app_however_much_stands_there() {
     app.says(&["The check fails in line 12.".into()]);
     assert_eq!(app.heard().0, "The check fails in line 12.");
 
-    // What Spool or a person writes there is no answer.
+    // What Spool or a person writes there is no answer. Nobody sits behind an app that is a
+    // file, so nobody waits 45 seconds for one.
+    let began = std::time::Instant::now();
     let (good, said) = app.spool("pool.json", &["teammates", "--write", "duet"]);
     assert!(good, "{said}");
+    assert!(began.elapsed() < Duration::from_secs(30));
     let mut now = app.app();
     now["texts"].as_array_mut().unwrap().retain(|t| t != "");
     now["field"] = json!("Waiting for your confirmation");

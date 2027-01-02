@@ -380,7 +380,7 @@ export function useSpool(initialPanel=window.innerWidth>=1140){
       if(!challenge)throw Error('No offline examples found. Try again.')
     }
     const ws=await call<Workspace>({op:'practice',challenge})
-    select(ws);tell('Practice case verified locally. Open Changes to inspect the result.')
+    select(ws);tell('Practice case verified locally. Open Work, then Changes, to inspect the result.')
   })
   const create=(factory:Factory)=>perform(async()=>{
     const setup=await call<Setup|null>({op:'create',factory})
