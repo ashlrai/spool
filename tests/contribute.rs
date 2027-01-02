@@ -2851,7 +2851,8 @@ fn two_requests_in_a_row_that_were_closed_let_the_project_rest() {
     let why = lab.inbox()[0]["why"].as_str().unwrap().to_owned();
     assert!(why.contains("Two requests in a row were closed"), "{why}");
     lab.spool(&["contribute", "owner/project", "--go-on"]);
-    // What was closed before that is settled.
+    // What was closed before that is settled, and so is what was closed in that second.
+    thread::sleep(Duration::from_millis(1100));
     round(5, "CLOSED", 5);
     round(6, "CLOSED", 6);
     round(7, "CLOSED", 6);
@@ -2977,6 +2978,7 @@ fn no_job_begins_before_somebody_read_what_the_last_one_took() {
         let asked = &mut kept["asked"]["grok"][0];
         *asked = json!(asked.as_u64().unwrap() - 700);
         fs::write(books, kept.to_string()).unwrap();
+        thread::sleep(Duration::from_millis(1100));
         lab.later();
     }
     let percent: Vec<_> = lab

@@ -53,7 +53,7 @@ class Orca(unittest.TestCase):
     def git(folder, *words):
         argv = ["git", "-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
                 "-C", str(folder), *words]
-        return subprocess.run(argv, check=True, capture_output=True, encoding="utf-8").stdout
+        return subprocess.run(argv, check=True, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8").stdout
 
     def run_adapter(self, *extra, notes=None, repository=None, code=0):
         argv = ["orca_import.py", "--repository", str(repository or self.repo)]
@@ -103,6 +103,53 @@ class Orca(unittest.TestCase):
         if os.name != "nt":
             self.assertEqual(self.out.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.state(), before)
+        self.assertFalse((self.root / "ran").exists())
+
+    @unittest.skipIf(os.name == "nt", "the stand-ins are shell scripts")
+    def test_a_look_starts_no_program_that_the_project_names(self):
+        def program(name):
+            path = self.root / name
+            path.write_text(f'#!/bin/sh\necho {name} >> "{self.root}/ran"\ncat\n', encoding="utf-8")
+            path.chmod(0o755)
+            return str(path)
+
+        def busy():
+            return next(row for row in self.run_adapter()["worktrees"] if row["path"] == str(self.repo))["uncommitted"]
+
+        inner = self.repo / "inner"
+        self.git(self.root, "init", "-q", "-b", "main", str(inner))
+        for folder, name in ((inner, "y"), (self.repo, "x")):
+            (folder / ".gitattributes").write_text(f"* filter={name}\n", encoding="utf-8")
+            (folder / "file").write_text("1\n" * 99, encoding="utf-8")
+            self.git(folder, "add", ".")
+            self.git(folder, "commit", "-q", "-m", "filtered")
+            # As old as this, each file has to be read again.
+            os.utime(folder / "file", (1, 1))
+            self.git(folder, "config", f"filter.{name}.clean", program("clean"))
+        self.git(self.repo, "config", "core.fsmonitor", program("monitor"))
+        self.assertIs(busy(), False)
+        (self.repo / "file").write_text("2\n", encoding="utf-8")
+        self.assertIs(busy(), True)
+        self.assertFalse((self.root / "ran").exists())
+
+        # A file that looks moved, and its first place is not here.
+        blob = self.git(self.repo, "rev-parse", "HEAD:file").strip()
+        (self.repo / "moved").write_text("1\n" * 98, encoding="utf-8")
+        self.git(self.repo, "add", "moved")
+        self.git(self.repo, "rm", "-q", "-f", "--cached", "file")
+        for name, value in (("core.repositoryFormatVersion", "1"), ("extensions.partialClone", "origin"),
+                            ("remote.origin.promisor", "true"), ("remote.origin.url", str(self.root)),
+                            ("remote.origin.uploadpack", program("fetch")), ("protocol.file.allow", "always")):
+            self.git(self.repo, "config", name, value)
+        (self.repo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+        (self.root / "ran").unlink(missing_ok=True)
+        self.assertIsNone(busy())
+        self.assertFalse((self.root / "ran").exists())
+
+        # Nothing takes this name away.
+        (self.repo / ".gitattributes").write_text("* filter=x=y\n", encoding="utf-8")
+        self.git(self.repo, "config", "filter.x=y.clean", program("clean"))
+        self.assertIsNone(busy())
         self.assertFalse((self.root / "ran").exists())
 
     def test_a_change_after_the_preview_and_a_file_that_is_there_are_refused(self):

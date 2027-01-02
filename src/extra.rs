@@ -3,7 +3,7 @@
 //! four in the last hour when there may be no time to wait for calls to finish.
 use crate::{
     spec::{Map, Pool},
-    store::{Ledger, change, now},
+    store::{Ledger, change, now, went_by},
 };
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -68,7 +68,10 @@ fn plan(
     at: u64,
 ) -> Map<Extra> {
     let mut next = all.clone();
-    let quiet = |extra: &Extra| extra.refused_at.is_some_and(|then| at < then + HOUR);
+    let quiet = |extra: &Extra| {
+        let then = extra.refused_at;
+        then.is_some_and(|then| !went_by(then, HOUR, at))
+    };
     for (id, &(needs, ends_at)) in needed {
         // A key costs only what it is used for, and a computer has more tomorrow.
         let paid = |billing: &str| !matches!(billing, "api" | "local");
@@ -140,9 +143,9 @@ pub(crate) fn worked(ledger: &mut Ledger, pool: &Pool, group: &str, at: u64) {
     if let Some(extra) = ledger.extra.get_mut(group)
         && full
         && !extra.enough
-        && at >= extra.grown_at + HOUR / 4
+        && went_by(extra.grown_at, HOUR / 4, at)
         && extra.until > at
-        && extra.refused_at.is_none_or(|then| at >= then + HOUR)
+        && extra.refused_at.is_none_or(|then| went_by(then, HOUR, at))
     {
         extra.places += 1;
         extra.grown_at = at;

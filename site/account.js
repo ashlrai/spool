@@ -250,7 +250,8 @@ async function approve(csrf) {
 }
 
 if (location.origin === 'https://spoolsf.com') {
-  if ($('account-page')) loadAccount().then(({ account }) => account && confirming && confirmPayment())
+  if ($('account-page')) loadAccount().then(({ account }) => account && confirming && confirmPayment(),
+    () => status('Could not read your account. Reload this page to try again.'))
   if ($('device-page')) {
     // The command line shows the code, and a person types it from there.
     loadAccount().then(({ account, signedOut }) => {

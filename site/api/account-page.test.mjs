@@ -8,6 +8,7 @@ import { sha256 } from '../lib/cloud.mjs'
 import { memoryStore } from '../lib/store.mjs'
 import { handler as account } from './account.mjs'
 import { handler as approve } from './auth/device/approve.mjs'
+import { handler as poll } from './auth/device/poll.mjs'
 import { handler as start } from './auth/device/start.mjs'
 import { handler as signout } from './auth/signout.mjs'
 import { handler as cap } from './billing/cap.mjs'
@@ -37,7 +38,7 @@ async function world({ signedIn = true, broken = false, plans = pricing } = {}) 
   if (broken) store.ready = async () => { throw new Error('no database') }
   const options = { env, store, pricing: plans, fetcher: () => assert.fail('nobody asks Stripe here') }
   const functions = {
-    '/api/account': account(options), '/api/auth/device/approve': approve(options), '/api/auth/device/start': start(options),
+    '/api/account': account(options), '/api/auth/device/approve': approve(options), '/api/auth/device/start': start(options), '/api/auth/device/poll': poll(options),
     '/api/cloud/device': device, '/api/cloud/device/confirm': device, '/api/cloud/device/token': device,
     '/api/billing/usage': usage(options), '/api/billing/cap': cap(options), '/api/billing/checkout': checkout(options), '/api/auth/signout': signout(options), '/api/cloud/resources': resources, '/api/cloud/connect/revoke': revoke, '/api/cloud/unlink': unlink,
   }
@@ -45,7 +46,7 @@ async function world({ signedIn = true, broken = false, plans = pricing } = {}) 
     headers: { 'x-vercel-forwarded-for': '203.0.113.8', ...(rest.method ? { origin } : {}), ...(signedIn ? { cookie: 'spool_session=cookie' } : {}), ...headers },
     ...(rest.method ? { method: rest.method, body: rest.body } : {}),
   }))
-  return { store, post: async (path, body = {}) => (await call(path, { method: 'POST', body: JSON.stringify(body) })).json(), call }
+  return { store, post: async (path, body = {}) => (await call(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).json(), call }
 }
 
 /** The page as its script sees it. It has the elements of its file, and no others. */
@@ -86,9 +87,9 @@ for (const [path, begin, codes] of [
     assert.equal(page.$('device-signin').hidden, true)
     // A code of nobody first.
     assert.match(await page.press('00000000'), /^That code is not waiting/)
-    assert.equal((await store.deviceByHash(sha256(login.device_code), Date.now())).status, 'pending')
+    assert.equal((await store.deviceByUserCode(login.user_code, Date.now())).status, 'pending')
     assert.equal(await page.press(` ${login.user_code} `), 'The command line can finish signing in.')
-    assert.equal((await store.deviceByHash(sha256(login.device_code), Date.now())).status, 'approved')
+    assert.equal((await store.deviceByUserCode(login.user_code, Date.now())).status, 'approved')
     if (codes) assert.ok((await post(codes, { device_code: login.device_code })).device_token)
   })
 
@@ -116,12 +117,28 @@ for (const [path, begin, codes] of [
   })
 }
 
+test('a yes to one sign-in gives no key of the other', async () => {
+  const { store, post } = await world()
+  const ways = {
+    account: { begin: '/api/auth/device/start', key: '/api/auth/device/poll', gives: 'token' },
+    cloud: { begin: '/api/cloud/device', key: '/api/cloud/device/token', gives: 'device_token' },
+  }
+  for (const [way, other] of [['account', 'cloud'], ['cloud', 'account']]) {
+    const login = await post(ways[way].begin)
+    await store.approveDevice((await store.deviceByUserCode(login.user_code, Date.now())).device_hash, 'u1')
+    for (const code of [login.device_code, `${way}:${login.device_code}`]) {
+      assert.deepEqual(Object.keys(await post(ways[other].key, { device_code: code })), ['error'])
+    }
+    assert.ok((await post(ways[way].key, { device_code: login.device_code }))[ways[way].gives])
+  }
+})
+
 test('the code of the other sign-in is shown the page where it belongs', async () => {
   const { store, post, call } = await world()
   const login = await post('/api/cloud/device')
   const page = await open('/account/device', call)
   assert.match(await page.press(login.user_code), /^That code is not waiting here\. The one from spool cloud login belongs on the page Allow this computer\./)
-  assert.equal((await store.deviceByHash(sha256(login.device_code), Date.now())).status, 'pending')
+  assert.equal((await store.deviceByUserCode(login.user_code, Date.now())).status, 'pending')
   // The page has the way there, and only one of the two pages asks for the code of that command.
   const [other, right] = ['account', 'cloud'].map(name => readFileSync(new URL(`../${name}-device.html`, import.meta.url), 'utf8'))
   assert.match(other, /The one from <code>spool cloud login<\/code> belongs on <a href="\/cloud\/device">/)
@@ -157,6 +174,25 @@ test('the account page shows who is signed in', async () => {
   assert.equal(page.$('account-user').hidden, false)
   assert.equal(page.$('account-guest').hidden, true)
   assert.deepEqual(page.$('account-factories').kids.map(kid => kid.textContent), ['fac_1'])
+})
+
+test('the first account request distinguishes a failed read from signing out', async () => {
+  for (const [answer, message] of [
+    [() => Promise.reject(new TypeError('no network')), 'Could not read your account. Reload this page to try again.'],
+    [() => Response.json({ error: 'Sign-in is unavailable' }, { status: 503 }), 'Sign-in is unavailable'],
+    [() => Response.json({ error: 'signed_out' }, { status: 401 }), ''],
+  ]) {
+    const calls = []
+    const page = await open('/account', (path, options) => {
+      calls.push([path, options.method ?? 'GET'])
+      return answer()
+    })
+    assert.equal(page.$('account-status').textContent, message)
+    assert.equal(page.$('account-user').hidden, true)
+    assert.equal(page.$('account-guest').hidden, false)
+    assert.equal(page.at(), null)
+    assert.deepEqual(calls, [['/api/account', 'GET']])
+  }
 })
 
 test('whoever is signed in ends a link, a connection and every sign-in from the account page', async () => {
