@@ -724,6 +724,27 @@ fn it_goes_on_after_a_restart_and_the_next_sign_in() {
     place.end();
 }
 
+#[test]
+fn another_pool_that_was_tried_in_the_same_folder_is_not_missed_at_the_next_sign_in() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    // The system knows one pool for each folder, the one that was named last.
+    let other = place.at("try.json");
+    fs::copy(place.at("pool.json"), &other).unwrap();
+    let args = "--pool try.json service start --name try usage --watch 60";
+    place.json(&args.split(' ').collect::<Vec<_>>());
+    place.json(&["service", "stop", "try"]);
+    place.until("end of the other one", || place.kept() == ["usage"]);
+    fs::remove_file(other).unwrap();
+    let old = place.supervisor();
+    place.system("power-off");
+    place.until("end of the old one", || !kill(old, 0));
+    assert_eq!(place.status()["starts_at_sign_in"], true);
+    place.system("sign-in");
+    place.until_status("usage", "running");
+    place.end();
+}
+
 /// `spool service status` says to give such a line to `spool service start`.
 #[test]
 fn a_kept_command_is_shown_as_somebody_would_type_it() {

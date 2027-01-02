@@ -961,18 +961,24 @@ fn linked(path: &Path, mut links: u8) -> PathBuf {
     out
 }
 
-/// Whether the pool is there. A disk can come later than the sign-in, but what
-/// is missing in the home folder was deleted.
-pub fn await_pool(pool: &Path) -> bool {
+/// The pool to begin with, once it is there. A disk can come later than the sign-in, but what
+/// is missing in the home folder was deleted. The system knows only the pool of whoever asked
+/// last, and what is kept going for another one in that folder goes on without that.
+pub fn await_pool(pool: &Path) -> Option<PathBuf> {
     let home = env::home_dir().and_then(|home| home.canonicalize().ok());
     while let Ok(false) = pool.try_exists() {
+        let book = load(&pool.with_file_name(".spool")).unwrap_or_default();
+        let mut others = book.wanted().map(|(_, kept)| &kept.order.pool);
+        if let Some(other) = others.find(|other| other.exists()) {
+            return Some(other.clone());
+        }
         let target = linked(pool, 40);
         if home.as_ref().is_some_and(|home| target.starts_with(home)) {
-            return false;
+            return None;
         }
         thread::sleep(Duration::from_secs(5));
     }
-    true
+    Some(pool.to_owned())
 }
 
 static KEPT: AtomicBool = AtomicBool::new(false);

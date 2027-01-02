@@ -540,7 +540,7 @@ fn stale_reading(pool: &Pool, state: &std::path::Path) -> Result<bool> {
     }))
 }
 
-fn app(cli: Cli) -> Result<Value> {
+fn app(mut cli: Cli) -> Result<Value> {
     awake::allow_sleep(cli.allow_sleep);
     let Some(cmd) = cli.command else {
         return help::hello(&cli.pool);
@@ -680,8 +680,11 @@ fn app(cli: Cli) -> Result<Value> {
             action: service::Action::Run { .. }
         }
     );
-    if wakes && !service::await_pool(&cli.pool) {
-        return Ok(Value::Null);
+    if wakes {
+        let Some(pool) = service::await_pool(&cli.pool) else {
+            return Ok(Value::Null);
+        };
+        cli.pool = pool;
     }
     let path = cli.pool.canonicalize().with_context(|| {
         format!(
