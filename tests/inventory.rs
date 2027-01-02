@@ -1621,6 +1621,26 @@ fn ambiguous_tool_update_holds_until_observed_and_is_never_replayed() {
 
 #[cfg(unix)]
 #[test]
+fn an_update_that_never_began_is_tried_again() {
+    let p = Pool::new();
+    let attempt = |state: &str, current: &str| {
+        let mut said = software(p.now);
+        let row = &mut said["tools"]["codex"];
+        (row["state"], row["current"]) = (json!(state), json!(current));
+        p.stub("ssh", &said);
+        let args = "upkeep apply --tool codex --expect-current 1.0.0 --expect-available 1.1.0";
+        let args: Vec<_> = args.split(' ').chain(["--host", PEER]).collect();
+        let said: Value = serde_json::from_slice(&p.command(&args).stdout).unwrap();
+        said["status"].clone()
+    };
+    // Its start took too long, and an older Spool called that unknown.
+    assert_eq!(attempt("unknown", "1.0.0"), "unknown");
+    assert_eq!(attempt("blocked", "1.0.0"), "blocked");
+    assert_eq!(attempt("updated", "1.1.0"), "updated");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_tool_that_is_held_back_keeps_no_other_from_its_update() {
     let p = Pool::new();
     let ready = &software(p.now)["tools"]["codex"];

@@ -534,9 +534,10 @@ struct Receipt {
 }
 
 impl Receipt {
-    /// Nobody knows how it ended, so nothing repeats it.
+    /// Nobody knows how it ended, so nothing repeats it. An older Spool wrote `unknown` when
+    /// its first look failed, before it touched anything.
     fn held(&self) -> bool {
-        matches!(self.status.as_str(), "started" | "failed" | "unknown")
+        matches!(self.status.as_str(), "started" | "failed")
     }
 }
 
