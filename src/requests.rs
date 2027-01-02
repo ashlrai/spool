@@ -136,6 +136,27 @@ struct Ask {
     settings: Option<(PathBuf, Value)>,
 }
 
+/// An older Spool had one file for each project on GitHub, whatever a reader looked for there. One
+/// that looks for the same goes on where that one was.
+fn carry(old: &Path, file: &Path, settings: &Value) {
+    let cursor = |file: &Path| file.with_extension("json.cursor");
+    let looks_for = |settings: &Value| {
+        let words = [&settings["repository"], &settings["name"]].map(|word| {
+            let word = word.as_str().unwrap_or_default();
+            word.to_lowercase()
+        });
+        let kinds = settings["templates"].as_object();
+        (
+            words,
+            kinds.map(|kinds| kinds.keys().cloned().collect::<Vec<_>>()),
+        )
+    };
+    let same = || read(old).is_ok_and(|old: Value| looks_for(&old) == looks_for(settings));
+    if !cursor(file).exists() && same() {
+        let _ = crate::store::rename(&cursor(old), &cursor(file));
+    }
+}
+
 pub fn run(options: &Options, state: &Path) -> Result<Value> {
     let folder = state.join(FOLDER);
     fs::create_dir_all(&folder)?;
@@ -146,6 +167,10 @@ pub fn run(options: &Options, state: &Path) -> Result<Value> {
     options.from.usable()?;
     let _alone = lock(&folder.join(format!(".{}.lock", ask.name)))?;
     if let Some((file, settings)) = &ask.settings {
+        if let Place::Github { repo, .. } = &options.from {
+            let old = format!(".github-{}.json", repo.to_lowercase().replace('/', "-"));
+            carry(&folder.join(old), file, settings);
+        }
         save(file, settings)?;
     }
     let mut good = false;
@@ -265,13 +290,17 @@ impl Place {
                 pull_request,
                 name,
             } => {
-                let place = format!("github-{}", repo.to_lowercase().replace('/', "-"));
-                let mut missions = json!({});
+                // Several can go on side by side for one project, and each has its own place in
+                // the list of events.
+                let (mut missions, mut place) = (json!({}), format!("{repo} {name}"));
                 for (kind, path) in [("mention", mention), ("pull_request", pull_request)] {
                     if let Some(path) = path {
                         missions[kind] = absolute(path)?.into();
+                        place += &format!(" {kind}");
                     }
                 }
+                let place = digest(place.to_lowercase().as_bytes());
+                let place = format!("github-{}", &place[..12]);
                 let file = folder.join(format!(".{place}.json"));
                 let settings = json!({"repository":repo,"name":name,"limit":AT_ONCE,
                     "templates":missions,"drafts":out});

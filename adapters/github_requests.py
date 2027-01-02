@@ -283,11 +283,11 @@ def draft(template, kind, info, repo, name, at):
     return dict(template, goal=text[:LONGEST].rstrip())
 
 
-def origin(kind, info, repo, made):
+def origin(kind, info, cfg, made):
     """Who asked for what, and where, for whoever decides about the draft."""
     text = info["body"] if kind == "mention" else info["title"]
     return {"version": 1, "kind": "github_request", "by": "@" + info["by"],
-            "place": f"{repo}#{info['number']}", "link": info["url"], "request": text,
+            "place": f"{cfg['repo']}#{info['number']}", "link": info["url"], "request": text, "reader": cfg["reader"],
             "draft_sha256": digest(written(made)), "note": info["note"]}
 
 
@@ -310,6 +310,8 @@ def renew(cfg, waiting):
             # Spool quotes what others wrote, so no line of theirs begins like this.
             words = re.split(r"(?m)^(?=GitHub: @)", json.loads(old)["goal"])[-1]
             mine = row["place"].rpartition("#")[0].casefold() == cfg["repo"].casefold()
+            # Two readers of one project can have a mission each.
+            mine = mine and row.get("reader", cfg["reader"]) == cfg["reader"]
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
         # A draft that somebody changed stays, and so does one of an older Spool.
@@ -412,7 +414,7 @@ def configure(path):
         mark = under(base, cursor)
     else:
         raise Failed('The "cursor" path must be a string.')
-    return dict(repo=repo, name=name, limit=limit, templates=templates, drafts=keep, cursor=mark)
+    return dict(repo=repo, name=name, limit=limit, templates=templates, drafts=keep, cursor=mark, reader=file.name)
 
 
 def read_cursor(path):
@@ -519,7 +521,7 @@ def process(cfg, raw, since=None, ask=None):
         (cfg["drafts"] / "from").mkdir(parents=True, exist_ok=True)
         new = draft(cfg["templates"][kind], kind, info, cfg["repo"], cfg["name"], where[0])
         # The draft comes last, so none is ever there without its origin.
-        write(cfg["drafts"] / "from", name, origin(kind, info, cfg["repo"], new))
+        write(cfg["drafts"] / "from", name, origin(kind, info, cfg, new))
         made = write(cfg["drafts"], name, new)
         if made is not None:
             drafts.append(made.name)

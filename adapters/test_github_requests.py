@@ -154,7 +154,7 @@ class GitHubRequestsTests(unittest.TestCase):
                          github_requests.digest((self.drafts / "mention-12-11.json").read_text()))
         self.assertEqual(origin, {
             "version": 1, "kind": "github_request", "by": "@maintainer", "place": "o/r#12",
-            "link": f"https://github.com/{REPO}/issues/12#c11", "request": "spool look at this",
+            "link": f"https://github.com/{REPO}/issues/12#c11", "request": "spool look at this", "reader": "requests.json",
             "note": "The job gets only these words, because GitHub did not show the issue."})
         origin = self.read("from/pull_request-13-12.json")
         self.assertEqual(origin["place"], "o/r#13")
@@ -183,9 +183,10 @@ class GitHubRequestsTests(unittest.TestCase):
         self.assertEqual((self.drafts / "from" / names[0]).stat().st_mtime_ns, at)
         self.assertEqual(self.read(names[1])["budget"], 7)
         self.assertEqual(self.read(names[2]), before[2])
-        # A look at another repository has another mission.
-        other = dict(cfg, repo="o/other", templates={"mention": dict(MISSION, goal="Something else.")})
-        self.assertEqual(github_requests.renew(other, names[:1]), 0)
+        # A look at another repository, or for another name, has another mission.
+        other = dict(cfg, templates={"mention": dict(MISSION, goal="Something else.")})
+        for own in ({"repo": "o/other"}, {"reader": "other.json"}):
+            self.assertEqual(github_requests.renew(dict(other, **own), names[:1]), 0)
 
     def test_a_link_leads_to_the_github_that_gave_it(self):
         """A company can have one on a host of its own."""

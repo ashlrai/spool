@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Output},
 };
 
@@ -94,8 +94,13 @@ impl Factory {
     }
 
     fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
         let path = std::env::var("PATH").unwrap();
-        Command::new(env!("CARGO_BIN_EXE_spool"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_spool"));
+        command
             .current_dir(self.root())
             .args(args)
             .env("HOME", self.root())
@@ -103,15 +108,26 @@ impl Factory {
             .env("BAD_KEY", "two words")
             .env("SPOOL_SLACK_TOKEN", "two words")
             .env_remove("LINEAR_API_KEY")
-            .env_remove("SPOOL_WORKER")
-            .output()
-            .unwrap()
+            .env_remove("SPOOL_WORKER");
+        command
     }
 
     fn json(&self, args: &[&str]) -> Value {
         let out = self.run(args);
         assert!(out.status.success(), "{args:?} {out:?}");
         serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    /// A file that a reader of GitHub has for itself, if there is one with this end.
+    fn own(&self, end: &str) -> Option<PathBuf> {
+        let files = fs::read_dir(self.root().join(".spool/requests")).unwrap();
+        let mut files = files.map(|file| file.unwrap().path()).filter(|path| {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            name.starts_with(".github-") && name.ends_with(end)
+        });
+        let first = files.next();
+        assert!(files.next().is_none());
+        first
     }
 
     fn look(&self) -> Value {
@@ -175,8 +191,7 @@ impl Factory {
 fn a_look_that_is_refused_leaves_the_one_that_goes_on_as_it_is() {
     let factory = Factory::new();
     factory.look();
-    let folder = factory.root().join(".spool/requests");
-    let settings = || fs::read_to_string(folder.join(".github-o-r.json")).unwrap();
+    let settings = || fs::read_to_string(factory.own(".json").unwrap()).unwrap();
     let before = settings();
     fs::copy(
         factory.root().join("project/fix.json"),
@@ -186,7 +201,7 @@ fn a_look_that_is_refused_leaves_the_one_that_goes_on_as_it_is() {
 
     let other = "project/other.json";
     let ask = ["requests", "github", "o/r", "--mention", other];
-    let goes_on = fs::File::open(folder.join(".github-o-r.lock")).unwrap();
+    let goes_on = fs::File::open(factory.own(".lock").unwrap()).unwrap();
     goes_on.lock().unwrap();
     assert!(factory.why(&ask).contains("busy"));
     assert_eq!(settings(), before);
@@ -262,6 +277,70 @@ fn a_request_that_waits_gets_the_mission_as_it_is_now() {
     let job = f.json(&["queue", "describe", "mention-7-4"]);
     let goal = job["goal"].as_str().unwrap();
     assert!(goal.contains("> spool keep the last row"), "{job}");
+}
+
+const OPENED: &str = r#"{"id":"9","type":"PullRequestEvent","created_at":"2026-12-30T02:00:00Z",
+    "payload":{"action":"opened","pull_request":{"number":9}}}"#;
+
+#[test]
+fn two_readers_of_one_project_each_hear_what_they_look_for() {
+    let f = Factory::new();
+    let pulls = [
+        "requests",
+        "github",
+        "o/r",
+        "--pull-request",
+        "project/fix.json",
+    ];
+    f.events(&[(1, "MEMBER", "spool do what was there before")]);
+    f.look();
+    f.json(&pulls);
+    f.events(&[(2, "MEMBER", "spool do this")]);
+    let mut events: Value =
+        serde_json::from_slice(&fs::read(f.root().join("events")).unwrap()).unwrap();
+    let opened: Value = serde_json::from_str(OPENED).unwrap();
+    events.as_array_mut().unwrap().insert(0, opened);
+    f.write("events", &events);
+    let pull = json!({"number":9,"title":"Faster","user":{"login":"ada"},"changed_files":1,
+        "head":{"repo":{"full_name":"o/r"}}});
+    f.write("repos-o-r-pulls-9", &pull);
+    let one = "1 new request waits for you. `spool inbox` shows it.";
+    assert_eq!(f.look()["summary"], one);
+    assert_eq!(f.json(&pulls)["summary"], one);
+    // And at the same time.
+    let kept = ["--for-seconds", "20"];
+    let mut kept = f.command(&[&pulls[..], &kept].concat()).spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let more = f.run(&["requests", "github", "o/r", "--mention", "project/fix.json"]);
+    kept.kill().unwrap();
+    kept.wait().unwrap();
+    assert!(more.status.success(), "{more:?}");
+    assert_eq!(f.titles().len(), 2);
+}
+
+/// Before, all that looked at one project had one file.
+#[test]
+fn a_reader_goes_on_where_it_was_before_the_update() {
+    for same in [true, false] {
+        let f = Factory::new();
+        f.events(&[(1, "MEMBER", "spool do what was there before")]);
+        f.look();
+        let folder = f.root().join(".spool/requests");
+        let cursor = folder.join(".github-o-r.json.cursor");
+        fs::rename(f.own(".cursor").unwrap(), &cursor).unwrap();
+        let settings = f.own(".json").unwrap();
+        let mut old: Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
+        fs::remove_file(settings).unwrap();
+        if !same {
+            // It looked for something else, so this one begins anew.
+            old["templates"] = json!({"pull_request":old["templates"]["mention"]});
+        }
+        fs::write(folder.join(".github-o-r.json"), old.to_string()).unwrap();
+        f.events(&[(2, "MEMBER", "spool do this")]);
+        let says = f.look()["summary"].take();
+        assert_eq!(cursor.exists(), !same);
+        assert_eq!(f.asked().len(), usize::from(same), "{says}");
+    }
 }
 
 /// Whoever pays for a review knows how much of the change its agent sees.

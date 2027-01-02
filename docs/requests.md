@@ -82,6 +82,9 @@ spool requests github OWNER/REPO --mention fix.json --pull-request review.json
 
 The first look only notes where it began. You are asked about what comes after it.
 
+Several of these can go on side by side for one project, such as one for comments and one for pull
+requests, or two that look for different names.
+
 ## Linear and Jira
 
 Every open issue with your label becomes a question, once.
