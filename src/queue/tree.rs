@@ -813,7 +813,7 @@ impl Tree {
         // In a copy of the index and without a look at the files. Of one that is stored with
         // other line ends than `.gitattributes` asks for since then, Git says that it has changed
         // in every fresh copy, and changes nothing there.
-        let room = tempfile::tempdir()?;
+        let room = crate::storage::Folder::new()?;
         let copy = room.path().join("index");
         fs::copy(
             self.dir

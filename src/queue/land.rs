@@ -108,7 +108,7 @@ impl Queue<'_> {
 pub(super) fn both_add(base: &str, one: &str, two: &str) -> Result<Option<String>> {
     // No line of a file begins like this, so none is taken for one of these marks.
     const WIDTH: usize = 77;
-    let dir = tempfile::tempdir()?;
+    let dir = crate::storage::Folder::new()?;
     let mut args = vec!["merge-file".to_owned(), "-p".into(), "--diff3".into()];
     args.push(format!("--marker-size={WIDTH}"));
     for (name, text) in [("one", one), ("base", base), ("two", two)] {

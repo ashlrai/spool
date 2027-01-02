@@ -75,7 +75,7 @@ pub(crate) fn diff_for(before: &Map<String>, after: &Map<String>, sha256: bool) 
     };
     let (before, after) = (&changed(before), &changed(after));
     let expected = hash(after)?;
-    let tmp = tempfile::tempdir()?;
+    let tmp = crate::storage::Folder::new()?;
     let root = tmp.path().canonicalize()?;
     let base = root.join("a");
     let next = root.join("b");

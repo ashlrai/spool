@@ -912,7 +912,7 @@ fn publish_child(
     child.guards.clear();
     child.verify_hints.clear();
     child.verify_failure_line = None;
-    let stage = tempfile::tempdir()?;
+    let stage = crate::storage::Folder::new()?;
     let mut body = Map::new();
     for name in &part.files {
         body.insert(name.clone(), files[name].clone());
@@ -943,7 +943,7 @@ fn publish_join(queue: &Queue, pool: &Pool, parent: &Entry, plan: &Plan) -> Resu
     mission.root = ".".into();
     // Nothing at all is no budget. `unpaid` sees to it that no agent is asked then.
     mission.budget = left(queue, &parent.id, mission.budget)?.max(1);
-    let stage = tempfile::tempdir()?;
+    let stage = crate::storage::Folder::new()?;
     materialize(stage.path(), &files)?;
     // Keep the original checks and the original capability requirements.
     let mut frozen = Snapshot::frozen(mission, stage.path(), pool)?;
