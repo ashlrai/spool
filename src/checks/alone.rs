@@ -20,6 +20,15 @@ const TOOLS: &[(&str, &str)] = &[
     ("rspec", "rb"),
     ("phpunit", "php"),
     ("pest", "php"),
+    ("mvn test", "java"),
+    ("mvnw test", "java"),
+    ("gradle test", "java"),
+    ("gradlew test", "java"),
+    ("sbt test", "scala"),
+    ("dotnet test", "cs"),
+    ("swift test", "swift"),
+    ("mix test", "exs"),
+    ("rake test", "rb"),
 ];
 /// What a cargo command takes along beside the named tests.
 const ALL: &str = "--all-targets --tests --lib --bins --examples --benches";
@@ -72,6 +81,23 @@ fn module(path: &str) -> Option<(&str, Vec<String>)> {
     })
 }
 
+/// The class that a file is named after, if it holds that. These tools ask for a class and not for
+/// a file.
+fn class<'a>(path: &'a str, folder: &Path) -> Option<&'a str> {
+    let name = path.rsplit('/').next()?.rsplit_once('.')?.0;
+    let text = fs::read_to_string(folder.join(path)).ok()?;
+    let mut words = text.split(|c: char| !c.is_alphanumeric() && c != '_');
+    words.any(|word| word == name).then_some(name)
+}
+
+/// The part of a project in Java that a file belongs to. Its code lies in `src` of that part.
+fn part(path: &str) -> Option<&str> {
+    match path.strip_prefix("src/") {
+        Some(_) => Some(""),
+        None => Some(path.split_once("/src/")?.0),
+    }
+}
+
 /// Whether this argument names tests, as a file, a folder or a pattern.
 fn names_tests(arg: &str) -> bool {
     let path = !arg.starts_with('-') && arg.contains(['/', '.']);
@@ -113,6 +139,7 @@ fn narrow(group: &Group, tests: &[&str], repo: &Path) -> Option<Vec<Vec<String>>
             .map(|to| vec![[to, local].concat()]);
     };
     let (head, tail) = run.split_at(at + 1);
+    let at_work = repo.join(folder.as_deref().unwrap_or(""));
     let mut tail = tail.to_vec();
     Some(match tool {
         "cargo test" | "cargo nextest run" => {
@@ -144,6 +171,65 @@ fn narrow(group: &Group, tests: &[&str], repo: &Path) -> Option<Vec<Vec<String>>
             tail.retain(|arg| !arg.contains("...") && !arg.starts_with('.'));
             let places: BTreeSet<_> = local.iter().map(place).collect();
             vec![[head, &tail, &places.into_iter().collect::<Vec<_>>()].concat()]
+        }
+        "mvn test" | "mvnw test" => {
+            let names: Vec<_> = local
+                .iter()
+                .map(|test| class(test, &at_work))
+                .collect::<Option<_>>()?;
+            let parts: BTreeSet<_> = local.iter().map(|test| part(test)).collect::<Option<_>>()?;
+            let mut more = vec![format!("-Dtest={}", names.join(","))];
+            if parts.iter().any(|part| !part.is_empty()) {
+                // The parts that it is built from have no such test.
+                more.push("-Dsurefire.failIfNoSpecifiedTests=false".into());
+                more.extend(["-pl".into(), Vec::from_iter(parts).join(","), "-am".into()]);
+            }
+            vec![[head, &more, &tail].concat()]
+        }
+        "gradle test" | "gradlew test" => {
+            let mut names = BTreeMap::<String, Vec<String>>::new();
+            for test in &local {
+                let (part, name) = (part(test)?, class(test, &at_work)?);
+                // Elsewhere the name of a part need not be that of its folder.
+                let begins = |file: &str| at_work.join(part).join(file).is_file();
+                if !begins("build.gradle") && !begins("build.gradle.kts") {
+                    return None;
+                }
+                let task = format!(":{part}:test").replace('/', ":").replace("::", ":");
+                let names = names.entry(task).or_default();
+                names.extend(["--tests".into(), name.to_owned()]);
+            }
+            let names = names
+                .into_iter()
+                .flat_map(|(task, names)| [vec![task], names].concat());
+            vec![[&head[..at], &Vec::from_iter(names), &tail].concat()]
+        }
+        "sbt test" | "dotnet test" | "swift test" => {
+            let names = local.iter().map(|test| class(test, &at_work));
+            let names: Vec<_> = names.collect::<Option<_>>()?;
+            let (head, more) = match tool {
+                "sbt test" => (&head[..at], vec![format!("testOnly *{}", names.join(" *"))]),
+                "dotnet test" => {
+                    let names = names
+                        .iter()
+                        .map(|name| format!("FullyQualifiedName~{name}"));
+                    (
+                        head,
+                        vec!["--filter".into(), Vec::from_iter(names).join("|")],
+                    )
+                }
+                _ => {
+                    let names = names
+                        .iter()
+                        .flat_map(|name| ["--filter".into(), (*name).to_owned()]);
+                    (head, names.collect())
+                }
+            };
+            vec![[head, &more, &tail].concat()]
+        }
+        "rake test" => {
+            let one = |test| [head, &[format!("TEST={test}")], &tail].concat();
+            local.iter().map(one).collect()
         }
         _ => {
             let text = |test: &&str| fs::read_to_string(repo.join(test)).unwrap_or_default();
