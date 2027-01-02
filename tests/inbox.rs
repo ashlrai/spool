@@ -489,6 +489,39 @@ fn the_same_question_can_get_another_answer_when_it_is_asked_again() {
 }
 
 #[test]
+fn the_same_answer_reaches_an_agent_that_asks_again() {
+    let f = Factory::new(&["a"]);
+    f.add("name", json!({"budget":6}));
+    let ask = json!({"brief":QUESTION,"edits":{}});
+    f.says(&[ask.clone(), ask.clone(), ask.clone(), ask]);
+    f.work();
+    f.answer(&f.entry("question"), "1");
+    f.work();
+    let again = f.entry("question");
+    f.answer(&again, "1");
+    f.answer(&again, "1");
+    assert_eq!(heard(&f, "name"), ["quiet", "quiet"]);
+    f.work();
+    let note = |duplicate: bool| {
+        let sent = f.say(&["queue", "note", "name"], "Yes, do it.");
+        assert_eq!(sent["duplicate"], duplicate, "{sent}");
+    };
+    note(false);
+    note(true);
+    f.work();
+    note(false);
+    note(true);
+    f.work();
+    assert_eq!(f.job("name")["status"], "verified");
+    let calls = f.calls();
+    let goal = calls[4]["goal"].as_str().unwrap();
+    assert_eq!(goal.matches("The operator answers: quiet").count(), 2);
+    assert_eq!(goal.matches("Yes, do it.").count(), 2, "{goal}");
+    // Nobody waits for it now, so it is the same one.
+    note(true);
+}
+
+#[test]
 fn undo_asks_again_also_after_the_job_has_ended() {
     let f = Factory::new(&["a"]);
     f.add("name", json!({}));
