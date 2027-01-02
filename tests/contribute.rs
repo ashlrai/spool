@@ -771,6 +771,15 @@ fn spool_itself_is_checked_with_spool_check() {
     assert!(body(&lab.published()[0]).contains("Checks: spool check"));
 }
 
+/// A stand-in for a tool that runs tests. It only writes down how it was started.
+const RECORDS: &str = r#"#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+root = Path(__file__).parent
+with (root / "detected").open("a") as log:
+    print(json.dumps([Path(sys.argv[0]).name, *sys.argv[1:]]), file=log)
+"#;
+
 #[test]
 fn detected_checks_run_in_manifest_order_unless_overridden() {
     let python = &["python3", "-m", "pytest"][..];
@@ -859,17 +868,7 @@ fn detected_checks_run_in_manifest_order_unless_overridden() {
                 continue;
             }
             let stub = lab.dir().join(command[0]);
-            fs::write(
-                &stub,
-                r#"#!/usr/bin/env python3
-import json, sys
-from pathlib import Path
-root = Path(__file__).parent
-with (root / "detected").open("a") as log:
-    print(json.dumps([Path(sys.argv[0]).name, *sys.argv[1:]]), file=log)
-"#,
-            )
-            .unwrap();
+            fs::write(&stub, RECORDS).unwrap();
             fs::set_permissions(stub, fs::Permissions::from_mode(0o700)).unwrap();
         }
         let out = lab.invoke(
@@ -1000,6 +999,85 @@ fn the_packages_of_a_project_are_there_before_its_check() {
         fs::remove_file(lab.dir().join("detected")).unwrap();
         let round = lab.round(scenario(2));
         assert_eq!(lab.records("detected"), runs[1..2], "{round}");
+    }
+}
+
+#[test]
+fn what_else_names_the_tests_of_a_project_is_its_check() {
+    let unittest = "import unittest\n\n\nclass Code(unittest.TestCase):\n    pass\n";
+    for (files, label) in [
+        (
+            &[("Rakefile", "Rake::TestTask.new\n"), ("code.rb", "\n")][..],
+            "rake test",
+        ),
+        (&[("Makefile", "check:\n\t./run\n")], "make check"),
+        (
+            &[("t/code.t", "use Test::More;\n"), ("code.pm", "1;\n")],
+            "prove -lr t",
+        ),
+        (
+            &[("code.py", "\n"), ("tests/test_code.py", unittest)],
+            "python3 -m unittest discover -s tests",
+        ),
+        // What only reads the tests does not run them.
+        (
+            &[
+                (
+                    ".github/workflows/ci.yml",
+                    "jobs:\n  a:\n    steps:\n      - run: ruff check tests\n      - run: rake test\n",
+                ),
+                ("tests/code.txt", "\n"),
+            ],
+            "rake test",
+        ),
+        (
+            &[
+                (
+                    ".github/workflows/ci.yml",
+                    "jobs:\n  a:\n    steps:\n      - run: ruff check tests\n",
+                ),
+                ("tests/code.txt", "\n"),
+            ],
+            "",
+        ),
+        // That these pass says nothing.
+        (&[("code.py", "\n")], ""),
+        (&[("lib/code.py", "\n"), ("lib/__init__.py", "\n")], ""),
+        (&[("code.js", "\n")], ""),
+    ] {
+        let lab = Lab::new();
+        let source = lab.dir().join("source");
+        for (name, text) in files {
+            fs::create_dir_all(source.join(name).parent().unwrap()).unwrap();
+            fs::write(source.join(name), text).unwrap();
+        }
+        git(&source, &["add", "--all"]);
+        lab.rules("Run the tests.\n");
+        for tool in ["rake", "make", "prove"] {
+            let stub = lab.dir().join(tool);
+            fs::write(&stub, RECORDS).unwrap();
+            fs::set_permissions(stub, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let names = files.iter().map(|(name, _)| *name);
+        let names: Vec<_> = names.filter(|name| !name.starts_with('.')).collect();
+        let scenario = json!({"issues":[1],"manifests":names});
+        let out = lab.invoke(scenario, &["owner/project"], &["--yes"], "", false);
+        if label.is_empty() {
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(said.contains("Name the command after `--`"), "{said}");
+            continue;
+        }
+        let said = report(&out);
+        assert_eq!(said["opened"][0]["issue"], 1, "{label}: {said}");
+        let runs: Vec<Vec<String>> = lab
+            .records("detected")
+            .iter()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!([runs[0].join(" "), runs[1].join(" ")], [label, label]);
+        let sent = lab.published();
+        let said = body(&sent[0]);
+        assert!(said.contains(&format!("Checks: {label}")), "{said}");
     }
 }
 
