@@ -2,6 +2,7 @@
 //! over. That part is lost, so people and agents should know of it in time. The
 //! ledger has only the last reading. This keeps the ones before it.
 use crate::{
+    extra::Needed,
     flow::places::Worked,
     holdings::{self, called, parts},
     quota::Window,
@@ -1094,7 +1095,7 @@ impl<'a> View<'a> {
     ///
     /// If others take from the same plan too, a call looks dearer than it is. With more of
     /// them that is a smaller part of each, so it comes right by itself.
-    fn needed(&self, ledger: &Ledger) -> BTreeMap<String, (f64, u64)> {
+    fn needed(&self, ledger: &Ledger) -> Needed {
         let lost = self.unused();
         // What a person keeps of a limit is not for calls.
         let kept = |limit: &str| {
@@ -1125,7 +1126,8 @@ impl<'a> View<'a> {
             let more = more.then(|| f64::from(group.slots) + 1.0);
             let calls = least.into_iter().chain(more);
             let end = self.all[*longest].last()?.ends_at;
-            Some((id.clone(), (calls.reduce(f64::max)?, end)))
+            let over = self.at + (self.worked.hours_until(self.at, end) * HOUR as f64) as u64;
+            Some((id.clone(), (calls.reduce(f64::max)?, end, over)))
         };
         self.pool.groups.iter().filter_map(needs).collect()
     }
@@ -1145,8 +1147,7 @@ pub(crate) struct Standing {
     /// of it divided by the days with a shift until it ends. Nothing else keeps one busy hour
     /// from taking all.
     pub(crate) given: BTreeSet<String>,
-    /// How many calls at once use up each plan by its end, and when that is.
-    pub(crate) needed: BTreeMap<String, (f64, u64)>,
+    pub(crate) needed: Needed,
     /// Those of `early` that have less than a tenth left.
     pub(crate) last: BTreeSet<String>,
     /// Limits whose time begins with the first request, and there was none yet.

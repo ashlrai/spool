@@ -176,7 +176,8 @@ gives a plan or a credit one place more while something of it would be lost and 
 It counts how much an hour of a call takes of the plan, and stops at as many places as use
 it up by its end. They stay until then, whatever the forecast says meanwhile, and one goes
 only when fewer are enough. The next place follows only after a call ended well while all
-were taken, and at the earliest a quarter of an hour after the last. If a call is
+were taken, and at the earliest a quarter of an hour after the last. In the last hour in
+which a shift works before the end, up to four open at once. If a call is
 refused although something is left, there is one place fewer than before, never none, and
 no more for an hour. A limit that is used up is not such a refusal.
 

@@ -39,6 +39,14 @@ elif sys.argv[1] == "beside":
         print(json.dumps({"version": 1, "status": "quota_paused"}))
         sys.exit(75)
     print(json.dumps({"brief": "fixed", "edits": {"code": "fixed"}}))
+elif sys.argv[1] == "pair":
+    # Waits until another one works too, and says how many do.
+    json.load(sys.stdin)
+    (here / f"at-work-{time.time_ns()}").touch()
+    end = time.monotonic() + 15
+    while len(list(here.glob("at-work-*"))) < 2 and time.monotonic() < end: time.sleep(0.02)
+    with (here / "beside").open("a") as log: print(len(list(here.glob("at-work-*"))), file=log)
+    print(json.dumps({"brief": "fixed", "edits": {"code": "fixed"}}))
 elif sys.argv[1] == "slow-check":
     (here / "checking").touch()
     end = time.monotonic() + 20
@@ -688,6 +696,93 @@ fn a_plan_that_would_lose_something_gets_one_place_more() {
         ),
         "{why}"
     );
+}
+
+/// The call that runs can take longer than what is left of the week.
+#[test]
+fn another_place_opens_while_all_of_them_work() {
+    let plan = Plan::new();
+    let end = now() + DAY;
+    plan.day(50, 7000, end);
+    plan.read(7000, end, true);
+    let path = plan.0.path().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    pool["resources"].as_object_mut().unwrap().remove("local");
+    pool["actions"].as_object_mut().unwrap().remove("local");
+    pool["groups"].as_object_mut().unwrap().remove("machine");
+    pool["resources"]["opus"]["command"][4] = json!("pair");
+    plan.write("pool.json", &pool.to_string());
+    // Nobody knows yet what a call takes of the part that Spool may use, so there is one place.
+    plan.cli(&["pool", "--use", "80%"]);
+    for id in ["one", "two"] {
+        plan.cli(&["queue", "add", "mission.json", "--id", id]);
+    }
+    let shift = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(plan.0.path())
+        .env("SPOOL_CORES", "2")
+        .args(["queue", "work", "--all-in"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let at_work = || {
+        let files = fs::read_dir(plan.0.path()).unwrap();
+        let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
+        names.filter(|name| name.starts_with("at-work-")).count()
+    };
+    let until = Instant::now() + Duration::from_secs(20);
+    while at_work() == 0 && Instant::now() < until {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(at_work(), 1);
+    // Now it may use all of it, and some of that would be lost.
+    plan.cli(&["pool", "--use", "all"]);
+    let out = shift.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let beside = fs::read_to_string(plan.0.path().join("beside")).unwrap();
+    assert_eq!(beside, "2\n2\n");
+}
+
+/// What is left of a plan tells whether another place would help.
+#[test]
+fn a_shift_reads_its_plans_while_all_of_its_places_are_at_work() {
+    let plan = Plan::new();
+    let path = plan.0.path().join("pool.json");
+    let mut pool: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    pool["resources"].as_object_mut().unwrap().remove("local");
+    pool["actions"].as_object_mut().unwrap().remove("local");
+    pool["groups"].as_object_mut().unwrap().remove("machine");
+    pool["resources"]["opus"]["command"][4] = json!("held");
+    plan.write("pool.json", &pool.to_string());
+    for id in ["one", "two"] {
+        plan.cli(&["queue", "add", "mission.json", "--id", id]);
+    }
+    plan.write("hold", "");
+    let reset = now() + 3;
+    plan.write("left", &json!([5000, reset]).to_string());
+    let shift = Command::new(env!("CARGO_BIN_EXE_spool"))
+        .current_dir(plan.0.path())
+        .args(["queue", "work", "--all-in", "--for-seconds", "20"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let wait = |done: &dyn Fn() -> bool| {
+        let until = Instant::now() + Duration::from_secs(4);
+        while !done() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    wait(&|| plan.0.path().join("working").exists());
+    plan.write("left", &json!([9000, now() + 7 * DAY]).to_string());
+    wait(&|| now() > reset);
+    // It looks at once if something changed, and once a minute otherwise.
+    plan.cli(&["pool", "--use", "90%"]);
+    wait(&|| plan.history().contains("9000"));
+    let seen = plan.history();
+    plan.cli(&["queue", "stop"]);
+    fs::remove_file(plan.0.path().join("hold")).unwrap();
+    let out = shift.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(seen.contains("9000"), "{seen}");
 }
 
 #[test]

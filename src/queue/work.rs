@@ -1772,6 +1772,8 @@ fn consume(
     let watching = timed && (opts.discover.is_some() || !opts.feed.is_empty());
     let mut meters = meter::QueueMeters::default();
     let mut meter_keys = Map::new();
+    // The workers whose limits the last look read for the jobs that wait.
+    let mut asked = BTreeSet::new();
     let mut cache = Checks::default();
     let mut timeouts = outcomes::History::default();
     let mut checked = Map::<Wait>::new();
@@ -1783,6 +1785,7 @@ fn consume(
     let mut waiting_for_peer = BTreeSet::new();
     let mut skipped = Map::<String>::new();
     let mut next_scan = Instant::now();
+    let mut next_places = Instant::now();
     let watched = [
         "queue/active",
         "queue/registered",
@@ -2030,7 +2033,7 @@ fn consume(
             let latest = watched.each_ref().map(|path| saved(path));
             if latest != last_saved {
                 last_saved = latest;
-                next_scan = Instant::now();
+                (next_scan, next_places) = (Instant::now(), Instant::now());
             }
             // An edit can add places, so this also looks while all are busy.
             if !stopping && !handing_back && Instant::now() >= next_scan && !source.current() {
@@ -2056,6 +2059,7 @@ fn consume(
                         beside = Beside::new(queue, pool, opts);
                         most_now.set(most(pool));
                         (meter_keys, checked, skipped) = Default::default();
+                        asked.clear();
                         (cache, inbox) = Default::default();
                     }
                     Err(error) if timed => {
@@ -2070,6 +2074,28 @@ fn consume(
                 if source.current() {
                     (next_scan, told) = (Instant::now(), false);
                 }
+            }
+            // While all are at work, one more place can still use what would be lost. Once the
+            // first of them is done it may be too late.
+            if left
+                && !stopping
+                && !handing_back
+                && opts.permissions.all_in
+                && opts.jobs.is_none()
+                && room(&active) == 0
+                && Instant::now() >= next_places
+                && (!timed || Instant::now() < end)
+                && !queue.paused()?
+            {
+                next_places = Instant::now() + Duration::from_secs(60);
+                let mut ledger = Ledger::load(queue.state)?;
+                if timed && !pool.collectors.is_empty() {
+                    let (source, keys) = ((pool, queue.state), asked.iter().collect());
+                    meters.refresh_beside(scope, &mut readers, source, &mut ledger, &keys)?;
+                }
+                let standing = crate::leftover::standing(pool, queue.state, &ledger, now());
+                extra::look(pool, queue.state, &mut ledger, &standing.needed)?;
+                most_now.set(extra::all(&ledger, pool, now()));
             }
             let mut started = false;
             if !stopping
@@ -2522,6 +2548,7 @@ fn consume(
                         });
                         started = true;
                     }
+                    asked = seen;
                     // The jobs that waited for one that was split come into line with the next
                     // look, and no agent that ends would bring that about.
                     if whole && active.is_empty() && !interrupted()? {

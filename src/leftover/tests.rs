@@ -1391,7 +1391,7 @@ fn calls_beside(
     let worked = Worked::new(serde_json::from_value(hours.into()).unwrap(), NOW);
     let pool = pool();
     let view = View::new(&pool, history(all), &json!({"windows":{}}), NOW, worked);
-    view.needed(ledger).get(id).map(|(calls, _)| *calls)
+    view.needed(ledger).get(id).map(|(calls, ..)| *calls)
 }
 
 #[test]
@@ -1484,9 +1484,9 @@ fn what_no_shift_can_use_before_a_reset_at_night_is_used_before_that() {
         // So nothing of it is kept for judges, and it goes before others.
         assert!(view.early(true).is_empty() && view.early(false).is_empty());
         // Two hours are left for it, and not twelve. Each call looks a little dearer than it is.
-        let (calls, ends_at) = view.needed(&Ledger::default())["claude"];
+        let (calls, ends_at, over_at) = view.needed(&Ledger::default())["claude"];
         assert!((3.0..3.5).contains(&calls), "{calls}");
-        assert_eq!(ends_at, end);
+        assert_eq!((ends_at, over_at), (end, NOW + 2 * HOUR));
     }
     // At noon of the day after that there is time enough, and eight percent do not last.
     let week = history(vec![("claude-week", steady(10, 100, 800, end + DAY))]);
