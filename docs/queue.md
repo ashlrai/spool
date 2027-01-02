@@ -445,7 +445,7 @@ What only you can change is also in [your inbox](inbox.md), with a button for ea
 | --- | --- | --- |
 | `already_passing` | The check passed before anyone started | Write a check that fails without the change |
 | `blocked` with `no_agent_allowed` | Who could take it is off, not in the pool, or not allowed in this shift | Turn one on with `spool pool --on WORKER`, or start `queue work` with more permissions |
-| `blocked` with `no_eligible_route` | Nobody can take it | `spool queue status ID` gives the reason of each worker. Repair that. Then do the same as for `paused` |
+| `blocked` with `no_eligible_route` | Nobody can take it | `spool queue status ID` gives the reason of each worker. Repair that. If an account has used up its [`limit`](protocol.md#the-pool), raise that in the pool, since it does not start over. Then do the same as for `paused` |
 | `blocked` with `waiting_for_capacity` | Every plan that could take it is used up, or has nothing for it now: [the share that Spool may use](all-in.md#how-much-it-may-use) is reached, or [its last tenth](usage.md#more-at-once-before-it-is-lost) is kept | `spool queue status ID` says when one starts over, if a clock can tell. Then it is the same as for `paused` |
 | `blocked` with `disk_full` | The computers that could take it have no space left | [See what takes the space](storage.md). It goes on by itself once there is room |
 | `blocked` with `signed_out` | An agent that could take it is signed out | Sign in to it there, then run `spool access --refresh`. A running queue also finds out by itself, after about ten minutes |

@@ -2729,6 +2729,40 @@ fn a_job_for_which_every_plan_is_used_up_waits_for_room() {
     assert_eq!(q.json(&["status", "nobody"])["reason"], "no_agent_allowed");
 }
 
+/// That one counts all that the account ever does, so time changes nothing about it.
+#[test]
+fn a_job_whose_account_has_used_its_limit_in_the_pool_says_to_raise_it() {
+    let q = Queue::new();
+    q.edit_pool(|pool| {
+        pool["groups"]["a"]["limit"] = json!(1);
+        pool["windows"] = json!({"short":{"kind":"rolling","seconds":600,"limit":1}});
+        pool["groups"]["b"]["windows"] = json!(["short"]);
+    });
+    q.add("first", &["a"], 1);
+    q.add("other", &["b"], 1);
+    q.add("second", &["a"], 0);
+    q.add("either", &["a", "b"], 0);
+    q.json(&["work"]);
+    let job = q.json(&["status", "second"]);
+    let said = (&job["status"], &job["reason"]);
+    assert_eq!(said, (&json!("blocked"), &json!("no_eligible_route")));
+    let why = job["why"].as_str().unwrap();
+    assert!(
+        why.contains(
+            "a: quota exhausted in a, a limit that does not start over; raise it in the pool"
+        ),
+        "{why}"
+    );
+    assert!(!why.contains("`spool usage`"), "{why}");
+    // The other account is enough, and that one starts over.
+    let job = q.json(&["status", "either"]);
+    assert_eq!(job["reason"], "waiting_for_capacity", "{job}");
+
+    q.edit_pool(|pool| pool["groups"]["a"]["limit"] = json!(3));
+    q.json(&["work"]);
+    q.status("second", "verified", 1);
+}
+
 /// Nobody worked on it, and it cost nothing.
 #[test]
 fn a_call_that_the_provider_refused_takes_nothing_of_the_budget() {
