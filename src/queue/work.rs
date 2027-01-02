@@ -1285,6 +1285,7 @@ pub(super) fn run(queue: &Queue, pool: &Pool, pool_path: &Path, opts: &Options) 
         let Some((_edit, guard)) = admit(queue, opts.coordinator, &primary, generation)? else {
             return stopped();
         };
+        crate::again::belongs(queue.state);
         queue.init_active()?;
         queue.forget_dead_shifts();
         upkeep::older::forget(queue.state);
@@ -2214,7 +2215,7 @@ fn consume(
                         };
                         // Its agent did not start in an earlier shift. This one may find it,
                         // so the job need not wait for an answer of somebody else.
-                        let found = rec.not_started().is_some_and(|(at, id)| {
+                        let found = rec.stopped_for("not_started").is_some_and(|(at, id)| {
                             at <= began_at && pool.resources.get(id).is_some_and(finds)
                         });
                         if found {

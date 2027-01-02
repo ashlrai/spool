@@ -154,6 +154,14 @@ export const brandTones = {
   openhands: 'mono',
   pi: 'mono',
   warp: 'mono',
+  autohand: 'color',
+  'autohand-dark': 'color',
+  'command-code': 'color',
+  'oh-my-pi': 'color',
+  openclaude: 'color',
+  reasonix: 'color',
+  'rovo-dev': 'color',
+  'guide-hosted': 'mono',
 } as const
 
 type Key = keyof typeof brandTones

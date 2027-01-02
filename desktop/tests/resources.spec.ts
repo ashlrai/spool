@@ -461,3 +461,28 @@ test('three agents that are switched off one after the other all go off',async({
   for(const name of names)await main.getByRole('switch',{name,exact:true}).first().click()
   await expect.poll(()=>page.evaluate(()=>new Set((window as unknown as {off:string[]}).off).size)).toBe(3)
 })
+
+test('resource deadlines distinguish ended limits, future windows and old or unavailable readings',async({page})=>{
+  const now=offered.as_of
+  const plan={...offered.groups.xai,windows:[],used:100,limit:100,expires_at:null}
+  const reading:Reading={...offered.windows['grok-week'],observed_at:now-120,observed_remaining_bps:9500,remaining:9500,used:500,reset_at:now+7200,expires_at:null,valid_until:now+900}
+  const worker=(group:string,windows:string[]=[]):Worker=>({...offered.workers.codex,provider:null,account:null,uses:null,group,windows,observation:null})
+  const workers={expired:worker('expired'),due:worker('due'),future:worker('future'),undated:worker('undated'),reset:worker('plan',['reset']),resetDue:worker('plan',['resetDue']),old:worker('plan',['old']),unbegun:worker('plan',['unbegun']),unknown:worker('plan',['missing'])}
+  const snapshot:Snapshot={...offered,as_of:now,workers,accounts:[],disabled_workers:{},actions:{},eligible_actions:{},queue:{...offered.queue,jobs:[],away:[]},
+    groups:{plan,expired:{...plan,expires_at:now-1},due:{...plan,expires_at:now},future:{...plan,used:40,expires_at:now+7200},undated:{...plan,used:40}},
+    windows:{reset:reading,resetDue:{...reading,reset_at:now},old:{...reading,valid_until:now},unbegun:{...reading,unbegun:true},missing:{...reading,observed_at:null,observed_remaining_bps:null,remaining:0,used:null,valid_until:null,reset_at:null,error:'missing observation'}}}
+  await demo(page,{snapshot},now)
+  await visit(page,'Everything')
+  const left=(id:string)=>row(page,id).locator('.rsLeft')
+  await shot(page,'resource-deadlines')
+  await expect(left('expired')).toHaveText('0 of 100 leftEnded')
+  await expect(left('due')).toHaveText('0 of 100 leftEnded')
+  await expect(left('future')).toHaveText('60 of 100 leftEnds in 2h 0m')
+  await expect(left('undated')).toHaveText('60 of 100 leftYour limit for Spool')
+  await expect(left('reset')).toHaveText('95% leftResets in 2h 0m')
+  // At the reset boundary the observed balance becomes historical, never renewed or confirmed by the UI.
+  await expect(left('resetDue')).toHaveText('Was 95%Read 2m ago')
+  await expect(left('old')).toHaveText('Was 95%Read 2m ago')
+  await expect(left('unbegun')).toHaveText('95% leftHas not started')
+  await expect(left('unknown')).toHaveText('Usage unknownCheck usage')
+})

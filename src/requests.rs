@@ -148,6 +148,7 @@ pub fn run(options: &Options, state: &Path) -> Result<Value> {
     if let Some((file, settings)) = &ask.settings {
         save(file, settings)?;
     }
+    let mut good = false;
     loop {
         let began = Instant::now();
         let out = ask.once(state);
@@ -155,6 +156,12 @@ pub fn run(options: &Options, state: &Path) -> Result<Value> {
         if over() {
             return out;
         }
+        // Nobody reads what a kept one prints. It ends when a look fails and the last one did not
+        // go well either, so that its status and the inbox say why. The service starts it again.
+        if out.is_err() && !good && crate::service::kept() {
+            return out;
+        }
+        good = out.is_ok();
         // The other side or the network can be gone for a while.
         match out {
             Err(error) => eprintln!("{error:#}"),
@@ -321,9 +328,14 @@ impl Place {
     }
 }
 
+/// What Python runs. On Windows all of it has to fit into the command line.
+fn code(script: &str) -> String {
+    transport::uncommented(&transport::with_runtime(script))
+}
+
 impl Ask {
     fn once(&self, state: &Path) -> Result<Value> {
-        let script = transport::with_runtime(self.script);
+        let script = code(self.script);
         // Those without an answer follow the mission that they were made from.
         let gone = inbox::gone(state);
         let mut open = waiting(state);
@@ -485,6 +497,16 @@ pub(crate) fn drafts(state: &Path) -> Vec<Draft> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_look_fits_into_a_command_line_of_windows() {
+        for script in [GITHUB, TRACKER, SLACK] {
+            let code = code(script);
+            // A quote takes two letters there. This leaves 2,000 of 32,767 for paths and names.
+            let letters = code.encode_utf16().count() + code.matches('"').count();
+            assert!(letters < 30_700, "{letters} {}", &script[..80]);
+        }
+    }
 
     #[test]
     fn what_spool_answers_itself_is_no_request() {

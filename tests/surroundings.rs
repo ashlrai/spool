@@ -4,6 +4,8 @@
 use serde_json::{Value, json};
 use std::{
     fs,
+    io::{BufRead, BufReader},
+    net::{TcpListener, TcpStream},
     os::unix::fs::PermissionsExt,
     path::PathBuf,
     process::{Command, Output, Stdio},
@@ -193,6 +195,74 @@ fn an_agent_hears_how_this_computer_reaches_the_internet() {
     assert_eq!(place.log(), told, "only what it needs for that");
 }
 
+/// A check can install packages first. Behind a proxy it then refused each right answer.
+#[test]
+fn a_check_hears_it_too_unless_it_runs_in_a_sandbox() {
+    for (inside, told) in [
+        (
+            None,
+            "http://proxy.example:3128|localhost|/etc/company.pem|/etc/pip.pem||",
+        ),
+        (Some(json!(["env"])), "|||||"),
+    ] {
+        let place = Place::new("app", "true", "");
+        let log = place.path("log");
+        let asks = "$HTTPS_PROXY|$NO_PROXY|$NODE_EXTRA_CA_CERTS|$PIP_CERT|$HTTP_PROXY|$OTHER";
+        let check = format!("echo \"{asks}\" > {log:?}; grep -qx fixed code");
+        let edit = |name: &str, key: &str, value: Value| {
+            let file = place.path("pool").join(name);
+            let mut all: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+            all[key] = value;
+            fs::write(file, all.to_string()).unwrap();
+        };
+        edit("job.json", "verify", json!(["sh", "-c", check]));
+        if let Some(inside) = inside {
+            edit("pool.json", "check_inside", inside);
+        }
+        let mut run = place.spool(
+            "pool",
+            &["run", "job.json", "--id", "one", "--allow", "subscription"],
+        );
+        run.env("HTTPS_PROXY", "http://proxy.example:3128")
+            .env("NO_PROXY", "localhost")
+            .env("NODE_EXTRA_CA_CERTS", "/etc/company.pem")
+            .env("PIP_CERT", "/etc/pip.pem")
+            .env("HTTP_PROXY", "http://proxy.example:3128")
+            .env("OTHER", "stays here");
+        assert_eq!(said(run.output().unwrap())["status"], "verified");
+        assert_eq!(place.log().trim(), told);
+    }
+}
+
+#[test]
+fn the_list_of_models_of_a_provider_comes_through_the_proxy() {
+    let place = Place::new("app", "true", "");
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let here = proxy.local_addr().unwrap();
+    let asked = std::thread::spawn(move || {
+        let (line, _) = proxy.accept().unwrap();
+        let mut first = String::new();
+        BufReader::new(line).read_line(&mut first).unwrap();
+        first
+    });
+    let path = std::env::var_os("PATH").unwrap();
+    let python = std::env::split_paths(&path).map(|dir| dir.join("python3"));
+    let python = python.into_iter().find(|file| file.is_file()).unwrap();
+    std::os::unix::fs::symlink(python, place.path("bin/python3")).unwrap();
+    // No tool of whoever runs this is asked.
+    let mut run = place.spool("pool", &["providers", "--refresh", "--cloud"]);
+    run.env("PATH", place.path("bin"))
+        .env("GROK_BUILD_API_KEY", "made-up-secret")
+        .env("HTTPS_PROXY", format!("http://{here}"))
+        .env_remove("https_proxy")
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy");
+    said(run.output().unwrap());
+    // If nobody has asked it, this ends the wait.
+    let _ = TcpStream::connect(here);
+    assert!(asked.join().unwrap().starts_with("CONNECT "));
+}
+
 #[test]
 fn a_python_of_a_version_manager_finds_its_real_one() {
     let place = Place::new("app", "true", "");
@@ -216,6 +286,33 @@ fn a_python_of_a_version_manager_finds_its_real_one() {
         .stdin(fs::File::open(place.path("plan")).unwrap());
     let told = said(asks.output().unwrap()).to_string();
     assert!(told.contains("SUBSCRIPTION_TIER_PRO"), "{told}");
+}
+
+/// Only such a file names the certificate of a company.
+#[test]
+fn spools_own_programs_hear_which_certificates_count_and_nothing_else() {
+    let place = Place::new("app", "true", "");
+    let path = std::env::var_os("PATH").unwrap();
+    let python = std::env::split_paths(&path).map(|dir| dir.join("python3"));
+    let python = python.into_iter().find(|file| file.is_file()).unwrap();
+    let asks = "$SSL_CERT_FILE|$SSL_CERT_DIR|$HTTPS_PROXY|$SSLKEYLOGFILE|$OTHER";
+    let script = format!(
+        "#!/bin/sh\necho \"{asks}\" > {:?}\nexec {python:?} \"$@\"\n",
+        place.path("log")
+    );
+    place.script("bin/python3", &script);
+    fs::write(place.path("plan"), r#"{"name":"subscription"}"#).unwrap();
+    let mut asks = place.spool("pool", &["integrations", "--colab-stdin"]);
+    let dirs = std::iter::once(place.path("bin")).chain(std::env::split_paths(&path));
+    asks.env("PATH", std::env::join_paths(dirs).unwrap())
+        .env("SSL_CERT_FILE", "/etc/company.pem")
+        .env("SSL_CERT_DIR", "/etc/company")
+        .env("HTTPS_PROXY", "http://ann:secret@proxy.example:3128")
+        .env("SSLKEYLOGFILE", "/tmp/keys")
+        .env("OTHER", "stays here")
+        .stdin(fs::File::open(place.path("plan")).unwrap());
+    asks.output().unwrap();
+    assert_eq!(place.log(), "/etc/company.pem|/etc/company|||\n");
 }
 
 #[test]

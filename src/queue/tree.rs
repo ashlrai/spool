@@ -26,6 +26,46 @@ pub(super) struct Tree {
     pub(super) hosts: Vec<String>,
 }
 
+/// Settles each file that clashes in this index where both sides only add lines at one place of
+/// it and both belong there. False if one of them does more, or if none clashes.
+fn keep_both(dir: &Path, index: &Path) -> Result<bool> {
+    let said = |args: &[&str], input: &[u8]| {
+        let out = transport::project_git(dir, args, input, Some(index))?;
+        ensure!(out.success, "cannot read both sides of a conflict");
+        Ok(out.stdout)
+    };
+    let Ok(listed) = String::from_utf8(said(&["ls-files", "--unmerged", "-z"], &[])?) else {
+        return Ok(false);
+    };
+    let mut clash: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
+    for row in listed.split_terminator('\0') {
+        let (what, name) = row.split_once('\t').context("a file that clashes")?;
+        let mut what = what.split(' ');
+        let side = what.next().zip(what.next()).context("its content")?;
+        clash.entry(name).or_default().push(side);
+    }
+    for (name, sides) in &clash {
+        // Where one side made it or took it away, there are only two. A link or another
+        // repository has no lines.
+        let file = sides.iter().all(|(mode, _)| mode.starts_with("100"));
+        let ([(_, base), (mode, one), (_, two)], true) = (&sides[..], file) else {
+            return Ok(false);
+        };
+        let text = |blob| said(&["cat-file", "blob", blob], &[]).map(String::from_utf8);
+        let (Ok(base), Ok(one), Ok(two)) = (text(base)?, text(one)?, text(two)?) else {
+            return Ok(false);
+        };
+        let Some((both, _)) = land::both_add(&base, &one, &two)? else {
+            return Ok(false);
+        };
+        let blob = said(&["hash-object", "-w", "--stdin"], both.as_bytes())?;
+        let blob = String::from_utf8(blob)?;
+        let entry = format!("{mode},{},{name}", blob.trim());
+        said(&["update-index", "--cacheinfo", &entry], &[])?;
+    }
+    Ok(!clash.is_empty())
+}
+
 /// The checks that the project's latest commits fail by themselves, and how that is said.
 #[derive(Debug)]
 pub(super) struct Unsound(pub(super) String, pub(super) String);
@@ -58,6 +98,15 @@ const LOOK: Duration = Duration::from_secs(60);
 /// What the project's own tools did to many changes at once is a commit, but no
 /// change of anyone's.
 pub(super) const ORDER: &str = "Put the latest changes in order";
+
+/// A merge of changes that the project has already, with other commits than these.
+pub(super) struct Arrival {
+    commit: String,
+    /// The commit of the project that has them, and the last one of them here.
+    pub(super) with: String,
+    head: String,
+    pub(super) changes: Vec<String>,
+}
 
 /// The worktree of this project that has a branch.
 fn elsewhere(repo: &Path, full: &str) -> Option<String> {
@@ -752,8 +801,42 @@ impl Tree {
         format!("{own}\n\n{diff}")
     }
 
+    /// A person, or a merge queue, can squash or rebase what the loop sent. Then a commit of the
+    /// project has all changes up to `head` and none of their commits, and to Git they would
+    /// still be missing there. So this takes it in as the merge that it was.
+    pub(super) fn settle(&self, with: &str, head: &str) -> Result<()> {
+        let made = self.made(&format!("{with}..{head}"))?;
+        let note: String = made
+            .iter()
+            .map(|(c, _)| format!("Arrived: {c}\n"))
+            .collect();
+        let message = format!("Take in what was merged with other commits\n\n{note}");
+        let files = format!("{with}^{{tree}}");
+        let args = ["commit-tree", &files, "-p", with, "-p", head, "-F", "-"];
+        let both = self.git(&args, message.as_bytes())?;
+        ensure!(both.success, "cannot commit the merge");
+        self.take(String::from_utf8(both.stdout)?.trim())?;
+        Ok(())
+    }
+
+    /// Every such merge in this range.
+    pub(super) fn arrivals(&self, range: &str) -> Result<Vec<Arrival>> {
+        let form = "--format=%H %P %(trailers:key=Arrived,valueonly,separator=%x20)";
+        let all = self.text(&["log", "--merges", "--grep=^Arrived: ", form, range])?;
+        let each = all.lines().filter_map(|line| {
+            let mut ids = line.split_whitespace().map(str::to_owned);
+            Some(Arrival {
+                commit: ids.next()?,
+                with: ids.next()?,
+                head: ids.next()?,
+                changes: ids.collect(),
+            })
+        });
+        Ok(each.collect())
+    }
+
     /// The changes in this range and what they say about themselves, without
-    /// those that were left out.
+    /// those that were left out or have arrived.
     pub(super) fn made(&self, range: &str) -> Result<Vec<(String, String)>> {
         let mut made = self.every(range)?;
         made.retain(|(_, text)| text != ORDER);
@@ -764,7 +847,7 @@ impl Tree {
     pub(super) fn every(&self, range: &str) -> Result<Vec<(String, String)>> {
         // One call also tells what merges left out. Git takes longer to start
         // than to answer.
-        let form = "--format=%H %P%n%(trailers:key=Left-out,valueonly,separator=%x20)%n%s%n%n%b";
+        let form = "--format=%H %P%n%(trailers:key=Left-out,key=Arrived,valueonly,separator=%x20)%n%s%n%n%b";
         let (mut made, mut left) = (vec![], String::new());
         match self.text(&["log", "--reverse", "-z", form, range]) {
             Ok(all) => Self::read_changes(&all, &mut made, &mut left),
@@ -882,7 +965,10 @@ impl Tree {
         )?;
         let git =
             |args: &[&str], input| transport::project_git(&self.dir, args, input, Some(&copy));
-        if git(&index("--cached"), patch)?.success {
+        let fits = git(&index("--cached"), patch)?.success;
+        // `spool queue land` keeps both itself, because it first asks the job's own check whether
+        // another one has done the same in other words.
+        if fits || self.strict && keep_both(&self.dir, &copy)? {
             let files = git(&["write-tree"], &[])?;
             if files.success {
                 let files = String::from_utf8(files.stdout)?;
@@ -1627,7 +1713,16 @@ impl Tree {
         out: &BTreeSet<String>,
     ) -> Result<Vec<(String, Option<String>)>> {
         let head = self.head()?;
-        let own = self.made(&format!("{base}..{head}"))?.into_iter();
+        let range = format!("{base}..{head}");
+        // What had arrived with a commit that is not there any more is to do again.
+        let mut own = vec![];
+        for one in self.arrivals(&range)?.iter().rev() {
+            if !self.within(&one.with, base)? {
+                own.extend(self.made(&format!("{}..{}", one.with, one.head))?);
+            }
+        }
+        own.extend(self.made(&range)?);
+        let own = own.into_iter();
         let own = own.filter(|(_, text)| text.contains("\nSpool-Job: "));
         let (mut last, mut moved) = (base.to_owned(), vec![]);
         for (change, text) in own {

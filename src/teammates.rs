@@ -3,7 +3,7 @@
 //! they left themselves: a branch, a pull request, a signed comment or a file.
 mod seen;
 mod talk;
-use seen::{Seen, Sign};
+use seen::{Seen, Sign, page, page_of};
 pub(crate) use talk::{MESSAGES, TAKEN_BACK, claims, stops};
 
 use crate::{
@@ -43,6 +43,7 @@ const FAILED: &str =
 
 const QUERY: &str = "query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
+    url
     pullRequests(first: 60, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { ...pull } }
     issues(first: 40, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
       number title url state createdAt bodyText authorAssociation
@@ -278,10 +279,11 @@ fn signs(found: &Value, project: &str, name: &String, of: &Teammate) -> (Vec<Sig
     };
     let text = |row: &Value, key: &str| line(row[key].as_str().unwrap_or_default(), 160);
     let work = |row: &Value| json!({"number":row["number"],"title":text(row, "title"),"url":text(row, "url")});
+    let page = page(project, found["url"].as_str().unwrap_or_default());
     for branch in of.branches(name) {
         for row in nodes(&found["branches"][branch]) {
             let whole = format!("{branch}/{}", text(row, "name"));
-            let url = format!("https://github.com/{project}/tree/{whole}");
+            let url = format!("{page}/tree/{whole}");
             let at = &row["target"]["committedDate"];
             sign(at, format!("{PUSHED}{whole}"), &url, None);
         }

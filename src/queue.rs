@@ -814,6 +814,7 @@ impl Queue<'_> {
         }
     }
     pub(crate) fn edit(&self) -> Result<File> {
+        crate::again::ends_without(self.state);
         fs::create_dir_all(&self.dir)?;
         wait(&self.dir.join("edit.lock"))
     }
@@ -1287,6 +1288,15 @@ impl Queue<'_> {
             // Who got it first, and why, says nothing about what it waits for now.
             view.as_object_mut().map(|row| row.remove("why"));
             let rec = self.record(e);
+            let unsent = rec
+                .as_ref()
+                .and_then(|rec| rec.stopped_for("no_connection"));
+            if let Some((_, worker)) = unsent.filter(|_| e.lost_calls()) {
+                view["why"] = json!(format!(
+                    "{worker} got no connection to its server, so nothing was sent and it cost \
+                     nothing. Spool tries again by itself."
+                ));
+            }
             let waits = rec.as_ref().and_then(Record::waits_for);
             if let Some(waits) = waits {
                 view["waiting_for"] = waits["waiting_for"].clone();

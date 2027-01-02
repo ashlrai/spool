@@ -11,7 +11,7 @@ MARKS, SITE = ROOT / "desktop/public/brands", ROOT / "site"
 CELL, ROW = 64, 8
 
 
-def picture():
+def picture(compact=True):
     names = re.findall(r'data-mark="([a-z0-9-]+)"', (SITE / "index.html").read_text())
     cells, views = [], []
     for i, name in enumerate(names):
@@ -28,13 +28,20 @@ def picture():
         # A mark is small on a page. Nobody sees a third decimal, and all marks load on the first visit.
         body = re.sub(r' d="[^"]+"', lambda path: re.sub(
             r"\.\d{3,}", lambda part: f"{min(float(part[0]), .99):.2f}"[1:], path[0]), body)
+        # Canonicalize decimal spelling without changing any path number.
+        if compact:
+            def decimal(match):
+                sign, whole, fraction = match.groups()
+                fraction = fraction.rstrip('0')
+                return sign + ((whole or '0') if not fraction else ('' if whole == '0' else whole) + '.' + fraction)
+            body = re.sub(r' d="[^"]+"', lambda path: re.sub(r'(?<![\d.])(-?)(\d*)\.(\d+)(?![\d.])', decimal, path[0]), body)
         rule = ' fill-rule="evenodd"' if "evenodd" in head else ""
         fill = re.search(r'fill="([^"]+)"', head)
         fill = f' fill="{fill[1]}"' if fill and fill[1] != "currentColor" else ""
         cells.append(f'<svg x="{i % ROW * CELL}" y="{i // ROW * CELL}" width="{CELL}" height="{CELL}" '
                      f'viewBox="{box}"{rule}{fill}>{body.replace("currentColor", "#000").strip()}</svg>')
     size = ROW * CELL, (len(names) + ROW - 1) // ROW * CELL
-    return (f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+    return (f'<svg xmlns="http://www.w3.org/2000/svg"' + ('' if compact else ' xmlns:xlink="http://www.w3.org/1999/xlink"') + ' '
             f'width="{size[0]}" height="{size[1]}">{"".join(views)}{"".join(cells)}</svg>\n')
 
 

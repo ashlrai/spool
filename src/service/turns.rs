@@ -696,9 +696,10 @@ impl Side {
                 .map(|(name, hash)| (name, texts[&hash].clone()))
                 .collect();
             let over = left.then(|| LAST_WORDS / u64::from(pace()));
-            let took =
-                checkpoint::take(&self.state, &self.pool, &checkpoint::joined(&parts)?, over)
-                    .context("cannot take over the queue of the other computer")?;
+            let whole = checkpoint::joined(&parts)?;
+            // The turn says which one is the last. A clock can be set right in between.
+            let took = checkpoint::take(&self.state, &self.pool, &whole, over, true)
+                .context("cannot take over the queue of the other computer")?;
             if left {
                 let open = Ledger::load(&self.state)?.pending.into_iter();
                 self.open = open

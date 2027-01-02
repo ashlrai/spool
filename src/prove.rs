@@ -199,7 +199,7 @@ fn marks(name: &str) -> (Marks, bool) {
         "" | "awk" | "bash" | "bzl" | "cmake" | "coffee" | "cr" | "dockerfile" | "env" | "ex"
         | "exs" | "feature" | "fish" | "gd" | "gql" | "graphql" | "jl" | "ksh" | "mk" | "nim"
         | "nix" | "nu" | "pl" | "pm" | "ps1" | "py" | "pyi" | "r" | "rb" | "rego" | "sh"
-        | "star" | "tcl" | "toml" | "yaml" | "yml" | "zsh" => (&["#"], &[]),
+        | "star" | "t" | "tcl" | "toml" | "yaml" | "yml" | "zsh" => (&["#"], &[]),
         "hcl" | "tf" | "tfvars" => (&["#", "//"], &[C]),
         "cfg" | "conf" | "ini" => (&["#", ";"], &[]),
         "properties" => (&["#", "!"], &[]),

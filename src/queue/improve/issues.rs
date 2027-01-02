@@ -2,7 +2,7 @@
 //! as it was when the label was set. Anybody can have written that text, so it
 //! tells a worker what is wanted and decides nothing else.
 use super::{
-    Change, Flight, Idea, Program, Progress, Round, State, Status, Track, line,
+    Change, Flight, Idea, Program, Progress, Round, State, Status, Track, Tree, line,
     offer::{self, DAY},
     parts::{self, Made, Part},
     ship::Hub,
@@ -48,6 +48,7 @@ const FAILED: &str =
     "`gh` could not list the issues of this project. See what `gh auth status` says.";
 const ODD: &str = "`gh` answered with something else than issues.";
 const QUERY: &str = "query($owner: String!, $name: String!, $label: String!, $endCursor: String) {
+  viewer { login }
   repository(owner: $owner, name: $name) {
     nameWithOwner
     refs(refPrefix: \"refs/heads/\", query: \"spool-\", first: 100) {
@@ -57,23 +58,44 @@ const QUERY: &str = "query($owner: String!, $name: String!, $label: String!, $en
       pageInfo { hasNextPage endCursor }
       nodes {
         number title bodyText lastEditedAt authorAssociation author { login }
+        assignees(first: 20) { nodes { login } }
         labels(first: 100) { nodes { name } }
-        comments(last: 20) { nodes { createdAt bodyText authorAssociation author { login } } }
+        comments(last: 20) { nodes { url createdAt bodyText authorAssociation author { login } } }
         timelineItems(last: 100, itemTypes: [LABELED_EVENT, RENAMED_TITLE_EVENT]) {
           nodes {
             ... on LabeledEvent { createdAt label { name } actor { login } }
             ... on RenamedTitleEvent { createdAt }
           }
         }
+        named: timelineItems(last: 50, itemTypes: [CROSS_REFERENCED_EVENT, CONNECTED_EVENT, DISCONNECTED_EVENT]) {
+          nodes {
+            __typename
+            ... on CrossReferencedEvent { isCrossRepository willCloseTarget source { ...request } }
+            ... on ConnectedEvent { isCrossRepository source { ...request } subject { ...request } }
+            ... on DisconnectedEvent { isCrossRepository source { ...request } subject { ...request } }
+          }
+        }
       }
     }
   }
+}
+fragment request on PullRequest {
+  number state createdAt bodyText isCrossRepository authorAssociation author { login }
 }";
+/// With these words before its number the text of a request closes an issue.
+const CLOSES: [&str; 9] = [
+    "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
+];
+/// How long the last look is still good enough to begin with something.
+const FRESH: u64 = 60;
 
 /// How the status of an issue begins that a worker could have now.
 const SORTS: &str = "A worker has to find its area first.";
 const LINES_UP: &str = "In line for ";
-pub const WITHDRAWN: &str = "Its issue was closed or lost its label.";
+const WITHDRAWN: &str = "Its issue was closed or lost its label.";
+const ANSWERED: &str = "An open request of somebody else closes its issue.";
+/// Why what is being made for an issue can stop. Nobody failed then.
+pub const STOPPED: [&str; 2] = [WITHDRAWN, ANSWERED];
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Tracker {
@@ -112,6 +134,12 @@ struct Issue {
     /// When somebody was first seen to take it, and who. Zero is the loop itself.
     #[serde(default)]
     taken: Option<(u64, Option<String>)>,
+    /// The comment with which the loop takes it, until it knows whether that was the first one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    claim: Option<u64>,
+    /// Who is assigned to it or has an open request for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    held: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     teammate: Option<String>,
     /// What to tell about it while it is open and has the label.
@@ -297,7 +325,10 @@ impl Tracker {
         let row = |(id, i): (&u64, &Issue)| {
             let status = i.status.as_ref()?;
             let by = (status == offer::TAKEN)
-                .then(|| i.teammate.as_ref().or_else(|| i.taken.as_ref()?.1.as_ref()))
+                .then(|| {
+                    let held = i.held.as_ref().or(i.teammate.as_ref());
+                    held.or_else(|| i.taken.as_ref()?.1.as_ref())
+                })
                 .flatten();
             Some(json!({"id":id, "status":status, "title":line(&i.title, 80), "by":by}))
         };
@@ -325,6 +356,8 @@ pub struct Watch {
     pub next: Option<Instant>,
     failures: u32,
     pub found: BTreeMap<u64, Found>,
+    /// Our own request, which was open then.
+    ours: Option<u64>,
     pub teammates: BTreeMap<u64, String>,
     /// When GitHub gave all of them, or zero.
     pub at: u64,
@@ -350,6 +383,64 @@ pub struct Found {
     pub doubt: Option<&'static str>,
     /// Who takes it, as `AGENTS.md` asks: the last such comment and the branch.
     pub taking: Option<Taking>,
+    /// The branch alone.
+    branch: Option<String>,
+    /// All such comments, the oldest first.
+    claims: Vec<Claim>,
+    /// Who is assigned to it, unless the one who asks is, too.
+    assigned: Vec<String>,
+    /// The open requests for it, by number.
+    requests: BTreeMap<u64, Request>,
+}
+
+struct Claim {
+    /// What GitHub counts its comments by.
+    id: Option<u64>,
+    /// Whether it is from somebody who works on the project.
+    known: bool,
+    taking: Taking,
+}
+
+/// An open pull request that says what it does for an issue.
+struct Request {
+    by: String,
+    /// When a stranger opened it. Anybody can do that, so it keeps the issue for a day.
+    stranger: Option<String>,
+    /// It closes the issue. Otherwise it is one part of it, by another Spool.
+    closes: bool,
+}
+
+impl Found {
+    /// Who has an open request for it that is not ours.
+    fn requested(&self, ours: Option<u64>) -> impl Iterator<Item = &Request> {
+        let counts = |request: &Request| {
+            let since = request.stranger.as_ref();
+            since.is_none_or(|at| recent(&json!(at), DAY))
+        };
+        let all = self.requests.iter();
+        let others = all.filter(move |(number, r)| Some(**number) != ours && counts(r));
+        others.map(|(_, request)| request)
+    }
+
+    /// Whether somebody else's request closes it. Then nothing is left to do for it.
+    fn answered(&self, ours: Option<u64>) -> bool {
+        self.requested(ours).any(|request| request.closes)
+    }
+
+    /// Who has it, for as long as that stands.
+    fn held(&self, ours: Option<u64>) -> Option<&String> {
+        let by = self.requested(ours).map(|request| &request.by).next();
+        by.or(self.assigned.first())
+    }
+
+    /// Who said that they take it before the comment `own` did, or at all. That counts for a day.
+    /// Once somebody had that day, only the word of those who work on the project counts, or
+    /// anybody could keep it for good.
+    fn before(&self, own: Option<u64>, again: bool) -> impl Iterator<Item = &Claim> {
+        let claims = self.claims.iter();
+        let before = claims.take_while(move |c| own.is_none() || c.id != own);
+        before.filter(move |c| (c.known || !again) && recent(&json!(c.taking.at), DAY))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -365,6 +456,11 @@ pub struct Taking {
 struct Nodes<T> {
     nodes: Vec<T>,
 }
+impl<T> Default for Nodes<T> {
+    fn default() -> Self {
+        Self { nodes: vec![] }
+    }
+}
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Listed {
@@ -379,10 +475,42 @@ struct Listed {
     labels: Nodes<Label>,
     comments: Nodes<Comment>,
     timeline_items: Nodes<Event>,
+    #[serde(default)]
+    assignees: Nodes<Actor>,
+    /// Those that the one who asks may not see are null.
+    #[serde(default)]
+    named: Nodes<Option<Naming>>,
+}
+/// Something names the issue, or somebody linked or unlinked it by hand.
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Naming {
+    #[serde(rename = "__typename")]
+    kind: String,
+    /// It comes from another project.
+    is_cross_repository: bool,
+    will_close_target: bool,
+    source: Option<Pull>,
+    subject: Option<Pull>,
+}
+/// Empty for an issue that names it.
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Pull {
+    number: u64,
+    state: String,
+    created_at: String,
+    body_text: String,
+    /// Its branch is in a fork.
+    is_cross_repository: bool,
+    author_association: String,
+    author: Option<Actor>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Comment {
+    #[serde(default)]
+    url: String,
     created_at: String,
     body_text: String,
     author_association: Option<String>,
@@ -449,6 +577,7 @@ fn branches(hub: &Hub, found: &mut BTreeMap<u64, Found>) -> Result<()> {
                 at: format!("{at} {commit}"),
                 by: who.map(|_| line(there, 80)).or(by),
             });
+            found.branch = Some(line(there, 80));
         }
     }
     Ok(())
@@ -457,7 +586,7 @@ fn branches(hub: &Hub, found: &mut BTreeMap<u64, Found>) -> Result<()> {
 impl Comment {
     /// Whether it takes the issue, and for whom. One word more says who that is,
     /// but not for a stranger, who could call itself like an agent of the operator.
-    fn taking(&self) -> Option<Taking> {
+    fn taking(&self) -> Option<Claim> {
         let (start, rest) = self.body_text.trim().split_at_checked(TAKES.len())?;
         if !start.eq_ignore_ascii_case(TAKES) {
             return None;
@@ -466,14 +595,33 @@ impl Comment {
         let known = rights.is_some_and(|r| RIGHTS.contains(&r));
         let name = name(rest).filter(|_| known);
         let by = self.author.as_ref().map(|a| account(&a.login));
-        Some(Taking {
+        let taking = Taking {
             at: self.created_at.clone(),
             by: by.map(|by| match name {
                 Some(name) => format!("{by} {name}"),
                 None => by,
             }),
-        })
+        };
+        let id = comment(&self.url);
+        Some(Claim { id, known, taking })
     }
+}
+
+/// The number of the comment at this address.
+fn comment(url: &str) -> Option<u64> {
+    url.rsplit_once("#issuecomment-")?.1.trim().parse().ok()
+}
+
+/// Whether a text has one of these words right before the number of an issue.
+fn says(text: &str, words: &[&str], number: u64) -> bool {
+    let (text, mark) = (text.to_ascii_lowercase(), format!("#{number}"));
+    text.match_indices(&mark).any(|(at, _)| {
+        let longer = text[at + mark.len()..].starts_with(|c: char| c.is_ascii_digit());
+        let before = text[..at].trim_end().trim_end_matches(':').trim_end();
+        let ends = |word: &&str| before.strip_suffix(*word);
+        let mut all = words.iter().filter_map(ends);
+        !longer && all.any(|rest| !rest.ends_with(char::is_alphanumeric))
+    })
 }
 
 impl Listed {
@@ -499,6 +647,40 @@ impl Listed {
         }
         None
     }
+
+    fn requests(&self) -> BTreeMap<u64, Request> {
+        let (mut all, mut linked) = (BTreeMap::new(), BTreeSet::new());
+        // A number in another project is about something else.
+        let events = self.named.nodes.iter().flatten();
+        for event in events.filter(|event| !event.is_cross_repository) {
+            let pulls = event.source.iter().chain(&event.subject);
+            for pull in pulls.filter(|pull| pull.state == "OPEN") {
+                match &*event.kind {
+                    "ConnectedEvent" => _ = linked.insert(pull.number),
+                    "DisconnectedEvent" => _ = linked.remove(&pull.number),
+                    _ => {}
+                }
+                let text = says(&pull.body_text, &CLOSES, self.number);
+                let closes = event.will_close_target || text;
+                let (_, closed) = all.entry(pull.number).or_insert((pull, false));
+                *closed |= closes;
+            }
+        }
+        let request = |(number, (pull, closes)): (u64, (&Pull, bool))| {
+            let closes = closes || linked.contains(&number);
+            let part = says(&pull.body_text, &["part of"], self.number);
+            let known = RIGHTS.contains(&&*pull.author_association);
+            let by = pull.author.as_ref().map(|by| account(&by.login));
+            let request = Request {
+                by: by.unwrap_or_else(|| format!("#{number}")),
+                // Only those who may push to the project have a branch in it.
+                stranger: (pull.is_cross_repository && !known).then(|| pull.created_at.clone()),
+                closes,
+            };
+            (closes || part).then_some((number, request))
+        };
+        all.into_iter().filter_map(request).collect()
+    }
 }
 
 /// One JSON document for each page. Anything odd in one is no answer at all.
@@ -511,19 +693,34 @@ fn listed(raw: &[u8], label: &str) -> Result<BTreeMap<u64, Found>> {
         let repo = &page["data"]["repository"];
         let project = repo["nameWithOwner"].as_str();
         let issues = &repo["issues"];
+        let me = page["data"]["viewer"]["login"].as_str().unwrap_or_default();
         for issue in Nodes::<Listed>::deserialize(issues)?.nodes {
             let title = seen(&issue.title);
             let text = format!("{title}\n\n{}", seen(&issue.body_text));
             let doubt = issue.doubt(label);
+            let requests = issue.requests();
             let labels = issue.labels.nodes.into_iter().map(|l| l.name).collect();
-            let taking = issue.comments.nodes.iter().filter_map(Comment::taking);
+            let assigned = issue.assignees.nodes.iter().map(|who| &*who.login);
+            // Where the loop is assigned too, somebody wants it to do this.
+            let assigned: Vec<_> = match assigned.clone().any(|who| who.eq_ignore_ascii_case(me)) {
+                true => vec![],
+                false => assigned.map(account).collect(),
+            };
+            let claims = issue.comments.nodes.iter().filter_map(Comment::taking);
+            let mut claims: Vec<_> = claims.collect();
+            // Two can write in the same second, and GitHub counts them.
+            claims.sort_by(|a, b| (&a.taking.at, a.id).cmp(&(&b.taking.at, b.id)));
             let one = Found {
                 project: project.map(str::to_owned),
                 title,
                 text,
                 labels,
                 doubt,
-                taking: taking.max_by(|a, b| a.at.cmp(&b.at)),
+                taking: claims.last().map(|claim| claim.taking.clone()),
+                branch: None,
+                claims,
+                assigned,
+                requests,
             };
             found.insert(issue.number, one);
         }
@@ -583,6 +780,18 @@ fn ask(dir: &Path, label: &str) -> Result<BTreeMap<u64, Found>> {
     listed(&raw, label).context(ODD)
 }
 
+/// The open issues with the label as they are now, and who has them.
+fn read(program: &Program, tree: &Tree, dir: &Path) -> Result<BTreeMap<u64, Found>> {
+    let Some(label) = &program.issues else {
+        return Ok(BTreeMap::new());
+    };
+    let mut found = ask(&tree.dir, label)?;
+    if let Some(ship) = &program.ship {
+        branches(&Hub::new(ship, tree, dir), &mut found)?;
+    }
+    Ok(found)
+}
+
 /// Repair main first, then the rest by number.
 fn lined(found: &BTreeMap<u64, Found>) -> Vec<u64> {
     let mut numbers: Vec<_> = found.keys().copied().collect();
@@ -595,14 +804,15 @@ fn recent(time: &Value, age: u64) -> bool {
 }
 
 /// Work the loop can start or is already doing.
-fn available(found: &Found, tracked: Option<&Issue>) -> bool {
+fn available(found: &Found, tracked: Option<&Issue>, ours: Option<u64>) -> bool {
     if found.doubt.is_some() {
         return false;
     }
     if let Some(issue) = tracked {
         if issue.text == digest(found.text.as_bytes()) {
             if !issue.parts.is_empty() {
-                return issue.works() || !parts::ready(&issue.parts).is_empty();
+                let left = || !found.answered(ours) && !parts::ready(&issue.parts).is_empty();
+                return issue.works() || left();
             }
             if let Some(state) = issue.made.state
                 && state != State::Overtaken
@@ -612,13 +822,14 @@ fn available(found: &Found, tracked: Option<&Issue>) -> bool {
         }
         // The loop's own claim survives an edit, as in line_up.
         if issue.taken == Some((0, None)) {
-            return true;
+            return found.held(ours).is_none();
         }
     }
-    !found
-        .taking
-        .as_ref()
-        .is_some_and(|t| recent(&json!(t.at), DAY))
+    found.held(ours).is_none()
+        && !found
+            .taking
+            .as_ref()
+            .is_some_and(|t| recent(&json!(t.at), DAY))
 }
 
 /// The issues of any project that somebody can begin with now. Repair main
@@ -637,7 +848,7 @@ pub fn ready_issues(project: &str, label: &str) -> Result<Vec<(u64, String)>> {
     let whose = Whose::Project(project);
     let raw = asked(whose, ["-f", &owner, "-f", &name], label)?;
     let mut found = listed(&raw, label).context(ODD)?;
-    found.retain(|_, f| available(f, None));
+    found.retain(|_, f| available(f, None, None));
     // Not every agent may comment. A branch says the same.
     let page = serde_json::Deserializer::from_slice(&raw)
         .into_iter::<Value>()
@@ -673,6 +884,7 @@ fn asked(whose: Whose, project: [&str; 4], label: &str) -> Result<Vec<u8>> {
 fn look(
     tracker: &mut Tracker,
     watch: &mut Watch,
+    ours: Option<u64>,
     ask: impl FnOnce() -> Result<BTreeMap<u64, Found>>,
 ) {
     if watch.next.is_some_and(|t| Instant::now() < t) {
@@ -683,12 +895,12 @@ fn look(
         Ok(found) => {
             tracker.why = None;
             tracker.issues.values_mut().for_each(|i| i.status = None);
-            (watch.found, watch.at) = (found, at);
+            (watch.found, watch.at, watch.ours) = (found, at, ours);
             watch.failures = 0;
             if watch
                 .found
                 .iter()
-                .any(|(n, f)| available(f, tracker.issues.get(n)))
+                .any(|(n, f)| available(f, tracker.issues.get(n), ours))
             {
                 EVERY
             } else {
@@ -709,7 +921,8 @@ fn look(
 }
 
 /// Whoever takes the label away or closes the issue takes the approval back. What is being
-/// made for it stops, and what has landed but not gone out closes it no more.
+/// made for it stops, and what has landed but not gone out closes it no more. What is being
+/// made also stops once somebody else's request does all of it, and both would only conflict.
 fn withdraw(p: &mut Round, watch: &Watch) -> Result<()> {
     let gone = |c: &Change| c.issue.filter(|issue| !watch.found.contains_key(issue));
     let landed = |c: &Change| c.state == State::Landed && gone(c).is_some();
@@ -741,13 +954,19 @@ fn withdraw(p: &mut Round, watch: &Watch) -> Result<()> {
             }
         }
     }
+    let why = |c: &Change| {
+        let Some(found) = watch.found.get(&c.issue?) else {
+            return Some(WITHDRAWN);
+        };
+        found.answered(watch.ours).then_some(ANSWERED)
+    };
     for index in 0..p.progress.log.len() {
         let change = p.progress.log[index].clone();
         // What is in a landing now is there before anybody can stop it.
         let lands = |flight: &Flight| flight.changes.iter().any(|(job, _)| *job == change.job);
-        if gone(&change).is_none() || !change.state.open() {
+        let Some(why) = why(&change).filter(|_| change.state.open()) else {
             continue;
-        }
+        };
         if p.flight.as_ref().is_some_and(lands) {
             continue;
         }
@@ -761,7 +980,7 @@ fn withdraw(p: &mut Round, watch: &Watch) -> Result<()> {
         // It fails for one that has just ended, and then there is nothing to stop.
         let stopped = job.is_some_and(|job| p.q.control(job, false).is_ok());
         let change = &mut p.progress.log[index];
-        change.why = Some(WITHDRAWN.into());
+        change.why = Some(why.into());
         // Its agent can need a moment. `collect` waits for the end of the job.
         if change.state != State::Writing || !stopped {
             let job = change.job.clone();
@@ -867,13 +1086,16 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<Of>> {
                 text,
                 sorted: std::mem::take(&mut issue.sorted),
                 taken: issue.taken.take(),
+                claim: issue.claim.take(),
                 before,
                 ..Issue::default()
             };
         }
         issue.title.clone_from(&found.title);
         issue.teammate = watch.teammates.get(&number).cloned();
-        if issue.taken.is_none() {
+        issue.held = found.held(watch.ours).cloned();
+        // It can be our own word, and `begin` finds out whether it was the first one.
+        if issue.taken.is_none() && issue.claim.is_none() {
             let taking = found.taking.as_ref();
             issue.taken = taking.map(|t| (now(), t.by.clone()));
         }
@@ -886,6 +1108,13 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<Of>> {
             area.or(issue.sorted.get(&issue.text)),
         ) {
             (Some(doubt), ..) => doubt.into(),
+            // Then the parts that are left are done there, too.
+            _ if found.answered(watch.ours)
+                && issue.parts.iter().any(|part| part.made.state.is_some())
+                && !parts::landed(&issue.parts) =>
+            {
+                if issue.works() { WORKS } else { offer::TAKEN }.into()
+            }
             // Once it began, nobody else takes what is left of it.
             _ if issue.parts.iter().any(|part| part.made.state.is_some()) => {
                 next_parts(&p.program, areas, issue, number, found)
@@ -902,7 +1131,8 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<Of>> {
                 "No change for it landed. Edit it, then set the label again.".into()
             }
             // Only the first word counts, or anybody could keep it for good.
-            _ if issue.teammate.is_some()
+            _ if issue.held.is_some()
+                || issue.teammate.is_some()
                 || issue.taken.as_ref().is_some_and(|t| now() < t.0 + DAY) =>
             {
                 offer::TAKEN.into()
@@ -1000,8 +1230,93 @@ fn wishes(
     all.find(|(_, wish)| unsorted(wish)).map(|(at, _)| *at)
 }
 
-/// Whoever takes an issue says so there, as `AGENTS.md` asks. Others can look
-/// for work there too. It says it once, whatever GitHub makes of it.
+/// Whether the loop may begin with an issue now. Somebody else can have taken it since the last
+/// look. With `claims` it then says there that it takes it, as `AGENTS.md` asks, and goes on only
+/// if nobody else said so before. Two loops can find the same one free.
+pub fn begin(p: &mut Round, watch: &mut Watch, number: u64, claims: bool) -> Result<bool> {
+    let issue = p.progress.tracker.issues.entry(number).or_default();
+    let begun = issue.parts.iter().any(|part| part.made.state.is_some());
+    if begun || issue.taken == Some((0, None)) {
+        return Ok(true);
+    }
+    let held = issue.taken.as_ref().is_some_and(|t| now() < t.0 + DAY);
+    let free = match held {
+        true => Ok(false),
+        false => claim(p, watch, number, claims),
+    };
+    if let Err(error) = &free {
+        // Nobody can say who has it. That is as if the list itself had not come.
+        note(&mut p.progress.tracker.why, error);
+        watch.found.clear();
+        (watch.at, watch.next) = (0, Some(Instant::now() + RETRY));
+    } else if matches!(free, Ok(false)) && !held {
+        // The list is old, and `line_up` goes by it.
+        watch.next = None;
+    }
+    p.save()?;
+    Ok(free.unwrap_or(false))
+}
+
+fn claim(p: &mut Round, watch: &Watch, number: u64, claims: bool) -> Result<bool> {
+    let ours = p.progress.delivery.request();
+    let issue = &p.progress.tracker.issues[&number];
+    let (text, again, mut own) = (issue.text.clone(), issue.taken.is_some(), issue.claim);
+    let look = |p: &Round| read(&p.program, &p.tree, &p.dir).map(|mut all| all.remove(&number));
+    // An error says who has it, as far as that is known.
+    let free = |found: Option<&Found>, own: Option<u64>, unknown: bool| {
+        let same = |found: &&Found| digest(found.text.as_bytes()) == text && found.doubt.is_none();
+        let Some(found) = found.filter(same).filter(|f| f.held(ours).is_none()) else {
+            return Err(None);
+        };
+        let mut before = found.before(own, again).map(|c| c.taking.by.clone());
+        // If GitHub did not say which one is ours, a single one is.
+        let first = before
+            .next()
+            .filter(|_| !unknown || before.next().is_some());
+        let branch = found.branch.clone().filter(|_| !again);
+        first
+            .or(branch.map(Some))
+            .map_or(Ok(()), |by| Err(Some(by)))
+    };
+    let mut said = match own.is_none() && now() <= watch.at + FRESH {
+        true => free(watch.found.get(&number), None, false),
+        false => free(look(p)?.as_ref(), own, false),
+    };
+    if said.is_ok() && own.is_none() && claims {
+        let argv = ["gh", "issue", "comment", &number.to_string(), "--body"];
+        let argv = [&argv[..], &[offer::TAKING]].concat();
+        let out = Hub::call(&p.tree.dir, &argv, &[]).ok();
+        let out = out.filter(|out| out.success).map(|out| out.stdout);
+        let link = out.as_ref().map(|out| String::from_utf8_lossy(out));
+        own = link.and_then(|link| comment(&link));
+        // It stays there if this ends here.
+        p.progress.tracker.issues.entry(number).or_default().claim = own;
+        p.save()?;
+        // Where it may not say so, it begins all the same.
+        said = free(look(p)?.as_ref(), own, out.is_some() && own.is_none());
+    }
+    let issue = p.progress.tracker.issues.entry(number).or_default();
+    issue.claim = None;
+    let Err(first) = said else {
+        if claims || own.is_some() {
+            issue.taken = Some((0, None));
+        }
+        return Ok(true);
+    };
+    if let Some(by) = first {
+        issue.taken = Some((now(), by));
+    }
+    if let Some(own) = own {
+        // Nobody should wait for a change of ours.
+        let path = format!("repos/{{owner}}/{{repo}}/issues/comments/{own}");
+        let argv = ["gh", "api", "--method", "DELETE", &path];
+        _ = Hub::call(&p.tree.dir, &argv, &[]);
+    }
+    Ok(false)
+}
+
+/// What the loop was at before it had this issue, or before it offered jobs to others, is said
+/// there as well. It says it once, whatever GitHub makes of it.
 fn take(p: &mut Round) {
     let mut issues = p.progress.tracker.issues.iter_mut();
     let begun = |i: &Issue| i.works() && i.taken != Some((0, None));
@@ -1156,16 +1471,9 @@ fn hear(p: &mut Round) -> Result<bool> {
 /// Bring the ideas from issues up to date, with what GitHub says if it is time to ask. Returns
 /// the first one without an area.
 pub fn refresh(p: &mut Round, watch: &mut Watch) -> Result<Option<Of>> {
-    let last = watch.at;
-    look(&mut p.progress.tracker, watch, || match &p.program.issues {
-        Some(label) => {
-            let mut found = ask(&p.tree.dir, label)?;
-            if let Some(ship) = &p.program.ship {
-                branches(&Hub::new(ship, &p.tree, &p.dir), &mut found)?;
-            }
-            Ok(found)
-        }
-        None => Ok(BTreeMap::new()),
+    let (last, ours) = (watch.at, p.progress.delivery.request());
+    look(&mut p.progress.tracker, watch, ours, || {
+        read(&p.program, &p.tree, &p.dir)
     });
     if watch.at > last && p.program.issues.is_some() {
         withdraw(p, watch)?;
@@ -1186,6 +1494,10 @@ pub fn step(p: &mut Round, watch: &mut Watch, held: bool) -> Result<bool> {
         && !held
         && !p.progress.tracker.sorting()
         && p.affords(u64::from(p.program.attempts) + 4)
+        && match of {
+            Of::Issue(number) => begin(p, watch, number, false)?,
+            Of::Wish(_) => true,
+        }
     {
         let text = match of {
             Of::Issue(number) => watch.found[&number].text.clone(),
@@ -1281,6 +1593,85 @@ mod tests {
     }
 
     #[test]
+    fn an_open_request_for_an_issue_says_who_has_it() {
+        let held = |events: Value, ours: Option<u64>| {
+            let mut page = page();
+            page["data"]["repository"]["issues"]["nodes"][0]["named"] = json!({"nodes":events});
+            let found = &listed(page.to_string().as_bytes(), "agent ready").unwrap()[&12];
+            (found.held(ours).cloned(), found.answered(ours))
+        };
+        let pull = json!({"number":30,"state":"OPEN","bodyText":"More tests","author":{"login":"ben"},
+            "authorAssociation":"CONTRIBUTOR","isCrossRepository":false,"createdAt":"2026-01-02T00:00:00Z"});
+        let event = |kind: &str, side: &str, change: &[(&str, Value)]| {
+            let mut event = json!({"__typename":kind,"isCrossRepository":false});
+            event[side] = pull.clone();
+            for (path, value) in change {
+                match event.pointer_mut(path) {
+                    Some(there) => *there = value.clone(),
+                    None => event[&path[1..]] = value.clone(),
+                }
+            }
+            event
+        };
+        let names = |change: &[(&str, Value)]| event("CrossReferencedEvent", "source", change);
+        let text = |text: &str| ("/source/bodyText", json!(text));
+        let ben = |closes: bool| (Some("@ben".to_owned()), closes);
+        let closes = || text("Fixes: #12.");
+        let fork = || ("/source/isCrossRepository", json!(true));
+        let linked = event("ConnectedEvent", "subject", &[]);
+        let gone = event("DisconnectedEvent", "subject", &[]);
+        for (events, expected) in [
+            (json!([names(&[closes()])]), ben(true)),
+            (
+                json!([names(&[("/willCloseTarget", json!(true))])]),
+                ben(true),
+            ),
+            (json!([names(&[text("Part of #12\n\nA part")])]), ben(false)),
+            (json!([linked]), ben(true)),
+            (json!([linked, gone]), (None, false)),
+            (json!([linked, gone, linked]), ben(true)),
+            // An issue can name it too, and what nobody may see is null.
+            (
+                json!([null, {"__typename":"CrossReferencedEvent","source":{}}]),
+                (None, false),
+            ),
+            (
+                json!([names(&[text("See #12, closes #123 and unfixes #12")])]),
+                (None, false),
+            ),
+            (
+                json!([names(&[closes(), ("/source/state", json!("MERGED"))])]),
+                (None, false),
+            ),
+            (
+                json!([names(&[closes(), ("/isCrossRepository", json!(true))])]),
+                (None, false),
+            ),
+            // Anybody can send one from a fork, and that counts for a day.
+            (json!([names(&[closes(), fork()])]), (None, false)),
+            (
+                json!([names(&[
+                    closes(),
+                    fork(),
+                    ("/source/authorAssociation", json!("MEMBER"))
+                ])]),
+                ben(true),
+            ),
+            (
+                json!([names(&[
+                    closes(),
+                    fork(),
+                    ("/source/createdAt", json!("9999-01-01T00:00:00Z"))
+                ])]),
+                ben(true),
+            ),
+        ] {
+            assert_eq!(held(events.clone(), None), expected, "{events}");
+            assert_eq!(held(events, Some(30)), (None, false));
+        }
+    }
+
+    #[test]
     fn an_answer_counts_only_when_all_of_it_can_be_read() {
         let label = "agent ready";
         let good = page().to_string();
@@ -1318,7 +1709,7 @@ mod tests {
             let comment = json!({"createdAt":"", "bodyText":text, "authorAssociation":rights,
                 "author":{"login":"keeper"}});
             let comment: Comment = serde_json::from_value(comment).unwrap();
-            comment.taking().map(|t| t.by.unwrap())
+            comment.taking().map(|t| t.taking.by.unwrap())
         };
         for (text, expected) in [
             ("Taking this.", Some("@keeper")),
@@ -1341,15 +1732,15 @@ mod tests {
     fn what_was_found_is_forgotten_when_it_can_no_longer_be_seen() {
         let (mut tracker, mut watch) = (Tracker::default(), Watch::default());
         let page = page().to_string();
-        look(&mut tracker, &mut watch, || {
+        look(&mut tracker, &mut watch, None, || {
             listed(page.as_bytes(), "agent ready")
         });
         tracker.issues.entry(12).or_default().status = Some("In line for mean.".into());
-        look(&mut tracker, &mut watch, || panic!("asked too soon"));
+        look(&mut tracker, &mut watch, None, || panic!("asked too soon"));
         assert_eq!(watch.found.len(), 1);
 
         watch.next = None;
-        look(&mut tracker, &mut watch, || {
+        look(&mut tracker, &mut watch, None, || {
             Err(anyhow::anyhow!("No answer."))
         });
         assert!(watch.found.is_empty());
@@ -1360,7 +1751,7 @@ mod tests {
         );
         // Not listed any more, so there is nothing left to tell.
         watch.next = None;
-        look(&mut tracker, &mut watch, || Ok(BTreeMap::new()));
+        look(&mut tracker, &mut watch, None, || Ok(BTreeMap::new()));
         assert_eq!(tracker.view(), None);
     }
 
@@ -1373,7 +1764,7 @@ mod tests {
         watch.next = None;
         let delay = Duration::from_secs(seconds);
         let before = Instant::now();
-        look(tracker, watch, || answer);
+        look(tracker, watch, None, || answer);
         let after = Instant::now();
         let next = watch.next.unwrap();
         assert!(

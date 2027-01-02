@@ -36,7 +36,9 @@ for(const width of [320,390,585,950,1440])test(`Spool graph counts only dated re
   // The completed call with a verified status but without a check event does not become a mark.
   await expect(graph.locator('.lanePlot .call.working')).toHaveCount(1)
   await expect(graph.locator('.lanePlot .call.replied')).toHaveCount(1)
-  await expect(graph.locator('.lanePlot .call.passed')).toHaveCount(2)
+  // The call that ended before the hour must not leave a ghost bar.
+  await expect(graph.locator('.lanePlot .call.passed')).toHaveCount(1)
+  await expect(graph.locator('.lanePlot').getByRole('button',{name:/, out-of-window,/})).toHaveCount(0)
   await expect(graph.locator('.lanePlot .call.failed')).toHaveCount(1)
   const geometry=await rail.getByRole('listitem').evaluateAll(rows=>rows.every(r=>{
     const b=r.getBoundingClientRect()
@@ -129,4 +131,80 @@ test('a handoff needs both writers from its own run and the matching attempt and
   await expect(page.locator('.lanePlot .call')).toHaveCount(8)
   await expect(page.locator('.lanePlot > svg > path')).toHaveCount(0)
   await expect(page.getByText('Writer handoff')).toHaveCount(0)
+})
+
+test('Live drops finished calls outside the current window while an older feed is displayed',async({page})=>{
+  const edge=run('edge',call('agy',at-1300,at-900),[],'verified')
+  const old=run('old',call('codex',at-1500,at-901),[],'verified')
+  const older=run('older',call('codex',at-1700,at-1200),[],'verified')
+  const spanning=run('spanning',call('agy',at-1100,at-700),[
+    {kind:'handoff',step:1,at:at-690,from:'agy',worker:'grok'},
+  ],'running')
+  spanning.calls.push(call('grok',at-670,at-500))
+  const current=run('current',call('opus',at-1400,null),[],'running')
+  const activity={...fixture,runs:[edge,old,older,spanning,current]}
+  await demo(page,{snapshot:calm.snapshot,activity},at)
+  // Do not let the shorter feed arrive: this is the old reading during a range change.
+  await page.evaluate(()=>{
+    const shell=window as unknown as {__TAURI_INTERNALS__:{invoke:(command:string,frame:{request:{op:string;minutes?:number}})=>Promise<unknown>};shortReads:number}
+    const before=shell.__TAURI_INTERNALS__.invoke
+    shell.shortReads=0
+    shell.__TAURI_INTERNALS__.invoke=(command,frame)=>{
+      if(frame.request.op==='activity'&&frame.request.minutes===15){shell.shortReads++;return new Promise(()=>{})}
+      return before(command,frame)
+    }
+  })
+  await visit(page,'Live')
+  const graph=page.getByRole('region',{name:'Calls'}),plot=graph.locator('.lanePlot')
+  const bar=(name:string)=>plot.getByRole('button',{name:new RegExp(', '+name+',')})
+  await expect(plot.locator('.call')).toHaveCount(6)
+  await graph.getByRole('button',{name:'15 min'}).click()
+  await expect.poll(()=>page.evaluate(()=>(window as unknown as {shortReads:number}).shortReads)).toBe(1)
+  await expect(bar('old')).toHaveCount(0)
+  await expect(bar('older')).toHaveCount(0)
+  await expect(graph.locator('.laneNames')).not.toContainText('Codex')
+  // Equal is in the inclusive window; a call spanning the boundary or still
+  // running remains visible. The handoff's endpoints really are in range.
+  await expect(bar('edge')).toBeVisible()
+  await expect(bar('spanning')).toHaveCount(2)
+  await expect(bar('current')).toBeVisible()
+  await expect(plot.locator('.call')).toHaveCount(4)
+  await expect(plot.locator('svg > path.handoff')).toHaveCount(1)
+  const span=plot.getByRole('button',{name:/^Gemini.*?, spanning,/}),working=bar('current'),box=(await plot.boundingBox())!
+  expect((await span.boundingBox())!.width).toBeGreaterThan(6)
+  expect(Math.abs((await working.boundingBox())!.x+ (await working.boundingBox())!.width-(box.x+box.width))).toBeLessThan(4)
+  await bar('edge').focus()
+  await page.keyboard.press('ArrowRight')
+  await expect(span).toBeFocused()
+  await expect(plot.locator('[tabindex="0"]')).toHaveCount(1)
+  await page.clock.setFixedTime((at+1)*1000)
+  await expect(bar('edge')).toHaveCount(0)
+  await expect(plot.locator('.call')).toHaveCount(3)
+  await expect(plot.locator('svg > path.handoff')).toHaveCount(1)
+  await expect(plot.locator('[tabindex="0"]')).toHaveCount(1)
+  await expect(span).toBeFocused()
+})
+
+
+test('a handoff at the current window edge needs both visible adjacent writers',async({page})=>{
+  const crossing=run('crossing',call('codex',at-1800,at-905),[
+    {kind:'handoff',step:1,at:at-890,from:'codex',worker:'grok'},
+  ],'running')
+  crossing.calls.push(call('grok',at-880,at-700))
+  // Even if a reported timestamp is out of order, omission must not jump
+  // across a different writer and fabricate a handoff from an earlier one.
+  const gap=run('gap',call('agy',at-1000,at-750),[
+    {kind:'handoff',step:1,at:at-690,from:'agy',worker:'grok'},
+  ],'running')
+  gap.calls.push(call('codex',at-1500,at-901),call('grok',at-680,at-400))
+  await demo(page,{snapshot:calm.snapshot,activity:{...fixture,runs:[crossing,gap]}},at)
+  await visit(page,'Live')
+  const graph=page.getByRole('region',{name:'Calls'}),plot=graph.locator('.lanePlot')
+  await expect(plot.locator('.call')).toHaveCount(5)
+  await expect(plot.locator('svg > path.handoff')).toHaveCount(1)
+  await graph.getByRole('button',{name:'15 min'}).click()
+  await expect(plot.locator('.call')).toHaveCount(3)
+  await expect(graph.locator('.laneNames')).not.toContainText('Codex')
+  await expect(plot.locator('svg > path.handoff')).toHaveCount(0)
+  await expect(graph.getByText('Writer handoff')).toHaveCount(0)
 })
