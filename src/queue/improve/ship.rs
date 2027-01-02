@@ -607,6 +607,11 @@ impl Delivery {
         self.commit == *commit || searches.any(|search| search.steps.contains(commit))
     }
 
+    /// The number of our open request.
+    pub(super) fn request(&self) -> Option<u64> {
+        self.number
+    }
+
     /// Our branch on GitHub.
     pub(super) fn branch<'n>(&'n self, tree: &'n Tree) -> &'n str {
         self.branch.as_deref().unwrap_or(&tree.branch)

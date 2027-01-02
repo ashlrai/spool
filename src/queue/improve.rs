@@ -2037,9 +2037,18 @@ impl Round<'_> {
         (mission, tests)
     }
 
-    fn ask(&mut self) -> Result<Option<String>> {
-        let Some(next) = self.next()? else {
-            return Ok(None);
+    fn ask(&mut self, found: &mut issues::Watch) -> Result<Option<String>> {
+        let next = loop {
+            let Some(next) = self.next()? else {
+                return Ok(None);
+            };
+            let idea = next.idea.as_ref().filter(|idea| !idea.broke);
+            let claims = self.program.offer > 0;
+            match idea.and_then(|idea| idea.issue) {
+                // Somebody else has it, so the next one has its turn.
+                Some(number) if !issues::begin(self, found, number, claims)? => {}
+                _ => break next,
+            }
         };
         let area = self.program.areas[next.index].id.clone();
         let heals = self.red(&area) && next.idea.as_ref().is_some_and(Idea::heals);
@@ -2465,7 +2474,12 @@ impl Round<'_> {
             };
             match (change.state, ended) {
                 // It was done before anybody could stop it.
-                (State::Writing, Ok(_)) if change.why.as_deref() == Some(issues::WITHDRAWN) => {
+                (State::Writing, Ok(_))
+                    if change
+                        .why
+                        .as_deref()
+                        .is_some_and(|why| issues::STOPPED.contains(&why)) =>
+                {
                     self.drop_room(&change.job);
                     self.progress.log[index].turn(State::Overtaken);
                     self.save()?;
@@ -4071,7 +4085,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
                 Err(error) => eprintln!("delivery repair: {error:#}"),
             }
         }
-        while !queue.paused()? && !held && p.ask()?.is_some() {
+        while !queue.paused()? && !held && p.ask(&mut found)?.is_some() {
             moved = true;
         }
         let time_is_up = Instant::now() >= end;

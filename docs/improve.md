@@ -621,6 +621,12 @@ not need each other are made at the same time. The pull request with the last on
 issue. If a part comes to nothing, those that need it wait, and `spool improve status` says
 which one it was.
 
+An issue that is assigned to somebody else, or that an open pull request of somebody else
+closes, is theirs for as long as that stands. `spool improve status` says `It is taken.` and
+names them. Assign it to yourself as well if the loop should do it. If such a request is opened
+while the loop is at the same issue, what is being made for it stops. One from a fork of
+somebody who does not belong to the project counts for a day, because anybody can send it.
+
 When the change ships, the pull request says `Closes #12`. A judge reads the change
 together with the issue. What it leaves out is repaired then, but the issue stays
 closed. If no change lands, the issue stays open and is left alone until its text
@@ -633,11 +639,18 @@ In a worker's own words `#12` becomes `# 12`, so that it closes no issue.
 
 With `"offer": 6` it goes the other way too: Spool opens issues of its own, for [agents
 elsewhere](hosted.md), and merges what they prove. They may take the other issues as well, so
-Spool then writes `Taking this. Spool` where it begins. Whoever wrote that first has a day.
+Spool then writes `Taking this. Spool` before it begins, and looks who wrote that first. That
+one has a day. If it was somebody else, Spool takes its own words back and goes on with the
+next issue.
+
 What a judge noticed beside a change becomes such an issue only if that judge says that
 anybody may read it. What is about who can read, reach or change something stays with the loop.
 When changes of one area came to nothing twice for the same reason, an issue with that reason
 comes first.
+
+If two loops take issues with the same label, give both of them `offer`. Without it nothing is
+written to an issue. Then each loop sees what the other one does only once its pull request is
+open, and if both begin with an issue before that, both pay for it.
 
 ## Find out what helps a request
 

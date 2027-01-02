@@ -373,7 +373,7 @@ elif argv[0] == "api":
     label = next(a[6:] for a in argv if a.startswith("label="))
     pages = [[i] for i in json.loads(said) if dict(name=label) in i["labels"]["nodes"]] or [[]]
     for page in pages if "--paginate" in argv else pages[:1]:
-        print(json.dumps(dict(data=dict(repository=dict(issues=dict(nodes=page))))))
+        print(json.dumps(dict(data=dict(viewer=dict(login=login or "op"), repository=dict(issues=dict(nodes=page))))))
 elif argv[0] == "run" and verb == "rerun":
     with (root / "again").open("a") as log:
         print(git("rev-parse", "spool/improve"), file=log)
