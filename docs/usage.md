@@ -389,9 +389,10 @@ it may have and the longest answer. What it did not need comes back when it ends
 also needs [the key](providers.md#api-credits) and a worker of the group.
 
 With `--all-in`, a credit is spent evenly up to its end. In 24 hours it gives what is left
-divided by the days until then, so of $196 with 28 days to go about $7. After that, new jobs
-go to others or wait. A job that has begun goes on. What a quiet day leaves makes the
-shares of the days after it larger. A plan that ends sooner goes first, as with [any
+divided by the days on which a shift works until then, so of $196 with 28 such days to go
+about $7. After that, new jobs go to others or wait. A job that has begun goes on. What a
+quiet day leaves makes the shares of the days after it larger, and on the last one it gives
+all. A plan that ends sooner goes first, as with [any
 other limit](all-in.md#who-gets-the-next-job).
 
 A reader in Chrome can [read the same page](browser.md) instead. It takes the grant that ends

@@ -1542,11 +1542,13 @@ fn a_credit_gives_each_day_its_share() {
     };
     assert!(given(&pool, busy(20)));
     assert!(!given(&pool, busy(24)));
-    // On its last day it may give all.
+    // On its last day it may give all, also once more went in that than is left.
     assert!(!given(&pool, steady(24, 200, 5000, NOW + 20 * HOUR)));
-    // It gave its share, and then it ended. Tomorrow it gives nothing either.
     let last_day = |end| until(NOW - 2 * HOUR, 20, 100, 100, end);
-    assert!(given(&pool, last_day(NOW + HOUR)));
+    assert!(given(&pool, last_day(NOW + 25 * HOUR)));
+    assert!(!given(&pool, last_day(NOW + 23 * HOUR)));
+    assert!(!given(&pool, last_day(NOW + HOUR)));
+    // It ended, so tomorrow it gives nothing.
     assert!(!given(&pool, last_day(NOW)));
     // A key without a credit costs what it is used for, and a plan has its own pace.
     pool.groups.get_mut("key").unwrap().billing = "subscription".into();
@@ -1555,6 +1557,27 @@ fn a_credit_gives_each_day_its_share() {
     pool.groups.get_mut("claude").unwrap().billing = "credit".into();
     let view = View::new(&pool, week, &json!({"windows":{}}), NOW, Worked::default());
     assert!(view.given().is_empty());
+}
+
+#[test]
+fn a_credit_is_shared_out_among_the_shifts_that_are_left() {
+    let mut pool = pool();
+    pool.windows
+        .insert("openai-grant".into(), pool.windows["key"]);
+    let key = pool.groups.get_mut("key").unwrap();
+    (key.billing, key.windows) = ("credit".into(), vec!["openai-grant".into()]);
+    let given = |used: u64, end: u64, worked: Worked| {
+        let levels = steady(10, used / 10, 2000, end);
+        let all = history(vec![("openai-grant", levels)]);
+        let view = View::new(&pool, all, &json!({"windows":{}}), NOW, worked);
+        !view.given().is_empty()
+    };
+    // A shift works for the first twelve hours of each day, and ten of them are over today. The
+    // credit ends at eleven in the evening two days from now. That is two shifts and two hours
+    // more, and two and a half days.
+    let end = NOW + 61 * HOUR;
+    assert!(!given(900, end, until_noon("key")) && given(950, end, until_noon("key")));
+    assert!(!given(750, end, Worked::default()) && given(900, end, Worked::default()));
 }
 
 #[test]

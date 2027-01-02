@@ -543,6 +543,13 @@ impl Day {
 /// What goes until each moment ahead, hour by hour.
 struct Ahead(Vec<(u64, f64)>);
 
+impl Worked {
+    /// The hours in which a shift works between two times, of which the first one is now.
+    fn hours_until(&self, from: u64, to: u64) -> f64 {
+        Ahead::new(self, from, to, |_, works| works).all()
+    }
+}
+
 impl Ahead {
     fn new(worked: &Worked, from: u64, to: u64, goes: impl Fn(u64, f64) -> f64) -> Self {
         let mut all = vec![(from, 0.0)];
@@ -1028,8 +1035,14 @@ impl<'a> View<'a> {
             // One that has ended has no share for today, and none tomorrow.
             let last = levels.last().filter(|l| l.ends_at > self.at.max(l.at));
             last.is_some_and(|l| {
-                let days = (l.ends_at - l.at) as f64 / DAY as f64;
-                used(levels, None, DAY as f64).0 >= l.left_bps as f64 / days
+                let works = |to: u64| self.worked.hours_until(self.at, to.min(l.ends_at));
+                let before = self
+                    .worked
+                    .ran(self.at.saturating_sub(DAY), self.at)
+                    .unwrap_or(0.0);
+                // The days on which a shift works. On the last one nothing is left for another.
+                let days = works(l.ends_at) / works(self.at + DAY).max(before);
+                days > 1.0 && used(levels, None, DAY as f64).0 >= l.left_bps as f64 / days
             })
         };
         let gave = |id: &String| holdings::is_credit(self.pool, id) && gave(id);
@@ -1080,10 +1093,10 @@ impl<'a> View<'a> {
                 let (each, known) = per_call(&self.all[*limit], length, |from, to| {
                     self.worked.hours(id, from, to)
                 });
-                let ahead = Ahead::new(&self.worked, self.at, last.ends_at, |_, works| works);
+                let ahead = self.worked.hours_until(self.at, last.ends_at);
                 let left = last.left_bps.saturating_sub(LITTLE + kept(limit)) as f64;
                 // After a minute nobody begins anything.
-                Some((left / (each * ahead.all().max(1.0 / 60.0)), known))
+                Some((left / (each * ahead.max(1.0 / 60.0)), known))
             };
             let chain = self.chain(group.windows.first()?);
             let (longest, shorter) = chain.split_first()?;
@@ -1112,8 +1125,8 @@ pub(crate) fn early(pool: &Pool, state: &Path, ledger: &Ledger, at: u64) -> BTre
 pub(crate) struct Standing {
     pub(crate) early: BTreeSet<String>,
     /// The accounts whose credit gave its share of the last 24 hours, which is what is left
-    /// of it divided by the days until it ends. Nothing else keeps one busy hour from
-    /// taking all.
+    /// of it divided by the days with a shift until it ends. Nothing else keeps one busy hour
+    /// from taking all.
     pub(crate) given: BTreeSet<String>,
     /// How many calls at once use up each plan by its end, and when that is.
     pub(crate) needed: BTreeMap<String, (f64, u64)>,
