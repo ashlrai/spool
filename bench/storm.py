@@ -15,6 +15,7 @@ exact moments."""
 
 import argparse
 from collections import Counter
+from contextlib import contextmanager
 import fcntl
 import json
 import os
@@ -28,7 +29,6 @@ import sys
 import tempfile
 import time
 
-AREAS = 12
 # Seconds between two of these, on average.
 KILL, PUSH, PERSON, LINE, SAY = 15, 20, 4, 8, 20
 # How long the loop may take to send everything once all is calm. It looks at GitHub every 20
@@ -101,7 +101,8 @@ if (root / "rough").exists() and luck < .05:
 lock = open(root / "lock", "w")
 fcntl.flock(lock, fcntl.LOCK_EX)
 os.set_inheritable(lock.fileno(), True)
-os.execv(sys.executable, [sys.executable, "-B", str(root / "bin/github.py"), *sys.argv[1:]])
+stand_in = root / "bin/github.py"
+os.execv(sys.executable, [sys.executable, "-B", str(stand_in), *sys.argv[1:]])
 '''
 
 
@@ -141,7 +142,9 @@ def faults(wrote, log, main, people, still, rest):
 
 
 class Storm:
-    def __init__(self, box, spool, seed, seconds):
+    areas = 12
+
+    def __init__(self, box, spool, seed, seconds, bad=None):
         self.box, self.luck, self.seconds = box, random.Random(seed), seconds
         self.home, self.app, self.hub, self.other = [box / name for name in ("home", "app", "hub.git", "other")]
         for path in (self.home, box / "bin"):
@@ -155,8 +158,10 @@ class Storm:
         self.count, self.made, self.running = Counter(), 0, {}
         # With an odd seed only GitHub knows what is bad, and the search takes far longer.
         self.here = seed % 2 == 0
+        self.bad = (.03 if self.here else .005) if bad is None else bad
         # How `main` takes requests: as they are, only with its newest commit, or one after the other.
         self.way = self.luck.choice(("plain", "strict", "queue"))
+        self.squash = self.luck.random() < .4
         self.project()
         self.github()
         self.factory()
@@ -165,11 +170,18 @@ class Storm:
         who = ["-c", "user.name=Ann", "-c", "user.email=ann@localhost", "-c", "commit.gpgsign=false"]
         return subprocess.run(["git", *who, *args], cwd=cwd or self.app, check=check, capture_output=True, text=True)
 
+    @contextmanager
+    def alone(self):
+        """GitHub does one thing after the other."""
+        with open(self.box / "lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
+
     def project(self):
         """Some small modules, each with a test, and a check of everything."""
         (self.app / "tests").mkdir(parents=True)
         (self.app / "tests/__init__.py").touch()
-        for n in range(AREAS):
+        for n in range(self.areas):
             (self.app / f"part{n}").mkdir()
             (self.app / f"part{n}/__init__.py").touch()
             (self.app / f"part{n}/m{n}.py").write_text("def f(x):\n    return x\n")
@@ -200,17 +212,19 @@ class Storm:
         (self.box / "rough").touch()
         if self.way != "plain":
             (self.box / self.way).write_text("The head branch is not up to date with the base branch.")
+        if self.squash:
+            (self.box / "squash").write_text("GraphQL: Merge commits are not allowed on this repository. (mergePullRequest)")
 
     def factory(self):
         (self.home / "worker.py").write_text(WORKER)
-        command = [sys.executable, "-I", str(self.home / "worker.py"), str(self.box / "wrote"), ".03" if self.here else ".005"]
+        command = [sys.executable, "-I", str(self.home / "worker.py"), str(self.box / "wrote"), str(self.bad)]
         agents = ("ann", "bob")
         pool = {"version": 1, "default": "ann", "actions": {name: {"writer": name} for name in agents},
                 "groups": {name: {"billing": "local", "slots": 3, "limit": 1000000} for name in agents},
                 "resources": {name: {"group": name, "units": 1, "context_bytes": 262144, "probe": True, "command": command}
                               for name in agents}}
         areas = [{"id": f"m{n}", "files": [f"part{n}/m{n}.py"], "tests": [f"tests/test_m{n}.py"],
-                  "test": ["python3", "-B", "-m", "unittest", f"tests.test_m{n}"]} for n in range(AREAS)]
+                  "test": ["python3", "-B", "-m", "unittest", f"tests.test_m{n}"]} for n in range(self.areas)]
         program = {"version": 1, "repo": "../app", "aim": "", "budget": 1000000, "backlog": 6, "issues": "agent ready",
                    "ship": {"every_minutes": 0}, "areas": areas}
         (self.home / "pool.json").write_text(json.dumps(pool))
@@ -258,7 +272,7 @@ class Storm:
         """Somebody else adds a function too, or edits the file where the loop writes."""
         self.git("fetch", "-q", "origin", cwd=self.other)
         self.git("checkout", "-q", "-B", "main", "origin/main", cwd=self.other)
-        n, name = self.luck.randrange(AREAS), os.urandom(4).hex()
+        n, name = self.luck.randrange(self.areas), os.urandom(4).hex()
         path = self.other / f"part{n}/m{n}.py"
         text = path.read_text()
         if self.luck.random() < .5:
@@ -273,14 +287,13 @@ class Storm:
         """Somebody opens an issue, or changes one that is open."""
         stamp = lambda ahead=0: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + ahead))
         label = lambda at: dict(createdAt=at, label=dict(name="agent ready"), actor=dict(login="op"))
-        with open(self.box / "lock", "w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        with self.alone():
             issues = json.loads((self.box / "issues").read_text())
             issue = self.luck.choice(issues) if issues else None
             what = self.luck.choices(("open", "close", "unlabel", "assign", "edit", "label"), (60, 10, 10, 5, 10, 5))[0]
             labels = issue["labels"]["nodes"] if issue else []
             if what == "open" or not issue:
-                what, areas = "open", self.luck.sample(range(AREAS), self.luck.choices((1, 2, 3), (8, 1, 1))[0])
+                what, areas = "open", self.luck.sample(range(self.areas), self.luck.choices((1, 2, 3), (8, 1, 1))[0])
                 self.made += 1
                 # With the name of an area as a label, nobody has to say where it belongs.
                 labels = ["agent ready"] + [f"m{areas[0]}"] * (len(areas) == 1 and self.luck.random() < .6)
@@ -310,8 +323,7 @@ class Storm:
 
     def line(self):
         """What GitHub's merge queue does: it merges a request, or gives it back."""
-        with open(self.box / "lock", "w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        with self.alone():
             for path in self.box.glob("request*"):
                 request = json.loads(path.read_text())
                 head = request.get("queued")
@@ -364,37 +376,45 @@ class Storm:
             time.sleep(2)
         return f"The loop is not at rest after {REST} seconds: {delivery.get('why') or delivery.get('stage')}"
 
+    def end_all(self):
+        for pid in self.there():
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
     def end(self):
         for _ in range(2):
-            for pid in self.there():
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+            self.end_all()
         for program in self.running.values():
             program.wait()
 
-    def report(self, rest):
-        show = lambda *args: self.git("-C", str(self.hub), *args).stdout
+    def main(self):
+        """How often each function is on `main`."""
+        show = lambda *args: self.git(*args, cwd=self.hub).stdout
         names = [name for name in show("ls-tree", "-r", "--name-only", "main").splitlines() if re.match(r"part\d+/m", name)]
-        main = Counter(re.findall(r"^def g_(\w+)", "\n".join(show("show", f"main:{name}") for name in names), re.M))
+        return Counter(re.findall(r"^def g_(\w+)", "\n".join(show("show", f"main:{name}") for name in names), re.M))
+
+    def report(self, rest):
+        main = self.main()
         log = json.loads(next(self.home.glob(".spool/improve/*/progress.json")).read_text())["log"]
         wrote, people = lines(self.box / "wrote"), lines(self.box / "people")
         still = {issue["number"] for issue in json.loads((self.box / "issues").read_text())}
         closed = {did["number"] for did in people} - still - {did["number"] for did in people if did["what"] == "close"}
         state = Counter(change["state"] for change in log)
-        return {"way": self.way, "seconds": self.seconds, "landed": state["landed"], "in_main": len(main), "blamed": state["broke"],
+        return {"way": self.way, "squash": self.squash, "seconds": self.seconds, "landed": state["landed"], "in_main": len(main), "blamed": state["broke"],
                 "overtaken": state["overtaken"], "issues_closed": len(closed), **self.count, "faults": faults(wrote, log, main, people, still, rest)}
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+def main(argv=None, kind=Storm, about=__doc__):
+    parser = argparse.ArgumentParser(description=about, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--spool", type=Path, default=GITHUB.parents[2] / "target/debug/spool", help="the program to try")
     parser.add_argument("--seconds", type=float, default=600, help="how long the storm lasts")
     parser.add_argument("--seed", type=int, default=random.randrange(10**6), help="picks the weather")
+    parser.add_argument("--bad", type=float, help="the share of changes that only the check of everything finds")
     args = parser.parse_args(argv)
     box = Path(tempfile.mkdtemp(prefix="spool-storm-")).resolve()
-    storm = Storm(box, args.spool, args.seed, args.seconds)
+    storm = kind(box, args.spool, args.seed, args.seconds, args.bad)
     try:
         storm.blow()
         rest = storm.calm()

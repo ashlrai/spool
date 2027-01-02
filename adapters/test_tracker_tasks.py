@@ -375,8 +375,18 @@ class Tasks(unittest.TestCase):
         source = self.out / "from/linear-eng-7.json"
         os.utime(source, (1000, 1000))
         self.assertEqual(self.counts(self.linear(old)), {"unchanged": 1})
+        # The same words with another mission are the same question.
+        text = self.template.read_text(encoding="utf-8")
+        self.template.write_text(text.replace('"pass"', '"assert 2"'), encoding="utf-8")
+        self.assertEqual(self.counts(self.linear(old)), {"changed": 1})
+        self.template.write_text(text, encoding="utf-8")
+        self.assertEqual(self.counts(self.linear(old)), {"changed": 1})
+        self.assertNotIn("edited", self.read("from/linear-eng-7.json"))
 
         self.assertEqual(self.counts(self.linear(new)), {"changed": 1})
+        for _ in range(2):
+            self.assertIs(self.read("from/linear-eng-7.json")["edited"], True)
+            self.assertEqual(self.counts(self.linear(new)), {"unchanged": 1})
         goal = self.read("linear-eng-7.json")["goal"]
         self.assertIn("> doubles it", goal)
         self.assertNotIn("forgets", goal)

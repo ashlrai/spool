@@ -36,7 +36,7 @@ if action == "status":
     if not record.exists():
         print(json.dumps({"version": 1, "error": f"there is no job called {first}"}), file=sys.stderr)
         sys.exit(2)
-    print(json.dumps({"version": 1, "status": json.loads(record.read_text())["status"]}))
+    print(json.dumps({"version": 1, **json.loads(record.read_text())}))
     sys.exit(0)
 mission = Path(first)
 if (root / "offline").exists():
@@ -56,7 +56,7 @@ if action == "add":
             sys.exit(17)
     record = root / "jobs" / job
     reply.update(id=job, accepted=True, duplicate=record.exists())
-    record.write_text(json.dumps({"status": "queued"}))
+    record.write_text(json.dumps({"status": "queued", "input_sha256": digest(mission)}))
 assert not options
 print(json.dumps(reply))
 """
@@ -139,15 +139,17 @@ class RecurringTests(unittest.TestCase):
         except FileNotFoundError:
             return 0
 
-    def finish(self, app=None):
+    def finish(self, landed=True):
+        """The jobs pass. Once a change has landed, the files are others than the job began with."""
         for job in self.root.joinpath("jobs").iterdir():
-            job.write_text(json.dumps({"status": "verified"}))
+            began = {} if landed else {"input_sha256": json.loads(job.read_text())["input_sha256"]}
+            job.write_text(json.dumps({"status": "verified", **began}))
 
     def test_one_job_for_one_due_time(self):
         self.write_schedules()
         (event,) = self.tick(epoch(hour=9, minute=20))
         self.assertEqual(event["event"], "queued")
-        self.assertRegex(event["id"], r"^recurring-[a-f0-9]{64}$")
+        self.assertEqual(event["id"], "tidy-2026-12-30-0915")
         self.assertEqual(self.adds(), 1)
         self.assertEqual(self.prechecks(), 1)
 
@@ -333,6 +335,43 @@ class RecurringTests(unittest.TestCase):
             ids.add(event["id"])
         self.assertEqual(len(ids), 2)
 
+    def test_a_job_is_called_by_its_schedule_and_the_time_there(self):
+        self.write_schedules(name="Tidy.Up", schedule=dict(kind="daily", at="01:00", offset="+02:00"))
+        (event,) = self.tick(epoch(day=29, hour=23, minute=5))
+        # Another schedule can be called tidy-up.
+        self.assertRegex(event["id"], r"^tidy-up-2026-12-30-0100-[0-9a-f]{6}$")
+
+    def test_a_job_from_before_an_update_is_not_added_again(self):
+        self.write_schedules()
+        old = "recurring-" + hashlib.sha256(
+            json.dumps([str(self.schedules), "tidy", int(epoch(hour=9, minute=15))], separators=(",", ":")).encode()
+        ).hexdigest()
+        (self.root / "jobs" / old).write_text(json.dumps({"status": "running"}))
+        self.state.write_text(json.dumps(dict(version=1, schedules=dict(tidy=dict(job=old)))))
+        (event,) = self.tick(epoch(hour=9, minute=20))
+        self.assertEqual((event["event"], event["id"]), ("queued", old))
+        self.assertEqual(self.adds(), 0)
+
+    def test_work_whose_change_still_waits_is_not_done_again(self):
+        self.write_schedules()
+        (first,) = self.tick(epoch(hour=9, minute=20))
+        self.finish(landed=False)
+        (event,) = self.tick(epoch(hour=10, minute=20))
+        self.assertEqual((event["event"], event["reason"], event["id"]), ("skipped", "unlanded", first["id"]))
+        self.assertEqual(self.tick(epoch(hour=10, minute=21)), [])
+        # A queue that cannot answer in between makes no difference.
+        (self.root / "offline").touch()
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.tick(epoch(hour=11, minute=20))[0]["reason"], "submission_failed")
+        (self.root / "offline").unlink()
+        self.assertEqual(self.tick(epoch(hour=11, minute=21))[0]["reason"], "unlanded")
+        self.assertEqual(self.adds(), 1)
+        # Other files or another mission are other work.
+        self.mission.write_text('{"version":1,"goal":"PRIVATE","budget":2}')
+        self.write_schedules()
+        self.assertEqual(self.tick(epoch(hour=12, minute=20))[0]["event"], "queued")
+        self.assertEqual(self.adds(), 2)
+
     def test_the_minute_of_an_hour_is_on_the_clock_of_the_offset(self):
         self.write_schedules(schedule=dict(kind="hourly", minute=0, offset="+05:30"), grace_seconds=60)
         self.assertEqual(self.tick(epoch(hour=9, minute=0))[0]["reason"], "missed")
@@ -351,13 +390,15 @@ class RecurringTests(unittest.TestCase):
             return real(argv, **more)
 
         path = os.pathsep.join(["relative", "", str(self.root), os.environ["PATH"]])
-        with patch.dict(os.environ, {"PATH": path, "HOME": str(self.root), "MADE_UP_KEY": "PRIVATE"}):
+        ways = {"HTTPS_PROXY": "http://proxy.invalid", "XDG_CONFIG_HOME": str(self.root / "settings")}
+        with patch.dict(os.environ, {"PATH": path, "HOME": str(self.root), "MADE_UP_KEY": "PRIVATE", **ways}):
             with patch.object(recurring_missions.subprocess, "run", run):
                 self.tick(epoch(hour=9, minute=20))
         for env in filter(None, seen):
             self.assertEqual(env["HOME"], str(self.root))
             self.assertEqual(env["PATH"].split(os.pathsep)[0], str(self.root))
             self.assertNotIn("MADE_UP_KEY", env)
+            self.assertEqual({name: env.get(name) for name in ways}, ways)
 
     def test_no_job_twice_after_a_restart(self):
         self.write_schedules()

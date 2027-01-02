@@ -1035,6 +1035,7 @@ mod tests {
             "grok":tool("missing", "missing", &["grok"]),
             "devin":tool("missing", "missing", &[]), "pi":tool("missing", "missing", &[]),
             "gemini":tool("signed_out", "status", &[]),
+            "crush":tool("unknown", "unsupported", &["crush"]),
         });
         let said = text(&json!({"as_of":1000,"machines":{
             "local":{"observed_at":940,"providers":providers},
@@ -1046,6 +1047,7 @@ mod tests {
             "This computer, 1m 0s ago",
             "nas, just now",
             "  Claude Code  signed in      for opus, sonnet",
+            "  Crush        does not say   for crush",
             "  2 other tools not installed.",
             "mini",
             "  sign-in scan failed: no answer",

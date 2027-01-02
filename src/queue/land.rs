@@ -307,7 +307,7 @@ impl Job {
     fn on(&self, all: (&Queue, &Pool, &Tree), commit: &str) -> Result<Option<(String, Self)>> {
         let tree = all.2;
         let put = |job: Self| {
-            let change = tree.change(&job.before, &job.after)?;
+            let change = tree.change(commit, &job.before, &job.after)?;
             let made = tree.stack(commit, &[(change, self.message()?)], true)?;
             let made = made.into_iter().next().flatten();
             Ok::<_, anyhow::Error>(made.map(|made| (made, job)))
@@ -358,11 +358,27 @@ impl Job {
                 && pinned.any(|file| file.starts_with(&own) && file.ends_with(name))
         };
         mission.files.retain(|name| !given(name));
-        for name in &mission.files {
-            let there = mission.root.join(name).is_file();
-            ensure!(there, "{}{name} is not committed", self.prefix);
+        let (root, prefix) = (mission.root.clone(), &self.prefix);
+        let there = |name: &String| root.join(name).is_file();
+        mission.gone = mission
+            .files
+            .iter()
+            .filter(|n| !there(n))
+            .cloned()
+            .collect();
+        for name in &mission.gone {
+            // This change or another one took it away, and the check says whether it can go.
+            let was = tree.committed(&format!("{prefix}{name}"))?;
+            ensure!(was, "{prefix}{name} is not committed");
         }
-        let files = mission.snapshot(&tree.dir)?;
+        mission.files.retain(there);
+        // Nobody writes here, and a mission has to name a file for that.
+        let writable = std::mem::replace(&mut mission.writable, mission.files.clone());
+        let files = match mission.files.is_empty() {
+            true => Map::new(),
+            false => mission.snapshot(&tree.dir)?,
+        };
+        mission.writable = writable;
         let engine = Engine {
             pool,
             state: queue.state,
@@ -394,7 +410,7 @@ impl Job {
             ensure!(was.success, "{name} is not committed");
         }
         let (mut there, mut tried) = (false, String::new());
-        let patch = tree.change(&self.before, &self.after)?;
+        let patch = tree.change("HEAD", &self.before, &self.after)?;
         if patch.is_empty() {
             return Ok(("already_there", json!(id)));
         }
@@ -430,7 +446,7 @@ impl Job {
                         let text = all.get(name).map(|text| (name.clone(), text.clone()));
                         text.into_iter().collect()
                     };
-                    let part = tree.change(&one(&self.before), &one(&self.after))?;
+                    let part = tree.change("HEAD", &one(&self.before), &one(&self.after))?;
                     if !part.is_empty() && !tree.fits(&part, "HEAD")? {
                         files.push(name);
                     }

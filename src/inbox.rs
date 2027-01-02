@@ -895,6 +895,8 @@ pub(crate) fn answer(
     }
     let (book, mut wanted) = everything(pool, state)?;
     let ids: Vec<_> = ids.split(',').map(str::trim).collect();
+    let other = |id: &&&str| wanted.iter().any(|e| crate::requests::reworded(id, &e.id));
+    let other = ids.iter().find(other).copied();
     wanted.retain(|e| ids.contains(&e.id.as_str()) && !book.gone.contains_key(&e.id));
     // One of several can be settled another way meanwhile.
     if wanted.is_empty() {
@@ -912,6 +914,9 @@ pub(crate) fn answer(
                 || book.runs.contains_key(*id)
                 || book.questions.contains_key(*id)
         };
+        if let Some(id) = other {
+            bail!("{id} has other words by now. `spool inbox` shows it with those");
+        }
         ensure!(!away && !ids.iter().any(known), "this is settled already");
         bail!(
             "nothing waits as {}. `spool inbox` shows what does",

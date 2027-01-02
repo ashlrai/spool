@@ -22,7 +22,8 @@ precheck without a shell; only exit 0 goes on to `spool queue inspect` and
 `spool queue add`, so the mission's own check still decides whether there is
 work. Prechecks run with the schedules file's folder as working directory.
 Due times and the last job live in a state file, so restarts, long sleeps and
-repeated missed times still give at most one job at a time.
+repeated missed times still give at most one job at a time. If the last job passed
+and its change is not in the project yet, the same files give no second one.
 
 `spool queue schedule FILE` runs this, and `spool service start` keeps that going.
 
@@ -60,6 +61,10 @@ WEEKDAYS = dict(
 WEEKDAYS.update((name[:3], day) for name, day in list(WEEKDAYS.items()))
 KINDS = ("hourly", "daily", "weekdays", "weekly")
 EX_TEMPFAIL = getattr(os, "EX_TEMPFAIL", 75)
+# The way to the internet where that leads through a proxy or needs certificates of its own, and where
+# settings are. `spool service` keeps the same ones.
+WAYS = ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy", "SSL_CERT_FILE",
+        "SSL_CERT_DIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME")
 # The queue has no such job: it never got there, or somebody removed it.
 GONE = "gone"
 
@@ -294,9 +299,10 @@ def said(raw):
 
 
 def shell():
-    """What the queue needs of ours: its programs, and where a person is signed in to them."""
+    """What the queue needs of ours: its programs, where a person is signed in to them, and how they
+    get there."""
     path = os.environ.get("PATH", os.defpath).split(os.pathsep)
-    kept = {key: os.environ[key] for key in ("HOME", "USERPROFILE", "SystemRoot") if key in os.environ}
+    kept = {key: os.environ[key] for key in ("HOME", "USERPROFILE", "SystemRoot", *WAYS) if key in os.environ}
     return dict(kept, PATH=os.pathsep.join(filter(os.path.isabs, path)))
 
 
@@ -337,14 +343,40 @@ def call(app, *args):
 
 
 def job_status(app, job):
-    """The last submission's status, GONE without one, or None while nobody can say."""
+    """The last submission's status, GONE without one, or None while nobody can say. With it, what
+    the job began from."""
     data, code, _ = call(app, "status", job)
     if code:
-        return GONE if data == f"there is no job called {job}" else None
-    return data["status"] if type(data.get("status")) is str else None
+        return GONE if data == f"there is no job called {job}" else None, None
+    return data["status"] if type(data.get("status")) is str else None, data.get("input_sha256")
 
 
-def submit(app, item, job):
+def names(app, item, due):
+    """What the job of this time is called, and what else it can have been called."""
+    due_at = datetime.fromtimestamp(due, timezone(timedelta(seconds=item.offset)))
+    short = re.sub(r"[^a-z0-9_-]+", "-", item.name.lower())
+    name = f"{short}-{due_at:%Y-%m-%d-%H%M}"
+    mark = hashlib.sha256(
+        json.dumps([str(app.schedules), item.name, due], separators=(",", ":")).encode()
+    ).hexdigest()
+    longer = f"{name}-{mark[:6]}"
+    # An older version called it by the hash alone.
+    other = "recurring-" + mark
+    return (longer, name, other) if short != item.name or shared(app, item) else (name, longer, other)
+
+
+def shared(app, item):
+    """Two files can have schedules of one name. What is remembered of them lies side by side."""
+    for path in app.state.parent.glob("*.json"):
+        try:
+            if path != app.state and item.name in decode(path.read_bytes())["schedules"]:
+                return True
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return False
+
+
+def submit(app, item, job, passed):
     """The receipt, the exit code and why there is none. Without a reason, the mission is
     no longer the approved one."""
     data, code, reason = call(app, "inspect", item.mission)
@@ -358,6 +390,8 @@ def submit(app, item, job):
         require(all(SHA.fullmatch(data[k]) for k in FIELDS))
     except (ValueError, KeyError, TypeError):
         raise Refused("invalid_reply", "spool") from None
+    if data["input_sha256"] == passed:
+        return None, 0, "unlanded"
     receipt, code, reason = call(
         app,
         "add",
@@ -408,6 +442,7 @@ def added(app, item, entry, due, job, name):
     if entry.get("day") != day:
         entry["day"], entry["runs"] = day, 0
     entry.update(due=due, job=job, runs=entry["runs"] + 1)
+    entry.pop("passed", None)
     app.said[item.name] = None
     event(name, schedule=item.name, id=job)
     return True
@@ -444,22 +479,21 @@ def process(app, item, entry, now):
     if entry.get("day") == local_day(item, due) and entry.get("runs", 0) >= item.limit:
         say(app, item, "daily_limit")
         return False
-    # Two files can have schedules of one name.
-    job = "recurring-" + hashlib.sha256(
-        json.dumps([str(app.schedules), item.name, due], separators=(",", ":")).encode()
-    ).hexdigest()
+    job, *others = names(app, item, due)
     if entry.get("job"):
-        status = job_status(app, entry["job"])
+        status, began = job_status(app, entry["job"])
         if status is None:
             say(app, item, "uncertain")
             return False
-        if status != GONE and entry["job"] == job:
+        if status != GONE and entry["job"] in (job, *others):
             # The queue took it after all. Only its answer came too late.
-            return added(app, item, entry, due, job, "queued")
+            return added(app, item, entry, due, entry["job"], "queued")
         if status != GONE and status not in FINISHED:
             say(app, item, "in_flight")
             return False
-        del entry["job"]
+        last = entry.pop("job")
+        if status == "verified":
+            entry["passed"] = [last, began]
     try:
         result = subprocess.run(
             item.precheck,
@@ -484,7 +518,13 @@ def process(app, item, entry, now):
         code = result.returncode if result.returncode > 0 else 128 - result.returncode
         say(app, item, "precheck_failed", code)
         return True
-    receipt, code, reason = submit(app, item, job)
+    last, began = entry.get("passed") or (None, None)
+    receipt, code, reason = submit(app, item, job, began)
+    if reason == "unlanded":
+        # The same work on the same files would be paid twice. Its change still waits for a person.
+        entry["due"] = due
+        say(app, item, reason, id=last)
+        return True
     if code and reason is None:
         return False
     if code:

@@ -13,8 +13,10 @@ use crate::spec::MAX;
 /// It waits for others, and it cannot start from what they made.
 const WAITS: &str = "waits_for_jobs";
 pub(crate) const CLASH: &str = "changes_do_not_fit";
-/// Where the files that a job came with lie while the ones it will work on take their place.
+/// Where the files that a job came with lie while the ones it will work on take their place, and
+/// its mission with the names of all of them.
 pub(crate) const GIVEN: &str = ".given";
+pub(crate) const ASKED: &str = ".given.json";
 const NEXT: &str = ".next";
 /// So many jobs one of them can wait for, and so many get their files in one look of a shift.
 const MOST: usize = 32;
@@ -580,17 +582,21 @@ fn changed(q: &Queue, (e, given): (&Entry, &Snapshot), line: &[Entry]) -> Result
             let Some(now) = files.get_mut(&own) else {
                 continue;
             };
-            let Some(text) = text else {
-                bail!(
-                    "{} deleted {own}, and this job works on it. Cancel this job and add it again \
-                     without that file, under a new ID",
-                    job.id
-                );
-            };
+            ensure!(
+                text.is_some() || !given.mission.writable.contains(&own),
+                "{} deleted {own}, and this job works on it. Cancel this job and add it again \
+                 without that file, under a new ID",
+                job.id
+            );
             if *now == before[name] {
-                now.clone_from(text);
-            } else if now != text {
-                let Some((both, _)) = both_add(&before[name], now, text)? else {
+                match text {
+                    Some(text) => now.clone_from(text),
+                    // It only reads that one, so it goes on without it.
+                    None => drop(files.remove(&own)),
+                }
+            } else if text.as_ref() != Some(now) {
+                let both = text.as_ref().map(|text| both_add(&before[name], now, text));
+                let Some((both, _)) = both.transpose()?.flatten() else {
                     let id = &job.id;
                     bail!(match by.get(&own) {
                         Some(other) => format!(
@@ -631,9 +637,11 @@ fn start(
     jobs: Vec<String>,
     input: (&Mission, &Map<String>, &Map<String>),
 ) -> Result<()> {
-    let (mission, files, _) = input;
+    let (came, files, verifier) = input;
+    let mut mission = came.clone();
+    mission.files.retain(|name| files.contains_key(name));
     let dir = q.path(&e.id);
-    let [source, given, next] = ["source", GIVEN, NEXT].map(|name| dir.join(name));
+    let [source, given, next, asked] = ["source", GIVEN, NEXT, ASKED].map(|name| dir.join(name));
     let clear = |dir: &Path| match fs::remove_dir_all(dir) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
@@ -645,7 +653,7 @@ fn start(
     let mut new = e.clone();
     new.identity.version = 1;
     new.identity.pool_sha256 = hash(pool)?;
-    new.identity.input_sha256 = hash(&input)?;
+    new.identity.input_sha256 = hash(&(&mission, files, verifier))?;
     if let Some(after) = &mut new.identity.after {
         after.jobs = jobs;
     }
@@ -664,10 +672,21 @@ fn start(
         rename(&source, &given)?;
     }
     rename(&next, &source)?;
+    save(&asked, came)?;
+    save(&dir.join("mission.json"), &mission)?;
     sync_directory(&dir)?;
     q.save_receipt(&now, &new)?;
     let _ = clear(&given);
+    let _ = fs::remove_file(asked);
     Ok(())
+}
+
+/// The mission of a job.
+pub(super) fn mission(e: &Entry, dir: &Path) -> &'static str {
+    match e.behind() && dir.join(ASKED).is_file() {
+        true => ASKED,
+        false => "mission.json",
+    }
 }
 
 /// The folder with the files of a job.
