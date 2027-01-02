@@ -589,6 +589,7 @@ pub(crate) fn in_folder(program: &str) -> &'static str {
 pub(crate) fn inside(run: &[String]) -> Option<&str> {
     let at = run.windows(2).find_map(|w| match w[0].as_str() {
         "--prefix" | "--dir" | "--cwd" | "-C" => Some(w[1].as_str()),
+        "-c" if w[1].starts_with("cd ") => w[1][3..].split_once(" && ").map(|(folder, _)| folder),
         "--manifest-path" | "-c" => w[1].rsplit_once('/').map(|(folder, _)| folder),
         _ => None,
     });
@@ -1264,6 +1265,20 @@ impl<'a> Project<'a> {
                 runs.push((format!("pytest {folder}"), run, settings.to_owned()));
             }
         }
+        // Pytest runs those of `unittest` too.
+        let all = |d: &Draft| starts(&d.group.run.join(" "), "python3 -m pytest");
+        if !self
+            .found
+            .iter()
+            .any(|d| all(d) && inside(&d.group.run).is_none())
+        {
+            let own = self.unittest_below().into_iter();
+            let own = own.filter(|(folder, ..)| !done.contains(&**folder));
+            runs.extend(own.map(|(folder, script, from)| {
+                let run = arguments(["sh", "-c", &script]);
+                (format!("unittest {folder}"), run, from)
+            }));
+        }
         for (name, run, from) in runs {
             let folder = inside(&run).map(str::to_owned);
             if !self.found.iter().any(|d| {
@@ -1420,7 +1435,10 @@ impl<'a> Project<'a> {
         // It goes into a folder only if that is a package.
         let finds = |line: &String, path: &str| {
             let start = line.split(" -s ").nth(1).and_then(|l| l.split(' ').next());
-            let start = start.map_or_else(String::new, |folder| format!("{folder}/"));
+            let way = line.strip_prefix(SH).and_then(|l| l.strip_prefix("cd "));
+            let way = way.and_then(|l| Some(l.split_once(" && ")?.0));
+            let start = way.into_iter().chain(start);
+            let start: String = start.map(|folder| format!("{folder}/")).collect();
             path.strip_prefix(&start).is_some_and(|rest| {
                 let ends = rest.match_indices('/').map(|(n, _)| start.len() + n);
                 let mut folders = ends.map(|end| format!("{}/__init__.py", &path[..end]));
@@ -1479,6 +1497,72 @@ impl<'a> Project<'a> {
             Some((line, from))
         };
         own.iter().filter_map(line).collect()
+    }
+
+    /// The folders below the top with tests for `unittest` that it does not find from there. Each
+    /// with a command that runs them in the folder of their project, where they find its code, and
+    /// the file that begins it.
+    fn unittest_below(&self) -> Vec<(String, String, String)> {
+        let package = |at: &str| self.has(&format!("{at}/__init__.py"));
+        let mut out = BTreeMap::new();
+        for (path, text) in &self.text {
+            let (at, name) = path.rsplit_once('/').unwrap_or(("", path));
+            let plain = |c: char| c.is_ascii_alphanumeric() || "/._-".contains(c);
+            if !(name.starts_with("test") && name.ends_with(".py") && at.chars().all(plain))
+                || !brings(text, "unittest")
+                || for_pytest(text)
+                || aside(at)
+                || django_file(path)
+                || python_test(path).is_some()
+                || self.packaged(path)
+            {
+                continue;
+            }
+            let mut ends = at.rmatch_indices('/').map(|(end, _)| &at[..end]);
+            let tests = |at: &&str| one_of(at.rsplit('/').next().unwrap_or(at), "tests test");
+            // What holds the folder with the tests, and is no package itself.
+            let tests = std::iter::once(at).chain(ends.clone()).find(tests);
+            let long = tests.map_or(at.len(), |at| at.rfind('/').unwrap_or(0));
+            let all = std::iter::once(at).chain(&mut ends);
+            let base = all.into_iter().find(|at| at.len() <= long && !package(at));
+            let Some(base) = base.filter(|_| long > 0) else {
+                continue;
+            };
+            let mut start = at;
+            while let Some(above) = start.rfind('/').map(|end| &start[..end])
+                && above.len() > base.len()
+                && package(start)
+            {
+                start = above;
+            }
+            let own = start[base.len()..].trim_start_matches('/');
+            let run = match own {
+                "" => String::new(),
+                _ if package(start) => format!(" discover -s {own} -t ."),
+                _ => format!(" discover -s {own}"),
+            };
+            // As if its packages were installed.
+            let src = format!("{base}/src/");
+            let src = self
+                .files
+                .range(src.clone()..)
+                .take_while(|(path, _)| path.starts_with(&src));
+            let src = match src.into_iter().any(|(path, _)| path.ends_with(".py")) {
+                true if !own.starts_with("src") => "PYTHONPATH=src ",
+                _ => "",
+            };
+            let begins = "pyproject.toml setup.py setup.cfg requirements.txt";
+            let mut begins = begins.split(' ').map(|name| format!("{base}/{name}"));
+            let from = begins.find(|path| self.has(path));
+            out.entry((base.to_owned(), own.to_owned()))
+                .or_insert_with(|| {
+                    let script = format!("cd {base} && {src}python3 -m unittest{run}");
+                    (script, from.unwrap_or_else(|| (*path).to_owned()))
+                });
+        }
+        let out = out.into_iter();
+        out.map(|((base, _), (script, from))| (base, script, from))
+            .collect()
     }
 
     /// What it takes to run at all.
@@ -2715,7 +2799,6 @@ mod tests {
             // A word in a sentence is no import.
             &[("tests/test_a.py", "# Like unittest, import it.\n")][..],
             &[("tests/help.py", unit)],
-            &[("lib/tests/test_a.py", unit)],
         ] {
             assert_eq!(one(none), [""; 0], "{none:?}");
         }
@@ -2877,6 +2960,47 @@ mod tests {
         assert_eq!(runs(&top).0, ["go test ./...", "python3 -m pytest"]);
         let set = [("back/tox.ini", "[pytest]\npythonpath = lib\n"), side[5]];
         assert_eq!(runs(&set).0, ["python3 -m pytest -c back/tox.ini back"]);
+        // Python's own tests begin in the folder of their project, where they find its code.
+        for (files, wanted) in [
+            (
+                &[("back/setup.py", ""), ("back/tests/test_a.py", unit)][..],
+                &["sh -c cd back && python3 -m unittest discover -s tests"][..],
+            ),
+            (
+                &[
+                    ("libs/a/src/a/__init__.py", ""),
+                    ("libs/a/tests/__init__.py", ""),
+                    ("libs/a/tests/deep/__init__.py", ""),
+                    ("libs/a/tests/deep/test_a.py", unit),
+                    ("libs/b/b/__init__.py", ""),
+                    ("libs/b/b/test_b.py", unit),
+                    ("tools/test_c.py", unit),
+                ],
+                &[
+                    "sh -c cd libs/a && PYTHONPATH=src python3 -m unittest discover -s tests -t .",
+                    "sh -c cd libs/b && python3 -m unittest discover -s b -t .",
+                    "sh -c cd tools && python3 -m unittest",
+                ],
+            ),
+            // Those at the top find these themselves.
+            (
+                &[
+                    ("tests/test_a.py", unit),
+                    ("lib/__init__.py", ""),
+                    ("lib/test_b.py", unit),
+                ],
+                &[
+                    "python3 -m unittest",
+                    "python3 -m unittest discover -s tests",
+                ],
+            ),
+            (
+                &[("test_a.py", plain), ("back/tests/test_a.py", unit)],
+                &["python3 -m pytest"],
+            ),
+        ] {
+            assert_eq!(runs(files).0, wanted, "{files:?}");
+        }
         // `npm init` writes a test that only fails.
         let none = r#"{"scripts":{"test":"echo \"Error: no test specified\" && exit 1"}}"#;
         assert_eq!(
