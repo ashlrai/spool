@@ -395,3 +395,75 @@ fn each_plan_offers_the_models_that_its_own_tool_listed() {
         );
     }
 }
+
+#[test]
+fn one_subscription_reading_does_not_fill_the_other_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut pool = pool();
+    for (id, title, window) in [
+        ("grok", "Grok Personal", "grok-week"),
+        ("grok-team", "Grok Team", "grok-team-week"),
+    ] {
+        pool["windows"][window] = json!({"kind":"observed","limit":100,"max_age_seconds":300});
+        pool["groups"][id] =
+            json!({"name":title,"billing":"subscription","slots":1,"limit":100,"windows":[window]});
+        pool["resources"][id] =
+            json!({"group":id,"command":["false"],"units":1,"context_bytes":4096});
+    }
+    fs::write(root.join("pool.json"), pool.to_string()).unwrap();
+    let at = now();
+    let reset = at + 2 * 86400;
+    let other_reset = at + 5 * 86400;
+    let read = |body: Value| spool(root, &["observe"], &body).unwrap();
+    let accounts = |report: &Value, name: &str, id: &str, window: &str| {
+        let matches: Vec<_> = report["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["id"] == id)
+            .collect();
+        assert_eq!(matches.len(), 1, "{report}");
+        let row = matches[0];
+        assert_eq!(row["name"], name);
+        assert_eq!(row["groups"], json!([id]));
+        let limits = row["limits"].as_array().unwrap();
+        let limit = limits
+            .iter()
+            .find(|reading| reading["id"] == window)
+            .unwrap();
+        assert!(
+            limits
+                .iter()
+                .all(|reading| reading["id"] == window || reading["id"] == "own")
+        );
+        limit.clone()
+    };
+    read(json!({"version":1,"observed_at":at,"windows":{
+        "grok-week":{"remaining_bps":0,"reset_at":reset}
+    }}));
+    let before = spool(root, &["usage"], &Value::Null).unwrap();
+    let personal = accounts(&before, "Grok Personal", "grok", "grok-week");
+    let team = accounts(&before, "Grok Team", "grok-team", "grok-team-week");
+    assert_eq!(personal["state"], "used_up");
+    assert_eq!(personal["percent_left"].as_f64(), Some(0.0));
+    assert_eq!(personal["resets_at"], reset);
+    assert_eq!(team["state"], "unread");
+    assert!(team["percent_left"].is_null());
+    assert!(team["resets_at"].is_null());
+
+    read(json!({"version":1,"observed_at":at,"windows":{
+        "grok-team-week":{"remaining_bps":8800,"reset_at":other_reset}
+    }}));
+    for command in ["usage", "status"] {
+        let after = spool(root, &[command], &Value::Null).unwrap();
+        let personal = accounts(&after, "Grok Personal", "grok", "grok-week");
+        let team = accounts(&after, "Grok Team", "grok-team", "grok-team-week");
+        assert_eq!(personal["state"], "used_up");
+        assert_eq!(personal["percent_left"].as_f64(), Some(0.0));
+        assert_eq!(personal["resets_at"], reset);
+        assert_eq!(team["state"], "current");
+        assert_eq!(team["percent_left"].as_f64(), Some(88.0));
+        assert_eq!(team["resets_at"], other_reset);
+    }
+}

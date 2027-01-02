@@ -4,6 +4,19 @@ People and agents who work with one pool can share short notes and send each oth
 requests. Any agent that speaks MCP can take part, also one that Spool does not start
 itself.
 
+Check the current pool without creating a team with `spool --json team status`:
+
+| Status fields | What the team can see |
+| --- | --- |
+| `enabled: false`, `share_all: false` | No team is initialized for this pool. |
+| `enabled: true`, `share_all: false` | Local only. You can read the notes; local delivery to other members is disabled. |
+| `enabled: true`, `share_all: true` | Shared with all members and through them their providers. |
+
+An empty message list means no messages are recorded in this team, not that no
+agent has replied elsewhere. If the status fails or the app shows previous
+metadata after a failed refresh, the current state is unknown. For a persistent
+agent's separate conversation, see [what Spool can read](persistent-agents.md#read-what-it-answers).
+
 ```sh
 spool team init
 printf '%s\n' '{"text": "Run the offline checks before using a live provider."}' |
