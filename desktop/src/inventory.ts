@@ -44,6 +44,9 @@ export function toolOf(id:string,w:WorkerInfo&Partial<Worker>){
 /** A credit is gone when its window ends. A plan starts over. */
 export const isCredit=(id:string,r:Reading)=>!r.reset_at||!!r.grant_check||id.endsWith('-grant')
 export const readAt=(r:Reading,now:number)=>r.observed_at?'Read '+elapsed(r.observed_at,now).toLowerCase():'Counted by Spool'
+/** How often something can still start. Where nobody set a limit, the engine counts down from the largest
+    number that it can hold. */
+export const timesLeft=(n:number,one='')=>n>2147483647?'No limit':formatNum(n)+one
 /** What a group may still use of the limit that a person set for Spool. Where the limit of its maker is
     known, this one counts only once it holds all work back. */
 export function ownLimit(s:Snapshot,id:string){

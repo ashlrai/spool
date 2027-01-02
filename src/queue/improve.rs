@@ -3232,8 +3232,12 @@ fn stuck(q: &Queue, progress: &Progress) -> Option<String> {
         } else {
             "No agent can take its jobs now"
         };
-        let why = first.why.as_deref().unwrap_or_default();
-        format!("{what}. {}", line(&why.replace('\n', " "), 600))
+        let each = first.why.as_deref().unwrap_or_default().lines();
+        // The first of them says the same as we do.
+        let each = each.filter(|line| *line != crate::engine::NOBODY);
+        let each = [what].into_iter().chain(each);
+        let each: Vec<_> = each.map(|line| line.trim().trim_end_matches('.')).collect();
+        line(&(each.join(". ") + "."), 900)
     })
 }
 

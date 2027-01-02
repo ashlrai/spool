@@ -376,7 +376,7 @@ test('whatever keeps an agent from work is said beside it in plain words, and on
     ['u',make('This factory was moved from /home/me/my-factory_2. `spool pool --moved` writes its new place into its pool file.'),'BlockedThis factory was moved'],
   ]
   const snapshot={pool_sha256:hash,as_of:now,all_in:true,live:true,status:'ok',message:'',next:'',pending_reservations:0,collectors:{},disabled_workers:{},mix:{calls:{}},
-    workers:Object.fromEntries(said.map(([id,w])=>['agent-'+id,w])),actions:{alone:{readers:[],writer:'agent-n'},paired:{readers:['agent-n'],writer:'agent-i'}},eligible_actions:{alone:funding},groups:{},windows:{tight:reading({}),over:reading({expires_at:now-60,reset_at:null,expired:true}),
+    workers:Object.fromEntries(said.map(([id,w])=>['agent-'+id,w])),actions:{alone:{readers:[],writer:'agent-n'},paired:{readers:['agent-n'],writer:'agent-i'},free:{readers:[],writer:'agent-n'}},eligible_actions:{alone:funding,free:{...funding,funded:4294967294}},groups:{},windows:{tight:reading({}),over:reading({expires_at:now-60,reset_at:null,expired:true}),
       old:reading({...late,observed_remaining_bps:6400,error:'stale observation for old',reads:true}),spent:reading({...late,reset_at:now+300000,error:'stale observation for spent'}),paused:reading({observed_remaining_bps:9000,error:'disabled by provider'})},
     queue:{counts:{},all_counts:{},units:0,consumer_active:false,stopping:false,paused:false,other_pool_pending:0,unreadable:0,ready_plans:0,last_verified_at:null,jobs:[{id:'parser-42',run:'q-parser-42',status:'running',action:'alone',writer:'agent-o',calling:null,pool_sha256:hash,units:1,handoffs:0,submitted_ns:now*1e9,updated_at:now-60}]}} as unknown as Snapshot
   const report:TopologyReport={version:1,as_of:now,pool_sha256:hash,edges:[],nodes:[
@@ -422,7 +422,7 @@ test('whatever keeps an agent from work is said beside it in plain words, and on
   await page.keyboard.press('Escape')
   // A route waits for one of its agents, and says for which.
   await visit(page,'Routes')
-  await expect(page.locator('tbody tr')).toHaveText(['pairedagent-nagent-iagent-i: Offline','aloneNobodyagent-n9 times'])
+  await expect(page.locator('tbody tr')).toHaveText(['pairedagent-nagent-iagent-i: Offline','aloneNobodyagent-n9 times','freeNobodyagent-nNo limit'])
   await expect(page.locator('tbody .status')).toHaveAttribute('title','Its server does not answer. Start it, then choose Check now.')
   // Its last column stays on the page in the narrowest window, whatever the names.
   const long='openrouter-reasoner-with-a-long-context-preview'
