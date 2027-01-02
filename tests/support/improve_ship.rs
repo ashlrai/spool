@@ -2412,6 +2412,38 @@ fn a_request_that_needs_the_newest_commit_first_takes_it_in() {
     assert_eq!(f.tried(), 1);
 }
 
+/// Many projects take only squash merges, or want a linear history.
+#[cfg(unix)]
+#[test]
+fn where_no_merge_commits_are_taken_each_request_becomes_one_commit() {
+    for says in [
+        "GraphQL: Merge commits are not allowed on this repository. (mergePullRequest)",
+        "GraphQL: Repository rule violations found\n\nThis branch must not contain merge commits.\n\n (mergePullRequest)",
+    ] {
+        let f = four_wait("import a, b, c, d");
+        f.ships();
+        fs::write(f.root().join("squash"), says).unwrap();
+        let first = f.git(&["rev-parse", "main"]);
+        f.until("merged", json!(1));
+        f.lands("later.py");
+        let done = f.until("merged", json!(2));
+        assert_eq!((&done["landed"], &done["delivery"]["waits"]), (&json!(4), &json!([])));
+        f.git(&["fetch", "-q", "origin", "main"]);
+        // One commit for each request, and the second one has nothing of the first.
+        let made = f.git(&["log", "--reverse", "--format=%P:%B%x00", &format!("{first}..FETCH_HEAD")]);
+        let made: Vec<_> = made.split_terminator('\0').collect();
+        assert_eq!(made.len(), 2, "{made:?}");
+        assert!(made[0].contains(&format!("{first}:")), "{made:?}");
+        for (one, [changes, later]) in made.iter().zip([[4, 0], [1, 1]]) {
+            let counts = [one.matches("Spool-Job: ").count(), one.matches("Spool-Job: later.py").count()];
+            assert_eq!(counts, [changes, later], "{one}");
+        }
+        for file in ["a.py", "b.py", "c.py", "d.py"] {
+            assert!(f.git(&["show", &format!("FETCH_HEAD:{file}")]).ends_with("return 1"));
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_request_of_somebody_else_that_stands_green_in_conflict_is_measured() {
