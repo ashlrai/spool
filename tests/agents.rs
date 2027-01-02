@@ -1489,3 +1489,52 @@ fn a_hosted_session_worker_outranks_a_local_one_and_jules_is_left_out() {
     assert!(report["sessions"].get("jules").is_none(), "{report}");
     assert!(!desk.0.path().join("started").exists());
 }
+
+#[test]
+fn a_loop_with_one_account_names_an_agent_that_is_here_to_judge() {
+    let desk = Desk::new(&["pi", "goose"], &[".pi", ".config/goose"]);
+    assert!(desk.spool("init new --connect pi --project repo").0);
+    desk.write("repo/mean.py", "def mean(rows): return 0\n");
+    desk.write("repo/check.py", "import mean\n");
+    desk.git("add .");
+    desk.git("commit -q -m More");
+    let program = json!({"version":1,"repo":"../repo","aim":"Small, exact sums.","budget":9,
+        "timeout_ms":30000,"areas":[{"id":"mean","files":["mean.py"],"tests":["check.py"],
+        "test":["python3","check.py"]}]});
+    desk.write("new/improve.json", &program.to_string());
+    let plan = "--pool new/pool.json improve run new/improve.json --plan";
+    let repo = desk.0.path().join("repo").canonicalize().unwrap();
+    let goose = format!(
+        "enable workers on at least two. `spool pool --connect goose --project {}` adds one",
+        repo.display()
+    );
+    desk.refuses(plan, &goose);
+    // One whose limits Spool can read comes first.
+    for (name, track) in [("claude", "claude-cli"), ("codex", "codex")] {
+        fs::copy(
+            desk.0.path().join("bin/pi"),
+            desk.0.path().join("bin").join(name),
+        )
+        .unwrap();
+        let first = format!("`spool pool --connect {name} --track {track}` adds one");
+        desk.refuses(plan, &first);
+    }
+    // With nothing else here, it says what most people can get.
+    for name in ["claude", "codex", "goose"] {
+        fs::remove_file(desk.0.path().join("bin").join(name)).unwrap();
+    }
+    desk.refuses(plan, "`spool pool --connect codex --track codex` adds one");
+    // And what it named before is enough.
+    desk.write("bin/goose", "");
+    let goose_at = desk.0.path().join("bin/goose");
+    fs::set_permissions(goose_at, PermissionsExt::from_mode(0o755)).unwrap();
+    desk.does(&format!(
+        "pool --connect goose --project {}",
+        repo.display()
+    ));
+    let (_, said) = desk.spool(plan);
+    assert!(
+        said.contains("this repository has no checks.json"),
+        "{said}"
+    );
+}
