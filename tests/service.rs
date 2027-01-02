@@ -745,6 +745,52 @@ fn another_pool_that_was_tried_in_the_same_folder_is_not_missed_at_the_next_sign
     place.end();
 }
 
+#[test]
+fn what_cannot_start_at_the_next_sign_in_says_so() {
+    let place = Place::new();
+    place.start("usage --watch 60");
+    let old = place.supervisor();
+    place.system("power-off");
+    place.until("end of the old one", || !kill(old, 0));
+    // Somebody installed Spool in another folder and removed the first one.
+    let program = place.tools().join("new place");
+    fs::rename(place.program(), &program).unwrap();
+    let ask = |args: &[&str]| -> Value {
+        let out = place.output(place.command(&program, args));
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let status = ask(&["service", "status"]);
+    assert_eq!(status["starts_at_sign_in"], false);
+    let gone = format!("because {} is gone", place.program().display());
+    assert!(says(&status, "summary", &gone), "{status}");
+    let again = "spool service start --name usage usage --watch 60";
+    assert!(says(&status, "summary", again), "{status}");
+    let inbox = ask(&["inbox"]);
+    let entries = inbox["entries"].as_array().unwrap();
+    let entry = entries.iter().find(|entry| entry["kind"] == "failing");
+    let entry = entry.unwrap_or_else(|| panic!("{inbox}"));
+    assert_eq!(entry["ask"], "Look at why usage cannot run.");
+    assert!(says(entry, "why", "is gone"), "{entry}");
+
+    ask(&[
+        "service", "start", "--name", "usage", "usage", "--watch", "60",
+    ]);
+    let status = ask(&["service", "status"]);
+    assert_eq!(status["starts_at_sign_in"], true, "{status}");
+    assert!(!says(&ask(&["inbox"]), "summary", "cannot run"));
+    fs::hard_link(&program, place.program()).unwrap();
+    // The same for the pool, while another one in that folder still asks.
+    place.system("power-off");
+    let pool = place.at("pool.json").canonicalize().unwrap();
+    fs::rename(&pool, place.at("new.json")).unwrap();
+    let status = place.json(&["--pool", "new.json", "service", "status"]);
+    let gone = format!("because {} is gone", pool.display());
+    assert!(says(&status, "summary", &gone), "{status}");
+    fs::rename(place.at("new.json"), pool).unwrap();
+    place.system("sign-in");
+    place.end();
+}
+
 /// `spool service status` says to give such a line to `spool service start`.
 #[test]
 fn a_kept_command_is_shown_as_somebody_would_type_it() {

@@ -368,6 +368,14 @@ pub(super) const WORDS: &[Words] = &[
         ],
         best: "",
         nothing: "If you do nothing, Spool keeps trying." },
+    Words { of: "failing.off", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "What is missing, and the line that starts it again.", ""),
+            way("stop", "", "Nothing starts by itself until you ask for it again.", "Nothing is kept going any more."),
+        ],
+        best: "",
+        nothing: "If you do nothing, it stays off." },
     Words { of: "blind", several: "",
         ask: "", why: "",
         answers: &[

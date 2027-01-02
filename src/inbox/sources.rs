@@ -935,6 +935,26 @@ impl<'a> See<'a> {
                 )
             });
         }
+        if let Some((name, queue, path)) = service::lost(self.state) {
+            let what = if queue { "the queue" } else { &name };
+            out.push(Entry {
+                case: "failing.off",
+                waiting: if queue { waiting } else { 0 },
+                answers: vec![
+                    Answer::open("See what runs", "queue", &["service", "status"]),
+                    Answer::new("stop", "Stop it for good", &["service", "stop"]),
+                ],
+                ..Entry::new(
+                    FAILING,
+                    &name,
+                    format!("Look at why {what} cannot run."),
+                    format!(
+                        "It does not start any more, also not when you sign in.{BROKE}{} is gone.",
+                        path.display()
+                    ),
+                )
+            });
+        }
         for (name, lost, again) in service::blind(self.state, self.pool) {
             let what = if name == "queue" { "the queue" } else { &name };
             out.push(Entry {

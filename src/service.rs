@@ -472,6 +472,18 @@ impl Book {
     fn wanted(&self) -> impl Iterator<Item = (&String, &Kept)> {
         self.commands.iter().filter(|(_, kept)| !kept.stopped)
     }
+
+    /// What is gone, so that the system starts none of these any more, and one of them.
+    fn lost(&self) -> Option<(&Path, &String, &Kept)> {
+        let gone = |path: &Path| path.is_absolute() && matches!(path.try_exists(), Ok(false));
+        let (name, kept) = self
+            .wanted()
+            .find(|(_, kept)| !gone(&kept.order.pool))
+            .or_else(|| self.wanted().next())?;
+        let paths = [&*self.program, &*kept.order.pool];
+        let path = paths.into_iter().find(|path| gone(path))?;
+        Some((path, name, kept))
+    }
 }
 
 /// An empty one if there is none.
@@ -564,6 +576,14 @@ pub(crate) fn failing(state: &Path) -> Vec<(String, String, bool, Option<u64>)> 
         Some((name.clone(), why.clone(), queue, since))
     };
     live(state).wanted().filter_map(bad).collect()
+}
+
+/// What is kept going and does not run, also not after the next sign-in, because something is
+/// gone: one of its names, whether that is the queue, and what is gone.
+pub(crate) fn lost(state: &Path) -> Option<(String, bool, PathBuf)> {
+    let book = load(state).ok().filter(|_| !alive(state))?;
+    let (path, name, kept) = book.lost()?;
+    Some((name.clone(), kept.is_queue(), path.to_owned()))
 }
 
 /// What a kept command does not find any more, although whoever asks does: its name, these
@@ -799,9 +819,21 @@ fn status(entry: &Entry, state: &Path, pool: &Path) -> Value {
         commands.insert(name.clone(), row);
         lines += &text;
     }
+    let lost = book.lost();
     let more = if let Some(error) = &error {
         format!(
             "The record cannot be read: {error}\nGive each command to spool service start again."
+        )
+    } else if let Some((path, name, kept)) = lost
+        && known
+    {
+        let next = match path == book.program {
+            true => format!("let this Spool start it: {}", kept.again(name)),
+            false => "end it: spool service stop".into(),
+        };
+        format!(
+            "It does not start when you sign in, because {} is gone.\nTo {next}",
+            path.display()
         )
     } else {
         match book.wanted().next() {
@@ -839,7 +871,7 @@ fn status(entry: &Entry, state: &Path, pool: &Path) -> Value {
     }
     let gap = if lines.is_empty() { "" } else { "\n" };
     let mut row = json!({
-        "version":1, "running":alive, "starts_at_sign_in":known, "commands":commands, "error":error,
+        "version":1, "running":alive, "starts_at_sign_in":known && lost.is_none(), "commands":commands, "error":error,
     });
     if let Some(turn) = turn(state).filter(|_| alive) {
         row["turn"] = json!({"works":turn.works, "says":turn.says});
