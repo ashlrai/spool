@@ -145,7 +145,7 @@ pub fn hints() -> Map<String> {
         ),
         (
             "tests-in-code",
-            "Something that only tests need stands among the code, so nobody can tell what your new test says without your change. Put it into the module of the tests, imports and helpers too. Where that is not possible, make the test do without it.",
+            "Something that only tests need is new or different among the code, so nobody can tell what your new test says without your change. Put it into the module of the tests, imports and helpers too, and leave all else below `#[cfg(test)]` as it was.",
         ),
         (
             "nothing-to-prove",
@@ -1240,7 +1240,18 @@ fn refused(opts: &Options, here: &Path) -> Result<Option<&'static str>> {
     }
     // Both runs would have the same files then. A test that passes once and then fails would
     // count as proof.
-    Ok(only_tests(opts, here)?.then_some("nothing-to-prove"))
+    let only = only_tests(opts, here)?;
+    // The code cannot go back without what the tests need in there, and if all of it stayed,
+    // the test would pass.
+    let among = |name: &String| {
+        let text = |top: &Path| fs::read_to_string(top.join(name)).ok();
+        let both = text(&opts.original).zip(text(here));
+        both.is_some_and(|(was, is)| inline::among_code(name, &was, &is))
+    };
+    if (only || !opts.failing) && opts.test_file.iter().any(among) {
+        return Ok(Some("tests-in-code"));
+    }
+    Ok(only.then_some("nothing-to-prove"))
 }
 
 /// Whether nothing but the tests is another one than before.

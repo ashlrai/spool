@@ -448,6 +448,10 @@ fn a_source_that_holds_its_own_tests_is_an_area_by_itself() {
     assert_eq!(asked["writable"], json!(["mean.rs"]));
     let goal = asked["goal"].as_str().unwrap();
     assert!(goal.contains("Add a test in mean.rs"), "{goal}");
+    assert!(
+        goal.contains("What only tests need, such as an import"),
+        "{goal}"
+    );
 
     // Less code is its to write, but the tests in there stay.
     let progress = f.root().join(".spool/improve/main/progress.json");

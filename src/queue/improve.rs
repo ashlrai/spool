@@ -1999,9 +1999,15 @@ impl Round<'_> {
                 true => format!("Never weaken a test. Extend {tests} only if it does not show all that is wrong."),
                 false => format!("Add a test in {tests} that fails without your change and passes with it."),
             };
+            // Without the change only that module stays of the file.
+            let own = |name: &String| name.ends_with(".rs") && area.files.contains(name);
+            let within = match !heals && area.tests.iter().any(own) {
+                true => " What only tests need, such as an import, a helper or a method, goes into their module below `#[cfg(test)]` and not among the code.",
+                false => "",
+            };
             format!(
                 "{size}\n\
-                 {test}\n\
+                 {test}{within}\n\
                  Start your brief with one plain sentence of at most 70 characters saying what the project does now, such as \"Resume a paused job after the computer restarts\". It becomes the commit title. Then say which input or state went wrong before."
             )
         });

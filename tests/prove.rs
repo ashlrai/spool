@@ -1002,6 +1002,43 @@ fn a_rust_test_in_the_source_file_is_tried_on_the_code_from_before() {
     }
 }
 
+/// The code goes back and what the tests need in there would go with it. No reason but this one
+/// is true, and whoever hears it can do better.
+#[test]
+fn what_only_tests_need_among_the_code_is_refused_with_that_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = |body: &str, inside: &str, tests: &str| {
+        format!(
+            "struct A(u8);\nimpl A {{\n    fn a(&self) -> u8 {{ {body} }}\n{inside}}}\n\
+             #[cfg(test)]\nmod tests {{\n{tests}}}\n"
+        )
+    };
+    let help = "    #[cfg(test)]\n    fn none() -> Self { A(0) }\n";
+    let test = "    #[test]\n    fn two() {}\n";
+    // What runs fails here, so the last reason says that it got that far.
+    for (was, is, other, failing, why) in [
+        ("", help, "", false, "tests-in-code"),
+        ("", help, "more", false, "tests-in-code"),
+        (help, "", "more", false, "tests-in-code"),
+        (help, help, "", false, "tests-fail"),
+        ("", "", "", false, "tests-fail"),
+        // That one fails before the change, whatever stands where.
+        ("", help, "", true, "tests-in-code"),
+        ("", help, "more", true, "tests-fail"),
+    ] {
+        let (was, is) = (source("1", was, ""), source("2", is, test));
+        let _ = fs::remove_dir_all(root.join("changed"));
+        put(&root.join("original"), &[("src/a.rs", &was), ("read", "")]);
+        put(&root.join("changed"), &[("src/a.rs", &is), ("read", other)]);
+        let mut args = vec!["--original", "../original", "--test-file", "src/a.rs"];
+        args.extend(failing.then_some("--failing"));
+        args.extend(["--", "false"]);
+        let said = said(&prove(&root.join("changed"), &args));
+        assert_eq!(said["failed"], json!([why]), "{is} {other} {failing}");
+    }
+}
+
 /// A build that fails is no answer of a test. Each of these passes on the code from before, or
 /// nobody can tell.
 #[test]

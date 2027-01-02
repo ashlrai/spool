@@ -42,6 +42,13 @@ pub(super) fn with_tests_of(name: &str, was: &str, is: &str) -> Option<Mixed> {
     })
 }
 
+/// Whether something inside the code is for tests alone and another one than before.
+pub(super) fn among_code(name: &str, was: &str, is: &str) -> bool {
+    let find = |text| Tests::find(text).filter(|_| is_source(name));
+    let both = find(was).zip(find(is));
+    both.is_some_and(|(old, new)| old.within(was) != new.within(is))
+}
+
 /// Whether the code is the same but for its tests and empty lines.
 pub(super) fn same_code(was: &str, is: &str) -> bool {
     let code = |text: &str| {
