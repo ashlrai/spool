@@ -149,33 +149,61 @@ pub(crate) fn when(words: &[&str]) -> usize {
     }
 }
 
-/// Whether a line only says when a message was sent, or how it is.
+/// Whether a line only says when a message was sent, or how it is. One with a full stop is said
+/// by somebody.
 fn stamp(line: &str) -> bool {
     const HOW: [&str; 6] = ["delivered", "sent", "read", "seen", "just now", "today"];
     let words: Vec<_> = line.split_whitespace().collect();
-    let sure = line.contains(':') || words.last() == Some(&"ago");
+    let sure =
+        (line.contains(':') || words.last() == Some(&"ago")) && !line.trim_end().ends_with('.');
     HOW.contains(&&*words.join(" ").to_lowercase()) || sure && when(&words) == words.len()
 }
 
 /// What is new in the window. Words that stood there before can be an answer again. An app can
-/// show each line of the message as a text of its own.
+/// show each line of the message as a text of its own, and once below them when it was sent and
+/// how it is. Another time below that is the answer, if nothing else is new.
 fn reply_of(before: &[String], after: &View, message: &str) -> String {
     let own: Vec<_> = message.lines().chain([message]).map(words).collect();
-    let said = |line: &&str| {
-        let empty = line.trim().is_empty();
-        empty || !own.contains(&words(line)) && !stamp(line)
-    };
     let mut old = before.to_vec();
-    let mut lines = Vec::new();
+    let (mut lines, mut times) = (Vec::new(), Vec::new());
+    // What stands below the message so far, as a time and as how it is.
+    let mut below = None;
     for text in texts(after) {
         if let Some(at) = old.iter().position(|old| *old == text) {
             old.swap_remove(at);
             continue;
         }
-        let text = text.lines().filter(said).collect::<Vec<_>>().join("\n");
+        let mut said = |line: &&str| {
+            let empty = line.trim().is_empty();
+            if !empty && own.contains(&words(line)) {
+                // A list of chats can have shown it before, with its time.
+                below = Some([false; 2]);
+                times.clear();
+                return false;
+            }
+            if !empty && stamp(line) {
+                let how = ["delivered", "sent", "read", "seen"];
+                let how = how.iter().any(|how| line.to_lowercase().contains(how));
+                if let Some(below) = &mut below
+                    && std::mem::replace(&mut below[usize::from(how)], true)
+                {
+                    times.push(line.trim().to_owned());
+                }
+                return false;
+            }
+            true
+        };
+        let text = text
+            .lines()
+            .filter(&mut said)
+            .collect::<Vec<_>>()
+            .join("\n");
         if !text.trim().is_empty() && !lines.contains(&text) {
             lines.push(text);
         }
+    }
+    if lines.is_empty() {
+        lines = times;
     }
     lines.join("\n")
 }
@@ -1202,6 +1230,41 @@ mod tests {
         }
         for line in ["14", "2 days", "Sent.", "It is 12:41", "Not delivered"] {
             assert!(!stamp(line), "{line}");
+        }
+    }
+
+    /// An app says once below a message when it was sent and how it is.
+    #[test]
+    fn a_time_can_be_the_whole_answer() {
+        for (parts, reply) in [
+            (true, "14:30"),
+            (true, "Today"),
+            (true, "Sent"),
+            (false, "At 14:30."),
+        ] {
+            let mut room = Room::new(Room::chat());
+            room.change(|app| (app.parts, app.reply) = (parts, reply.into()));
+            let job = room.talk("Chat", "When does it go out?").unwrap();
+            assert_eq!(job["reply"], reply);
+        }
+        for (lines, reply) in [
+            (&["One.", "12:41", "Delivered"][..], ""),
+            (&["Today 12:41", "One.", "Read 12:42 PM"], ""),
+            (&["One.", "12:41", "Today 12:41", "One.", "Sent"], ""),
+            (&["One.", "12:41", "It is out.", "12:42"], "It is out."),
+        ] {
+            let text = |line: &&str| Part {
+                value: Some((*line).into()),
+                ..part("StaticText", "", &[])
+            };
+            let look = Look {
+                windows: vec![Part {
+                    kids: lines.iter().map(text).collect(),
+                    ..part("Window", "Chat", &[])
+                }],
+                ..Look::default()
+            };
+            assert_eq!(reply_of(&[], &View::new(look, 200), "One."), reply);
         }
     }
 
