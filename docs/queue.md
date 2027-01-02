@@ -149,12 +149,16 @@ finish first, and if they pass, the job is done after all.
 
 A job that was too large for every worker can have been split into smaller ones, such as
 `ID-s1`. They are cancelled and put back together with it, and a note for it and
-`spool queue first` reach them too. `spool queue status ID` lists them as `parts`, with what
-each has used. In the list of all jobs that stands with them alone, so that nothing counts
-twice. Your check runs before the split, and if it passes, the job ends as `already_passing` and
-nobody is asked. Each agent hears that it does one part, and which files others change. A part
-that needs no change is no failure. If your check fails with all parts done, they go on one after
-the other. Each starts from what is there by then and hears
+`spool queue first` reach them too. If an agent had begun one of them, a new one such as
+`ID-s1-again` gets what is left of its share of the budget. If that pays for no call, the whole
+job fails before anybody is asked, and `spool queue revise` begins it anew.
+`spool queue status ID` lists them as `parts`, with what each has used. In the list of all
+jobs that stands with them alone, so that nothing counts twice. Your check runs before the
+split, and if it passes, the job ends as `already_passing` and nobody is asked. Each agent hears
+that it does one part, and which files others change. A part
+that needs no change is no failure. If your check fails with all parts done, or breaks on what
+they made and not on the files as they came, they go on one after the other. Each starts from
+what is there by then and hears
 [your hint](protocol.md#tell-the-next-attempt-what-failed) and what the others said they did.
 That ends when the check passes, the budget is used or nobody finds more to change.
 Together they stay within the budget of the job: each may spend an equal share at first, and then
@@ -277,6 +281,7 @@ second [keeps it running](#keep-it-running) beside your shift and looks every mi
 - **The precheck** is a program of yours that starts in the folder of `schedules.json`. Of
   your terminal it sees only `PATH` and `HOME`. Only if it ends with exit code 0 is there
   something to do. It may take 60 seconds, or up to an hour with `precheck_timeout_seconds`.
+  Ctrl-C and `spool queue stop` end it, and then nothing is added.
 - **Never too many.** A schedule has at most one job at a time and adds up to `daily_limit` a
   day. If the computer slept at that time or the queue did not answer, the job is added
   late, but no later than an hour, or as long as `grace_seconds` says. After midnight it

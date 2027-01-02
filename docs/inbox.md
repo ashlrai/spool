@@ -87,6 +87,7 @@ other kinds they offer it below the first. In a terminal, put commas between the
 | Jobs that wait while nobody works | Start the agents, or allow new jobs again |
 | A job that was too large for every allowed route for a day, and that Spool cannot split | See how large it is, cancel it, or leave it. Split it yourself, or [give a worker more room](providers.md#give-a-worker-more-room) |
 | Jobs for agents that are off, not allowed or missing | Turn one on, choose who may work, or connect an account |
+| Jobs that only an agent may do whose calls can cost money | [Let it work](providers.md#use-any-other-agent), or start with `--allow api` |
 | A sign-in that ended, or a key that was refused | **Sign in** [opens a terminal](providers.md#see-who-is-signed-in). **Enter the new key** replaces a local key in Spool's vault; the next call shows whether it works. For a key supplied outside the vault, replace it there and choose **I replaced it** |
 | Accounts of which nobody can read what is left, while jobs wait for them | See what each of them says |
 | A tool update that Spool no longer understands | See updates, update Spool or use a version of the tool it understands. The entry shows how many jobs wait and goes away when the affected agents can use the tool again. If an earlier version already works for them, no entry appears |
@@ -101,7 +102,7 @@ other kinds they offer it below the first. In a terminal, put commas between the
 | A message or a change from a [teammate](team.md) | Answer it, or read the change |
 | A [persistent agent](persistent-agents.md#when-it-needs-you) that waits for you on GitHub, that gave no answer and lost its issue, that Messages on this Mac may not write to, or whose answers macOS keeps closed | Answer it on GitHub, give it work again, or send what did not go out |
 | A message of yours to a [channel](bus.md) | Read and send it, or do not send it |
-| The [improvement loop](improve.md) | Answer a [session in the cloud](hosted.md), or stop one that only you can stop, leave a pull request closed, look at why a release or a check fails, or at what [keeps changes waiting](improve.md#shorten-what-takes-the-longest) |
+| The [improvement loop](improve.md) | Answer a [session in the cloud](hosted.md), or stop one that only you can stop, leave a pull request closed, repair tests that no agent could repair, look at why a release or a check fails, or at what [keeps changes waiting](improve.md#shorten-what-takes-the-longest) |
 | A [change from a stranger](strangers.md) that cannot land by itself | Open it on GitHub, or leave it |
 | What somebody says to [your request in another project](contribute.md#when-they-answer) and only you can answer | Open it on GitHub, or leave it |
 | A project that said no to such a request, or closed two in a row | Go on there, or leave it alone for good |

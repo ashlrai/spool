@@ -42,7 +42,8 @@ mod system {
         io::{BufRead, Error, ErrorKind, Result, stdin},
         sync::OnceLock,
     };
-    static BEFORE: OnceLock<libc::termios> = OnceLock::new();
+    /// How the terminal was, and what Ctrl-Z did.
+    static BEFORE: OnceLock<(libc::termios, libc::sighandler_t)> = OnceLock::new();
 
     extern "C" fn leave(signal: libc::c_int) {
         show();
@@ -56,7 +57,7 @@ mod system {
 
     /// The terminal as it was, without some of what it does for a person.
     fn without(flags: libc::tcflag_t, how: libc::c_int) {
-        if let Some(mut now) = BEFORE.get().copied() {
+        if let Some((mut now, _)) = BEFORE.get().copied() {
             now.c_lflag &= !flags;
             if flags & libc::ICANON != 0 {
                 // What is there comes at once, and without anything it waits.
@@ -75,7 +76,8 @@ mod system {
             if libc::tcgetattr(0, &mut now) != 0 {
                 return false;
             }
-            let _ = BEFORE.set(now);
+            // After Ctrl-Z a shell would show the keys, or leave the picture on the screen.
+            let _ = BEFORE.set((now, libc::signal(libc::SIGTSTP, libc::SIG_IGN)));
             let leave = leave as extern "C" fn(libc::c_int) as libc::sighandler_t;
             for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
                 libc::signal(signal, leave);
@@ -94,7 +96,7 @@ mod system {
     /// A terminal that edits lines itself cuts one at 4,095 letters, and on a Mac at 1,024,
     /// without a word. So this takes back what was typed wrong.
     pub fn line() -> Result<(String, bool)> {
-        let set = |at: usize| BEFORE.get().map(|before| before.c_cc[at]);
+        let set = |at: usize| BEFORE.get().map(|(before, _)| before.c_cc[at]);
         let (erase, kill, end) = (set(libc::VERASE), set(libc::VKILL), set(libc::VEOF));
         let (mut line, mut input) = (vec![], stdin().lock());
         let after = loop {
@@ -133,19 +135,22 @@ mod system {
 
     /// The same for a picture that fills the terminal.
     pub fn alone() -> bool {
-        // SAFETY: Ctrl-Z would leave the picture on the screen of the shell.
-        unsafe { libc::signal(libc::SIGTSTP, libc::SIG_IGN) };
         keys()
     }
 
     pub fn show() {
+        let mut how = libc::TCSANOW;
         if FILLED.swap(false, Relaxed) {
             // SAFETY: async-signal-safe, with the length of the text.
             unsafe { libc::write(1, BACK.as_ptr().cast(), BACK.len()) };
             // The shell should not get keys that were meant for the picture.
-            return without(0, libc::TCSAFLUSH);
+            how = libc::TCSAFLUSH;
         }
-        without(0, libc::TCSANOW);
+        without(0, how);
+        if let Some((_, stop)) = BEFORE.get() {
+            // SAFETY: async-signal-safe, with what was set before.
+            unsafe { libc::signal(libc::SIGTSTP, *stop) };
+        }
     }
 
     /// Columns and rows of the terminal that standard output goes to.

@@ -37,6 +37,8 @@
 .lanePlot{position:relative;border-left:1px solid var(--rule)}
 .lanePlot svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 .lanePlot path{fill:none;stroke:var(--faint);stroke-width:1.5px}
+.lanePanel .handoff{fill:none;stroke:var(--callwork);stroke-width:2px;stroke-linecap:round}
+.lanePlot .handoff.pointed,.lanePlot:focus-within .handoff.selected{stroke-width:var(--thread-width)}
 .lanePlot .tick{position:absolute;top:0;bottom:0;width:1px;background:var(--rule)}
 .laneBody .rule{position:absolute;left:0;right:0;height:1px;margin-top:-1px;background:var(--rule)}
 .call{border-radius:4px;background:var(--callfill);min-width:0}
@@ -94,3 +96,20 @@
 @media(max-width:680px){.lanePanel{--names:28px}.withNow>div{grid-template-columns:28px minmax(0,1fr) minmax(0,1fr)}.laneNames .inlineName span,.laneNow :is(.iconButton,.nowJob>small){display:none}
   .nowList{grid-template-columns:minmax(0,1fr)}}
 @media(prefers-reduced-motion:reduce){.lanePlot .call.working{animation:none;background-image:none}}
+
+.graphChecks{margin-top:24px;padding:12px 0;border-top:1px solid var(--rule)}
+.graphChecks .sectionHead{gap:8px;flex-wrap:wrap}
+.graphChecks h3{font-size:16px;margin:0}
+.graphCheckTotal{display:flex;align-items:center;gap:4px;color:var(--soft);font-size:12px;flex-wrap:wrap}
+.graphCheckTotal i{display:inline-block;width:9px;height:9px;border-radius:2px}
+.graphCheckTotal .passed{background:var(--callpass)}.graphCheckTotal .failed{background:var(--callfail)}
+.graphBins{display:grid;gap:4px;margin-top:8px;font-size:12px;font-variant-numeric:tabular-nums}
+.graphBin{display:grid;grid-template-rows:32px auto auto;gap:2px;min-width:0;text-align:center}
+.graphBars{display:flex;align-items:end;justify-content:center;gap:4px;min-width:0;border-bottom:1px solid var(--rule)}
+.graphBars i{display:block;width:12px;max-width:42%;border-radius:3px 3px 0 0}
+.graphBars .passed{background:var(--callpass)}
+.graphBars .failed{background:var(--callfail);background-image:repeating-linear-gradient(135deg,transparent 0 3px,#ffffff4d 3px 5px)}
+.graphCounts{display:flex;justify-content:center;flex-wrap:wrap;gap:4px 8px;font-weight:550;overflow-wrap:anywhere}
+.graphCounts span:first-child{color:var(--good)}.graphCounts span:last-child{color:var(--warn)}
+.graphBin time{color:var(--soft);overflow-wrap:anywhere}
+.graphChecks>.caption{margin-top:12px}

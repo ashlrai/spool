@@ -26,6 +26,7 @@ import os
 import re
 import signal
 import socket
+import ssl
 import stat
 import sys
 import time
@@ -45,7 +46,11 @@ DURATIONS = {"5h": 5 * 3600, "weekly": 7 * 86400}
 WINDOW_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,95}")
 NO_READING = "The quota service did not return a reading. Try again later."
 CUT_SHORT = "The quota response was cut short. Check your connection and try again."
-INVALID_JSON = "The quota response is not valid JSON."
+INVALID_JSON = (
+    "The quota response is not valid JSON. "
+    "Use one UTF-8 JSON object without a byte order mark."
+)
+MISSING = object()
 # Spool shows a reason to somebody who never started this script.
 LOOK = "Look at both with python3 -I glm_usage.py --fetch --summary in the folder of pool.json."
 # Every fetch of this process shares one context.
@@ -65,8 +70,12 @@ def require(ok):
         raise ValueError()
 
 
+class Deadline(BaseException):
+    """Not an OSError: socket.create_connection would drop it and try the next address."""
+
+
 def deadline(*_):
-    raise TimeoutError()
+    raise Deadline()
 
 
 def windows_fetch(timeout):
@@ -83,7 +92,7 @@ def windows_fetch(timeout):
         connection = connections[0]
         if connection is not None:
             connection.auto_open = False  # close() alone lets request() reconnect.
-            connection.close()
+            close_quietly(connection.close)
         raise
 
 
@@ -109,6 +118,13 @@ def plan_key():
     return os.environ.get("ZAI_CODING_PLAN_KEY", "")
 
 
+def close_quietly(close):
+    try:
+        close()
+    except OSError:
+        pass
+
+
 def fetch(connections=None, key=None):
     if key is None:
         key = plan_key()
@@ -120,8 +136,8 @@ def fetch(connections=None, key=None):
     # A dedicated TLS context verifies the hostname and certificate without
     # enabling SSLKEYLOGFILE. http.client has no proxy or redirect handler.
     connection = http.client.HTTPSConnection("api.z.ai", timeout=6, context=trust())
-    with ExitStack() as cleanup:
-        cleanup.callback(connection.close)
+    response_close = MISSING
+    try:
         if connections is not None:
             connections.append(connection)
             if connections[0] is None:  # Timed out while preparing TLS.
@@ -129,15 +145,24 @@ def fetch(connections=None, key=None):
         connection.set_debuglevel(0)  # Inherited HTTP tracing would print the key.
         # The monitor endpoint takes the raw plan key, without a Bearer prefix.
         connection.request("GET", "/api/monitor/usage/quota/limit", headers={"Authorization": key})
+        if connections is not None and connections[-1] is None:
+            raise TimeoutError()  # Timed out while sending the request.
         response = connection.getresponse()
         # With Connection: close, the response owns the socket.
-        cleanup.callback(response.close)
+        response_close = response.close
+        if connections is not None and connections[-1] is None:
+            raise TimeoutError()  # Timed out while waiting for headers.
+        if 300 <= response.status < 400:
+            raise QuotaError(
+                "The quota service redirected the request. Check whether the Z.ai quota endpoint changed."
+            )
         if response.status != 200:
             refuse(response.status)
         size = response.length
         if size is not None and size > MAX_BYTES:
             raise QuotaError("The quota response is too large.")
-        require(size is None or size >= 0)
+        if size is not None and size < 0:
+            raise QuotaError(NO_READING)  # A negative length would make read() unbounded.
         try:
             raw = b"" if size == 0 else response.read(MAX_BYTES + 1)
         except (http.client.IncompleteRead, ConnectionResetError):
@@ -149,6 +174,12 @@ def fetch(connections=None, key=None):
             # An empty 200 is no reading, not a bad response for somebody to check.
             raise QuotaError(NO_READING)
         return raw
+    finally:
+        try:
+            if response_close is not MISSING:
+                close_quietly(response_close)
+        finally:
+            close_quietly(connection.close)
 
 
 def unique(pairs):
@@ -207,23 +238,38 @@ def limits(raw):
     if len(raw) > MAX_BYTES:
         raise QuotaError("The quota response is too large.")
     require(len(raw) > 0)
-    data = DECODER.decode(raw.decode("utf-8"))
-    require(isinstance(data, dict))
+    try:
+        data = DECODER.decode(raw.decode("utf-8"))
+    except RecursionError:
+        raise QuotaError(
+            "The quota response is nested too deeply to read. "
+            "Use the unmodified response from Z.ai."
+        )
+    if not isinstance(data, dict):
+        raise QuotaError(
+            "The quota response must be a JSON object. "
+            "Use the full response from Z.ai."
+        )
     try:
         code = data["code"]
     except KeyError:
-        require("success" in data or "error" in data)
+        code = MISSING
     else:
         if type(code) is not int:
             raise QuotaError("The code field in the quota response must be an integer.")
         if code not in (0, 200):
             refuse(code)
-    success = data.get("success", True)
+    success = data.get("success", MISSING)
     if success is False:
         raise QuotaError(NO_READING)
     if "error" in data:
         raise QuotaError("The quota service reported an error. Try again later.")
-    if success is not True:
+    if code is MISSING and success is MISSING:
+        raise QuotaError(
+            "The quota response is missing both the code and success fields. "
+            "Use the full response from Z.ai."
+        )
+    if success is not True and success is not MISSING:
         raise QuotaError(
             "Invalid success flag in the quota response. "
             "Check for true or false without quotes."
@@ -261,6 +307,7 @@ def summary_state(milliseconds, used, reset, now, period):
 
 def readings(rows, now, *, summary=False, mapped=False):
     windows = {}
+    periods = set()
     for row in rows:
         if not isinstance(row, dict):
             raise plan_error("A quota entry must be an object.")
@@ -280,11 +327,13 @@ def readings(rows, now, *, summary=False, mapped=False):
             period = {(3, 5): "5h", (6, 1): "weekly"}.get((unit, count))
         if period is None:
             raise plan_error("An unrecognized model quota is present.")
-        if period in windows:
+        if period in periods:
             raise plan_error("Duplicate quota periods.")
+        periods.add(period)
         disabled = row.get("disabled", False)
         if disabled is True:
-            windows[period] = {"state": "disabled"}
+            if summary or mapped:
+                windows[period] = {"state": "disabled"}
             continue
         if disabled is not False:
             raise QuotaError(
@@ -310,7 +359,7 @@ def readings(rows, now, *, summary=False, mapped=False):
         windows[period] = {"remaining_bps": remaining, "reset_at": reset}
         if summary:
             windows[period]["state"] = summary_state(milliseconds, used, reset, now, period)
-    if not windows:
+    if not periods:
         raise QuotaError("No model quota found. Check the personal Coding Plan and key type.")
     if all(window.get("state") == "disabled" for window in windows.values()):
         raise QuotaError(
@@ -382,24 +431,37 @@ def observe(argv):
     else:
         suffix = " Pipe in a fresh response or add --fetch."
         try:
-            stdin = sys.stdin
+            stdin = sys.stdin.buffer
             if stdin.isatty():
                 problem = "Standard input is a terminal, not a quota response."
             else:
-                mode = os.fstat(stdin.fileno()).st_mode
+                descriptor = stdin.fileno()
+                before = os.fstat(descriptor)
+                mode = before.st_mode
                 if stat.S_ISREG(mode):
                     problem = "Standard input is a saved file, not a fresh quota response."
                 else:
-                    require(stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or stat.S_ISCHR(mode))
-                    try:
-                        read = stdin.buffer.read
-                        raw = background(lambda: read(MAX_BYTES + 1)).result(timeout=10)
-                    except FutureTimeout:
-                        # An idle pipe must not hold the one-shot process open, as with --fetch.
-                        problem = "No complete response arrived on stdin within 10 seconds."
-                        suffix = " Close the pipe after sending one fresh response or add --fetch."
-                    else:
-                        problem = None if raw else "No quota response arrived on stdin."
+                    require(stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode))
+                    with ExitStack() as cleanup:
+                        cleanup.callback(os.close, os.dup(descriptor))
+                        try:
+                            read = stdin.read
+                            # A late worker must not take the next response from the same pipe.
+                            timed_out = False
+                            pending = background(lambda: None if timed_out else read(MAX_BYTES + 1))
+                            raw = pending.result(timeout=10)
+                            after = os.fstat(descriptor)
+                            require(
+                                (after.st_dev, after.st_ino, after.st_mode)
+                                == (before.st_dev, before.st_ino, before.st_mode)
+                            )
+                        except FutureTimeout:
+                            timed_out = True
+                            # An idle pipe must not hold the one-shot process open, as with --fetch.
+                            problem = "No complete response arrived on stdin within 10 seconds."
+                            suffix = " Close the pipe after sending one fresh response or add --fetch."
+                        else:
+                            problem = None if raw else "No quota response arrived on stdin."
         except (AttributeError, OSError, ValueError):
             raise QuotaError("Could not read standard input." + suffix)
         if problem:
@@ -412,15 +474,16 @@ def observe(argv):
         return dict(sample, source="glm-coding-plan", periods=windows)
     if mappings:
         selected = {target: windows.get(period, {}) for period, target in mappings.items()}
-        if any(window.get("state") == "disabled" for window in selected.values()):
+        states = {
+            window.get("state")
+            for window in selected.values()
+            if window.get("reset_at") is None
+        }
+        if "disabled" in states:
             raise QuotaError("A quota period is disabled. " + LOOK)
-        if any(window.get("reset_at") is None for window in selected.values()):
+        if states:
             raise QuotaError("A selected period or future reset is missing. " + LOOK)
         return dict(sample, windows=selected)
-    # A disabled period has no reading. Leave it out, like a missing one.
-    windows = {
-        period: window for period, window in windows.items() if window.get("state") != "disabled"
-    }
     return dict(sample, source="glm-coding-plan", windows=windows)
 
 
@@ -443,19 +506,34 @@ def show(line, out, err):
 def main(argv):
     # Another job may redirect either stream while we wait for a response.
     out, err = sys.stdout, sys.stderr
-    if out is None:  # Do not consume a fresh response we cannot return.
-        show(None, out, err)
+    try:
+        closed = getattr(out, "closed", False)
+    except (OSError, TypeError, ValueError):
+        closed = False  # Let show() try the write if the stream cannot report its state.
+    try:
+        accepts_text = (
+            out is not None and closed is not True and out.write("") == 0
+        )
+    except (AttributeError, OSError, TypeError, ValueError):
+        accepts_text = False
+    if not accepts_text:  # Do not consume a fresh response we cannot return.
+        show(None, None, err)
         return 1
     try:
         output = ENCODER.encode(observe(argv))
     except QuotaError as error:
         reason = str(error)
-    except (TimeoutError, FutureTimeout, socket.timeout):
+    except (Deadline, TimeoutError, FutureTimeout, socket.timeout):
         reason = "Quota check timed out. Check connectivity to api.z.ai and try again."
     except socket.gaierror:
         reason = "Could not resolve api.z.ai. Check DNS settings and try again."
     except http.client.RemoteDisconnected:
         reason = "api.z.ai closed the connection before replying. Try again later."
+    except ssl.SSLCertVerificationError:
+        reason = (
+            "The certificate from api.z.ai could not be verified. "
+            "Check this computer's clock and CA certificates."
+        )
     except (OSError, http.client.HTTPException):
         reason = "Could not read the quota response. Check your connection and TLS settings."
     except (UnicodeDecodeError, json.JSONDecodeError):

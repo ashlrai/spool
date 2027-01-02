@@ -17,9 +17,9 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 #[cfg(unix)]
-pub(crate) use unix::{begin, end, ended};
+pub(crate) use unix::{begin, end, ended, overdue};
 #[cfg(windows)]
-pub(crate) use windows::{end, ended, wait_stdio};
+pub(crate) use windows::{end, ended, overdue, wait_stdio};
 
 /// While `spool check` runs, Ctrl-C, SIGTERM and a terminal that closes end every
 /// command it started.
@@ -123,11 +123,21 @@ pub(crate) fn with_runtime(script: &str) -> String {
     out
 }
 
-/// An adapter without its comments. Windows takes 32,767 letters for a whole command line, and
-/// the paths and options need some of them.
+/// An adapter without its comments, and with one space for each step inside. Windows takes
+/// 32,767 letters for a whole command line, and the paths and options need some of them.
 pub(crate) fn uncommented(script: &str) -> String {
-    let code = |line: &&str| !line.trim_start().starts_with('#');
-    script.lines().filter(code).collect::<Vec<_>>().join("\n")
+    let mut out = String::with_capacity(script.len());
+    for line in script.lines() {
+        let code = line.trim_start_matches(' ');
+        if code.is_empty() || code.starts_with('#') {
+            continue;
+        }
+        let inside = line.len() - code.len();
+        out.extend(std::iter::repeat_n(' ', inside / 4 + inside % 4));
+        out.push_str(code);
+        out.push('\n');
+    }
+    out
 }
 
 pub(crate) fn with_runtime_bytes(script: &[u8]) -> Vec<u8> {
@@ -562,6 +572,7 @@ pub fn worker(
         };
         return watch(command, input, timeout_ms, limit, None, Some(end), None).map(answer);
     };
+    let _call = crate::store::Call::begin();
     let (told, tells) = {
         let _turn = turn();
         std::io::pipe()?
@@ -1249,6 +1260,36 @@ pub(crate) fn run_logged(
     Ok(supervise(command, &[], timeout_ms, 0, None)?.success)
 }
 
+/// The same for what ends with Spool, and sooner once nobody wants it any more.
+pub(crate) fn run_wanted(
+    mut command: Command,
+    timeout_ms: u64,
+    log: std::fs::File,
+    over: &dyn Fn() -> bool,
+) -> Result<bool> {
+    command
+        .stdin(Stdio::piped())
+        .stdout(log.try_clone()?)
+        .stderr(log);
+    let run = || supervise(command, &[], timeout_ms, 0, Some(Look::Over(over)));
+    Ok(ends_with_spool(run)?.success)
+}
+
+/// The same for what may take all memory there is. It has to end once all that it started takes
+/// more than `most` bytes.
+pub(crate) fn run_small(
+    mut command: Command,
+    timeout_ms: u64,
+    log: std::fs::File,
+    most: u64,
+) -> Result<bool> {
+    command
+        .stdin(Stdio::piped())
+        .stdout(log.try_clone()?)
+        .stderr(log);
+    Ok(supervise(command, &[], timeout_ms, 0, Some(Look::Memory(most)))?.success)
+}
+
 /// One of `spool check`. It has failed when it prints without end, or its log would fill
 /// the disk before its time is up.
 pub(crate) fn run_check(mut command: Command, timeout_ms: u64, log: std::fs::File) -> Result<bool> {
@@ -1286,16 +1327,21 @@ impl std::fmt::Display for Silent {
 impl std::error::Error for Silent {}
 
 /// What is looked at while a call works.
-enum Look {
+enum Look<'a> {
     /// Whether its agent has begun.
     Step(Silence),
     /// How long the log of a check is.
     Log(std::fs::File),
+    /// Whether nobody wants it any more.
+    Over(&'a dyn Fn() -> bool),
+    /// How many bytes of memory all of it takes. Each system counts that in its own way.
+    Memory(u64),
 }
 
+pub(crate) const HUGE: &str = "it took too much memory";
 pub(crate) const ENDLESS: &str = "it printed more than 100 MB";
 
-impl Look {
+impl Look<'_> {
     const MOST: u64 = 100_000_000;
 
     fn check(&self, elapsed: Duration, end: Option<&End>) -> Result<()> {
@@ -1306,6 +1352,11 @@ impl Look {
                 ensure!(!long, ENDLESS);
                 Ok(())
             }
+            Self::Over(over) => {
+                ensure!(!over(), "stopped");
+                Ok(())
+            }
+            Self::Memory(_) => Ok(()),
         }
     }
 }
@@ -1392,6 +1443,41 @@ mod tests {
     /// No program here needs a second. A check on a full computer can wait far longer
     /// for its turn, and then a change would fail that has nothing to do with it.
     const PATIENT: u64 = 60_000;
+
+    #[test]
+    fn a_shorter_adapter_does_the_same() {
+        let script = "# About it.\ndef add(rows):\n    total = 0\n\n    for row in rows:\n        \
+            # Only these.\n        if row > 1:\n            total += (row +\n                      \
+            0)\n    return total\n\nprint(add([1, 2, 3]), '#  kept    ')\n";
+        let short = uncommented(script);
+        assert!(short.len() * 4 < script.len() * 3, "{short}");
+        let said = |script: &str| {
+            let out = isolated_python(script).unwrap().output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert_eq!(said(&short).trim_end(), "5 #  kept");
+        assert_eq!(said(&short), said(script));
+    }
+
+    #[test]
+    fn what_takes_too_much_memory_ends_with_all_that_it_started() {
+        // What takes it is not the program that Spool started itself.
+        let run = |script: &str, most: u64| {
+            let mut sh = Command::new("sh");
+            sh.args(["-c", "python3 -c \"$1\" & wait $!", "sh", script]);
+            let log = std::fs::File::options().write(true).open("/dev/null");
+            run_small(sh, PATIENT, log.unwrap(), most)
+        };
+        let began = Instant::now();
+        let error = run("a = []\nwhile True: a.append(b'x' * 10**6)", 200 << 20);
+        assert_eq!(error.unwrap_err().to_string(), HUGE);
+        assert!(began.elapsed() < Duration::from_millis(PATIENT / 2));
+        let small = "import time\na = b'x' * 10**7\ntime.sleep(0.5)";
+        assert!(run(small, 200 << 20).unwrap());
+        // It does count this one.
+        assert!(run(small, 1 << 20).is_err());
+    }
 
     #[test]
     fn a_start_waits_for_a_place_and_every_other_error_is_told_at_once() {

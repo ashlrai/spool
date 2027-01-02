@@ -1242,7 +1242,7 @@ test('the narrow resource pool shares the fleet reading and opens Compute withou
   expect(errors).toEqual([])
 })
 
-test('computer rows age in place and never show stale, failed or missing values as current',async({page})=>{
+test('computer rows show the age of an old reading in place of its busy share, and never a failed or missing value as current',async({page})=>{
   const {local,air,studio}=computers.machines
   const compute={...computers,machines:{local,air:{...air,sample:null},studio:{...studio,scan_failed:true},
     spare:{...air,fresh:false},future:{...air,sample:{...air.sample,observed_at:now+120}},
@@ -1254,14 +1254,19 @@ test('computer rows age in place and never show stale, failed or missing values 
   await expect(row('Here').getByRole('term')).toHaveAttribute('title','Read 10s ago')
   await expect(row('air')).toContainText('Not read')
   await expect(row('studio')).toContainText('Check failed')
-  await expect(row('spare')).toContainText('Last reading')
+  await expect(row('spare').locator('dt,dd')).toHaveText(['spare','12','1m ago','64 GiB'])
   await expect(row('future')).toContainText('Clock ahead')
   await expect(readings).not.toContainText('host.example.test')
   await expect(row('Remote')).toContainText('—')
   await page.clock.setFixedTime((now+36)*1000)
   await look()
-  await expect(row('Here')).toContainText('Last reading')
-  await expect(readings).not.toContainText(/%|GiB/)
+  await expect(row('Here').locator('dt,dd')).toHaveText(['Here','12','1m ago','64 GiB'])
+  await expect(row('Here').getByRole('definition').nth(1)).toHaveAccessibleDescription('Age of the last reading')
+  await expect(readings).not.toContainText('%')
+  await page.clock.setFixedTime((now+3*3600)*1000)
+  await look()
+  await expect(row('Here').locator('dt,dd')).toHaveText(['Here','12','3h ago','64 GiB'])
+  expect(await cutOff(pool.locator('.poolComputers dt,.poolComputers dd'))).toEqual([])
   expect(errors).toEqual([])
 })
 

@@ -511,7 +511,8 @@ fn a_loop_finds_its_areas_and_takes_new_ones_as_the_project_grows() {
     let mut all = none;
     all["find_areas"] = json!(true);
     fs::write(f.root().join("improve.json"), all.to_string()).unwrap();
-    assert_eq!(parts(), ["more", "rows"]);
+    // `check.py` has no test of its own, so it gets one.
+    assert_eq!(parts(), ["check", "more", "rows"]);
     f.pass();
     let idea = |area: &str| f.run(&["improve", "idea", area, "Say two in place of one."]);
     assert!(!idea("late").status.success());
@@ -1478,12 +1479,19 @@ fn a_running_loop_sees_what_is_committed_meanwhile() {
     let said = || fs::read_to_string(&log).unwrap();
     soon(&|| said().contains("goes on without the last commit"));
     assert!(!has("main"));
+    let asks = || {
+        let inbox = f.json(&["inbox"])["entries"].to_string();
+        inbox.contains("Repair the last commit of your project.")
+            && inbox.contains("It fails whole.")
+    };
+    soon(&asks);
     sleep(Duration::from_secs(3));
     assert_eq!(said().matches("goes on without the last commit").count(), 1);
 
     fs::write(app.join("whole.py"), whole).unwrap();
     breaks("b");
     soon(&|| open().as_array().unwrap().len() == 2);
+    soon(&|| !asks());
     running.kill().unwrap();
     running.wait().unwrap();
     let parts = open()

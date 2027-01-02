@@ -86,7 +86,8 @@ export function Transfer({packet:p}:{packet:Packet}){
   return <div className="proposalTransfer">
     <h3>Another computer</h3>
     <p>Save the packet as a new JSON file or copy it to a trusted agent. It includes file contents.
-      Ask for one JSON response with full replacement text for changed writable paths.</p>
+      Ask for one JSON response with full replacement text for changed writable paths, or null to
+      delete one.</p>
     <details><summary>Response format</summary><pre>{JSON.stringify(response,null,2)}</pre></details>
     <h3><Brand id="mcp" size={20}/>Proposal-only MCP client</h3>
     <p>This configuration limits the client to this request and its response. The team inbox stays separate.

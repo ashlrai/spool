@@ -63,7 +63,10 @@ test('a job that Spool has split waits for its parts and asks nobody to split it
     expect(waiting(s,[job('whole',why)])[0].says).toBe('because the input is too large')
   }
   expect(jobSays(s,job('whole',divided,{status:'failed',reason:'split_failed'}))).not.toContain('Spool split it')
-  expect(waiting(s,[job('whole',divided,{pool_sha256:'other'})])[0].says).toBe('for a route check in this pool')
+  // After an edit of the pool file it still waits for them, and only one that was not split needs a new look at its routes.
+  const edited=job('whole',divided,{pool_sha256:'other'})
+  expect(waiting(s,[edited])).toEqual([{says:'for smaller jobs to pass',jobs:[edited]}])
+  expect(waiting(s,[job('whole',large,{pool_sha256:'other'})])[0].says).toBe('for a route check in this pool')
 })
 
 test('a job whose budget is too small to split it says so',()=>{

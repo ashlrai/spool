@@ -97,6 +97,26 @@ pub(crate) fn add(text: &str, new: &Value) -> Result<String> {
     Ok(text)
 }
 
+/// Give one value of an entry another one.
+pub(crate) fn set(text: &str, at: [&str; 3], value: &Value) -> Result<String> {
+    let mut start = root(text)?;
+    for key in &at[..2] {
+        let (entries, _) = object(text, start)?;
+        let entry = entries.iter().find(|entry| entry.key == *key);
+        start = entry
+            .with_context(|| format!("the file has no {key}"))?
+            .value;
+    }
+    let (entries, _) = object(text, start)?;
+    let Some(entry) = entries.iter().find(|entry| entry.key == at[2]) else {
+        let mut text = text.to_owned();
+        put(&mut text, start, at[2], value)?;
+        return Ok(text);
+    };
+    let (before, after) = (&text[..entry.value], &text[entry.whole.end..]);
+    Ok([before, &value.to_string(), after].concat())
+}
+
 /// Take one entry out of a part.
 pub(crate) fn remove(text: &str, part: &str, id: &str) -> Result<String> {
     let (parts, _) = object(text, root(text)?)?;
@@ -140,6 +160,24 @@ mod tests {
             assert_eq!(add(&text, &new).unwrap(), text, "twice is the same as once");
             assert_eq!(remove(&text, "b", "new").unwrap(), before);
         }
+    }
+
+    #[test]
+    fn another_value_leaves_every_other_letter() {
+        let set = |text: &str| set(text, ["b", "x", "y"], &json!("new"));
+        for (before, after) in [
+            (
+                "{\n \"b\": {\"y\": 0, \"x\": {\"z\":1e2, \"y\" : \"}old\" , \"a\":1}}}\n",
+                "{\n \"b\": {\"y\": 0, \"x\": {\"z\":1e2, \"y\" : \"new\" , \"a\":1}}}\n",
+            ),
+            (
+                "{\"b\":{\"x\":{\"z\":1}}}",
+                "{\"b\":{\"x\":{\"z\":1, \"y\": \"new\"}}}",
+            ),
+        ] {
+            assert_eq!(set(before).unwrap(), after);
+        }
+        assert!(set("{\"b\":{}}").is_err());
     }
 
     #[test]

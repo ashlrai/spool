@@ -10,9 +10,9 @@ import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
-import { inline } from '../desktop/src/markdown.mjs'
 import { persistentReceipts } from './persistent-receipts.mjs'
 import { starSnapshot } from './latest-numbers.mjs'
+import { overnight } from './overnight.mjs'
 import './pace.test.mjs'
 import './stars.test.mjs'
 import './contact.test.mjs'
@@ -160,13 +160,11 @@ const moving = page => page.evaluate(async () => {
 })
 
 describe('site pages', { concurrency: 6 }, () => {
-  for (const [width, colorScheme] of [[320, 'light'], [390, 'dark'], [1280, 'light']]) test(`The README story can play from its still at ${width}px`, async () => {
+  for (const [width, colorScheme] of [[320, 'light'], [390, 'dark'], [1280, 'light']]) test(`The README story moves on load and respects reduced motion at ${width}px`, async () => {
     const intro = readFileSync(at('../README.md'), 'utf8').split('\n# Spool\n')[0]
-    const [picture, action] = intro.slice(intro.lastIndexOf('<picture>')).trim().split('\n\n')
-    const [play] = inline(action ?? '')
-    assert.equal(play?.to, 'https://spoolsf.com/docs/images/story.svg')
-    assert.deepEqual(play.children, ['Play the 21-second story'])
-    const page = await browser.newPage({ viewport: { width, height: 844 }, isMobile: width < 600, hasTouch: width < 600, colorScheme, reducedMotion: 'reduce' })
+    const picture = intro.slice(intro.lastIndexOf('<picture>')).trim()
+    assert.ok(picture.endsWith('</picture>'), 'the embedded story needs no separate play link')
+    const page = await browser.newPage({ viewport: { width, height: 844 }, isMobile: width < 600, hasTouch: width < 600, colorScheme, reducedMotion: 'no-preference' })
     try {
       // Use the README picture and the site's own files. Neither step fetches from a live server.
       await page.route('**/*', route => {
@@ -174,23 +172,29 @@ describe('site pages', { concurrency: 6 }, () => {
         if (origin !== 'https://spoolsf.com' || !/^\/docs\/images\/story(-still)?(-dark)?\.svg$/.test(pathname)) return route.abort()
         return route.fulfill({ path: join(out, pathname), headers: { [policy.key]: policy.value } })
       })
-      await page.setContent(`<meta name="viewport" content="width=device-width"><base href="https://spoolsf.com/">${picture}<p><a href="${play.to}">${play.children[0]}</a></p>`)
+      await page.setContent(`<meta name="viewport" content="width=device-width"><base href="https://spoolsf.com/">${picture}`)
       const image = page.locator('picture img'), theme = colorScheme === 'dark' ? '-dark' : ''
       const selected = () => image.evaluate(img => img.complete && img.naturalWidth > 0 && new URL(img.currentSrc).pathname)
       const frame = async () => createHash('sha256').update(await page.screenshot()).digest('hex')
       const poster = `/docs/images/story-still${theme}.svg`
+      await expect.poll(selected).toBe(`/docs/images/story${theme}.svg`)
+      await expect.poll(frame).not.toBe(await frame())
+      // A picture can be complete before it is painted with its own font. Take
+      // the still when two looks at it agree.
+      await page.emulateMedia({ reducedMotion: 'reduce' })
       await expect.poll(selected).toBe(poster)
-      const still = await frame()
+      let still = await frame()
+      await expect.poll(async () => {
+        const before = still
+        still = await frame()
+        return still === before
+      }, { intervals: [250] }).toBe(true)
       await page.emulateMedia({ reducedMotion: 'no-preference' })
       await expect.poll(selected).toBe(`/docs/images/story${theme}.svg`)
       await expect.poll(frame).not.toBe(await frame())
       await page.emulateMedia({ reducedMotion: 'reduce' })
       await expect.poll(selected).toBe(poster)
       await expect.poll(frame).toBe(still)
-      await page.getByRole('link', { name: 'Play the 21-second story' }).press('Enter')
-      await expect(page).toHaveURL(play.to)
-      await expect(page.locator('svg:root')).toBeVisible()
-      await expect.poll(frame).not.toBe(await frame())
     } finally {
       await page.close()
     }
@@ -457,7 +461,7 @@ describe('site pages', { concurrency: 6 }, () => {
     }
     proto.fillText = function (text, ...args) {
       if (text === 'Agents') this.canvas.frame.labels = this.globalAlpha
-      if (/merged$/i.test(text)) this.canvas.frame.graph = this.globalAlpha
+      if (/(?:landed|commits)$/i.test(text)) this.canvas.frame.graph = this.globalAlpha
       if (text === 'Models') this.canvas.frame.modelsEnd = args[0] + this.measureText(text).width
       if (text === 'Your computers') this.canvas.frame.computersStart = args[0]
       return fillText.call(this, text, ...args)
@@ -562,7 +566,6 @@ describe('site pages', { concurrency: 6 }, () => {
     const tab = browser.browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab'
     const next = async locator => { await page.keyboard.press(tab); await expect(locator).toBeFocused() }
     await page.locator('.words summary').first().focus()
-    await next(page.locator('.step:has(.night) p a'))
     await next(page.locator('details[aria-label="Spool graph"] summary'))
     await next(page.locator('.pool a[href="/docs/all-in#who-gets-the-next-job"]'))
     const rail = page.getByRole('group', { name: 'Example resource sidebar' })
@@ -995,7 +998,7 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect.poll(labels).toBe(0)
     await page.locator('.words summary').first().focus()
     await page.keyboard.press(browser.browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab')
-    await expect(page.locator('.step:has(.night) p a')).toBeFocused()
+    await expect(page.locator('details[aria-label="Spool graph"] summary')).toBeFocused()
   }, providerFrames))
 
   for (const [width,height] of [[320,568],[390,844],[430,932]]) test(`One mobile stage keeps its words with the visual through the loop at ${width}px`, () => withPage({
@@ -1014,7 +1017,7 @@ describe('site pages', { concurrency: 6 }, () => {
         const el=step.querySelector(sel), r=el.getBoundingClientRect(), s=getComputedStyle(el)
         return r.width<=1&&r.height<=1&&s.position==='absolute'&&s.clipPath!=='none'&&!el.closest('[aria-hidden=true]')&&s.display!=='none'
       }))))
-    await expect(page.locator('.step:has(.night) p a')).toBeHidden()
+    await expect(page.locator('.step:has(.night) p a').first()).toBeHidden()
     await expect(page.locator('.step:has(.night) .key')).toBeHidden()
     for (const name of ['Room for all of them','A good night’s work','Then round the loop again'])
       await expect(page.getByRole('heading',{name,exact:true})).toHaveCount(1)
@@ -1046,7 +1049,9 @@ describe('site pages', { concurrency: 6 }, () => {
     const anchors=await page.locator('.track').evaluate(el=>{
       const top=el.getBoundingClientRect().top+scrollY-document.querySelector('.top').getBoundingClientRect().bottom
       const travel=el.clientHeight-el.querySelector('.stage').clientHeight
-      return Array.from({length:4},(_,i)=>top+i*travel/3)
+      const plot=el.querySelector('.stage canvas').clientHeight-123
+      const extra=plot>=160?5*plot/.552:0, base=travel-extra
+      return [top,top+base/3,top+base*2/3,top+travel]
     })
     const captions=await page.locator('.step').evaluateAll(steps=>steps.map(step=>[step.querySelector('h1,h2').textContent,step.querySelector('p').textContent]))
     const caption=page.locator('.stage-caption')
@@ -1096,7 +1101,7 @@ describe('site pages', { concurrency: 6 }, () => {
     await at(2);await expect.poll(async()=> (await frame()).graph).toBe(1)
     assert.ok(!(await frame()).labels)
     const travel=await page.locator('.track').evaluate(el=>el.clientHeight-el.querySelector('.stage').clientHeight)
-    await scroll(anchors[2]+(anchors[3]-anchors[2])*.85)
+    await scroll(anchors[3]-(anchors[2]-anchors[1])*.15)
     await expect(caption.locator(':scope > h2')).toHaveText(captions[3][0])
     await expect.poll(()=>loopDrawn(canvas)).toBe(true)
     const crop=async()=>canvas.evaluate(el=>{
@@ -1152,7 +1157,7 @@ describe('site pages', { concurrency: 6 }, () => {
     await nightSummary.press('Enter')
     await expect(night).toHaveAttribute('open','')
     await expect(night.locator('.key')).toBeVisible()
-    const link=night.locator('p a')
+    const link=night.locator('p a').first()
     await expect(link).toBeVisible()
     await page.keyboard.press(tab);await expect(link).toBeFocused()
     await expect(night.locator('tbody tr')).toHaveCount(35)
@@ -1164,7 +1169,7 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(page.locator('.stage canvas')).not.toBeVisible()
     await expect(page.locator('.top')).toHaveCSS('position','absolute')
     await expect(page.locator('.step').nth(1).locator('h2')).toHaveCSS('position','static')
-    await expect(page.locator('.step:has(.night) > p a')).toBeVisible()
+    await expect(page.locator('details[aria-label="Spool graph"] summary')).toBeVisible()
     await expect(page.getByRole('heading',{name:'Story details'})).toBeHidden()
   },providerFrames))
 
@@ -1177,7 +1182,9 @@ describe('site pages', { concurrency: 6 }, () => {
     const copies=await page.locator('.step').evaluateAll(steps=>steps.map(step=>step.querySelector('p').textContent))
     const rail=await page.locator('.track').evaluate(el=>{
       const head=document.querySelector('.top').getBoundingClientRect().bottom
-      return {start:el.getBoundingClientRect().top+scrollY-head,travel:el.clientHeight-el.querySelector('.stage').clientHeight}
+      const travel=el.clientHeight-el.querySelector('.stage').clientHeight,plot=el.querySelector('.stage canvas').clientHeight-123
+      const extra=plot>=160?5*plot/.552:0
+      return {start:el.getBoundingClientRect().top+scrollY-head,travel:travel-extra,extra}
     })
     const reading=()=>caption.evaluate(el=>{
       const card=el.getBoundingClientRect(), stage=el.parentElement.getBoundingClientRect(), head=document.querySelector('.top').getBoundingClientRect().bottom
@@ -1193,7 +1200,7 @@ describe('site pages', { concurrency: 6 }, () => {
         mask:getComputedStyle(el).overflow,aria:old?.getAttribute('aria-hidden'),track:el.closest('.track').getAttribute('aria-hidden')}
     })
     const go=async phase=>{
-      await page.evaluate(y=>scrollTo({top:y,behavior:'instant'}),rail.start+rail.travel*phase/3)
+      await page.evaluate(y=>scrollTo({top:y,behavior:'instant'}),rail.start+rail.travel*phase/3+(phase>2?rail.extra:0))
       const whole=Math.floor(phase), f=phase-whole, flying=whole<3&&f>.22&&f<.82, p=Math.min(1,Math.max(0,(f-.22)/.60))
       const chapter=flying?whole+1:Math.round(phase)
       await expect(heading).toHaveText(headings[chapter])
@@ -1652,12 +1659,12 @@ describe('site pages', { concurrency: 6 }, () => {
 
   // The build fixture above deliberately has a different date and count. A
   // historical example must stay on its own public receipt through refreshes.
-  for (const width of [320, 1280]) test(`The overnight evidence fits at ${width}px and keeps its own date`, () => withPage({
-    viewport: { width, height: 800 }, reducedMotion: 'reduce', javaScriptEnabled: width > 320,
+  for (const width of [320, 390, 430, 1280]) for (const script of [false, true]) test(`The overnight evidence fits at ${width}px with script ${script} and keeps its own date`, () => withPage({
+    viewport: { width, height: 800 }, reducedMotion: 'reduce', javaScriptEnabled: script,
   }, async page => {
     const night = page.locator('#change'), proof = night.locator('details')
     await expect(night.locator('.beside h2')).toHaveText('1,423 verified changes overnight')
-    await expect(night.locator('.lede')).toHaveText(/7 PM on December 22 to 7 AM on December 23, 2026 \(EST\).*1,495/)
+    await expect(night.locator('.lede')).toHaveText(/Dec 22 to 23, 2026, 7 PM to 7 AM EST: 1,495/)
     await expect(night.locator('[data-latest-total], [data-latest-label], [data-latest-at]')).toHaveCount(0)
     assert.doesNotMatch(await page.locator('main').textContent(), /nobody was (awake|looking)/i)
     const earlier = page.locator('#night tbody')
@@ -1670,21 +1677,41 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect.poll(() => picture.evaluate(img => img.complete && img.naturalWidth > 0)).toBe(true)
     const hours = [118, 122, 47, 106, 73, 94, 282, 103, 50, 95, 283, 50]
     const marked = [113, 115, 28, 78, 0, 0, 172, 0, 0, 0, 172, 0]
+    const prs = [6, 9, 9, 13, 30, 36, 46, 35, 34, 30, 30, 22]
     const alt = await picture.getAttribute('alt')
-    assert.ok(alt.includes(hours.join(', ')) && alt.includes(marked.join(', ')))
+    assert.ok(alt.includes(hours.join(', ')) && alt.includes(marked.join(', ')) && alt.includes(prs.join(', ')))
+    assert.equal(readFileSync(at('../docs/images/overnight-throughput.svg'), 'utf8'), overnight(true).svg)
+    assert.equal(prs.reduce((sum, count) => sum + count, 0), 300)
+    // Measure labels in the browser's own SVG text layout at the same scale as the image.
+    assert.deepEqual(await picture.evaluate((image, svg) => {
+      const node = new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement
+      const chart = document.importNode(node, true)
+      Object.assign(chart.style, { position: 'fixed', left: '-10000px', width: '720px', height: '665px' })
+      document.body.append(chart)
+      try {
+        const labels = [...chart.querySelectorAll('text')].map(text => text.getBBox())
+        const inside = labels.every(box => box.x >= 0 && box.y >= 0 && box.x + box.width <= 720 && box.y + box.height <= 665)
+        const overlap = labels.some((a, i) => labels.slice(i + 1).some(b =>
+          a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height))
+        return { inside, overlap, readable: 28 * image.getBoundingClientRect().width / 720 >= 10 }
+      } finally {
+        chart.remove()
+      }
+    }, overnight().svg), { inside: true, overlap: false, readable: true })
     // Count the actual marks, including partial rows, independently of the labels.
     assert.deepEqual(await picture.evaluate(async img => {
       await img.decode()
       const canvas = document.createElement('canvas')
-      canvas.width = 720; canvas.height = 304
+      canvas.width = 720; canvas.height = 665
       const ctx = canvas.getContext('2d')
-      ctx.drawImage(img, 0, 0, 720, 304)
-      const pixels = ctx.getImageData(0, 0, 720, 304).data
+      ctx.drawImage(img, 0, 0, 720, 665)
+      const pixels = ctx.getImageData(0, 0, 720, 665).data
       return Array.from({ length: 12 }, (_, i) => {
-        let dots = 0, white = 0
-        for (let y = 250; y >= 40; y -= 6) {
+        let dots = 0, white = 0, green = 0
+        const base = i < 6 ? 168 : 559, center = 120 * (i % 6) + 60
+        for (let y = base; y >= base - 220; y -= 6) {
           const before = dots
-          for (let x = i * 60 + 9; x <= i * 60 + 51; x += 6) {
+          for (let x = center - 21; x <= center + 21; x += 6) {
             const at = 4 * (720 * y + x)
             if (pixels[at + 3] < 220) continue
             dots++
@@ -1692,15 +1719,19 @@ describe('site pages', { concurrency: 6 }, () => {
           }
           if (before === dots) break // Clear space before the printed number.
         }
-        return [dots, white]
+        for (let x = center - 46; x < center + 46; x++) {
+          const at = 4 * (720 * (base + 20) + x)
+          if (pixels[at + 3] > 220 && pixels[at + 1] > 210 && pixels[at] < 150) green++
+        }
+        return [dots, white, green]
       })
-    }), hours.map((count, i) => [count, marked[i]]))
+    }), hours.map((count, i) => [count, marked[i], 2 * prs[i]]))
 
     await proof.locator('summary').press('Enter')
     await expect(proof).toHaveAttribute('open', '')
     const receipt = 'https://github.com/ashlrai/spool/blob/8a207767daf3aef9b9e6c990b1b7d9fe543beb8f'
     await expect(proof.locator('a[href*="numbers.json"]')).toHaveAttribute('href', receipt + '/numbers.json#L353-L430')
-    await expect(proof.locator('a[href*="verified.tsv"]')).toHaveAttribute('href', receipt + '/verified.tsv?plain=1#L49-L349')
+    await expect(proof.locator('a[href*="verified.tsv"]')).toHaveAttribute('href', receipt + '/verified.tsv?plain=1#L49-L348')
     await expect(night.locator('.beside figcaption')).toContainText('678')
     await expect(proof).toContainText('300 pull requests')
     await expect(proof).toContainText('72 commits')
@@ -1717,74 +1748,87 @@ describe('site pages', { concurrency: 6 }, () => {
     assert.ok(await night.evaluate(el => el.scrollWidth <= innerWidth))
   }))
 
-  for (const width of [320, 393]) test(`The portrait Spool graph follows the recorded clock at ${width}px`, () => withPage({
-    viewport: { width, height: width === 320 ? 568 : 844 }, reducedMotion: 'reduce', colorScheme: width === 320 ? 'light' : 'dark',
-  }, async page => {
-    const hole = page.locator('.hole.night'), heading = page.getByRole('heading', { name: 'A good night’s work' })
-    await heading.scrollIntoViewIfNeeded()
-    await expect(hole.locator('canvas')).toBeVisible()
-    await expect.poll(() => page.evaluate(() => window.nightFrame?.()?.words?.includes('Spool graph'))).toBe(true)
-    await expect.poll(() => page.evaluate(() => window.nightFrame?.()?.logo)).toBe(true)
-    const evidence = await page.evaluate(() => {
-      const when = el => Date.parse(el.dateTime.slice(0, 19) + 'Z')
-      const runs = [...document.querySelectorAll('#night [data-lane]')].map(el => [...el.querySelectorAll('time')].map(when))
-      const landed = [...document.querySelectorAll('#night tr[data-state=landed]')]
-      const commits = landed.map(tr => when(tr.querySelector('td:last-child time')))
-      const links = landed.reduce((n, tr) => n + tr.querySelectorAll('[data-lane]:not([data-end=stopped])').length, 0)
-      const h = document.querySelector('.hole.night').clientHeight
-      const start = Math.min(...runs.map(r => r[0])) - 300000
-      const stop = Math.max(...runs.map(r => r[1]), ...commits) + 100000
-      const y = at => 90 + (h - 16 - 90) * (at - start) / (stop - start)
-      return { frame: window.nightFrame(), height: h, runs: runs.map(r => y(r[0])).sort((a,b) => a-b),
-        commits: commits.map(y).sort((a,b) => a-b), links }
-    })
-    const { frame, height, runs, commits, links } = evidence
-    assert.equal(frame.bars.length, runs.length)
-    assert.equal(frame.dots.length, commits.length)
-    assert.equal(frame.links, links)
-    assert.ok(frame.words.includes('19') && frame.words.includes('merged') && frame.words.includes('1:30') && frame.words.includes('2:30'))
-    const close = (actual, expected) => {
-      actual.sort((a,b) => a-b)
-      assert.equal(actual.length, expected.length)
-      actual.forEach((v,i) => assert.ok(Math.abs(v - expected[i]) < .01, `${v} != ${expected[i]}`))
+  // Decode the pinned author/landing receipt independently from the runtime.
+  const authorRows=(()=>{
+    const payload=readFileSync(at('story.js'),'utf8').match(/landingReceipt=authorLanding\("([A-Za-z0-9+/=]+)"\)/)[1]
+    const bytes=Buffer.from(payload,'base64');let i=0,t=0
+    const v=()=>{let n=0,b,k=0;do{b=bytes[i++];n+=(b&127)*2**k;k+=7}while(b>127);return n}
+    const rows=[]
+    while(i<bytes.length){const h=v(),n=h&15,multi=h>>4&1,groups=[];t+=h>>5
+      for(let j=0;j<n;j++){const g=v();groups.push([g&15,(g>>4)+1,t-v()])}
+      rows.push({landed:t,multi,groups,total:groups.reduce((a,g)=>a+g[1],0)-multi})
     }
-    close(frame.bars.map(r => r[1]), runs)
-    close(frame.dots.map(d => d[1]), commits)
-    assert.ok(frame.bars.every(([x,y,w,h]) => x >= 0 && y >= 0 && x+w < width && y+h < height))
-    assert.ok(frame.dots.every(([x,y,r],i) => x-r >= 0 && x+r < width && y-r >= 0 && y+r < height &&
-      frame.dots.slice(i+1).every(([u,v,s]) => Math.hypot(x-u,y-v) >= r+s - .01)), 'merged dots never hide one another')
-    assert.ok(height > width * 1.2 && height <= (width === 320 ? 568 : 844) * .8 + 1)
-    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
-    const table = page.locator('details[aria-label="Spool graph"]')
-    await table.locator('summary').press('Enter')
-    await expect(table).toHaveAttribute('open', '')
+    return rows
+  })()
+  test('The author-time receipt keeps every distinct landing and attribution',()=>{
+    const receipt=JSON.parse(readFileSync(at('../brand/author-night-receipt.json'),'utf8'))
+    assert.equal(receipt.receipt,'8a207767daf3aef9b9e6c990b1b7d9fe543beb8f')
+    assert.equal(receipt.counted_source,'e87ed621e24a2e2729f0724cb1bc44bebac14bd2')
+    assert.deepEqual(authorRows,receipt.events.map(e=>({landed:e.landing_second,multi:e.multi,groups:e.groups.map(g=>[g.lane,g.count,g.first]),total:e.distinct})))
+    assert.equal(authorRows.length,301)
+    assert.equal(authorRows.reduce((n,e)=>n+e.total,0),1423)
+    assert.equal(authorRows.flatMap(e=>e.groups).length,332)
+    assert.ok(authorRows.every(e=>e.groups.every(g=>g[2]<=e.landed)))
+    assert.equal(authorRows.flatMap(e=>e.groups).filter(g=>g[2]<0).reduce((n,g)=>n+g[1],0),114)
+    assert.equal(authorRows.reduce((n,e)=>n+e.multi,0),2)
+    assert.deepEqual(Array.from({length:9},(_,i)=>authorRows.flatMap(e=>e.groups).filter(g=>g[0]===i).reduce((n,g)=>n+g[1],0)),[837,284,106,30,36,2,52,7,71])
+    assert.deepEqual(Array.from({length:12},(_,i)=>authorRows.filter(e=>e.landed>=i*3600&&e.landed<(i+1)*3600).reduce((n,e)=>n+e.total,0)),[118,122,47,106,73,94,282,103,50,95,283,50])
+  })
+  const authorFrames=`
+    const proto=CanvasRenderingContext2D.prototype, frames=new WeakMap()
+    window.authorFrame = el=>frames.get(el)
+    const {clearRect,beginPath,moveTo,bezierCurveTo,arc,fill,fillText}=proto
+    proto.clearRect=function(...a){frames.set(this.canvas,{links:[],dots:[],words:[]});return clearRect.apply(this,a)}
+    proto.beginPath=function(...a){this.lastPoint=this.lastArc=null;return beginPath.apply(this,a)}
+    proto.moveTo=function(...a){this.lastPoint=a;return moveTo.apply(this,a)}
+    proto.bezierCurveTo=function(...a){const f=frames.get(this.canvas);if(f&&this.lastPoint)f.links.push([this.lastPoint[0],this.lastPoint[1],a[4],a[5]]);return bezierCurveTo.apply(this,a)}
+    proto.arc=function(...a){this.lastArc=a.slice(0,3);return arc.apply(this,a)}
+    proto.fill=function(...a){const f=frames.get(this.canvas);if(f&&this.lastArc)f.dots.push(this.lastArc);return fill.apply(this,a)}
+    proto.fillText=function(...a){frames.get(this.canvas)?.words.push(String(a[0]));return fillText.apply(this,a)}
+  `
+  for (const width of [320,390,393,430]) test(`The portrait Spool graph follows recorded author and landing time at ${width}px`,()=>withPage({
+    viewport:{width,height:width===320?568:844},reducedMotion:'reduce',colorScheme:width===320?'light':'dark'
+  },async page=>{
+    const hole=page.locator('.hole.night'),canvas=hole.locator('canvas'),heading=page.getByRole('heading',{name:'A good night’s work'})
+    await heading.scrollIntoViewIfNeeded();await expect(canvas).toBeVisible()
+    await expect.poll(()=>canvas.evaluate(el=>window.authorFrame(el)?.links.length)).toBe(332)
+    const {frame,H}=await canvas.evaluate(el=>({frame:window.authorFrame(el),H:el.clientHeight}))
+    const plot=H-123,project=t=>97+plot*t/43200
+    const expected=authorRows.flatMap(e=>e.groups.map(g=>[project(g[2]),project(e.landed)]))
+    const key=a=>a[0]*10000+a[1]
+    const got=frame.links.map(a=>[a[1],a[3]]).sort((a,b)=>key(a)-key(b));expected.sort((a,b)=>key(a)-key(b))
+    assert.equal(got.length,expected.length)
+    got.forEach((a,i)=>{assert.ok(Math.abs(a[0]-expected[i][0])<.02&&Math.abs(a[1]-expected[i][1])<.02,JSON.stringify([a,expected[i]]));assert.ok(a[0]<=a[1]+.01)})
+    assert.equal(frame.dots.length,630)
+    assert.ok(frame.words.includes('1,423 commits')&&frame.words.includes('Spool graph'))
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+    const table=page.locator('details[aria-label="Spool graph"]');await table.locator('summary').press('Enter')
     await expect(table.locator('tbody tr')).toHaveCount(35)
-  }, `
-    const proto = CanvasRenderingContext2D.prototype, frames = new WeakMap()
-    window.nightFrame = () => frames.get(document.querySelector('.hole.night canvas'))
-    // A finished canvas can be painted before attachment. Observe its own last
-    // frame, not the shared offscreen bead atlas or other parts of the story.
-    for (const [method, record] of Object.entries({
-      fillText: (frame,args) => frame.words.push(String(args[0])),
-      roundRect: (frame,args) => frame.bars.push(args.slice(0,4)),
-      arc: (frame,args) => frame.dots.push(args.slice(0,3)),
-      bezierCurveTo: frame => frame.links++,
-      drawImage: (frame,args) => { if (args[0].src?.endsWith('/mark.svg')) frame.logo = true },
-    })) {
-      const original = proto[method]
-      if (!original) continue
-      proto[method] = function(...args) {
-        const frame = frames.get(this.canvas)
-        if (frame) record(frame,args)
-        return original.apply(this,args)
-      }
-    }
-    const clear = proto.clearRect
-    proto.clearRect = function(...args) {
-      frames.set(this.canvas, { words: [], bars: [], dots: [], links: 0, logo: false })
-      return clear.apply(this,args)
-    }
-  `))
+    await expect(table.getByRole('link',{name:'Earlier Dec 22 trace'})).toHaveAttribute('href','/images/night.webp')
+    await expect(table.getByRole('link',{name:'Thread evidence'})).toHaveAttribute('href','/docs/overnight#commit-time')
+  },authorFrames))
+
+  for(const [width,height] of [[320,568],[390,844],[430,932]])test(`The historical camera zooms and pans reversibly on the same graph at ${width}px`,()=>withPage({
+    viewport:{width,height},hasTouch:true,reducedMotion:'no-preference'
+  },async page=>{
+    const canvas=page.locator('.stage canvas')
+    await expect(page.locator('.story')).toHaveClass(/continuous/)
+    const rail=await page.locator('.track').evaluate(el=>{
+      const start=el.getBoundingClientRect().top+scrollY-document.querySelector('.top').getBoundingClientRect().bottom,travel=el.clientHeight-el.querySelector('.stage').clientHeight
+      const h=el.querySelector('canvas').clientHeight-123,extra=5*h/.552
+      return {start:start+(travel-extra)*2/3,extra,h}
+    })
+    const go=async u=>{await page.evaluate(y=>scrollTo({top:y,behavior:'instant'}),rail.start+u*rail.extra);await expect(page.locator('.stage-caption > h2')).toHaveText('A good night’s work');await page.waitForTimeout(80);return canvas.evaluate(el=>({frame:window.authorFrame(el),pixels:el.toDataURL()}))}
+    const full=await go(0);assert.equal(full.frame.links.length,332)
+    const first=await go(.2),mid=await go(.51),last=await go(.82),reverse=await go(.51)
+    assert.ok(first.frame.links.length<332&&mid.frame.links.length<332&&last.frame.links.length<332)
+    assert.notEqual(first.pixels,mid.pixels);assert.notEqual(mid.pixels,last.pixels)
+    assert.equal(reverse.pixels,mid.pixels,'camera is reversible')
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+    const returned=await go(.999);assert.equal(returned.frame.links.length,332)
+    await page.emulateMedia({reducedMotion:'reduce'});await expect(page.locator('.hole.night canvas')).toBeVisible()
+    await expect(page.locator('.stage canvas')).not.toBeVisible()
+  },authorFrames))
 
   test('The Spool graph keeps lane names apart when a phone turns or zooms in', () => withPage({
     viewport: { width: 320, height: 568 }, deviceScaleFactor: 2, reducedMotion: 'reduce',
@@ -1793,22 +1837,22 @@ describe('site pages', { concurrency: 6 }, () => {
     await graph.scrollIntoViewIfNeeded()
     for (const [width, height] of [[320, 568], [568, 320], [430, 390], [260, 480], [480, 260], [390, 844]]) {
       await page.setViewportSize({ width, height })
-      await expect.poll(() => canvas.evaluate(el => el.header?.width === el.clientWidth && el.header.names.length)).toBe(4)
+      await expect.poll(() => canvas.evaluate(el => el.header?.width === el.clientWidth && el.header.names.length)).toBe(9)
       const { names, width: room } = await canvas.evaluate(el => el.header)
       assert.ok(await canvas.evaluate(el => el.clientHeight <= innerHeight), 'the whole graph fits on screen')
-      assert.deepEqual(names.map(n => n.word), ['Antigravity', 'Devin', 'Devin', 'Grok'])
+      assert.deepEqual(names.map(n => n.word), ['CC','AG','DV','GB','CU','IN','AN','GLM','?'])
       for (const [i, name] of names.entries()) {
         assert.ok(name.left >= 0 && name.right <= room, `${name.word} must fit in ${room}px`)
-        if (i) assert.ok(name.left - names[i - 1].right >= 3, `${room}px: ${names[i - 1].word} and ${name.word} need a gap`)
+        if(i)assert.ok(name.left-names[i-1].right>=2||name.top-names[i-1].bottom>=2,`${room}px: ${names[i-1].word} and ${name.word} need a gap`)
       }
     }
   }, `
-    const fill = CanvasRenderingContext2D.prototype.fillText
-    CanvasRenderingContext2D.prototype.fillText = function(word, x, ...rest) {
-      if (word === 'Spool graph') this.canvas.header = { width: this.canvas.width / this.getTransform().a, names: [] }
-      if (this.canvas.header && /^(Antigravity|Devin|Grok)$/.test(word)) {
-        const ink = this.measureText(word)
-        this.canvas.header.names.push({ word, left: x - ink.actualBoundingBoxLeft, right: x + ink.actualBoundingBoxRight })
+    const proto=CanvasRenderingContext2D.prototype,fill=proto.fillText,clear=proto.clearRect
+    proto.clearRect=function(...a){this.canvas.header={width:this.canvas.width/this.getTransform().a,names:[]};return clear.apply(this,a)}
+    proto.fillText = function(word, x, ...rest) {
+      if (this.canvas.header && ['CC','AG','DV','GB','CU','IN','AN','GLM','?'].includes(word)) {
+        const ink = this.measureText(word), y=rest[0]
+        this.canvas.header.names.push({ word, left:x-ink.actualBoundingBoxLeft,right:x+ink.actualBoundingBoxRight,top:y-ink.actualBoundingBoxAscent,bottom:y+ink.actualBoundingBoxDescent })
       }
       return fill.call(this, word, x, ...rest)
     }
@@ -1843,7 +1887,7 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect.poll(() => hole.locator('img').evaluate(img => img.complete && img.naturalWidth > 0)).toBe(true)
     await expect(hole.locator('canvas')).toHaveCount(0)
     assert.ok(Math.abs((await hole.boundingBox()).height - 320 * .96) <= 1)
-    await expect(page.locator('details[aria-label="Spool graph"] summary')).toHaveText('The night as a table')
+    await expect(page.locator('details[aria-label="Spool graph"] summary')).toHaveText('Evidence and earlier trace')
   }))
 
   test('Further down the page winds the thread', () => withPage(phone, async page => {
@@ -1897,19 +1941,21 @@ describe('site pages', { concurrency: 6 }, () => {
     const summary = night.locator('summary')
     await summary.scrollIntoViewIfNeeded()
     await summary.press('Enter')
-    assert.ok(await night.locator('tbody a').nth(1).evaluate(link => {
+    const link=night.locator('tbody a').nth(1)
+    await link.scrollIntoViewIfNeeded()
+    assert.ok(await link.evaluate(link => {
       const { x, y, width, height } = link.getClientRects()[0]
       return link.contains(document.elementFromPoint(x + width / 2, y + height / 2))
     }), 'the next picture must not cover a commit link')
   }))
 
   test('The night opens as a table over the page', () => withPage({ viewport: { width: 390, height: 780 } }, async page => {
-    const night = page.locator('details', { hasText: 'The night as a table' })
+    const night = page.locator('details', { hasText: 'Evidence and earlier trace' })
     await expect(page.locator('.stage canvas')).toHaveCount(1)
     await expect(page.locator('.words .hole canvas')).toHaveCount(0)
     await night.locator('summary').scrollIntoViewIfNeeded()
     const before = await page.evaluate(() => scrollY)
-    for (const close of [() => night.getByText('The night as a table').click(), () => page.mouse.click(195, 60)]) {
+    for (const close of [() => night.getByText('Evidence and earlier trace').click(), () => page.mouse.click(195, 60)]) {
       await night.locator('summary').click()
       const { y, height } = await night.boundingBox()
       assert.ok(Math.abs(y - 156) < 2 && Math.abs(y + height - 780) < 2, `the table is at ${y} and ${height} high`)

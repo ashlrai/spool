@@ -42,12 +42,17 @@ impl Follow {
         self.seen = new;
         let (start, head) = (Instant::now(), p.tree.head()?);
         let taken = p.tree.take(&self.seen).and_then(|_| p.sound());
+        // Its owner may never see what a loop in the background prints.
+        let failing = taken.as_ref().err().and_then(|error| error.downcast_ref());
+        p.progress.left_aside =
+            failing.map(|Unsound(failing, _)| (self.seen.clone(), failing.clone()));
         // Where the checks take long and somebody commits often, most of the time stays for
         // the work.
         self.next = Instant::now() + 10 * start.elapsed();
         if let Err(error) = taken {
-            eprintln!("the loop goes on without the last commit of the project: {error:#}");
+            // Said last, so that it is true for whoever reads it.
             p.tree.text(&["reset", "--hard", &head])?;
+            eprintln!("the loop goes on without the last commit of the project: {error:#}");
             return Ok(false);
         }
         Ok(true)

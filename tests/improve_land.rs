@@ -1215,7 +1215,7 @@ fn what_landed_is_read_afterwards_and_many_changes_in_one_call() {
     // It sees what each says about itself, but not who wrote it.
     for text in calls.iter().flat_map(diffs) {
         assert!(
-            text.starts_with("Return one. Zero was wrong\n\nReturn one. Zero was wrong.\n\n"),
+            text.starts_with("Return one. Zero was wrong\n\ndiff --git "),
             "{text}"
         );
         assert!(

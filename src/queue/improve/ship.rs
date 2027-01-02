@@ -4,7 +4,7 @@
 mod repair;
 
 use super::{Change, Idea, Program, Queue, State, Tree, code, line, look, unlinked};
-use crate::queue::tree::{Landing, Line, ORDER, mentions};
+use crate::queue::tree::{Landing, Line, ORDER, jobs, mentions};
 use crate::{
     accounts::{self, GITHUB, Place, Whose},
     checks,
@@ -563,6 +563,9 @@ struct Held {
     /// The project's own folder has it too, and the loop begins with what is there.
     here: bool,
 }
+
+/// Why a change of ours counts as refused once a person took it out by force.
+const TAKEN_OUT: &str = "Somebody took it out of the project by force.";
 
 /// In the folder of the loop, once a person said that its branch may begin anew.
 pub(super) const ANEW: &str = "anew";
@@ -1833,36 +1836,11 @@ impl<'a> Hub<'a> {
     }
 
     /// What this commit would bring back that somebody took out of the branch there by
-    /// force, by its titles. Our own changes may go out again.
+    /// force, by its titles.
     fn brings_back(&self, d: &Delivery, commit: &str) -> Result<BTreeSet<String>> {
-        let there = self.there();
-        let mut back = BTreeSet::new();
-        if d.rewritten.is_empty() || commit.is_empty() {
-            return Ok(back);
-        }
-        let with = self.tree.made(&format!("{there}..{commit}"))?;
-        let with: BTreeSet<_> = with.into_iter().map(|(change, _)| change).collect();
-        for was in &d.rewritten {
-            let gone = self.tree.made(&format!("{there}..{was}"))?.into_iter();
-            let gone = gone
-                .filter(|(change, text)| with.contains(change) && !text.contains("\nSpool-Job: "));
-            let mut gone: Vec<_> = gone.collect();
-            // Most of it can be there with other commits. A person looks for the rest.
-            let args = ["rev-list", "--cherry-pick", "--right-only", "--no-merges"];
-            let only = self
-                .tree
-                .text(&[&args[..], &[&format!("{there}...{was}")]].concat())?;
-            let only: BTreeSet<_> = only.lines().collect();
-            if gone
-                .iter()
-                .any(|(change, _)| only.contains(change.as_str()))
-            {
-                gone.retain(|(change, _)| only.contains(change.as_str()));
-            }
-            let title = |text: &str| line(text.lines().next().unwrap_or_default(), 100);
-            back.extend(gone.iter().map(|(_, text)| title(text)));
-        }
-        Ok(back)
+        let back = taken_out(self.tree, &self.there(), &d.rewritten, commit)?;
+        let title = |text: &str| line(text.lines().next().unwrap_or_default(), 100);
+        Ok(back.iter().map(|text| title(text)).collect())
     }
 
     /// Look at where the branch there is, and whether nothing may go out because ours still
@@ -3056,6 +3034,10 @@ impl<'a> Hub<'a> {
             .as_str()
             .context("missing merge commit")?;
         self.fetch(&self.ship.into)?;
+        ensure!(
+            self.within(commit, &self.there())?,
+            "the reported merge is not on the delivery target"
+        );
         let squashed = self.squashed(d.number.context("missing number")?, now, commit)?;
         let range = match squashed {
             Some(head) => format!("{commit}..{head}"),
@@ -3076,14 +3058,37 @@ impl<'a> Hub<'a> {
         Ok(true)
     }
 
+    fn request_state(&self, number: &str) -> Result<Value> {
+        let what =
+            "state,url,headRefName,headRefOid,mergeCommit,mergeable,statusCheckRollup,author,body";
+        self.hub(&["gh", "pr", "view", number, "--json", what], &[])
+    }
+
+    /// An old failed request may already have merged while another repair was under way.
+    /// Check before sending again, without treating that merge as passing checks.
+    fn merged_before_resend(&self, d: &mut Delivery) -> Result<bool> {
+        let number = d.number.context("missing number")?.to_string();
+        let now = self.request_state(&number)?;
+        if self.foreign(d, &now) || now["state"] != "MERGED" {
+            return Ok(false);
+        }
+        let merge = now["mergeCommit"]["oid"]
+            .as_str()
+            .context("missing merge commit")?;
+        ensure!(
+            !d.commit.is_empty()
+                && (now["headRefOid"].as_str() == Some(d.commit.as_str())
+                    || self.within(&d.commit, merge)?),
+            "the reported merge does not match what was sent"
+        );
+        self.merged(d, &now)
+    }
+
     /// Look at the open pull request. Returns a check that fails there when no
     /// change is known to be the cause.
     fn look(&self, q: &Queue, d: &mut Delivery, watch: &mut Watch) -> Result<Option<Value>> {
         let number = d.number.context("missing number")?.to_string();
-        let view = || {
-            let what = "state,url,headRefName,headRefOid,mergeCommit,mergeable,statusCheckRollup,author,body";
-            self.hub(&["gh", "pr", "view", &number, "--json", what], &[])
-        };
+        let view = || self.request_state(&number);
         let now = view()?;
         if self.foreign(d, &now) {
             // What went out goes out again, as a request of our own there.
@@ -3535,6 +3540,31 @@ pub fn finish(dir: &Path, progress: &mut super::Progress, watch: &mut Watch) {
     }
 }
 
+/// What this commit has that was in one of the `rewritten` ends of the branch `there`, and that
+/// somebody took out of it by force: what each of these changes says about itself.
+fn taken_out(tree: &Tree, there: &str, rewritten: &[String], commit: &str) -> Result<Vec<String>> {
+    let mut back = vec![];
+    if rewritten.is_empty() || commit.is_empty() {
+        return Ok(back);
+    }
+    let with = tree.made(&format!("{there}..{commit}"))?;
+    let with: BTreeSet<_> = with.into_iter().map(|(change, _)| change).collect();
+    for was in rewritten {
+        // Most of it can be there with other commits. A person looks for the rest.
+        let args = ["rev-list", "--cherry-pick", "--right-only", "--no-merges"];
+        let only = tree.text(&[&args[..], &[&format!("{there}...{was}")]].concat())?;
+        let only: BTreeSet<_> = only.lines().collect();
+        let only = |(change, _): &(String, String)| only.contains(change.as_str());
+        let mut gone = tree.made(&format!("{there}..{was}"))?;
+        gone.retain(|one| with.contains(&one.0));
+        // Our own change that is there with another commit may go out again.
+        let all = !gone.iter().any(only);
+        gone.retain(|one| only(one) || all && jobs(&one.1).next().is_none());
+        back.extend(gone.into_iter().map(|(_, text)| text));
+    }
+    Ok(back)
+}
+
 /// Begin our branch anew, if a person said so because of what somebody took out of the
 /// one that it goes to. Nothing else may be on its way to it now.
 pub fn anew(
@@ -3549,12 +3579,20 @@ pub fn anew(
     }
     let d = &mut progress.delivery;
     if d.held.is_some() {
-        match tree.anew(&d.there) {
-            Ok(moved) => {
+        let out = taken_out(tree, &d.there, &d.rewritten, "HEAD").map(|gone| {
+            let jobs = gone.iter().flat_map(|text| jobs(text));
+            jobs.map(str::to_owned).collect::<BTreeSet<_>>()
+        });
+        match out.and_then(|out| Ok((tree.anew(&d.there, &out)?, out))) {
+            Ok((moved, out)) => {
                 for (old, new) in moved {
                     let mut log = progress.log.iter_mut();
                     if let Some(change) = log.find(|c| c.commit.as_ref() == Some(&old)) {
-                        if new.is_none() {
+                        if out.contains(&change.job) {
+                            // So no agent is asked for the same again.
+                            change.turn(State::Refused);
+                            change.why = Some(TAKEN_OUT.into());
+                        } else if new.is_none() {
                             change.state = State::Overtaken;
                         }
                         change.commit = new;
@@ -3663,6 +3701,28 @@ pub fn step(
             let new = !made.is_empty() && !hub.within(&head, &d.commit)?;
             let behind = !hub.within(&hub.there(), &head)?;
             let failing = d.stage == Stage::Failing;
+            // A pending repair still owns its retry and timeout path. If a
+            // finished failed repair cannot be reconciled, retain its reason
+            // along with the new read error and do not send blindly.
+            let ended = d
+                .red
+                .as_ref()
+                .and_then(|red| red.repair.as_ref())
+                .filter(|repair| repair.done && repair.landed.is_none())
+                .and_then(|repair| repair.why.clone());
+            if failing
+                && (new || behind)
+                && d.number.is_some()
+                && let Some(why) = ended
+                && hub.merged_before_resend(&mut d).map_err(|error| {
+                    anyhow::anyhow!(
+                        "{}; prior request could not be reconciled: {error:#}",
+                        line(&why, 180)
+                    )
+                })?
+            {
+                return Ok(None);
+            }
             let cured = failing && hub.cured(q, &mut d, &mut progress.granted)?;
             // Our branch began anew, and the open request still has the one before.
             let old = failing && !hub.brings_back(&d, &d.commit)?.is_empty();

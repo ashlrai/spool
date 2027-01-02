@@ -2,6 +2,7 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 import concurrent.futures
+import errno
 import io
 import json
 import os
@@ -10,6 +11,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -65,6 +67,49 @@ class GrokTests(unittest.TestCase):
             self.assertEqual(self.invoke(args, 1), {"state": "arguments", "version": 1})
         self.network.assert_not_called()
 
+    def test_cloud_help_names_the_required_key_without_showing_its_value(self):
+        for args in (["--help"], ["cloud", "--help"]):
+            out = io.StringIO()
+            with redirect_stdout(out), self.assertRaises(SystemExit) as caught:
+                grok.main(args)
+            self.assertEqual(caught.exception.code, 0)
+            self.assertIn("missing", out.getvalue())
+            self.assertIn(grok.KEY, out.getvalue())
+            self.assertNotIn(PRIVATE, out.getvalue())
+        self.network.assert_not_called()
+
+    def test_usage_help_says_how_to_fix_a_missing_home(self):
+        out = io.StringIO()
+        with redirect_stdout(out), self.assertRaises(SystemExit) as caught:
+            grok.main(["inventory", "--help"])
+        self.assertEqual(caught.exception.code, 0)
+        self.assertIn("missing_home", out.getvalue())
+        self.assertIn("HOME", out.getvalue())
+        self.assertIn("USERPROFILE", out.getvalue())
+        self.assertNotIn(PRIVATE, out.getvalue())
+        self.network.assert_not_called()
+
+    def test_inventory_help_describes_the_command(self):
+        out = io.StringIO()
+        with redirect_stdout(out), self.assertRaises(SystemExit) as caught:
+            grok.main(["inventory", "--help"])
+        self.assertEqual(caught.exception.code, 0)
+        self.assertIn("Read local CLI metadata", out.getvalue())
+        self.assertNotIn(PRIVATE, out.getvalue())
+        self.network.assert_not_called()
+
+    def test_inventory_help_says_how_to_fix_a_missing_cli(self):
+        for args in (["--help"], ["inventory", "--help"]):
+            out = io.StringIO()
+            with redirect_stdout(out), self.assertRaises(SystemExit) as caught:
+                grok.main(args)
+            self.assertEqual(caught.exception.code, 0)
+            text = " ".join(out.getvalue().split())
+            self.assertIn("cli reports 'missing'", text)
+            self.assertIn("PATH", text)
+            self.assertNotIn(PRIVATE, text)
+        self.network.assert_not_called()
+
     def test_dry_inventory_and_missing_build_key_are_distinct(self):
         os.environ.pop(grok.KEY)
         os.environ["XAI_API_KEY"] = PRIVATE
@@ -118,6 +163,21 @@ print(commands[tuple(sys.argv[2:])])
         self.assertTrue(value["cloud_key"])
         self.assertIsNone(value["used_percent"])
         self.assertIsNone(value["reset_at"])
+
+    def test_a_cli_that_rejects_version_is_unsupported(self):
+        child = Mock()
+        child.stdout = io.BytesIO(b"")
+        child.wait.return_value = 1
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.subprocess.Popen", return_value=child),
+            patch("grok.stop_child"),
+        ):
+            result = self.invoke(["inventory"])
+        self.assertEqual((result["cli"], result["cli_version"]), ("unsupported", None))
 
     def test_older_cli_never_treats_usage_as_a_prompt(self):
         with (
@@ -184,6 +244,25 @@ print(commands[tuple(sys.argv[2:])])
 
     def test_duplicate_path_entries_are_searched_once(self):
         os.environ["PATH"] = os.pathsep.join([str(self.root), str(self.root)])
+        with patch("grok.shutil.which", return_value=None) as which:
+            result = self.invoke(["inventory"])
+        self.assertEqual(result["cli"], "missing")
+        self.assertEqual(which.call_count, 1)
+
+    def test_each_path_entry_is_normalized_once(self):
+        entries = [str(self.root / f"entry-{index}") for index in range(20)]
+        os.environ["PATH"] = os.pathsep.join(entries)
+        with (
+            patch("grok.shutil.which", return_value=None),
+            patch("grok.os.path.normpath", wraps=os.path.normpath) as normalize,
+        ):
+            result = self.invoke(["inventory"])
+        self.assertEqual(result["cli"], "missing")
+        self.assertEqual(normalize.call_count, len(entries))
+
+    def test_equivalent_path_entries_are_searched_once(self):
+        entry = str(self.root)
+        os.environ["PATH"] = os.pathsep.join([entry + os.sep, entry])
         with patch("grok.shutil.which", return_value=None) as which:
             result = self.invoke(["inventory"])
         self.assertEqual(result["cli"], "missing")
@@ -277,13 +356,35 @@ print(commands[tuple(sys.argv[2:])])
         client.request.assert_called_once()
 
     def test_known_cloud_response_length_bounds_the_read(self):
-        client = self.reply(200, [{"id": MODEL}])
-        response = client.getresponse.return_value
-        response.length = len(response.read.return_value)
-        result = self.invoke(["cloud"])
-        self.assertEqual((result["state"], result["models"]), ("ok", [MODEL]))
-        response.read.assert_called_once_with(response.length + 1)
-        self.assertLess((response.length + 1) * 10, grok.LIMIT + 1)
+        for suffix in ("", " ", "\t", " \t"):
+            client = self.reply(200, [{"id": MODEL}])
+            response = client.getresponse.return_value
+            response.length = len(response.read.return_value)
+            headers = {
+                "Content-Type": "application/json",
+                "Content-Length": str(response.length) + suffix,
+            }
+            response.getheader.side_effect = headers.get
+            result = self.invoke(["cloud"])
+            self.assertEqual((result["state"], result["models"]), ("ok", [MODEL]))
+            response.read.assert_called_once_with(response.length + 1)
+            self.assertLess((response.length + 1) * 10, grok.LIMIT + 1)
+
+    def test_unusable_cloud_content_length_is_rejected_before_reading(self):
+        cases = (
+            ("bad", None),
+            ("-1", None),
+            ("12, 13", None),
+            ("+12", 12),
+        )
+        for length, parsed in cases:
+            client = self.reply(200, [{"id": MODEL}])
+            response = client.getresponse.return_value
+            response.length = parsed
+            headers = {"Content-Type": "application/json", "Content-Length": length}
+            response.getheader.side_effect = headers.get
+            self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
+            response.read.assert_not_called()
 
     def test_multiple_content_types_are_rejected_as_invalid_response(self):
         client = self.reply(200, [{"id": MODEL}])
@@ -292,6 +393,55 @@ print(commands[tuple(sys.argv[2:])])
         )
         self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
         client.getresponse.return_value.read.assert_not_called()
+
+    def test_unsupported_transfer_encodings_are_rejected_before_reading(self):
+        for encoding in ("gzip", "chunked, gzip"):
+            client = self.reply(200, [{"id": MODEL}])
+            response = client.getresponse.return_value
+
+            def header(name, default="", encoding=encoding):
+                if name == "Transfer-Encoding":
+                    return encoding
+                if name == "Content-Type":
+                    return "application/json"
+                return default
+
+            response.getheader.side_effect = header
+            self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
+            response.read.assert_not_called()
+
+        client = self.reply(200, [{"id": MODEL}])
+
+        def chunked(name, default=""):
+            if name == "Transfer-Encoding":
+                return "chunked"
+            if name == "Content-Type":
+                return "application/json"
+            return default
+
+        client.getresponse.return_value.getheader.side_effect = chunked
+        self.assertEqual(self.invoke(["cloud"])["state"], "ok")
+
+    def test_chunked_transfer_encoding_ignores_surrounding_whitespace(self):
+        body = json.dumps({"items": [{"id": MODEL}]}).encode()
+        raw = (
+            b"HTTP/1.1 200 OK\r\n"
+            b"Content-Type: application/json\r\n"
+            b"Transfer-Encoding: Chunked\t\r\n"
+            b"\r\n"
+            + f"{len(body):x}\r\n".encode("ascii")
+            + body
+            + b"\r\n0\r\n\r\n"
+        )
+        sock = Mock()
+        sock.makefile.return_value = io.BytesIO(raw)
+        response = grok.http.client.HTTPResponse(sock)
+        response.begin()
+        client = Mock()
+        client.getresponse.return_value = response
+        self.network.side_effect = [client]
+        result = self.invoke(["cloud"])
+        self.assertEqual((result["state"], result["models"]), ("ok", [MODEL]))
 
     def test_identity_content_encoding_is_case_insensitive(self):
         client = self.reply(200, [{"id": MODEL}])
@@ -322,8 +472,10 @@ print(commands[tuple(sys.argv[2:])])
             (307, "failed"),
             (401, "unauthorized"),
             (403, "forbidden"),
+            (408, "timeout"),
             (429, "rate_limited"),
             (500, "failed"),
+            (504, "timeout"),
         ]:
             client = self.reply(status)
             self.assertEqual(self.invoke(["cloud"])["state"], expected)
@@ -339,6 +491,15 @@ print(commands[tuple(sys.argv[2:])])
         ]:
             with self.assertRaises(grok.Problem):
                 grok.decode(raw)
+
+    def test_carriage_return_ends_the_help_line(self):
+        usage = grok.UsageScan()
+        usage.feed(b"  usage    Show totals\r  other    Show the plan\n")
+        self.assertFalse(usage.end())
+        flag = grok.JsonScan()
+        flag.feed(b"  --json   Print totals\r")
+        flag.feed(b"  --other  Print plan JSON\n")
+        self.assertFalse(flag.end())
 
     def test_plan_prefix_does_not_launch_usage(self):
         split = grok.UsageScan()
@@ -602,6 +763,21 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual(len(children), 4)
         self.assertEqual([children[1].stdout.reads, children[2].stdout.reads], [1, 1])
 
+    def test_help_match_at_eof_stops_the_cli_without_waiting(self):
+        child = Mock()
+        child.stdout = io.BytesIO(b"  usage    Show the plan")
+        child.wait.return_value = 0
+        deadline = time.monotonic() + 5
+        with (
+            patch("grok.subprocess.Popen", return_value=child),
+            patch("grok.stop_child") as stop,
+        ):
+            self.assertTrue(
+                grok.local_scan("grok", (), str(self.root), {}, deadline, grok.UsageScan())
+            )
+        child.wait.assert_not_called()
+        stop.assert_called_once_with(child)
+
     def test_help_scans_do_not_wait_for_a_full_chunk(self):
         class Pipe(io.BytesIO):
             def read(self, size=-1):
@@ -780,6 +956,21 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual((result["cli"], result["usage"]), ("ok", "missing_home"))
         run.assert_called_once()
 
+    def test_missing_home_skips_help_probes(self):
+        os.environ.pop("HOME")
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.local_command", return_value=b"grok 1.0.0") as run,
+            patch("grok.local_scan", return_value=True) as scan,
+        ):
+            result = self.invoke(["inventory", "--usage"])
+        self.assertEqual((result["cli"], result["usage"]), ("ok", "missing_home"))
+        run.assert_called_once()
+        scan.assert_not_called()
+
     def test_userprofile_outranks_home_on_windows(self):
         shadow = self.root / "shadow"
         shadow.mkdir()
@@ -857,6 +1048,18 @@ print(commands[tuple(sys.argv[2:])])
             result = self.invoke(["inventory"])
         self.assertEqual(result["cli"], "missing")
 
+    def test_a_cli_with_an_unknown_executable_format_is_unsupported(self):
+        if grok.WINDOWS:
+            os.environ["SYSTEMROOT"] = str(self.root)
+        name = "grok.exe" if grok.WINDOWS else "grok"
+        error = OSError(errno.ENOEXEC, "Exec format error")
+        with (
+            patch("grok.shutil.which", return_value=str(self.root / name)),
+            patch("grok.subprocess.Popen", side_effect=error),
+        ):
+            result = self.invoke(["inventory"])
+        self.assertEqual((result["cli"], result["cli_version"]), ("unsupported", None))
+
     def test_a_cli_without_execute_permission_is_missing(self):
         if grok.WINDOWS:
             os.environ["SYSTEMROOT"] = str(self.root)
@@ -875,13 +1078,15 @@ print(commands[tuple(sys.argv[2:])])
         with (
             patch("grok.shutil.which", return_value=str(self.root / name)),
             patch("grok.local_command", return_value=b"grok 1.0.0"),
-            patch("grok.subprocess.Popen", side_effect=FileNotFoundError()),
+            patch("grok.subprocess.Popen") as spawn,
         ):
-            result = self.invoke(["inventory", "--usage"])
-        self.assertEqual(
-            (result["cli"], result["cli_version"], result["usage"]),
-            ("missing", None, "missing"),
-        )
+            for error in (FileNotFoundError(), IsADirectoryError(), NotADirectoryError()):
+                spawn.side_effect = error
+                result = self.invoke(["inventory", "--usage"])
+                self.assertEqual(
+                    (result["cli"], result["cli_version"], result["usage"]),
+                    ("missing", None, "missing"),
+                )
 
     def test_a_stalled_local_cli_is_reported_as_timeout(self):
         if grok.WINDOWS:
@@ -922,6 +1127,41 @@ print(commands[tuple(sys.argv[2:])])
             )
         client.request.assert_called_once()
 
+    def test_unrelated_cloud_models_skip_version_checks(self):
+        items = [{"id": f"claude-{index}"} for index in range(1, 101)]
+        items.extend([{"id": MODEL}, {"id": "composer-2.5"}])
+        client = self.reply(200, items)
+        with patch("grok.re.fullmatch", wraps=grok.re.fullmatch) as match:
+            result = self.invoke(["cloud"])
+        self.assertEqual((result["state"], result["models"]), ("ok", ["composer-2.5", MODEL]))
+        checks = sum(call.args[0] == grok.MODEL for call in match.call_args_list)
+        self.assertEqual(checks, 2)
+        client.request.assert_called_once()
+
+    def test_overlong_cloud_model_ids_skip_version_checks(self):
+        items = [{"id": f"composer-123.456.{index}"} for index in range(1000, 1100)]
+        longest = "composer-999.999.999"
+        items.append({"id": longest})
+        client = self.reply(200, items)
+        with patch("grok.re.fullmatch", wraps=grok.re.fullmatch) as match:
+            result = self.invoke(["cloud"])
+        self.assertEqual((result["state"], result["models"]), ("ok", [longest]))
+        checks = sum(call.args[0] == grok.MODEL for call in match.call_args_list)
+        self.assertEqual(checks, 1)
+        client.request.assert_called_once()
+
+    def test_non_numeric_first_party_cloud_models_skip_version_checks(self):
+        items = [{"id": f"grok-beta-{index}"} for index in range(1, 51)]
+        items.extend({"id": f"composer-latest-{index}"} for index in range(1, 51))
+        items.extend([{"id": "grok-"}, {"id": "grok-0"}, {"id": MODEL}, {"id": "composer-2.5"}])
+        client = self.reply(200, items)
+        with patch("grok.re.fullmatch", wraps=grok.re.fullmatch) as match:
+            result = self.invoke(["cloud"])
+        self.assertEqual((result["state"], result["models"]), ("ok", ["composer-2.5", MODEL]))
+        checks = sum(call.args[0] == grok.MODEL for call in match.call_args_list)
+        self.assertEqual(checks, 2)
+        client.request.assert_called_once()
+
     def test_duplicate_cloud_models_are_matched_once(self):
         client = self.reply(200, [{"id": MODEL}] * 100)
         with patch("grok.re.fullmatch", wraps=grok.re.fullmatch) as match:
@@ -938,6 +1178,20 @@ print(commands[tuple(sys.argv[2:])])
         self.assertLess(match.call_count, 10)
         client.request.assert_called_once()
 
+    def test_duplicate_cloud_models_skip_prefix_checks_after_the_first(self):
+        checks = [0]
+
+        class Counted(str):
+            def startswith(self, prefixes):
+                checks[0] += 1
+                return super().startswith(prefixes)
+
+        rows = [{"id": Counted("claude-1")} for _ in range(100)]
+        with patch("grok.exchange", return_value={"items": rows}):
+            result = grok.cloud()
+        self.assertEqual((result["state"], result["models"]), ("ok", []))
+        self.assertEqual(checks[0], 1)
+
     def test_excess_cloud_models_stop_scanning_at_the_limit(self):
         items = [{"id": f"grok-{index}"} for index in range(1, 513)]
         client = self.reply(200, items)
@@ -946,6 +1200,37 @@ print(commands[tuple(sys.argv[2:])])
         self.assertEqual((result["state"], result["models"]), ("invalid_response", []))
         self.assertLess(match.call_count, 200)
         client.request.assert_called_once()
+
+    def test_a_timed_out_cloud_connection_is_closed(self):
+        entered = threading.Event()
+        release = threading.Event()
+        workers = []
+
+        def request(*args, **kwargs):
+            entered.set()
+            release.wait()
+
+        client = self.reply(200, [{"id": MODEL}])
+        client.request.side_effect = request
+
+        def run(fn):
+            worker = threading.Thread(target=fn, daemon=True)
+            workers.append(worker)
+            worker.start()
+            self.assertTrue(entered.wait(5))
+            future = Mock()
+            future.result.side_effect = concurrent.futures.TimeoutError()
+            return future
+
+        try:
+            with patch("grok.background", side_effect=run):
+                self.assertEqual(self.invoke(["cloud"])["state"], "timeout")
+            client.close.assert_called_once()
+        finally:
+            release.set()
+            for worker in workers:
+                worker.join(5)
+        self.assertFalse(workers[0].is_alive())
 
     def test_a_stalled_cloud_connection_is_reported_as_timeout(self):
         for error in (TimeoutError(), concurrent.futures.TimeoutError()):
@@ -975,6 +1260,23 @@ print(commands[tuple(sys.argv[2:])])
             grok.http.client.IncompleteRead(b"{")
         )
         self.assertEqual(self.invoke(["cloud"])["state"], "invalid_response")
+
+    def test_child_exit_wait_uses_remaining_deadline(self):
+        waits = []
+        child = Mock()
+        child.stdout = io.BytesIO(b"grok 1.0.0")
+        child.wait.side_effect = lambda timeout=None: (waits.append(timeout), 0)[1]
+        deadline = time.monotonic() + 5
+        with (
+            patch("grok.subprocess.Popen", return_value=child),
+            patch("grok.stop_child"),
+        ):
+            self.assertEqual(
+                grok.local_command("grok", ("--version",), str(self.root), {}, deadline),
+                b"grok 1.0.0",
+            )
+        self.assertEqual(len(waits), 1)
+        self.assertGreater(waits[0], 1)
 
 
 if __name__ == "__main__":

@@ -35,6 +35,13 @@ PROBE_ERRORS = (OSError, ValueError, RuntimeError, FutureTimeout, subprocess.Sub
 STDOUT_ERROR = "cloud inventory could not write its report; run it again with an open stdout"
 WINDOWS_SUFFIXES = (".exe", ".cmd")
 VERSION = r"([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})"
+NEXT_USAGE = re.compile(r"\n[ \t]*usage:", re.I)
+COMMAND_HEADING = re.compile(
+    r"(?im)^[^\S\n]*(?:(?:available|additional) )?(?:sub)?commands:[^\S\n]*$"
+)
+DEVIN_HEADING = re.compile(
+    r"(?im)^[^\S\n]*(?:(?:(?:available|additional) )?(?:sub)?commands|sessions):[^\S\n]*$"
+)
 IDENTITIES = {
     "codex": rf"codex-cli {VERSION}",
     "claude": rf"{VERSION} \(Claude Code\)",
@@ -116,12 +123,14 @@ def executable_in(name, entries, windows):
         filenames.append((filename, key))
     for parent in search_entries(entries):
         names = folder_entries(parent, windows)
+        if names is not None and not names:
+            continue
         for filename, key in filenames:
             if names is not None and key not in names:
                 continue
             try:
                 candidate = parent / filename
-                if candidate.is_file() and os.access(candidate, os.X_OK):
+                if candidate.is_file() and os.access(candidate, os.X_OK) and local_path(candidate.resolve()):
                     return candidate
             except OSError:
                 continue  # An unreadable PATH entry must not hide later ones.
@@ -196,6 +205,8 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
     until = min(deadline, time.monotonic() + wait)
     if until <= time.monotonic():
         raise TimeoutError()
+    cwd = Path(cwd)
+    require(local_path(cwd))
     env = environment(cwd)
     if profile is not None:
         # Only the supported active-session metadata command needs the
@@ -208,11 +219,15 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
         env = {**env, "CLAUDE_CONFIG_DIR": str(profile)}
     argv = [str(exe), *args]
     if MAC and sandbox_exec(Path.is_file):
-        rule = "(version 1) (allow default) (deny network*)"
-        options = []
+        work = cwd.resolve(strict=True)
+        require(local_path(work))
+        rule = ("(version 1) (allow default) (deny network*)"
+                " (deny file-write*)"
+                ' (allow file-write* (subpath (param "WORK")) (literal "/dev/null"))')
+        options = ["-D", "WORK=" + str(work)]
         if profile:
             rule += ' (deny file-write* (subpath (param "PROFILE")))'
-            options = ["-D", "PROFILE=" + str(profile)]
+            options += ["-D", "PROFILE=" + str(profile)]
         argv = ["/usr/bin/sandbox-exec", *options, "-p", rule, *argv]
     elif MAC:
         require(profile is None)
@@ -229,6 +244,7 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
         with child.stdout as stream:
             return stream.read(limit + 1)
 
+    killed = False
     try:
         body = background(read).result(timeout=max(0, until - time.monotonic()))
         require(len(body) <= limit)
@@ -251,37 +267,49 @@ def run(exe, args, cwd, deadline, *, limit=MAX_HELP, profile=None, wait=4):
                     finally:
                         child.kill()
                 else:
+                    killed = True
                     os.killpg(child.pid, signal.SIGKILL)
             with suppress(OSError, subprocess.TimeoutExpired):
                 child.wait(timeout=0.3)
         raise
     finally:
-        if not WINDOWS:
+        if not WINDOWS and not killed:
             # A CLI that already exited can leave a helper in its group.
             with suppress(OSError):
                 os.killpg(child.pid, signal.SIGKILL)
 
 
 def help_fields(text, usage):
-    plain = re.sub(r"\x1b\[[0-9;]*m", "", text) if "\x1b" in text else text
-    plain = plain.replace("\r\n", "\n")
     tool, *rest = usage.split()
     head = re.escape(tool) + (r"(?:\.(?:exe|cmd))?" if WINDOWS else "")
     tail = "".join(r"[ \t]+" + re.escape(command) for command in rest)
-    match = re.search(r"(?im)^usage:\s*" + head + tail + r"(?:[ \t]|$)", plain)
+    if "\x1b" in text:
+        text = re.sub(r"\x1b\[[0-9;]*m", "", text)
+    match = re.search(r"(?im)^[ \t]*usage:\s*" + head + tail + r"(?=[ \t]|\r(?=\n)|$)", text)
     require(match)
-    plain = re.split(r"(?i)\nusage:", plain[match.start():], maxsplit=1)[0]
+    following = NEXT_USAGE.search(text, match.end())
+    end = following.start() if following else len(text)
+    if following and text[end - 1] == "\r":
+        end -= 1
+    plain = text[match.start():end].replace("\r\n", "\n")
     flags = set()
     if "--" in plain:
+        skip_indent = None
         for block in re.split(r"(?m)\n(?=[ \t]*[A-Za-z][^:\n]*:[ \t]*$)", plain):
-            if "--" not in block or re.match(r"[ \t]*(unsupported|removed)[ \t]+", block, re.I):
+            indent = re.match(r"[ \t]*", block).end()
+            if skip_indent is not None and indent > skip_indent:
+                continue  # Indented captions belong to the skipped section.
+            skip = re.match(r"[^:\n]*\b(unsupported|removed|examples?)\b", block, re.I)
+            skip_indent = indent if skip else None
+            if skip or "--" not in block:
                 continue
             flags.update(re.findall(r"(?m)^[ \t]{1,8}(?:-[A-Za-z],[ \t]*)?--([a-z][a-z0-9-]*)(?=[\s=<\[,]|$)", block))
     commands, section = set(), False
-    for line in plain.splitlines():
+    first = (DEVIN_HEADING if usage == "devin" else COMMAND_HEADING).search(plain)
+    for line in plain[first.start():].splitlines() if first else ():
         if not line or line.isspace():
             section = False
-        elif not line[0].isspace():
+        elif not line[0].isspace() or (not section and line.rstrip().endswith(":")):
             # A list of "Unsupported Commands:" must never trigger a probe.
             heading = line.strip().lower()
             section = (heading in ("commands:", "subcommands:",
@@ -305,15 +333,17 @@ def active_count(body):
     require(isinstance(rows, list) and len(rows) <= MAX_SESSIONS)
     seen = set()
     for row in rows:
-        require(isinstance(row, dict) and type(row.get("startedAt")) is int and row["startedAt"] > 0
-                and isinstance(row.get("cwd"), str) and row["cwd"]
+        require(isinstance(row, dict)
+                and type(started := row.get("startedAt")) is int and started > 0
+                and isinstance(cwd := row.get("cwd"), str) and cwd
                 and not any(key in row for key in ("cloud", "remote", "cloudSessionId")))
-        if row.get("kind") == "interactive":
+        kind = row.get("kind")
+        if kind == "interactive":
             key = row.get("pid")
             require(type(key) is int and key > 0 and row.get("status") in ("busy", "waiting", "idle"))
         else:
             key = row.get("id")
-            require(row.get("kind") == "background" and row.get("state") in ("working", "blocked")
+            require(kind == "background" and row.get("state") in ("working", "blocked")
                     and isinstance(key, str) and key)
         seen.add(key)
     require(len(seen) == len(rows))
@@ -405,7 +435,7 @@ def probe(tool, deadline):
             return inspect(tool, exe, Path(tmp.name).resolve(), deadline)
         finally:
             # A CLI's leftover child must not lose the result.
-            with suppress(OSError):
+            with suppress(OSError, RecursionError):
                 tmp.cleanup()
     except (Invalid, UnicodeError):
         return empty("unrecognized")
@@ -432,7 +462,11 @@ def report():
 
 
 def check_stdout():
-    if sys.stdout is None or getattr(sys.stdout, "closed", False) is True:
+    try:
+        closed = sys.stdout is None or getattr(sys.stdout, "closed", False) is True
+    except ValueError:  # A detached text stream has no buffer to check.
+        closed = True
+    if closed:
         sys.exit(STDOUT_ERROR)
     writable = getattr(sys.stdout, "writable", None)
     if callable(writable) and not writable():
@@ -444,35 +478,50 @@ def write_report(data):
     check_stdout()
     message = STDOUT_ERROR
     terminal = False
+    pipe = False
     with suppress(AttributeError, OSError, ValueError):
         terminal = sys.stdout.isatty()
+    if WINDOWS:
+        with suppress(AttributeError, OSError, TypeError, ValueError):
+            pipe = stat.S_ISFIFO(os.fstat(sys.stdout.fileno()).st_mode)
+    output = json.dumps(data, separators=(",", ":"))
     try:
-        print(json.dumps(data, separators=(",", ":")))
+        print(output)
         sys.stdout.flush()
-    except OSError as error:
-        if error.errno == errno.ENOSPC:
-            message = ("cloud inventory could not write its report because the disk is full. "
-                       "Free space or redirect stdout to another disk and run it again.")
+    except (OSError, ValueError, TypeError) as error:
+        reason = None
+        if isinstance(error, ValueError):
+            pass
+        elif isinstance(error, TypeError):
+            reason = "stdout does not accept text. Redirect stdout to a terminal or a file"
+        elif error.errno == errno.ENOSPC:
+            reason = "the disk is full. Free space or redirect stdout to another disk"
         elif hasattr(errno, "EDQUOT") and error.errno == errno.EDQUOT:
-            message = ("cloud inventory could not write its report because the disk quota was exceeded. "
-                       "Free space or redirect stdout to another disk and run it again.")
+            reason = "the disk quota was exceeded. Free space or redirect stdout to another disk"
         elif error.errno == errno.EFBIG:
-            message = ("cloud inventory could not write its report because the file size limit "
-                       "was reached. Raise the limit or redirect stdout to a new file and run it again.")
+            reason = "the file size limit was reached. Raise the limit or redirect stdout to a new file"
+        elif error.errno == errno.EROFS:
+            reason = "the file system is read-only. Redirect stdout to a writable disk"
+        elif isinstance(error, PermissionError):
+            reason = "writing to stdout was denied. Redirect stdout to a writable file"
         elif isinstance(error, BlockingIOError):
-            message = ("cloud inventory could not write its report because stdout would block. "
-                       "Let the reader catch up or redirect stdout to a file and run it again.")
+            reason = "stdout would block. Let the reader catch up or redirect stdout to a file"
         elif not WINDOWS and error.errno == errno.EIO and terminal:
-            message = ("cloud inventory could not write its report because writing to the terminal "
-                       "failed. Redirect stdout to a file and run it again.")
+            reason = "writing to the terminal failed. Redirect stdout to a file"
         # Windows can report a closed pipe as an invalid argument on flush.
         elif (not isinstance(error, ConnectionError) and error.errno != errno.EBADF
-                and not (WINDOWS and error.errno == errno.EINVAL)):
+                and not (WINDOWS and pipe and error.errno == errno.EINVAL)):
             raise
-        devnull = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(devnull, sys.stdout.fileno())
-        if devnull != sys.stdout.fileno():
-            os.close(devnull)
+        if reason:
+            message = f"cloud inventory could not write its report because {reason} and run it again."
+        with suppress(AttributeError, OSError, ValueError):
+            fd = sys.stdout.fileno()
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            try:
+                os.dup2(devnull, fd)
+            finally:
+                if devnull != fd:
+                    os.close(devnull)
         sys.exit(message)
 
 

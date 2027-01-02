@@ -585,8 +585,8 @@ impl Reservation {
             crate::activity::alive(&dir)
         };
         let late = self.until.is_some_and(|end| end <= now());
-        if works != late {
-            return works;
+        if works && !late {
+            return true;
         }
         match own_record(&dir, run) {
             // While a computer sleeps its calls stand still, so the Spool that
@@ -605,15 +605,16 @@ impl Reservation {
             // It has joined, or nothing was sent.
             return true;
         };
+        let mut notes = workers(&rec.events[call])
+            .map(|id| crate::trace::path(dir, call, id).with_extension("group"));
+        // Nobody else ends one here that goes on, and the next one would work beside it.
+        if self.end(rec) <= now() {
+            return notes.all(|note| crate::transport::overdue(&note));
+        }
         // An agent on this computer can be looked for, unless somebody waited
         // for its answer and still could not tell how it went.
         let mut since = rec.events[call..].iter();
-        self.end(rec) <= now()
-            || since.all(|e| e["event"] != "unknown")
-                && workers(&rec.events[call]).all(|id| {
-                    let steps = crate::trace::path(dir, call, id);
-                    crate::transport::ended(&steps.with_extension("group"))
-                })
+        since.all(|e| e["event"] != "unknown") && notes.all(|note| crate::transport::ended(&note))
     }
 
     pub(crate) fn wait(&self, rec: &Record) -> String {
@@ -1203,13 +1204,48 @@ pub(crate) fn patient(state: &Path, seconds: u64) {
     PATIENT.fetch_max(now().saturating_add(seconds), Ordering::AcqRel);
 }
 
+/// How many calls of this process are open, and when the last one that is over ended.
+static OPEN: AtomicU64 = AtomicU64::new(0);
+static ANSWERED: AtomicU64 = AtomicU64::new(0);
+
+/// An agent works for this process as long as this is there.
+pub(crate) struct Call;
+
+impl Call {
+    pub(crate) fn begin() -> Self {
+        OPEN.fetch_add(1, Ordering::AcqRel);
+        Self
+    }
+}
+
+impl Drop for Call {
+    fn drop(&mut self) {
+        ANSWERED.store(now(), Ordering::Release);
+        OPEN.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Whether an agent still works for this shift, or answered so lately that its answer may not
+/// be written down yet. What it did is paid, so whatever asked the shift to end waits for
+/// that. Only a further `stop` does not.
+fn answers_come(queue: &Path) -> bool {
+    const RECEIPT: u64 = 300;
+    static STOPPED: OnceLock<Option<u64>> = OnceLock::new();
+    let stops = || read::<u64>(&queue.join("stop-generation.json")).ok();
+    let again = queue.join("stop").exists() && *STOPPED.get_or_init(stops) != stops();
+    let open = OPEN.load(Ordering::Acquire) > 0;
+    OWN.get().is_some()
+        && !again
+        && (open || !went_by(ANSWERED.load(Ordering::Acquire), RECEIPT, now()))
+}
+
 fn waits(state: &Path, err: &anyhow::Error) -> bool {
     static SAID: AtomicU64 = AtomicU64::new(0);
     let queue = state.join("queue");
-    if now() >= PATIENT.load(Ordering::Acquire)
+    let ends = now() >= PATIENT.load(Ordering::Acquire)
         || crate::queue::ENDED.load(Ordering::Acquire) > 0
-        || queue.join("stop").exists()
-    {
+        || queue.join("stop").exists();
+    if ends && !answers_come(&queue) {
         return false;
     }
     // Every thread comes here every few seconds.
@@ -1318,6 +1354,10 @@ pub struct Record {
     /// What the map told a leader after each round. A resumed one reads the same.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub looked: std::collections::BTreeMap<u8, Value>,
+    /// What writers had changed when their plan or their time ran out, the last one at the end.
+    /// Whoever finishes the work empties this. No check saw it, and it is nobody's proposal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unfinished: Vec<crate::spec::Map<Option<String>>>,
 }
 
 /// A record up to its replies. They are most of it and come after all that a
@@ -1504,9 +1544,38 @@ impl Record {
 
     pub fn event(&mut self, dir: &Path, kind: &str, detail: Value) -> Result<()> {
         self.note(kind, detail);
+        // Unchecked drafts are for a writer that can still take this run over.
+        // Keep them while it can go on, but not in a finished checkpoint.
+        if !self.open() {
+            self.unfinished.clear();
+        } else if !self.unfinished.is_empty() {
+            self.bound_unfinished()?;
+        }
         save(&dir.join("record.json"), self)?;
         if !self.open() {
             crate::trace::remember_finished(dir, self);
+        }
+        Ok(())
+    }
+
+    /// Keep the newest consecutive unfinished drafts that can fit in one wire's
+    /// worth of compact JSON. The actual request has other fields, so it may use less.
+    fn bound_unfinished(&mut self) -> Result<()> {
+        let (mut bytes, mut keep) = (2usize, 0usize); // Array brackets.
+        for edits in self.unfinished.iter().rev() {
+            let comma = if keep == 0 { 0 } else { 1 };
+            let next = bytes
+                .saturating_add(serde_json::to_vec(edits)?.len())
+                .saturating_add(comma);
+            if next > MAX {
+                break;
+            }
+            bytes = next;
+            keep += 1;
+        }
+        let old = self.unfinished.len() - keep;
+        if old > 0 {
+            drop(self.unfinished.drain(..old));
         }
         Ok(())
     }
@@ -1867,6 +1936,113 @@ mod tests {
             let all: Vec<_> = (0..n).collect();
             assert_eq!(spread(&all, |n| n + 1), (1..=n).collect::<Vec<_>>());
         }
+    }
+
+    #[test]
+    fn unchecked_drafts_wait_only_with_a_run_that_can_go_on() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("record.json");
+        let drafts = json!([{"code":"unfinished text"}, {"code":null}]);
+        let mut rec: Record = serde_json::from_value(json!({
+            "id":"fixture","input_sha256":"","pool_sha256":"","policy_sha256":"",
+            "action":"fixture","status":"running","units":3,"events":[],
+            "candidate_sha256":null,
+            "replies":{"1-reader-fixture":{"brief":"review","edits":{}}},
+            "unfinished":drafts
+        }))?;
+        for status in ["running", "paused", "uncertain", "held"] {
+            rec.status = status.into();
+            rec.event(dir.path(), status, json!({}))?;
+            let saved: Value = read(&path)?;
+            assert_eq!(saved["unfinished"], drafts, "{status}");
+            rec = serde_json::from_value(saved)?;
+        }
+        let pending = serde_json::to_value(rec)?;
+        for status in ["failed", "abandoned", "already_passing", "verified"] {
+            let mut finished: Record = serde_json::from_value(pending.clone())?;
+            finished.status = status.into();
+            finished.event(dir.path(), status, json!({}))?;
+            let saved: Value = read(&path)?;
+            assert!(saved.get("unfinished").is_none(), "{status}");
+            assert!(finished.unfinished.is_empty(), "{status}");
+            assert_eq!(saved["status"], status);
+            assert_eq!(saved["units"], pending["units"]);
+            assert_eq!(saved["replies"], pending["replies"]);
+            assert_eq!(saved["candidate_sha256"], pending["candidate_sha256"]);
+            let events = saved["events"].as_array().unwrap();
+            let previous = pending["events"].as_array().unwrap();
+            assert_eq!(&events[..previous.len()], previous.as_slice());
+            assert_eq!(events.len(), previous.len() + 1);
+            assert_eq!(events.last().unwrap()["event"], status);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pending_drafts_keep_the_newest_consecutive_wire_sized_history() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("record.json");
+        let mut exact: Vec<Map<Option<String>>> = vec![
+            Map::from([("code".into(), Some("older".into()))]),
+            Map::from([
+                ("code".into(), Some("\\\"\n🙂".into())),
+                ("gone".into(), None),
+            ]),
+        ];
+        let fill = MAX - serde_json::to_vec(&exact)?.len();
+        let older = exact[0].get_mut("code").unwrap().as_mut().unwrap();
+        older.push_str(&"a".repeat(fill));
+        assert_eq!(serde_json::to_vec(&exact)?.len(), MAX);
+        let mut overflow = exact.clone();
+        overflow[0]
+            .get_mut("code")
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .push('a');
+        assert_eq!(serde_json::to_vec(&overflow)?.len(), MAX + 1);
+        let newest = vec![overflow[1].clone()];
+        let tightest = vec![overflow[0].clone()];
+        assert!(serde_json::to_vec(&tightest)?.len() <= MAX);
+        let mut cannot_skip = vec![Map::from([("code".into(), Some("tiny prior".into()))])];
+        cannot_skip.extend(overflow.clone());
+        let repeated = vec![newest[0].clone(), newest[0].clone()];
+        for status in ["running", "paused", "uncertain", "held"] {
+            for (before, expected) in [
+                (&exact, &exact),
+                (&overflow, &newest),
+                (&cannot_skip, &newest),
+                (&tightest, &tightest),
+                (&repeated, &repeated),
+            ] {
+                let mut rec: Record = serde_json::from_value(json!({
+                    "id":"fixture","input_sha256":"","pool_sha256":"","policy_sha256":"",
+                    "action":"fixture","status":status,"units":3,"events":[],
+                    "candidate_sha256":null,
+                    "replies":{"1-reader-fixture":{"brief":"review","edits":{}}}
+                }))?;
+                rec.unfinished = before.to_vec();
+                // A synthetic older checkpoint may still contain more than the limit.
+                save(&path, &rec)?;
+                let mut resumed: Record = read(&path)?;
+                assert_eq!(&resumed.unfinished, before);
+                resumed.event(dir.path(), status, json!({}))?;
+                let saved: Record = read(&path)?;
+                assert_eq!(&saved.unfinished, expected, "{status}");
+                assert_eq!(&resumed.unfinished, expected);
+                assert!(serde_json::to_vec(&saved.unfinished)?.len() <= MAX);
+                assert_eq!(saved.status, status);
+                assert_eq!(saved.units, rec.units);
+                assert_eq!(
+                    serde_json::to_value(&saved.replies)?,
+                    serde_json::to_value(&rec.replies)?
+                );
+                assert_eq!(saved.candidate_sha256, rec.candidate_sha256);
+                assert_eq!(saved.events.len(), 1);
+                assert_eq!(saved.events[0]["event"], status);
+            }
+        }
+        Ok(())
     }
 
     #[test]
