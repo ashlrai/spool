@@ -180,6 +180,33 @@ fn pending_delivery_repair() -> Factory {
 
 #[cfg(unix)]
 #[test]
+fn a_repair_is_no_larger_than_what_somebody_with_something_left_can_read() {
+    let f = failing_delivery();
+    let line = "A line of the log that says nothing, again and again.\n";
+    let log = format!("{}✗ slow 0.1 s\nAn assertion failed.", line.repeat(4000));
+    fs::write(f.root().join("said22"), log).unwrap();
+    edit(&f.root().join("pool.json"), |pool| {
+        pool["resources"]["ann"]["context_bytes"] = json!(65536);
+        pool["resources"]["bob"]["context_bytes"] = json!(1 << 20);
+        pool["groups"]["bob"]["limit"] = json!(1);
+    });
+    let patch = "diff --git a/outside.py b/outside.py\n--- a/outside.py\n+++ b/outside.py\n@@ -1 +1 @@\n-READY = False\n+READY = True\n";
+    let answer = json!({"brief":"Make the full check pass.","edits":{"repair.diff":patch}});
+    fs::write(f.root().join("delivery-repair"), answer.to_string()).unwrap();
+    assert!(fails_for(&f, 3700));
+    f.json(&["improve", "continue"]);
+    for _ in 0..3 {
+        f.pass();
+        f.json(&["queue", "work", "--live"]);
+    }
+    let asked = f.requests("delivery-repair");
+    assert_eq!(asked.len(), 1, "{}", f.json(&["queue", "status"]));
+    let size = asked[0].to_string().len();
+    assert!((60_000..=65_536).contains(&size), "{size}");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_request_that_fails_like_main_is_repaired_after_ten_minutes() {
     let f = failing_delivery();
     // It can still be the fault of one of its changes.

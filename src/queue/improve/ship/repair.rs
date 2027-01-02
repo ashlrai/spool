@@ -782,7 +782,18 @@ fn advance(p: &mut Round<'_>, held: bool, theirs: bool) -> Result<bool> {
     if !p.affords(u64::from(budget)) {
         return nobody(p, d, theirs, None);
     }
-    let Some(limit) = pack::writer_limit(p.pool, budget, &[], false) else {
+    // The logs are cut to what one agent reads. If that one is used up, nobody else could begin
+    // it. Who only has no free place now is soon done.
+    let mut ledger = store::Ledger::load(p.q.state)?;
+    ledger.pending.clear();
+    ledger.sessions.clear();
+    let able = |id: &&String| {
+        let call = std::slice::from_ref(*id);
+        ledger.clone().stage_at(p.pool, call, store::now()).is_ok()
+    };
+    let able: Vec<_> = p.pool.resources.keys().filter(able).cloned().collect();
+    let limit = pack::writer_limit(p.pool, budget, &able, false);
+    let Some(limit) = limit.or_else(|| pack::writer_limit(p.pool, budget, &[], false)) else {
         let why = "Delivery repair is waiting for an enabled private writer within budget.";
         return nobody(p, d, theirs, Some(why.into()));
     };
