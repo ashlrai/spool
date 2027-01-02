@@ -90,9 +90,11 @@ at what it says, and press **Start improving**.
 Each source with a test of its own name becomes an area, such as `src/mean.py` with
 `tests/test_mean.py`, or `mean.ts` with `mean.test.ts`. So does a source in Rust that holds
 its own tests. In C and C++ the header of a source goes with it, also from another folder.
-What runs just these tests comes from `checks.json`. The answer also names the
-sources without any, because no change there could prove itself. In a project with more than
-256 such sources, those that changed last are taken. No agent starts, no test runs, and a
+What runs just these tests comes from `checks.json`. A source without a test becomes an area
+too, and the loop writes its first tests. They go where the sources around it have theirs.
+That is not so in Rust and in C, or where the code has nothing that a fault could be put
+into. The answer names these sources. In a project with more than 256 areas, those with a
+test come first, and of them those that changed last. No agent starts, no test runs, and a
 file that is there stays as it is. Correct by hand what the names cannot say:
 
 ```json
