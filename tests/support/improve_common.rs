@@ -307,8 +307,9 @@ fn edit(path: &Path, change: impl Fn(&mut Value)) {
     fs::write(path, data.to_string()).unwrap();
 }
 
-/// Stands in for GitHub: one bare repository, one pull request, the checks
-/// named in `ci` and the open issues in `issues`. It lists those with the label,
+/// Stands in for GitHub: one bare repository, one pull request for each branch, the checks
+/// named in `ci` and the open issues in `issues`. With `strict` it merges only what has the
+/// newest commit of `main`, and says that otherwise. It lists the issues with the label,
 /// one on a page, merges for real and closes what the merged text says it does.
 /// A check can fail while a file has a text (`with`), and can say something
 /// else once it was started again (`then`). What failed on `main` is in `red`, or in
@@ -323,10 +324,19 @@ def git(*args):
                           check=True, capture_output=True, text=True).stdout.strip()
 with (root / "calls").open("a") as log:
     print(json.dumps(argv), file=log)
+if len(argv) > 2 and (root / f"request-{argv[2]}").exists():
+    file = root / f"request-{argv[2]}"
+login = os.environ.get("LOGIN")
 now = json.loads(file.read_text()) if file.exists() else None
 verb = argv[1]
 def lines(name):
     return (root / name).read_text().splitlines() if (root / name).exists() else []
+def behind():
+    # Each request needs the newest commit of `main` there.
+    if not (root / "strict").exists():
+        return False
+    args = ["merge-base", "--is-ancestor", "main", now.get("headRefName", "spool/improve")]
+    return subprocess.run(["git", "-C", str(hub), *args]).returncode != 0
 def result(check, head):
     if "with" in check:
         name, text = check["with"]
@@ -334,7 +344,9 @@ def result(check, head):
     if "then" in check and head in lines("again"):
         check["conclusion"] = check["then"]
     return check
-if argv[0] == "repo" and "visibility" in argv:
+if argv[:2] == ["api", "user"]:
+    print(login or sys.exit("HTTP 403: Resource not accessible by integration"))
+elif argv[0] == "repo" and "visibility" in argv:
     print((root / "visibility").read_text())
 elif argv[0] == "api" and "/check-runs" in verb and "details_url" in argv[-1]:
     link = "https://github.com/acme/app/actions/runs/1/job/22"
@@ -361,7 +373,7 @@ elif argv[0] == "api":
     label = next(a[6:] for a in argv if a.startswith("label="))
     pages = [[i] for i in json.loads(said) if dict(name=label) in i["labels"]["nodes"]] or [[]]
     for page in pages if "--paginate" in argv else pages[:1]:
-        print(json.dumps(dict(data=dict(repository=dict(issues=dict(nodes=page))))))
+        print(json.dumps(dict(data=dict(viewer=dict(login=login or "op"), repository=dict(issues=dict(nodes=page))))))
 elif argv[0] == "run" and verb == "rerun":
     with (root / "again").open("a") as log:
         print(git("rev-parse", "spool/improve"), file=log)
@@ -370,11 +382,17 @@ elif argv[0] == "run":
     said = job if job.exists() else root / "said"
     print("test\tRun\t" + (said.read_text() if said.exists() else "KeyError: 'windows'"))
 elif verb == "list":
-    theirs = now and "--head" in argv and now.get("headRefName", "spool/improve") not in argv
-    print(json.dumps([now] if now and now["state"] == "OPEN" and not theirs else []))
+    each = [json.loads(one.read_text()) for name in ("request", "request-*") for one in root.glob(name)]
+    named = lambda one: "--head" not in argv or one.get("headRefName", "spool/improve") in argv
+    print(json.dumps([one for one in each if one["state"] == "OPEN" and named(one)]))
 elif verb == "create":
-    now = dict(number=7, url="https://github.com/acme/app/pull/7", state="OPEN", body=sys.stdin.read(),
-               headRefName=argv[argv.index("--head") + 1],
+    number, head = 7, argv[argv.index("--head") + 1]
+    other = lambda one: one["state"] == "OPEN" and one.get("headRefName", "spool/improve") != head
+    while file.exists() and other(json.loads(file.read_text())):
+        number += 1
+        file = root / f"request-{number}"
+    now = dict(number=number, url=f"https://github.com/acme/app/pull/{number}", state="OPEN",
+               body=sys.stdin.read(), headRefName=head, author=dict(login=login or "app/bot"),
                title=argv[argv.index("--title") + 1], mergeCommit=None, isCrossRepository=False)
     print(now["url"])
 elif verb == "view":
@@ -388,13 +406,15 @@ elif verb == "view":
     now["mergeable"] = "CONFLICTING" if fits.returncode else "MERGEABLE"
     if (root / "unknown").exists():
         now["mergeable"] = "UNKNOWN"
-    print(json.dumps(now))
+    print(json.dumps(dict(now, mergeStateStatus="BEHIND" if behind() else "CLEAN")))
 elif verb == "edit":
     now.update(title=argv[argv.index("--title") + 1], body=sys.stdin.read())
 elif verb == "close":
     now.update(state="CLOSED", said=argv[argv.index("--comment") + 1])
 elif verb == "merge" and (root / "queue").exists():
     now.update(queued=True)
+elif verb == "merge" and behind():
+    sys.exit((root / "strict").read_text())
 elif verb == "merge":
     head = argv[argv.index("--match-head-commit") + 1]
     branch = now.get("headRefName", "spool/improve")
