@@ -165,8 +165,16 @@ pub(super) fn inspect(
         candidate.values().map(String::len).sum::<usize>() <= spec::MAX,
         "proposal exceeds the mission size limit"
     );
-    let patch = diff(&source, &candidate)?;
+    let mut patch = diff(&source, &candidate)?;
+    // The names from the top are no part of this, so a check that an older Spool ran still counts.
     let patch_sha256 = digest(patch.as_bytes());
+    let above = patch::above(&snap.root)?;
+    if !above.is_empty() {
+        patch = diff(
+            &patch::from_top(&above, &source),
+            &patch::from_top(&above, &candidate),
+        )?;
+    }
     let candidate_sha256 = hash(&candidate)?;
     let review_sha256 = hash(&(
         "team-proposal-review-v1",

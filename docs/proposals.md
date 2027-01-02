@@ -45,6 +45,9 @@ spool team proposal patch --id empty-mean --expect REVIEW_SHA256 |
   python3 -c 'import json, sys; sys.stdout.write(json.load(sys.stdin)["patch"])' > empty-mean.patch
 ```
 
+The names in the patch begin at the top of your repository, as those of `spool queue patch` do. So
+`git apply` takes it in any folder there.
+
 `review` prints the difference, the check and the **Review sha256**, and runs nothing.
 **`verify` runs their code with your rights.** If you do not know them, use a check
 that only reads the text, or [a sandbox](sandbox.md). It has to fail on the old files and

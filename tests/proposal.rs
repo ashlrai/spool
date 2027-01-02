@@ -216,6 +216,38 @@ fn a_portable_change_is_verified_once_and_exports_the_exact_diff() {
     t.clean();
 }
 
+/// Git passes over a file that is not named from the top, and says nothing.
+#[test]
+fn the_patch_for_a_folder_of_a_larger_repository_changes_its_file() {
+    let lab = Lab::new();
+    let app = lab.path("tools/app");
+    fs::create_dir_all(&app).unwrap();
+    for name in ["slot.txt", "expected.txt"] {
+        fs::rename(lab.path(name), app.join(name)).unwrap();
+    }
+    let mission = fs::read_to_string(lab.path("mission.json")).unwrap();
+    let mut mission: Value = serde_json::from_str(&mission).unwrap();
+    mission["root"] = json!("tools/app");
+    lab.write("mission.json", mission.to_string());
+    let git = |args: &[&str]| {
+        let mut git = Command::new("git");
+        let out = git.current_dir(&app).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?} {out:?}");
+    };
+    git(&["init", "-q", "../.."]);
+    lab.stage("CASE_CORRECT\n");
+    let review = lab.get(REVIEW);
+    let pin = review["review_sha256"].as_str().unwrap();
+    assert_eq!(lab.with_pin("verify", pin, 0)["status"], "verified");
+    let patch = lab.with_pin("patch", pin, 0);
+    assert_eq!(patch["patch"], review["patch"]);
+    assert_eq!(patch["patch_sha256"], review["patch_sha256"]);
+    lab.write("fix.patch", patch["patch"].as_str().unwrap());
+    git(&["apply", "../../fix.patch"]);
+    let slot = fs::read_to_string(app.join("slot.txt")).unwrap();
+    assert_eq!(slot.replace("\r\n", "\n"), "CASE_CORRECT\n");
+}
+
 #[test]
 fn a_writable_file_cannot_be_the_verifier_program() {
     let t = Lab::new();

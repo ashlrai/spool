@@ -684,7 +684,7 @@ pub(crate) struct Snapshot {
     pub(crate) files: Map<String>,
     pub(crate) identity: Identity,
     /// The folder the files came from. A verified change lands there.
-    root: PathBuf,
+    pub(crate) root: PathBuf,
 }
 
 /// Where GitHub is asked about it before an account that is shared gets it.
