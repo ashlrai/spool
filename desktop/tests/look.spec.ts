@@ -236,6 +236,31 @@ test('Home retains the exact last readings while usage updates and replaces them
   expect(probes()).toBe(1)
 })
 
+test('Home keeps matching last readings when jobs start and finish during refresh',async({page})=>{
+  const {s,refresh,glm,agy,read,finish}=await pendingUsage(page)
+  const caption=page.getByText('Updating usage (last readings)'),short=s.accounts![1].limits[0]
+  s.queue.jobs.push(job('first','glm'),job('second','agy'));s.queue.counts.running=3
+  // Both accounts move onto the loop. One reading fails while its ring is away.
+  short.tried_at=now+1
+  await read(now+2)
+  await expect(beads(page)).toHaveCount(3)
+  await expect(beside(page)).toHaveCount(0)
+  await expect(caption).toHaveCount(0)
+  s.queue.jobs.length=1;s.queue.counts.running=1
+  delete short.tried_at
+  await read(now+3)
+  await expect(glm.locator('.left').first()).toHaveAttribute('stroke-dasharray','72 100')
+  await expect(glm.locator('.left').last()).toHaveAttribute('stroke-dasharray','85 100')
+  await expect(glm).toHaveAccessibleName(/last read 72% left; current limit unknown.*Updating usage/)
+  await expect(agy.locator('.unread')).toHaveCount(1)
+  await expect(agy.locator('.left')).toHaveAttribute('stroke-dasharray','90 100')
+  await expect(caption).toBeVisible()
+  finish()
+  await expect(refresh).toBeEnabled()
+  await expect(beside(page).locator('.left')).toHaveCount(0)
+  await expect(caption).toHaveCount(0)
+})
+
 test('Home drops pending rings on missing readings, a failed collector, reset and a failed refresh',async({page})=>{
   const {s,refresh,glm,agy,read,fail}=await pendingUsage(page)
   await expect(beside(page).locator('.left')).toHaveCount(4)

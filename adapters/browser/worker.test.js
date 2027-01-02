@@ -228,6 +228,29 @@ test("a failed page look breaks the run of consecutive matching readings", async
   assert.deepEqual(w.closed, [1]);
 });
 
+test("a failed read during a canceled Claude redirect breaks the run of matching readings", async () => {
+  const updated = [[rows[0][0], "13% used", rows[0][2]]];
+  const w = worker({
+    read: ({ tab, result, chrome, wait, n }) => {
+      if (n > 3) result.result = updated;
+      if (n !== 2) return;
+      tab.status = "loading";
+      tab.pendingUrl = redirect;
+      chrome.tabs.onUpdated.fire(tab.id, { status: "loading" }, { ...tab });
+      wait(100).then(() => {
+        tab.status = "complete";
+        delete tab.pendingUrl;
+        chrome.tabs.onUpdated.fire(tab.id, { status: "complete" }, { ...tab });
+      });
+      throw Error("frame navigated");
+    },
+  });
+  await w.click();
+  assert.deepEqual(w.sent[0].payload.rows, updated);
+  assert.equal(w.reads.length, 5);
+  assert.deepEqual(w.closed, [1]);
+});
+
 test("a busy computer may take seconds to look at the page", async () => {
   const w = worker({ read: ({ wait }) => wait(4000) });
   await w.click();
@@ -497,6 +520,24 @@ test("activation during the last ownership check invalidates even two matching r
   assert.equal(w.session["paused.claude"], true);
 });
 
+test("a poll checks a closed tab only when Chrome has not confirmed removal", async () => {
+  const w = worker();
+  let checks = 0;
+  const get = w.chrome.tabs.get;
+  w.chrome.tabs.get = id => {
+    if (w.closed.includes(id)) checks++;
+    return get(id);
+  };
+  await w.click();
+  assert.equal(checks, 0);
+  w.chrome.tabs.onRemoved.fire = () => {};
+  await w.tick();
+  assert.equal(checks, 1);
+  assert.deepEqual(w.closed, [1, 2]);
+  assert.deepEqual(w.sent.map(s => s.payload.rows), [rows, rows]);
+  assert.deepEqual(w.session, {});
+});
+
 test("activation while the owned tab closes invalidates matching readings", async () => {
   const w = worker();
   const close = w.chrome.tabs.remove;
@@ -748,6 +789,25 @@ test("loaded tab waits wake on stop or tab loss and stay within the capture dead
   assert.equal(capped.sent[0].payload.observed_at, 2_000_000_015);
 });
 
+test("a Claude fragment change wakes a stalled read without a loading event", async () => {
+  const w = worker({
+    open: tab => { tab.url = redirect; },
+    read: ({ tab, chrome, wait, n }) => {
+      if (n !== 2) return;
+      wait(100).then(() => {
+        tab.url = redirect + "#settings/usage";
+        chrome.tabs.onUpdated.fire(tab.id, { url: tab.url }, { ...tab });
+      });
+      return new Promise(() => {});
+    },
+  });
+  await w.click();
+  assert.deepEqual(w.sent[0].payload.rows, rows);
+  assert.deepEqual(w.reads.map(({ target }) => target.frameIds ? "frame" : "document"),
+    ["frame", "document", "frame", "document"]);
+  assert.deepEqual(w.closed, [1]);
+});
+
 test("in-flight page reads wake on stop, tab loss, or allowed redirect", async () => {
   const taken = worker({
     read: ({ tab, chrome, wait, n }) => {
@@ -911,6 +971,19 @@ test("a poll that cannot read the setting shows unknown and recovers on the next
   assert.match(w.titles.at(-1), /Spool usage off/);
 });
 
+test("an offer-only reading keeps its empty rows for the host", async () => {
+  const offer = { rows, weekly_reset: "", boost_until: "", claim_by: "" };
+  const w = worker({
+    profiles: [{ ...profile, labels: [], offers: true }],
+    read: ({ result }) => { result.result = { rows: [], offer }; },
+  });
+  await w.click();
+  assert.deepEqual(w.reads[0].args, ["claude", null, [], true]);
+  assert.deepEqual(w.sent[0].payload.rows, []);
+  assert.deepEqual(w.sent[0].payload.offer, offer);
+  assert.match(w.titles.at(-1), /claude: accepted/);
+});
+
 test("a slow offer capture reply within the host bounds is accepted", async () => {
   let waitForReply;
   const offer = { rows, weekly_reset: "", boost_until: "", claim_by: "" };
@@ -954,7 +1027,7 @@ test("an unopened browser tab is named and the next poll retries it", async () =
   assert.equal(w.sent[0].payload.rows, null);
   assert.equal(w.badges.at(-1), "!");
   assert.match(w.titles.at(-1),
-    /claude: dashboard unavailable\. Chrome did not open a tab\. It retries automatically\./);
+    /claude: dashboard unavailable\. Chrome did not open a tab\. It retries automatically\. If it continues, restart Chrome\./);
   assert.doesNotMatch(w.titles.at(-1), /private/);
   w.chrome.tabs.create = create;
   await w.tick();
@@ -1054,4 +1127,136 @@ test("losing site access during a read stops retries and names the cause", async
   await w.tick();
   assert.deepEqual(w.sent[1].payload.rows, rows);
   assert.match(w.titles.at(-1), /claude: accepted/);
+});
+
+test("a worker killed during a read leaves a mark that names its tab, which closing resumes", async () => {
+  let started;
+  const busy = new Promise(resolve => { started = resolve; });
+  const dead = worker({ local: { enabled: true }, read: () => new Promise(() => started()) });
+  dead.chrome.alarms.onAlarm.fire({ name: "spool-usage" });
+  await busy;
+  // The worker dies here. Its tab stays open, and nothing more of it runs.
+  dead.chrome.tabs.get = () => new Promise(() => {});
+  assert.equal(dead.session["paused.claude"], 1);
+  const wake = worker({ local: dead.local, session: dead.session });
+  await wake.chrome.tabs.create({ url: start, active: false });
+  await wake.chrome.alarms.onAlarm.fire({ name: "spool-usage" });
+  assert.equal(wake.opened.length, 1);
+  assert.match(wake.titles.at(-1),
+    /claude: paused\. The last read left a dashboard tab open\. Close it to resume on the next poll\./);
+  // Closing the leftover tab is enough. Nobody has to toggle the extension.
+  await wake.chrome.tabs.remove(1);
+  await wake.chrome.alarms.onAlarm.fire({ name: "spool-usage" });
+  assert.deepEqual(wake.opened.at(-1), { url: start, active: false });
+  assert.deepEqual(wake.sent.at(-1).payload.rows, rows);
+  assert.deepEqual(wake.session, {});
+  assert.match(wake.titles.at(-1), /claude: accepted/);
+});
+
+test("a page whose grants are all used up says so and still withdraws its limits", async () => {
+  for (const source of ["openai", "anthropic"]) {
+    const profiles = [{ source, account: "Example Org", labels: ["credit"] }];
+    const w = worker({ profiles, read: ({ result }) => { result.result = []; } });
+    await w.click();
+    assert.equal(w.reads.length, 2);
+    assert.deepEqual(w.closed, [1]);
+    assert.deepEqual(w.session, {});
+    assert.deepEqual(w.sent, [{ name: "ai.ashlr.spool",
+      payload: { version: 1, source, observed_at: 2_000_000_000, rows: null } }]);
+    assert.equal(w.badges.at(-1), "!");
+    assert.match(w.titles.at(-1),
+      new RegExp(source + ": no credit to use now\\. The page is right\\. The next poll looks again\\."));
+    assert.doesNotMatch(w.titles.at(-1), /browser\.json/);
+  }
+});
+
+test("tab updates while recording the tab ID do not break ownership", async () => {
+  for (const [initial, next] of [
+    [{ url: "about:blank", pendingUrl: start, status: "loading" },
+      { url: start, pendingUrl: undefined, status: "complete" }],
+    [{ url: start, status: "loading" }, { url: start, status: "complete" }],
+    [{ url: start, status: "loading" }, { url: redirect, status: "complete" }],
+  ]) {
+    let tab;
+    const w = worker({ open: created => { tab = Object.assign(created, initial); } });
+    const { set } = w.chrome.storage.session;
+    w.chrome.storage.session.set = async values => {
+      if (values["paused.claude"] === 1) {
+        Object.assign(tab, next);
+        w.chrome.tabs.onUpdated.fire(tab.id, { status: tab.status, url: tab.url }, { ...tab });
+      }
+      return set(values);
+    };
+    await w.click();
+    assert.deepEqual(w.sent[0].payload.rows, rows);
+    assert.deepEqual(w.closed, [1]);
+    assert.deepEqual(w.session, {});
+  }
+
+  let tab;
+  const lost = worker({ open: created => { tab = Object.assign(created, { status: "loading" }); } });
+  const { set } = lost.chrome.storage.session;
+  lost.chrome.storage.session.set = async values => {
+    if (values["paused.claude"] === 1) lost.chrome.tabs.onActivated.fire({ tabId: tab.id });
+    return set(values);
+  };
+  await lost.click();
+  assert.deepEqual(lost.reads, []);
+  assert.deepEqual(lost.closed, []);
+  assert.equal(lost.sent[0].payload.rows, null);
+  assert.equal(lost.sent[0].payload.observed_at, 2_000_000_000);
+  assert.equal(lost.session["paused.claude"], true);
+});
+
+test("toggling off while a tab opens closes it without writing a pause marker", async () => {
+  let opening, finishCreate;
+  const creating = new Promise(resolve => { opening = resolve; });
+  const w = worker();
+  const { create } = w.chrome.tabs;
+  w.chrome.tabs.create = options => {
+    opening();
+    return new Promise(resolve => { finishCreate = () => resolve(create(options)); });
+  };
+  const first = w.click();
+  await creating;
+  await w.click();
+  finishCreate();
+  await first;
+  assert.deepEqual(w.reads, []);
+  assert.deepEqual(w.closed, [1]);
+  assert.deepEqual(w.sent, []);
+  assert.deepEqual(w.session, {});
+
+  let started, finishRead, pausedOn;
+  const reading = new Promise(resolve => { started = resolve; });
+  const restarted = worker({
+    read: ({ n }) => n > 1 ? null : new Promise(resolve => {
+      pausedOn = restarted.session["paused.claude"];
+      finishRead = resolve;
+      started();
+    }),
+  });
+  let firstOpening, finishFirst;
+  const firstCreating = new Promise(resolve => { firstOpening = resolve; });
+  const createTab = restarted.chrome.tabs.create;
+  let creates = 0;
+  restarted.chrome.tabs.create = options => {
+    if (++creates > 1) return createTab(options);
+    firstOpening();
+    return new Promise(resolve => { finishFirst = () => resolve(createTab(options)); });
+  };
+  const old = restarted.click();
+  await firstCreating;
+  await restarted.click();
+  const fresh = restarted.click();
+  await reading;
+  assert.equal(pausedOn, 1);
+  finishFirst();
+  await old;
+  assert.equal(restarted.session["paused.claude"], 1);
+  finishRead();
+  await fresh;
+  assert.deepEqual(restarted.closed, [2, 1]);
+  assert.deepEqual(restarted.sent.map(s => s.payload.rows), [rows]);
+  assert.deepEqual(restarted.session, {});
 });

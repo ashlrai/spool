@@ -7,9 +7,9 @@ import {jobSays,pretty} from '../src/model'
 import type {Job,Snapshot} from '../src/types'
 
 const day=86400,start=1_790_000_000
-type Row={id:string;status:string;updated_at:number}
+type Row={id:string;status:string;updated_at:number;piece?:Job['piece']}
 /** All that the engine has. It sends what is open or was given up each time, and what is over if it changed since. */
-function factory(rows:Row[]){
+function factory(rows:Row[],counts=true){
   let now=start,had:Snapshot|null=null
   const asks=chooser(),asked:number[]=[]
   return {
@@ -23,11 +23,12 @@ function factory(rows:Row[]){
       now+=after
       const since=asks.since(had)
       const all_counts:Record<string,number>={}
-      for(const {status} of rows)all_counts[status]=(all_counts[status]??0)+1
       const over=['verified','failed','already_passing','unanswered','cancelled','no word that the window knows']
+      const pieces=rows.filter(j=>j.piece&&over.includes(j.status))
+      for(const row of rows)if(!pieces.includes(row))all_counts[row.status]=(all_counts[row.status]??0)+1
       const jobs=rows.filter(j=>!over.includes(j.status)||j.updated_at>=since)
         .map(j=>({...calm.snapshot.queue.jobs[0],...j,calling:undefined,pending:false}) as Job)
-      const said={...calm.snapshot.queue,older:undefined,all_counts,jobs}
+      const said={...calm.snapshot.queue,older:undefined,all_counts,jobs,...counts&&{pieces:pieces.length}}
       had={...calm.snapshot,as_of:now,queue:since&&had?follow(had.queue,said):said}
       asks.came(since,said)
       asked.push(since)
@@ -44,6 +45,20 @@ test('a job that is over in any way stays in the list, and the window asks only 
     expect(engine.shown.sort(),'look '+(n+1)).toEqual(['waits',...over].sort())
   }
   expect(engine.asked.map(Boolean)).toEqual([false,...Array(19).fill(true)])
+})
+
+test('a job that was split is counted once, and its pieces bring no look at all jobs',()=>{
+  const pieces=['wide-s1','wide-s2','wide-join'].map(id=>({...old(id,'verified'),piece:{of:'wide'}}))
+  const engine=factory([old('wide','verified'),...pieces])
+  for(let n=0;n<8;n++){
+    engine.look()
+    expect(engine.shown.sort(),'look '+(n+1)).toEqual(['wide','wide-join','wide-s1','wide-s2'])
+  }
+  expect(engine.all).toBe(1)
+  // An older engine does not say how many pieces there are. Then all come each time, and none is missing.
+  const older=factory([old('wide','verified'),...pieces],false)
+  for(let n=0;n<8;n++)older.look()
+  expect(older.shown.sort()).toEqual(['wide','wide-join','wide-s1','wide-s2'])
 })
 
 test('where jobs are missing again and again, all come each time, none goes and comes, and many make the looks rarer',()=>{

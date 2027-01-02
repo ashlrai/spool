@@ -14,7 +14,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import source_build as source
 import spool_release as release
@@ -128,6 +128,14 @@ class SourceTests(unittest.TestCase):
             self.assertEqual(Builder.unpack(self.source, TAG, SHA), self.files)
         self.assertEqual(reads, [1, 1])
 
+    def test_a_source_filename_must_fit_the_ustar_name_field(self):
+        stem = "src/" + "x" * 97
+        files = {**self.files, stem + ".rs": b"module"}
+        self.source.write_bytes(Builder.pack(files, TAG, SHA))
+        self.assertEqual(Builder.unpack(self.source, TAG, SHA), files)
+        with self.assertRaisesRegex(Stop, "invalid_source"):
+            Builder.pack({**self.files, stem + "x.rs": b"module"}, TAG, SHA)
+
     def test_deterministic_archive_and_canonical_manifest(self):
         blob = Builder.pack(self.files, TAG, SHA)
         self.assertEqual(blob, Builder.pack(dict(reversed(list(self.files.items()))), TAG, SHA))
@@ -192,6 +200,12 @@ class SourceTests(unittest.TestCase):
         Builder.unpack(self.source, TAG, SHA, self.output)
         self.assertEqual((self.output / "src/main.rs").read_bytes(), b"src/main.rs")
 
+    def test_unpack_checks_each_source_path_once(self):
+        self.source.write_bytes(Builder.pack(self.files, TAG, SHA))
+        with patch.object(Builder, "allowed", wraps=Builder.allowed) as allowed:
+            self.assertEqual(Builder.unpack(self.source, TAG, SHA), self.files)
+        self.assertCountEqual([c.args[0] for c in allowed.call_args_list], self.files)
+
     def test_unpack_creates_each_checkout_directory_once(self):
         files = {**self.files, **{f"src/mod_{i}.rs": b"fn main() {}" for i in range(200)}}
         self.source.write_bytes(Builder.pack(files, TAG, SHA))
@@ -207,10 +221,31 @@ class SourceTests(unittest.TestCase):
         self.assertLessEqual(calls, 15)
         self.assertEqual((self.output / "src/mod_199.rs").read_bytes(), b"fn main() {}")
 
+    def test_unpack_does_not_repeat_intermediate_directory_creation(self):
+        deep = self.output / "desktop/src-tauri/src/deep"
+        files = {**self.files,
+                 "desktop/src-tauri/src/deep/nested/main.rs": b"nested",
+                 "desktop/src-tauri/src/deep/util.rs": b"util"}
+        self.source.write_bytes(Builder.pack(files, TAG, SHA))
+        making, repeated = Path.mkdir, []
+
+        def record_mkdir(path, *args, **kwargs):
+            if path == deep and path.exists():
+                repeated.append(path)
+            return making(path, *args, **kwargs)
+
+        with patch.object(Path, "mkdir", record_mkdir):
+            Builder.unpack(self.source, TAG, SHA, self.output)
+        self.assertEqual(repeated, [])
+        self.assertEqual((deep / "util.rs").read_bytes(), b"util")
+
     def test_path_traversal_links_hidden_files_and_case_collisions_are_refused(self):
         excluded = ["src/../attack.rs", "/src/a.rs", "desktop/src/.env", "src/.git/config",
                     "src/other\\a.rs", "desktop/node_modules/demo.ts", "src/target/a.rs",
+                    "src/Target/a.rs", "desktop/src/Node_Modules/demo.ts", "src/GEN/a.rs",
+                    "desktop/src/Dist/app.mjs", "adapters/__PyCache__/worker.py",
                     "desktop/src/../../private.ts", "src/Lead.rs", "desktop/.npmrc",
+                    "src/lead.rs/nested.rs", "src/Lead.rs/nested.rs",
                     "adapters/.spool/probe.py", "desktop/src-tauri/binaries/spool"]
         for name in excluded:
             with self.subTest(name=name), self.assertRaises(Stop):
@@ -230,13 +265,14 @@ class SourceTests(unittest.TestCase):
         home.mkdir()
         cached = home / "cached.tar"
         cached.write_bytes(b"cache")
-        copy = shutil.copyfile
+        opening = Path.open
 
-        def remove_first(source_file, dest_file):
-            cached.unlink()
-            return copy(source_file, dest_file)
+        def remove_first(file, *args, **kwargs):
+            if file == cached:
+                cached.unlink()
+            return opening(file, *args, **kwargs)
 
-        with patch("shutil.copyfile", side_effect=remove_first):
+        with patch.object(Path, "open", remove_first):
             Builder.copy_cache(cached, self.output / "cached.tar")
         self.assertFalse((self.output / "cached.tar").exists())
 
@@ -250,6 +286,16 @@ class SourceTests(unittest.TestCase):
             Builder.copy_cache(cached, self.output / "cached.tar")
         self.assertFalse((self.output / "cached.tar").exists())
 
+    @unittest.skipUnless(os.name == "posix", "hard links")
+    def test_a_hard_link_in_the_dependency_cache_is_refused(self):
+        private = self.root / "private"
+        private.write_bytes(b"private")
+        cached = self.root / "serde"
+        os.link(private, cached)
+        with self.assertRaisesRegex(Stop, "unsafe_dependency_cache"):
+            Builder.copy_cache(cached, self.output)
+        self.assertFalse(self.output.exists())
+
     def test_a_cache_path_below_a_regular_file_is_skipped(self):
         home = self.root / "operator"
         home.mkdir()
@@ -259,10 +305,80 @@ class SourceTests(unittest.TestCase):
         cached = home / "cached.tar"
         cached.write_bytes(b"cache")
         error = NotADirectoryError("not a directory")
-        with patch("shutil.copyfile", side_effect=error):
+        opening = Path.open
+
+        def blocked(file, *args, **kwargs):
+            if file == self.output / "cached.tar":
+                raise error
+            return opening(file, *args, **kwargs)
+
+        with patch.object(Path, "open", blocked):
             Builder.copy_cache(cached, self.output / "cached.tar")
         self.assertFalse((self.output / "config.toml").exists())
         self.assertFalse((self.output / "cached.tar").exists())
+
+    def test_copy_cache_creates_a_shared_destination_directory_once(self):
+        cached = self.root / "cached.tar"
+        cached.write_bytes(b"cache")
+        making, calls = Path.mkdir, 0
+
+        def count_mkdir(path, *args, **kwargs):
+            nonlocal calls
+            if path == self.output:
+                calls += 1
+            return making(path, *args, **kwargs)
+
+        with patch.object(Path, "mkdir", count_mkdir):
+            Builder.copy_cache(cached, self.output / "one.tar")
+            Builder.copy_cache(cached, self.output / "two.tar")
+        self.assertEqual(calls, 1)
+        self.assertEqual((self.output / "two.tar").read_bytes(), b"cache")
+
+    def test_a_failed_cache_cleanup_does_not_hide_a_digest_mismatch(self):
+        cached = self.root / "cached.tar"
+        cached.write_bytes(b"changed")
+        checksum = hashlib.sha256(b"pinned").hexdigest()
+        with patch.object(Path, "unlink", side_effect=PermissionError("busy")) as remove, \
+                self.assertRaisesRegex(Stop, "dependency_digest_mismatch"):
+            Builder.copy_cache(cached, self.output, checksum)
+        remove.assert_called_once()
+
+    def test_copy_cache_hashes_a_large_dependency_in_two_chunks(self):
+        cached = self.root / "cached.tar"
+        body = b"abc" * (1024 * 1024)
+        cached.write_bytes(body)
+        digest = Mock(wraps=hashlib.sha256())
+        with patch.object(hashlib, "new", return_value=digest):
+            Builder.copy_cache(cached, self.output, hashlib.sha256(body).hexdigest())
+        self.assertEqual(digest.update.call_count, 2)
+        self.assertEqual(self.output.read_bytes(), body)
+
+    def test_copy_cache_reads_a_large_dependency_in_large_chunks(self):
+        cached = self.root / "cached.tar"
+        body = b"a" * (10 * shutil.COPY_BUFSIZE + 1)
+        cached.write_bytes(body)
+        copyfileobj = shutil.copyfileobj
+        readers = []
+
+        class CountedReader:
+            def __init__(self, stream):
+                self.stream = stream
+                self.reads = 0
+
+            def read(self, size=-1):
+                self.reads += 1
+                return self.stream.read(size)
+
+        def count_reads(source_file, dest_file, length=0):
+            reader = CountedReader(source_file)
+            readers.append(reader)
+            return copyfileobj(reader, dest_file, length)
+
+        with patch.object(shutil, "copyfileobj", count_reads):
+            Builder.copy_cache(cached, self.output)
+        chunk = min(2 * 1024 * 1024, len(body))
+        self.assertEqual(readers[0].reads, (len(body) + chunk - 1) // chunk + 1)
+        self.assertEqual(self.output.read_bytes(), body)
 
     def test_copy_cache_stats_each_source_file_once(self):
         home = self.root / "operator"
@@ -277,7 +393,7 @@ class SourceTests(unittest.TestCase):
                 calls += 1
             return stat_fn(path, *args, **kwargs)
 
-        with patch("os.stat", side_effect=count_stat), patch("shutil.copyfile"):
+        with patch("os.stat", side_effect=count_stat):
             Builder.copy_cache(cached, self.output / "cached.tar")
             Builder.copy_cache(home / "missing.tar", self.output / "missing.tar")
         self.assertEqual(calls, 1)
@@ -294,7 +410,7 @@ class SourceTests(unittest.TestCase):
         spec = {"resolved":"https://registry.npmjs.org/x/-/x.tgz",
                 "integrity":"sha512-" + base64.b64encode(checksum).decode()}
         lock = self.root / "package-lock.json"
-        lock.write_text(json.dumps({"packages":{"node_modules/x":spec}}))
+        lock.write_text(json.dumps({"lockfileVersion":3,"packages":{"node_modules/x":spec}}))
         Builder.npm_cache(lock, home, self.output)
         self.assertEqual((self.output / path).read_bytes(), data)
         self.assertEqual(len([p for p in self.output.rglob("*") if p.is_file()]), 1)
@@ -303,7 +419,7 @@ class SourceTests(unittest.TestCase):
             Builder.npm_cache(lock, home, self.output)
         self.assertFalse((self.output / path).exists())
         spec["resolved"] = "file:../x"
-        lock.write_text(json.dumps({"packages":{"node_modules/x":spec}}))
+        lock.write_text(json.dumps({"lockfileVersion":3,"packages":{"node_modules/x":spec}}))
         with self.assertRaisesRegex(Stop, "unsupported_lockfile"):
             Builder.npm_cache(lock, home, self.output)
 
@@ -321,9 +437,11 @@ class SourceTests(unittest.TestCase):
                     "integrity": "sha512-" + base64.b64encode(checksum).decode()}
             packages[f"node_modules/{name}"] = packages[f"node_modules/z/node_modules/{name}"] = spec
         lock = self.root / "package-lock.json"
-        lock.write_text(json.dumps({"packages": packages}))
-        with patch.object(Builder, "copy_cache", wraps=Builder.copy_cache) as copy:
+        lock.write_text(json.dumps({"lockfileVersion": 3, "packages": packages}))
+        with patch.object(Builder, "copy_cache", wraps=Builder.copy_cache) as copy, \
+                patch.object(base64, "b64decode", wraps=base64.b64decode) as decode:
             Builder.npm_cache(lock, home, self.output)
+        self.assertEqual(decode.call_count, 2)
         self.assertEqual(copy.call_count, 2)
         for path, data in paths.items():
             self.assertEqual((self.output / path).read_bytes(), data)
@@ -356,16 +474,91 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(copy.call_count, 6)
         self.assertEqual((self.output / meta).read_bytes(), b"index")
 
+    @unittest.skipIf(sys.version_info < (3, 11), "development builds require Python 3.11")
+    def test_conflicting_case_variant_cargo_checksums_are_refused(self):
+        first = hashlib.sha256(b"crate-a").hexdigest()
+        second = hashlib.sha256(b"crate-b").hexdigest()
+        (self.root / "Cargo.lock").write_text(
+            'version = 4\n\n[[package]]\nname = "serde"\nversion = "1.0.0"\n'
+            f'source = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "{first}"\n'
+        )
+        tauri = self.root / "desktop/src-tauri"
+        tauri.mkdir(parents=True)
+        (tauri / "Cargo.lock").write_text(
+            'version = 4\n\n[[package]]\nname = "SERDE"\nversion = "1.0.0"\n'
+            f'source = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "{second}"\n'
+        )
+        with self.assertRaisesRegex(Stop, "unsupported_lockfile"):
+            Builder.rust_cache(self.root, self.root / "operator", self.output)
+
     def test_npm_packages_cannot_be_placed_outside_node_modules(self):
         spec = {"resolved": "https://registry.npmjs.org/x/-/x.tgz",
                 "integrity": "sha512-" + base64.b64encode(hashlib.sha512(b"pinned").digest()).decode()}
         lock = self.root / "package-lock.json"
-        lock.write_text(json.dumps({"packages": {"": {}, "node_modules/x/node_modules/@scope/y": spec}}))
+        lock.write_text(json.dumps({"lockfileVersion": 3, "packages": {"": {}, "node_modules/x/node_modules/@scope/y": spec}}))
         Builder.npm_cache(lock, self.root, self.output)
-        for key in ("../../profile/x", "/tmp/x", "node_modules/../../x", "node_modules/x/..", "src/x"):
-            lock.write_text(json.dumps({"packages": {key: spec}}))
+        for key in ("../../profile/x", "/tmp/x", "node_modules/../../x", "node_modules/x/..", "src/x",
+                    "node_modules/", "node_modules/.", "node_modules//x", "node_modules/./x",
+                    "node_modules/x\0y", "node_modules/" + "x" * 256,
+                    "node_modules/x" + "/node_modules/x" * 80,
+                    "node_modules/.bin", "node_modules/.BIN",
+                    "node_modules/x/node_modules/.bin/y"):
+            lock.write_text(json.dumps({"lockfileVersion": 3, "packages": {"node_modules/x": spec, key: spec}}))
             with self.subTest(key=key), self.assertRaisesRegex(Stop, "unsupported_lockfile"):
                 Builder.npm_cache(lock, self.root, self.output)
+
+    def test_npm_package_paths_that_differ_only_in_case_are_refused(self):
+        packages = {}
+        for key, name in (("node_modules/x", "x"), ("node_modules/X", "X")):
+            checksum = hashlib.sha512(name.encode("ascii")).digest()
+            packages[key] = {"resolved": f"https://registry.npmjs.org/{name}/-/{name}.tgz",
+                             "integrity": "sha512-" + base64.b64encode(checksum).decode()}
+        lock = self.root / "package-lock.json"
+        lock.write_text(json.dumps({"lockfileVersion": 3, "packages": packages}))
+        with self.assertRaisesRegex(Stop, "unsupported_lockfile"):
+            Builder.npm_cache(lock, self.root, self.output)
+
+    def test_linked_npm_packages_are_refused(self):
+        spec = {"resolved": "https://registry.npmjs.org/x/-/x.tgz",
+                "integrity": "sha512-" + base64.b64encode(hashlib.sha512(b"pinned").digest()).decode(),
+                "link": True}
+        lock = self.root / "package-lock.json"
+        lock.write_text(json.dumps({"lockfileVersion": 3, "packages": {"node_modules/x": spec}}))
+        with self.assertRaisesRegex(Stop, "unsupported_lockfile"):
+            Builder.npm_cache(lock, self.root, self.output)
+
+    def test_unsupported_npm_lockfile_versions_are_refused(self):
+        lock = self.root / "package-lock.json"
+        for version in (2, 3):
+            lock.write_text(json.dumps({"lockfileVersion": version, "packages": {}}))
+            Builder.npm_cache(lock, self.root, self.output)
+        for version in (1, 4, "3"):
+            lock.write_text(json.dumps({"lockfileVersion": version, "packages": {}}))
+            with self.subTest(version=version), self.assertRaisesRegex(Stop, "unsupported_lockfile"):
+                Builder.npm_cache(lock, self.root, self.output)
+
+    def test_an_npm_lockfile_without_a_version_is_refused(self):
+        lock = self.root / "package-lock.json"
+        lock.write_text(json.dumps({"packages": {}, "dependencies": {"x": {"version": "1.0.0"}}}))
+        with self.assertRaisesRegex(Stop, "unsupported_lockfile"):
+            Builder.npm_cache(lock, self.root, self.output)
+
+    def test_an_npm_lockfile_that_exceeds_the_json_recursion_limit_is_refused(self):
+        lock = self.root / "package-lock.json"
+        lock.write_text('{"packages":{}}')
+        with patch.object(json, "loads", side_effect=RecursionError) as parse, \
+                self.assertRaisesRegex(Stop, "unsupported_lockfile"):
+            Builder.npm_cache(lock, self.root, self.output)
+        parse.assert_called_once_with(lock.read_bytes())
+
+    @unittest.skipIf(sys.version_info < (3, 11), "development builds require Python 3.11")
+    def test_a_cargo_lockfile_that_exceeds_the_parser_recursion_limit_is_refused(self):
+        import tomllib
+        cargo = self.root / "Cargo.lock"
+        cargo.write_text("version = 4\npackage = []\n")
+        with patch.object(tomllib, "load", side_effect=RecursionError), \
+                self.assertRaisesRegex(Stop, "unsupported_lockfile"):
+            Builder.rust_cache(self.root, self.root, self.output)
 
     def test_a_damaged_or_outdated_lockfile_is_reported_as_unsupported(self):
         lock, cargo = self.root / "desktop/package-lock.json", self.root / "Cargo.lock"
@@ -373,9 +566,11 @@ class SourceTests(unittest.TestCase):
         cases = [(lock, body) for body in ('{"packages"', '{"lockfileVersion":1}', "[]",
                                            '{"packages":{"node_modules/x":null}}')]
         if sys.version_info >= (3, 11):
-            cases += [(cargo, body) for body in ("[[package", '[[package]]\nname = "x"\n', "version = 4\n")]
+            cases += [(cargo, body) for body in ("[[package", '[[package]]\nname = "x"\n', "version = 4\n",
+                                                 'version = 4\n[package]\nname = "x"\n',
+                                                 'version = 4\npackage = ["x"]\n')]
         for file, body in cases:
-            lock.write_text('{"packages":{}}')
+            lock.write_text('{"lockfileVersion":3,"packages":{}}')
             file.write_text(body)
             with self.subTest(file=file.name, body=body), patch.object(Builder, "run"), \
                     self.assertRaisesRegex(Stop, "unsupported_lockfile"):
@@ -391,9 +586,9 @@ class SourceTests(unittest.TestCase):
         spec = {"resolved": "https://registry.npmjs.org/x/-/x.tgz",
                 "integrity": "sha512-" + base64.b64encode(checksum).decode()}
         lock.parent.mkdir()
-        lock.write_text(json.dumps({"packages": {"node_modules/x": spec}}))
+        lock.write_text(json.dumps({"lockfileVersion": 3, "packages": {"node_modules/x": spec}}))
         with patch.object(Builder, "run"), \
-                patch("shutil.copyfile", side_effect=PermissionError("root only")) as copy, \
+                patch("shutil.copyfileobj", side_effect=PermissionError("root only")) as copy, \
                 self.assertRaisesRegex(Stop, "unsafe_dependency_cache"):
             Builder.preflight(self.root, home, self.output, {})
         copy.assert_called_once()
@@ -408,9 +603,9 @@ class SourceTests(unittest.TestCase):
         spec = {"resolved": "https://registry.npmjs.org/x/-/x.tgz",
                 "integrity": "sha512-" + base64.b64encode(checksum).decode()}
         lock.parent.mkdir()
-        lock.write_text(json.dumps({"packages": {"node_modules/x": spec}}))
+        lock.write_text(json.dumps({"lockfileVersion": 3, "packages": {"node_modules/x": spec}}))
         with patch.object(Builder, "run"), \
-                patch("shutil.copyfile", side_effect=OSError(28, "No space left on device")) as copy, \
+                patch("shutil.copyfileobj", side_effect=OSError(28, "No space left on device")) as copy, \
                 self.assertRaisesRegex(Stop, "source_build_failed"):
             Builder.preflight(self.root, home, self.output, {})
         copy.assert_called_once()
@@ -454,9 +649,12 @@ class SourceTests(unittest.TestCase):
                 folder.mkdir()
                 (folder / "Spool.app.zip").write_bytes(package)
                 (folder / "SHA256SUMS").write_text(f"{digest}  Spool.app.zip\n", newline="\n")
+        hashing = Mock(wraps=hashlib.file_digest)
         with patch.object(source.sys, "platform", "darwin"), patch.object(Builder, "preflight"), \
-                patch.object(Builder, "run", side_effect=fake_run):
+                patch.object(Builder, "run", side_effect=fake_run), \
+                patch.object(hashlib, "file_digest", hashing):
             result = Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
+        self.assertEqual(hashing.call_count, 1)
         self.assertEqual(result, digest)
         self.assertEqual(len(calls), 3)
         self.assertEqual(calls[0][0], ["npm", "run", "package", "--", "--ci", "--bundles", "app", "--", "--frozen"])
@@ -494,7 +692,24 @@ class SourceTests(unittest.TestCase):
     @unittest.skipIf(sys.version_info < (3, 11), "development builds require Python 3.11")
     def test_a_missing_or_corrupt_checksum_file_is_reported_as_a_digest_mismatch(self):
         self.source.write_bytes(Builder.pack(self.files, TAG, SHA))
-        for body in (None, b"\xff"):
+        line = hashlib.sha256(b"package").hexdigest().encode("ascii") + b"  Spool.app.zip\n"
+        opening, reads = Path.open, []
+
+        class CountedSums(io.BufferedReader):
+            def read(self, size=-1):
+                data = super().read(size)
+                reads.append(len(data))
+                return data
+
+        def count_sums(file, mode="r", *args, **kwargs):
+            if file.name == "Spool.app.zip" and mode == "rb":
+                self.assertTrue(file.with_name("SHA256SUMS").is_file(),
+                                "read the package without a checksum file")
+            if file.name == "SHA256SUMS" and mode == "rb":
+                return CountedSums(io.FileIO(file, mode))
+            return opening(file, mode, *args, **kwargs)
+
+        for body in (None, b"\xff", line * 1024):
             def simulate(root, env, argv, reason, timeout, body=body):
                 if "tests/desktop_bundle.py" in argv:
                     folder = Path(argv[-1])
@@ -502,10 +717,12 @@ class SourceTests(unittest.TestCase):
                     (folder / "Spool.app.zip").write_bytes(b"package")
                     if body is not None:
                         (folder / "SHA256SUMS").write_bytes(body)
-            with self.subTest(body=body), patch.object(source.sys, "platform", "darwin"), \
+            with self.subTest(size=len(body) if body is not None else None), \
+                    patch.object(source.sys, "platform", "darwin"), patch.object(Path, "open", count_sums), \
                     patch.object(Builder, "preflight"), patch.object(Builder, "run", side_effect=simulate), \
                     self.assertRaisesRegex(Stop, "digest_mismatch"):
                 Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
+        self.assertEqual(reads, [1, len(line) + 1])
         self.assertFalse(self.output.exists())
 
     @unittest.skipUnless(os.name == "posix" and sys.version_info >= (3, 11), "macOS source build")
@@ -531,6 +748,25 @@ class SourceTests(unittest.TestCase):
         self.assertFalse(self.output.is_symlink())
         self.assertEqual(self.output.read_bytes(), package)
         self.assertEqual(outside.read_bytes(), b"keep")
+
+    @unittest.skipIf(sys.version_info < (3, 11), "development builds require Python 3.11")
+    def test_an_empty_checked_package_does_not_replace_a_working_build(self):
+        self.source.write_bytes(Builder.pack(self.files, TAG, SHA))
+        self.output.write_bytes(b"previous build")
+        digest = hashlib.sha256(b"").hexdigest()
+
+        def simulate(root, env, argv, reason, timeout):
+            if "tests/desktop_bundle.py" in argv:
+                folder = Path(argv[-1])
+                folder.mkdir()
+                (folder / "Spool.app.zip").write_bytes(b"")
+                (folder / "SHA256SUMS").write_text(f"{digest}  Spool.app.zip\n", newline="\n")
+
+        with patch.object(source.sys, "platform", "darwin"), patch.object(Builder, "preflight"), \
+                patch.object(Builder, "run", side_effect=simulate), \
+                self.assertRaisesRegex(Stop, "invalid_app"):
+            Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
+        self.assertEqual(self.output.read_bytes(), b"previous build")
 
     @unittest.skipUnless(os.name == "posix" and sys.version_info >= (3, 11), "macOS source build")
     def test_a_linked_checked_directory_is_refused(self):
@@ -629,19 +865,47 @@ class SourceTests(unittest.TestCase):
                 (folder / "Spool.app.zip").write_bytes(package)
                 (folder / "SHA256SUMS").write_text(f"{digest}  Spool.app.zip\n", newline="\n")
 
-        opening = Path.open
+        opening = open
 
         def unreadable(file, *args, **kwargs):
-            if file.name == "Spool.app.zip" and "rb" in args:
+            if Path(file).name == "Spool.app.zip" and "rb" in args:
                 raise OSError(5, "Input/output error")
             return opening(file, *args, **kwargs)
 
         with patch.object(source.sys, "platform", "darwin"), patch.object(Builder, "preflight"), \
                 patch.object(Builder, "run", side_effect=simulate), \
-                patch.object(Path, "open", unreadable), \
+                patch("builtins.open", unreadable), \
                 self.assertRaisesRegex(Stop, "source_build_failed"):
             Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
         self.assertFalse(self.output.exists())
+
+    @unittest.skipIf(sys.version_info < (3, 11), "development builds require Python 3.11")
+    def test_a_busy_temporary_folder_does_not_replace_the_build_result(self):
+        self.source.write_bytes(Builder.pack(self.files, TAG, SHA))
+        package = b"fixture-local-zip"
+        digest = hashlib.sha256(package).hexdigest()
+
+        def simulate(root, env, argv, reason, timeout):
+            if "tests/desktop_bundle.py" in argv:
+                folder = Path(argv[-1])
+                folder.mkdir()
+                (folder / "Spool.app.zip").write_bytes(package)
+                (folder / "SHA256SUMS").write_text(f"{digest}  Spool.app.zip\n", newline="\n")
+
+        removing = os.rmdir
+
+        def busy(path, *args, **kwargs):
+            if Path(path).name == "profile":
+                raise OSError("busy")
+            return removing(path, *args, **kwargs)
+
+        with patch.object(source.sys, "platform", "darwin"), patch.object(Builder, "preflight"), \
+                patch.object(Builder, "run", side_effect=simulate), \
+                patch.object(source.tempfile, "tempdir", str(self.root)), \
+                patch("os.rmdir", side_effect=busy):
+            result = Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
+        self.assertEqual(result, digest)
+        self.assertEqual(self.output.read_bytes(), package)
 
     @unittest.skipUnless(os.name == "posix", "process groups")
     def test_an_interrupted_build_does_not_leave_its_command_running(self):
@@ -677,10 +941,97 @@ class SourceTests(unittest.TestCase):
             Builder.run(self.root, None, [sys.executable, "-I", "-S", "-c", ""],
                         "source_build_failed", timeout=1)
 
+    @unittest.skipUnless(os.name == "posix", "process groups")
+    def test_a_timed_out_build_falls_back_to_killing_the_child_on_eperm(self):
+        wait, kill, killed = subprocess.Popen.wait, subprocess.Popen.kill, []
+
+        def timeout(child, timeout=None):
+            if timeout is not None:
+                raise subprocess.TimeoutExpired("cmd", timeout)
+            return wait(child)
+
+        def track_kill(child):
+            killed.append(child.pid)
+            return kill(child)
+
+        with patch.object(subprocess.Popen, "wait", timeout), \
+                patch.object(subprocess.Popen, "kill", track_kill), \
+                patch("os.killpg", side_effect=PermissionError(1, "Operation not permitted")), \
+                self.assertRaisesRegex(Stop, "source_build_timeout"):
+            Builder.run(self.root, None, [sys.executable, "-I", "-S", "-c", ""],
+                        "source_build_failed", timeout=1)
+        self.assertEqual(len(killed), 1)
+
+    @unittest.skipUnless(os.name == "posix", "process groups")
+    def test_a_timed_out_build_still_reports_timeout_when_both_kills_are_denied(self):
+        wait = subprocess.Popen.wait
+
+        def timeout(child, timeout=None):
+            if timeout is not None:
+                raise subprocess.TimeoutExpired("cmd", timeout)
+            return wait(child)
+
+        eperm = PermissionError(1, "Operation not permitted")
+        with patch.object(subprocess.Popen, "wait", timeout), \
+                patch.object(subprocess.Popen, "kill", side_effect=eperm) as kill, \
+                patch("os.killpg", side_effect=eperm), \
+                self.assertRaisesRegex(Stop, "source_build_timeout"):
+            Builder.run(self.root, None, [sys.executable, "-I", "-S", "-c", ""],
+                        "source_build_failed", timeout=1)
+        kill.assert_called_once()
+
+    @unittest.skipIf(sys.version_info < (3, 11), "development builds require Python 3.11")
+    def test_an_unresolvable_workspace_is_reported_as_a_failed_build(self):
+        with patch.object(source.sys, "platform", "darwin"), \
+                patch.object(Path, "resolve", side_effect=OSError(5, "Input/output error")), \
+                self.assertRaisesRegex(Stop, "source_build_failed"):
+            Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
+        self.assertFalse(self.output.exists())
+
+    @unittest.skipIf(sys.version_info < (3, 11), "development builds require Python 3.11")
+    def test_a_full_disk_before_checkout_is_reported_as_a_failed_build(self):
+        for call in ("tempfile.mkdtemp", "pathlib.Path.mkdir"):
+            with self.subTest(call=call), patch.object(source.sys, "platform", "darwin"), \
+                    patch(call, side_effect=OSError(28, "No space left on device")), \
+                    self.assertRaisesRegex(Stop, "source_build_failed"):
+                Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
+        self.assertFalse(self.output.exists())
+
+    @unittest.skipIf(sys.version_info < (3, 11), "development builds require Python 3.11")
+    def test_an_oserror_from_preflight_propagates_unchanged(self):
+        self.source.write_bytes(Builder.pack(self.files, TAG, SHA))
+        error = OSError(5, "Input/output error")
+
+        def fail(root, home, fresh, env):
+            self.assertTrue((root / "src/main.rs").is_file())
+            raise error
+
+        with patch.object(source.sys, "platform", "darwin"):
+            with patch.object(Builder, "preflight", side_effect=fail):
+                with self.assertRaises(OSError) as raised:
+                    Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
+        self.assertIs(raised.exception, error)
+        self.assertFalse(self.output.exists())
+
     def prepare_targets(self):
         self.files["desktop/scripts/engine.mjs"] = b"process.env.SPOOL_ENGINE_TARGET_DIR"
         self.files["tests/desktop_bundle.py"] = b"parser.add_argument('--release')"
         self.source.write_bytes(Builder.pack(self.files, TAG, SHA))
+
+    @unittest.skipUnless(os.name == "posix" and shutil.rmtree.avoids_symlink_attacks
+                         and sys.version_info >= (3, 11), "macOS source build")
+    def test_a_missing_build_script_is_reported_as_a_failed_build(self):
+        self.prepare_targets()
+        for script in ("tests/desktop_bundle.py", "desktop/scripts/engine.mjs"):
+            def remove(root, home, fresh, env, script=script):
+                (root / script).unlink()
+
+            with self.subTest(script=script), patch.object(source.sys, "platform", "darwin"), \
+                    patch.object(Builder, "preflight", side_effect=remove), patch.object(Builder, "run") as run:
+                with self.assertRaisesRegex(Stop, "source_build_failed"):
+                    Builder.build(self.root, self.source, {"sha": SHA, "tag": TAG}, self.output)
+                run.assert_not_called()
+        self.assertFalse(self.output.exists())
 
     @unittest.skipUnless(os.name == "posix" and sys.version_info >= (3, 11), "macOS source build")
     def test_the_checker_options_are_read_once_per_build(self):

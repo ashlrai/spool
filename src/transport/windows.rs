@@ -16,16 +16,17 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-    SetInformationJobObject,
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_JOB_MEMORY,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectExtendedLimitInformation, SetInformationJobObject,
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, GetProcessIdOfThread, OpenThread, ResumeThread,
     THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME,
 };
 
-fn new_job() -> io::Result<OwnedHandle> {
+/// All that runs in it gets no more memory than `most` bytes. Most programs end then.
+fn new_job(most: Option<u64>) -> io::Result<OwnedHandle> {
     // SAFETY: null arguments create an unnamed job with a non-inheritable handle.
     let handle = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
     if handle.is_null() {
@@ -35,6 +36,10 @@ fn new_job() -> io::Result<OwnedHandle> {
     let job = unsafe { OwnedHandle::from_raw_handle(handle) };
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if let Some(most) = most.and_then(|most| usize::try_from(most).ok()) {
+        limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
+        limits.JobMemoryLimit = most;
+    }
     // SAFETY: the job and the typed limits buffer remain live throughout the call.
     if unsafe {
         SetInformationJobObject(
@@ -114,7 +119,7 @@ struct Group {
 }
 
 impl Group {
-    fn spawn(mut command: Command) -> Result<Self> {
+    fn spawn(mut command: Command, most: Option<u64>) -> Result<Self> {
         // Rust may run batch files through cmd.exe even for a literal argv.
         let program = command.get_program().to_string_lossy();
         let name = program.trim_end_matches([' ', '.']).to_ascii_lowercase();
@@ -122,7 +127,7 @@ impl Group {
             !name.ends_with(".cmd") && !name.ends_with(".bat"),
             "Windows commands require a native executable"
         );
-        let job = new_job().context("create command job")?;
+        let job = new_job(most).context("create command job")?;
         let child = command
             .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
             .spawn()
@@ -164,6 +169,11 @@ pub(crate) fn end(note: &Path) -> bool {
     ended(note)
 }
 
+/// So nothing goes on beyond its time.
+pub(crate) fn overdue(_: &Path) -> bool {
+    true
+}
+
 fn read_output(mut stdout: impl Read, limit: usize) -> Result<Vec<u8>> {
     let mut output = Vec::new();
     let mut buf = [0; 16384];
@@ -197,7 +207,7 @@ fn write_input(mut stdin: impl Write, input: &[u8]) -> Result<()> {
 /// A stdio server lives until the client closes its input or terminates
 /// the launcher. Use the same private job for the server and its children.
 pub(crate) fn wait_stdio(command: Command) -> Result<()> {
-    let mut group = Group::spawn(command)?;
+    let mut group = Group::spawn(command, None)?;
     let status = group.child.wait().context("wait for stdio server")?;
     ensure!(status.success(), "stdio server exited unsuccessfully");
     Ok(())
@@ -217,7 +227,11 @@ pub(super) fn run(
     thread::scope(|scope| {
         // Own the job INSIDE the scope. On every early return, closing its
         // handle tears down the pipe peers before scope joins blocked I/O.
-        let mut group = Group::spawn(command)?;
+        let most = match look {
+            Some(Look::Memory(most)) => Some(most),
+            _ => None,
+        };
+        let mut group = Group::spawn(command, most)?;
         started(group.child.id());
         let stdin = group.child.stdin.take().context("missing stdin pipe")?;
         // None when it goes to a file.
@@ -376,6 +390,22 @@ mod tests {
         )?;
         assert!(result.success);
         assert_eq!(result.stdout, b"ok");
+        Ok(())
+    }
+
+    #[test]
+    fn a_command_gets_no_more_memory_than_it_may_take() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        for (program, ends_well) in [
+            ("a = b'x' * 10**7", true),
+            ("a = []\nwhile True: a.append(b'x' * 10**6)", false),
+        ] {
+            let argv = [PYTHON, "-I", "-S", "-c", program].map(String::from);
+            let command = command(&argv, dir.path(), &[])?;
+            let log = std::fs::File::options().write(true).open("NUL")?;
+            let passed = crate::transport::run_small(command, 60_000, log, 200 << 20)?;
+            assert_eq!(passed, ends_well, "{program}");
+        }
         Ok(())
     }
 

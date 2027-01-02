@@ -489,6 +489,39 @@ fn the_same_question_can_get_another_answer_when_it_is_asked_again() {
 }
 
 #[test]
+fn the_same_answer_reaches_an_agent_that_asks_again() {
+    let f = Factory::new(&["a"]);
+    f.add("name", json!({"budget":6}));
+    let ask = json!({"brief":QUESTION,"edits":{}});
+    f.says(&[ask.clone(), ask.clone(), ask.clone(), ask]);
+    f.work();
+    f.answer(&f.entry("question"), "1");
+    f.work();
+    let again = f.entry("question");
+    f.answer(&again, "1");
+    f.answer(&again, "1");
+    assert_eq!(heard(&f, "name"), ["quiet", "quiet"]);
+    f.work();
+    let note = |duplicate: bool| {
+        let sent = f.say(&["queue", "note", "name"], "Yes, do it.");
+        assert_eq!(sent["duplicate"], duplicate, "{sent}");
+    };
+    note(false);
+    note(true);
+    f.work();
+    note(false);
+    note(true);
+    f.work();
+    assert_eq!(f.job("name")["status"], "verified");
+    let calls = f.calls();
+    let goal = calls[4]["goal"].as_str().unwrap();
+    assert_eq!(goal.matches("The operator answers: quiet").count(), 2);
+    assert_eq!(goal.matches("Yes, do it.").count(), 2, "{goal}");
+    // Nobody waits for it now, so it is the same one.
+    note(true);
+}
+
+#[test]
 fn undo_asks_again_also_after_the_job_has_ended() {
     let f = Factory::new(&["a"]);
     f.add("name", json!({}));
@@ -537,6 +570,57 @@ fn a_question_beside_a_change_stops_nothing() {
     assert!(goal.contains("make the same change"), "{goal}");
     assert_eq!(f.job("name-r2")["status"], "verified");
     assert_eq!(f.calls().len(), 2);
+}
+
+#[test]
+fn an_answer_to_a_piece_of_a_split_job_reaches_the_whole() {
+    let split = || {
+        let f = Factory::new(&["a"]);
+        for name in ["one", "two"] {
+            fs::write(f.root().join(name), "x".repeat(40_000)).unwrap();
+        }
+        let check = ["sh", "-c", "grep -qx fixed one && grep -qx fixed two"];
+        f.add(
+            "wide",
+            json!({"files":["one","two"],"writable":["one","two"],"verify":check}),
+        );
+        f.says(&[
+            json!({"brief":QUESTION,"edits":{"one":"fixed"}}),
+            json!({"brief":"Done.","edits":{"two":"fixed"}}),
+        ]);
+        f
+    };
+    let limit = |f: &Factory, limit: u64| {
+        f.change("pool.json", |pool| {
+            pool["groups"]["a"]["limit"] = json!(limit)
+        });
+    };
+    // Its job is over, so all of it is done again the way the answer says.
+    let f = split();
+    f.work();
+    assert_eq!(f.job("wide")["status"], "verified");
+    let entry = f.entry("question");
+    assert_eq!(labels(&entry), ["quiet", "silent", "Leave it as it is"]);
+    f.answer(&entry, "silent");
+    assert_eq!(f.waiting(), [""; 0]);
+    let again = f.job("wide-r2");
+    assert_eq!(
+        (&again["status"], &again["revises"]),
+        (&json!("queued"), &json!("wide"))
+    );
+
+    // While others still work on it, they hear the answer.
+    let f = split();
+    limit(&f, 1);
+    f.work();
+    assert_eq!(f.job("wide")["parts"]["wide-s1"]["status"], "verified");
+    f.answer(&f.entry("question"), "silent");
+    assert_eq!(f.waiting(), [""; 0]);
+    limit(&f, 30);
+    f.work();
+    assert_eq!(f.job("wide")["status"], "verified");
+    let told = f.calls()[1].to_string();
+    assert!(told.contains("The operator answers: silent"), "{told}");
 }
 
 #[test]
@@ -731,7 +815,7 @@ fn what_most_jobs_wait_for_comes_first_and_an_answer_lets_them_go_on() {
     let only = f.refused(&["inbox", "answer", allow["id"].as_str().unwrap(), "1"]);
     assert_eq!(
         only,
-        "only you can do this, with `spool queue work --all-in --live`"
+        "only you can do this, with `spool queue work --all-in --allow api --live`"
     );
 
     let off = f.entry("off");
@@ -743,13 +827,73 @@ fn what_most_jobs_wait_for_comes_first_and_an_answer_lets_them_go_on() {
             .all(|id| f.job(id)["status"] == "verified")
     });
     drop(shift);
-    // Nobody works any more, so it is one question for all that is left.
+    // Nobody works any more. A usual start helps one of those that are left.
     f.answer(&f.entry("question"), "quiet");
     let start = f.entry("start");
-    assert_eq!(start["waiting"], 2);
-    assert_eq!(f.kinds(), ["start"]);
+    assert_eq!(start["waiting"], 1);
     f.answer(&start, "go");
+    assert_eq!(f.kinds(), ["allow"]);
+    f.answer(&f.entry("allow"), "go");
     assert_eq!(f.kinds(), [""; 0]);
+}
+
+/// Nobody sees who pays for an agent of its own settings. A start with --all-in leaves it out.
+#[test]
+fn an_agent_that_may_cost_money_is_not_offered_the_same_start_for_ever() {
+    // These stand-ins have no check of their own, so a start with --live would not ask them.
+    let f = Factory::new(&["paid", "a"]);
+    f.change("pool.json", |pool| {
+        for part in ["groups", "resources", "actions"] {
+            pool[part]["crush"] = pool[part]["paid"].clone();
+        }
+        pool["resources"]["crush"]["group"] = json!("crush");
+        pool["actions"]["crush"]["writer"] = json!("crush");
+    });
+    f.add("one", json!({"allow_resources":["crush"]}));
+    f.add("two", json!({"allow_resources":["paid"]}));
+    f.json(&["queue", "work", "--all-in"]);
+    assert_eq!(f.job("one")["reason"], "no_agent_allowed");
+
+    let all = f.inbox();
+    let kinds: Vec<_> = all.iter().map(|e| (&e["kind"], &e["waiting"])).collect();
+    assert_eq!(kinds, [(&json!("allow"), &json!(1)); 2]);
+    let of = |label: &str| all.iter().find(|e| labels(e)[0] == label).unwrap();
+    let start = of("Choose who may work");
+    assert_eq!(labels(start), ["Choose who may work", "Not now"]);
+    let crush = of("Let Crush work");
+    assert_eq!(
+        labels(crush),
+        ["Let Crush work", "Choose who may work", "Not now"]
+    );
+    for entry in [start, crush] {
+        let ask = &entry["ask"];
+        assert_eq!(ask, "Let an agent work that can cost money?");
+    }
+
+    f.answer(crush, "1");
+    assert_eq!(
+        f.read("pool.json")["groups"]["crush"]["billing"],
+        "subscription"
+    );
+    // Now the usual start helps.
+    let start = f.entry("start");
+    assert_eq!(start["waiting"], 1);
+    f.json(&["queue", "work", "--all-in"]);
+    assert_eq!(f.job("one")["status"], "verified", "{}", f.job("one"));
+    assert_eq!(f.job("two")["status"], "blocked");
+    f.json(&["queue", "work", "--all-in", "--allow", "api"]);
+    assert_eq!(f.job("two")["status"], "verified");
+
+    // While the agents work, they hear of it too.
+    f.change("pool.json", |pool| {
+        pool["groups"]["crush"]["billing"] = json!("api")
+    });
+    f.add("three", json!({"allow_resources":["crush"]}));
+    let shift = f.shift();
+    f.until("the question", || f.kinds() == ["allow"]);
+    f.answer(&f.entry("allow"), "crush");
+    f.until("work of crush", || f.job("three")["status"] == "verified");
+    drop(shift);
 }
 
 #[test]
@@ -3009,7 +3153,11 @@ fn what_a_teammate_asks_the_person_is_not_hidden_with_all_in() {
     f.say(&[&["team", "send"][..], &to].concat(), QUESTION);
     f.json(&["queue", "work", "--all-in"]);
     assert_eq!(f.waiting(), ["question"]);
-    f.answer(&f.entry("question"), "quiet");
+    let entry = f.entry("question");
+    // It went to the person at once, so Spool did not try anything.
+    let why = entry["why"].as_str().unwrap();
+    assert!(!why.contains("by itself"), "{why}");
+    f.answer(&entry, "quiet");
     assert_eq!(f.waiting(), [""; 0]);
 }
 

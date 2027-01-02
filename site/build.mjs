@@ -223,7 +223,7 @@ const stars = starSnapshot(numbers)
 const facts = {
   ...files,
   'night landed': night.landed, 'night verified': night.verified, 'night receipt': night.receipt,
-  'night hours': night.hours, 'night marked': night.marked, 'night marked hours': night.markedHours,
+  'night hours': night.hours, 'night prs': night.prs, 'night pr hours': night.prHours, 'night marked': night.marked, 'night marked hours': night.markedHours,
   version: release.version,
   day: long(release.date),
   sizes: `${Math.min(...sizes)} to ${Math.max(...sizes)} MB`,
@@ -331,6 +331,8 @@ facts['works with'] = sections.join('\n      ')
 // Raw-text/whitespace-sensitive elements keep their bytes; substituted content is untouched.
 const frame = read('site/index.html')
   .replace(/<(pre|textarea|script|style|svg)\b[^]*?<\/\1>|^ +(?=<(?!\/?main\b))/gmi, (text, raw) => raw ? text : '')
+  // Adjacent block tags need no formatting whitespace. Keep all inline/raw text.
+  .replace(/<(pre|textarea|script|style|svg)\b[^]*?<\/\1>|>\n(?=<\/?(?:section|div|p|h[1-6]|li|ul|ol|thead|tbody|tr|td|th|details|summary|figure|figcaption|header|footer|nav|aside|article|dl|dt|dd)\b)/gmi, (text, raw) => raw ? text : '>')
   .replace(/<!--[^]*?-->/g, ''), map = []
 const factory = factoryIllustration(JSON.parse(read('site/factory-loop.json')))
 for (const id of factory.marks) write(`marks/${id}.svg`, read(`desktop/public/brands/${id}.svg`))

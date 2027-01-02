@@ -74,7 +74,20 @@ impl Factory {
         self.git(&["fetch", "-q", "origin", branch]);
         self.git(&["log", "-m", "--format=", "--name-only", "FETCH_HEAD"])
     }
-    fn begins_anew(&self) {
+    /// Somebody squashes the request, so its commits never get there.
+    fn squashes(&self) {
+        self.git(&["fetch", "-q", "origin", "main", "spool/improve"]);
+        let own = "main..origin/spool/improve";
+        let said = self.git(&["log", "--reverse", "--format=%B", own]);
+        self.git(&["merge", "-q", "--squash", "origin/spool/improve"]);
+        self.git(&["commit", "-qm", "Four changes (#7)", "-m", &said]);
+        self.git(&["push", "-q", "origin", "main"]);
+        let mut request = self.request();
+        request["state"] = json!("MERGED");
+        request["mergeCommit"] = json!({"oid":self.git(&["rev-parse", "main"])});
+        fs::write(self.root().join("request"), request.to_string()).unwrap();
+    }
+    fn begins_anew(&self, without: &str) {
         let inbox = self.json(&["inbox"]);
         let all = inbox["entries"].as_array().unwrap().iter();
         let mut all = all.filter(|entry| entry["id"].to_string().contains("release-"));
@@ -83,7 +96,7 @@ impl Factory {
         };
         assert_eq!(entry["ask"], "Begin Spool's branch anew?");
         let why = entry["why"].as_str().unwrap();
-        assert!(why.contains("rewrote origin/main") && why.contains("Oops, a key"), "{why}");
+        assert!(why.contains("rewrote origin/main") && why.contains(without), "{why}");
         self.json(&["inbox", "answer", entry["id"].as_str().unwrap(), "anew"]);
     }
 }
@@ -117,7 +130,7 @@ fn what_somebody_takes_out_of_main_by_force_does_not_come_back() {
     f.recall("at", json!(1));
     f.pass();
 
-    f.begins_anew();
+    f.begins_anew("Oops, a key");
     let done = f.until("merged", json!(2));
     assert_eq!(done["delivery"]["held"], Value::Null);
     assert_eq!(done["landed"], 4);
@@ -132,6 +145,65 @@ fn what_somebody_takes_out_of_main_by_force_does_not_come_back() {
     let again = f.run(&["improve", "anew"]);
     let said = String::from_utf8_lossy(&again.stderr);
     assert!(said.contains("nothing was taken out"), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_change_of_spool_that_somebody_takes_out_of_main_by_force_does_not_come_back_either() {
+    for squashed in [false, true] {
+        let f = four_wait("import a, b, c, d");
+        f.ships();
+        let before = f.git(&["rev-parse", "main"]);
+        if squashed {
+            f.checks(json!([{"name":"Linux"}]));
+            assert_eq!(f.pass()["delivery"]["stage"], "checking");
+            f.squashes();
+            f.checks(json!([{"name":"Linux","conclusion":"SUCCESS"}]));
+        }
+        f.until("merged", json!(1));
+        // One more that was never there, and somebody keeps one of the four with a commit of theirs.
+        f.lands("later.py");
+        f.git(&["fetch", "-q", "origin", "spool/improve"]);
+        let own = format!("{before}..FETCH_HEAD");
+        let of_a = f.git(&["log", "--reverse", "--format=%H", &own, "--", "a.py"]);
+        f.git(&["checkout", "-q", "-B", "main", &before]);
+        f.git(&["cherry-pick", of_a.lines().next().unwrap()]);
+        f.git(&["push", "-qf", "origin", "main"]);
+        let title = if squashed { "Four changes (#7)" } else { "Return one. Zero was wrong" };
+        for _ in 0..3 {
+            let done = f.pass();
+            let held = &done["delivery"]["held"];
+            assert_eq!(held["titles"], json!([title]), "{}", done["delivery"]);
+            assert_eq!(done["delivery"]["merged"], 1);
+            f.recall("at", json!(1));
+        }
+
+        f.begins_anew(title);
+        let done = f.until("merged", json!(2));
+        assert_eq!(done["delivery"]["held"], Value::Null);
+        assert_eq!(
+            (&done["landed"], &done["refused"]),
+            (&json!(1), &json!(3)),
+            "{done}"
+        );
+        assert!(f.ever("main").contains("later.py"));
+        for (file, value) in [("a.py", 1), ("b.py", 0), ("c.py", 0), ("d.py", 0)] {
+            let there = f.git(&["show", &format!("FETCH_HEAD:{file}")]);
+            assert!(there.ends_with(&format!("return {value}")), "{file}: {there}");
+        }
+        // Whoever is asked next hears that nobody wants it.
+        let asked = f.asked(false).len();
+        f.json(&["improve", "continue"]);
+        f.turns(1);
+        let asked = f.asked(false).split_off(asked);
+        assert!(!asked.is_empty());
+        for one in asked {
+            let goal = one["goal"].as_str().unwrap();
+            let told = goal.contains("Do not propose these again:")
+                && goal.contains("Somebody took it out of the project by force.");
+            assert_eq!(told, !goal.contains("check_a.py"), "{goal}");
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -158,7 +230,7 @@ fn an_open_request_brings_nothing_back_that_was_taken_out_by_force() {
         assert_eq!(done["delivery"]["held"]["titles"], json!(["Oops, a key"]));
         assert_eq!(done["delivery"]["merged"], 0);
 
-        f.begins_anew();
+        f.begins_anew("Oops, a key");
         if landed_there {
             f.until("stage", json!("idle"));
             assert_eq!(f.request()["state"], "CLOSED");
@@ -179,15 +251,7 @@ fn a_squash_or_a_rebase_on_github_rewrites_nothing() {
     f.ships();
     f.checks(json!([{"name":"Linux"}]));
     assert_eq!(f.pass()["delivery"]["stage"], "checking");
-    // Somebody squashes the request, so its commits never get there.
-    f.git(&["fetch", "-q", "origin", "main", "spool/improve"]);
-    f.git(&["merge", "-q", "--squash", "origin/spool/improve"]);
-    f.git(&["commit", "-qm", "Four changes (#7)"]);
-    f.git(&["push", "-q", "origin", "main"]);
-    let mut request = f.request();
-    request["state"] = json!("MERGED");
-    request["mergeCommit"] = json!({"oid":f.git(&["rev-parse", "main"])});
-    fs::write(f.root().join("request"), request.to_string()).unwrap();
+    f.squashes();
     f.checks(json!([{"name":"Linux","conclusion":"SUCCESS"}]));
     assert_eq!(f.pass()["delivery"]["merged"], 1);
     // And a branch of theirs lands by a rebase, as other commits than those it had.

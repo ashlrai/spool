@@ -10,7 +10,7 @@ use std::{
     path::PathBuf,
     process::{Child, Command, Output, Stdio},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const ADAPTER: &str = r#"
@@ -1848,8 +1848,15 @@ fn done_messages_make_room_and_what_is_still_needed_stays() {
     let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     state["messages"]["asked"]["at"] = json!(1);
     state["messages"]["asked"]["acknowledged_at"] = json!(1);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = now.unwrap().as_secs();
     for n in 0..2045 {
-        let day = if n < 2000 { 1 } else { u64::MAX / 2 };
+        let day = match n {
+            // The clock was ahead at that moment, so nobody knows when it was.
+            0 => now + 30 * 86_400,
+            1..2000 => 1,
+            _ => now,
+        };
         state["messages"][format!("fill{n:04}")] = json!({"from":"operator","to":"b","at":1,
             "acknowledged_at":day,"reply_to":null,"text":"PRIVATE_REQUEST_fill"});
     }

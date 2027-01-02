@@ -290,10 +290,10 @@ impl Task {
     // of these probes a worker or grants permission to dispatch it.
     fn candidates<'a>(&self, pool: &'a Pool, permissions: &Permissions) -> Result<Vec<&'a Action>> {
         let m = &self.mission;
-        let InputSizes { writer, reader } = InputSizes::minimum(m, &self.files)?;
+        let sizes = InputSizes::minimum(m, &self.files)?;
         let allowed = |key: &String, bytes| {
             let r = &pool.resources[key];
-            r.input_limit() >= bytes
+            r.room(sizes.text) >= bytes
                 && health::authorize(pool, permissions, key).is_ok()
                 && (!permissions.live || r.probe)
                 && (!pool.groups[&r.group].shared || m.shareable())
@@ -315,8 +315,8 @@ impl Task {
             }
             if action.units(pool) <= budget
                 && self.permits(pool, action)
-                && allowed(&action.writer, writer)
-                && action.readers.iter().all(|key| allowed(key, reader))
+                && allowed(&action.writer, sizes.writer)
+                && action.readers.iter().all(|key| allowed(key, sizes.reader))
             {
                 actions.push(action);
             }
@@ -494,7 +494,23 @@ impl Queue<'_> {
         self.closed.lock().expect("runs that are not public")
     }
 
+    /// Save a receipt if the job is as it was. One whose folder is closed stays as it is, and
+    /// the shift goes on with the others.
     pub(super) fn replace(
+        &self,
+        old: &Entry,
+        new: &Entry,
+        admission: Option<&Pool>,
+        staged: Option<&tempfile::TempDir>,
+    ) -> Result<bool> {
+        let done = self.put(old, new, admission, staged);
+        done.or_else(|error| match self.shut(&old.id) {
+            true => Ok(false),
+            false => Err(error),
+        })
+    }
+
+    fn put(
         &self,
         old: &Entry,
         new: &Entry,
@@ -686,7 +702,7 @@ fn prepare(
     };
     if e.binding.is_none() {
         let job = (&task.mission, &task.files);
-        if super::split::goes_on(queue, e)?
+        if super::split::goes_on(queue, pool, &opts.permissions, e)?
             || super::split::unpaid(queue, pool, &opts.permissions, job, e)?
         {
             return Ok(None);
@@ -1838,13 +1854,22 @@ fn consume(
                         cache.left.insert(receipt.id);
                         receipt = before;
                     }
+                    let saved = queue.replace(&slot.entry, &receipt, None, None)?;
                     ensure!(
-                        queue.replace(&slot.entry, &receipt, None, None)?,
+                        saved || queue.shut(&slot.entry.id),
                         "job changed during execution"
                     );
-                    let receipt = queue.dropped(receipt)?;
+                    if saved {
+                        receipt = queue.dropped(receipt)?;
+                    }
                     if let Some(finishing) = &mut finishing {
                         finishing.keep(&names(&active))?;
+                    }
+                    if !saved {
+                        // Its run says how it ended, and whoever finds the folder open goes on
+                        // from there.
+                        next_scan = Instant::now();
+                        continue;
                     }
                     // Notify only after the receipt exposing the free slot is durable.
                     signals.released.store(true, Ordering::Release);
@@ -2167,7 +2192,7 @@ fn consume(
                         queue.dropped(e)?;
                         continue;
                     }
-                    if moved && other.is_none() {
+                    if (moved || queue.lost_its_run(&e)) && other.is_none() {
                         let Some(next) = queue.take_along(&e, pool, &digest, opts)? else {
                             if lost_calls {
                                 continue;

@@ -104,6 +104,14 @@ fn each_source_with_a_test_of_its_own_becomes_an_area() {
                 "b-mean: b/mean.py | b/test_mean.py | python3 -m unittest discover -s . -p test_mean.py",
             ],
         ),
+        // That one looks only below its own folder.
+        (
+            &["a/mean.py", "a/test_mean.py", "b/rows.py", "b/test_rows.py"],
+            "python3 -m unittest discover -s a",
+            &[
+                "mean: a/mean.py | a/test_mean.py | python3 -m unittest discover -s a -p test_mean.py",
+            ],
+        ),
         (
             &["src/mean.py", "tests/unit/test_mean.py"],
             "python3 -m pytest -q tests",
@@ -210,6 +218,160 @@ fn each_source_with_a_test_of_its_own_becomes_an_area() {
             "mvn -q verify",
             &["mean: src/main/java/a/Mean.java | src/test/java/a/MeanTest.java | mvn -q verify"],
         ),
+        (
+            &[
+                "pom.xml",
+                "core/pom.xml",
+                "core/src/main/java/a/Mean.java",
+                "core/src/test/java/a/MeanTest.java=class MeanTest {}\n",
+            ],
+            "./mvnw -B test",
+            &[
+                "mean: core/src/main/java/a/Mean.java | core/src/test/java/a/MeanTest.java | \
+               ./mvnw -B test -Dtest=MeanTest -Dsurefire.failIfNoSpecifiedTests=false -pl core -am",
+            ],
+        ),
+        (
+            &[
+                "build.gradle.kts",
+                "src/main/kotlin/a/Rows.kt",
+                "src/test/kotlin/a/RowsTest.kt=class RowsTest\n",
+                "web/api/build.gradle.kts",
+                "web/api/src/main/kotlin/a/Mean.kt",
+                "web/api/src/test/kotlin/a/MeanTest.kt=class MeanTest\n",
+                "web/api/src/test/kotlin/b/MeanSpec.kt=class MeanSpec\n",
+            ],
+            "gradle test --no-daemon",
+            &[
+                "rows: src/main/kotlin/a/Rows.kt | src/test/kotlin/a/RowsTest.kt | \
+                 gradle :test --tests RowsTest --no-daemon",
+                "mean: web/api/src/main/kotlin/a/Mean.kt | web/api/src/test/kotlin/a/MeanTest.kt \
+                 web/api/src/test/kotlin/b/MeanSpec.kt | gradle :web:api:test --tests MeanTest \
+                 --tests MeanSpec --no-daemon",
+            ],
+        ),
+        (
+            &[
+                "build.sbt",
+                "src/main/scala/Mean.scala",
+                "src/test/scala/MeanSpec.scala=class MeanSpec\n",
+            ],
+            "sbt test",
+            &[
+                "mean: src/main/scala/Mean.scala | src/test/scala/MeanSpec.scala | \
+               sbt testOnly *MeanSpec",
+            ],
+        ),
+        (
+            &[
+                "Sums.sln",
+                "src/Mean.cs",
+                "tests/MeanTests.cs=class MeanTests {}\n",
+            ],
+            "dotnet test",
+            &["mean: src/Mean.cs | tests/MeanTests.cs | \
+               dotnet test --filter FullyQualifiedName~MeanTests"],
+        ),
+        (
+            &[
+                "Package.swift",
+                "Sources/Sums/Mean.swift",
+                "Tests/SumsTests/MeanTests.swift=class MeanTests {}\n",
+            ],
+            "swift test",
+            &[
+                "mean: Sources/Sums/Mean.swift | Tests/SumsTests/MeanTests.swift | \
+               swift test --filter MeanTests",
+            ],
+        ),
+        (
+            &["mix.exs", "lib/sums/mean.ex", "test/sums/mean_test.exs"],
+            "mix test",
+            &[
+                "mean: lib/sums/mean.ex | test/sums/mean_test.exs | mix test test/sums/mean_test.exs",
+            ],
+        ),
+        (
+            &[
+                "CMakeLists.txt",
+                "include/sums/mean.h",
+                "src/mean.cpp",
+                "src/rows.c",
+                "src/rows.h",
+                "tests/mean_test.cpp",
+                "tests/rows_test.c",
+            ],
+            "make test",
+            &[
+                "mean: include/sums/mean.h src/mean.cpp | tests/mean_test.cpp | make test",
+                "rows: src/rows.c src/rows.h | tests/rows_test.c | make test",
+            ],
+        ),
+        (
+            &["deno.json", "src/mean.ts", "src/mean_test.ts"],
+            "deno test",
+            &["mean: src/mean.ts | src/mean_test.ts | deno test src/mean_test.ts"],
+        ),
+        (
+            &["pubspec.yaml", "lib/mean.dart", "test/mean_test.dart"],
+            "flutter test",
+            &["mean: lib/mean.dart | test/mean_test.dart | flutter test test/mean_test.dart"],
+        ),
+        // A package of many runs its own tests, and builds what it needs.
+        (
+            &[
+                "libs/core/pyproject.toml",
+                "libs/core/src/core/mean.py",
+                "libs/core/tests/test_mean.py",
+                "libs/testkit/pyproject.toml",
+                "libs/testkit/src/testkit/rows.py",
+                "libs/testkit/tests/test_rows.py",
+            ],
+            "python3 -m pytest -c libs/testkit/pyproject.toml libs/testkit -o pythonpath=src",
+            &[
+                "rows: libs/testkit/src/testkit/rows.py | libs/testkit/tests/test_rows.py | \
+                 python3 -m pytest -c libs/testkit/pyproject.toml -o pythonpath=src \
+                 libs/testkit/tests/test_rows.py",
+            ],
+        ),
+        (
+            &[
+                "Cargo.toml",
+                "crates/b/Cargo.toml",
+                "crates/b/src/mean.rs",
+                "crates/b/src/rows.rs=#[cfg(test)]",
+                "crates/b/tests/mean.rs",
+            ],
+            "cargo test --workspace --locked",
+            &[
+                "mean: crates/b/src/mean.rs | crates/b/tests/mean.rs | \
+                 cargo test --manifest-path crates/b/Cargo.toml --test mean --locked",
+                "rows: crates/b/src/rows.rs | crates/b/src/rows.rs | \
+                 cargo test --manifest-path crates/b/Cargo.toml rows:: --locked",
+            ],
+        ),
+        (
+            &[
+                "package.json={\"scripts\":{\"test\":\"npm test --workspaces\"}}",
+                "packages/a/package.json={\"scripts\":{\"test\":\"node --test\"}}",
+                "packages/a/mean.mjs",
+                "packages/a/test/mean.mjs",
+                "packages/b/package.json={\"scripts\":{\"test\":\"node a.js && node b.js\"}}",
+                "packages/b/rows.mjs",
+                "packages/b/test/rows.mjs",
+            ],
+            "npm run test",
+            &[
+                "mean: packages/a/mean.mjs | packages/a/test/mean.mjs | \
+                 npm --prefix packages/a run test -- test/mean.mjs",
+                "rows: packages/b/rows.mjs | packages/b/test/rows.mjs | npm run test",
+            ],
+        ),
+        (
+            &["lib/mean.rb", "test/mean_test.rb"],
+            "rake test",
+            &["mean: lib/mean.rb | test/mean_test.rb | rake test TEST=test/mean_test.rb"],
+        ),
     ];
     for (files, check, areas) in rows {
         let f = Factory::with(files, json!(["python3 lint.py", check]));
@@ -239,6 +401,29 @@ fn what_a_check_says_about_one_test_and_about_its_packages_goes_along() {
     assert_eq!(
         said["left_out"],
         json!([{"files":["ui/rows.ts"],"why":"No check in checks.json runs its tests"}])
+    );
+}
+
+#[test]
+fn a_check_for_each_of_many_packages_runs_just_the_tests_of_an_area() {
+    let files = [
+        "libs/core/pyproject.toml",
+        "libs/core/src/core/mean.py",
+        "libs/core/tests/test_mean.py",
+        "libs/testkit/pyproject.toml",
+        "libs/testkit/src/testkit/rows.py",
+        "libs/testkit/tests/test_rows.py",
+    ];
+    let each = json!({"each":"libs/{name}/pyproject.toml","needs":["libs/{name}/**"],
+        "run":"python3 -m pytest -c libs/{name}/pyproject.toml libs/{name}"});
+    assert_eq!(
+        Factory::with(&files, json!([each])).areas(),
+        [
+            "mean: libs/core/src/core/mean.py | libs/core/tests/test_mean.py | \
+             python3 -m pytest -c libs/core/pyproject.toml libs/core/tests/test_mean.py",
+            "rows: libs/testkit/src/testkit/rows.py | libs/testkit/tests/test_rows.py | \
+             python3 -m pytest -c libs/testkit/pyproject.toml libs/testkit/tests/test_rows.py",
+        ]
     );
 }
 
@@ -420,4 +605,153 @@ fn a_program_lies_beside_its_pool_and_status_says_what_it_is_for() {
     fs::write(home.join("pool.json"), one.to_string()).unwrap();
     let why = spool(&["improve", "status"])["program"]["why"].clone();
     assert!(why.as_str().unwrap().contains("at least two"), "{why}");
+}
+
+/// `=X` stands for code that a fault can be put into.
+#[test]
+fn a_source_without_a_test_is_an_area_too_where_the_place_of_its_first_one_is_known() {
+    let rows: &[(&[&str], &str, &[&str])] = &[
+        (
+            &[
+                "sums/mean.py",
+                "tests/test_mean.py",
+                "sums/rows.py=X",
+                "sums/names.py",
+                "sums/in/cell.py=X",
+            ],
+            "pytest -q",
+            &[
+                "mean: sums/mean.py | tests/test_mean.py | pytest -q tests/test_mean.py",
+                "cell: sums/in/cell.py | tests/in/test_cell.py | pytest -q tests/in/test_cell.py",
+                "rows: sums/rows.py | tests/test_rows.py | pytest -q tests/test_rows.py",
+            ],
+        ),
+        // Most of the others decide.
+        (
+            &[
+                "a/one.py",
+                "a/b/two.py",
+                "a/b/three.py",
+                "tests/test_one.py",
+                "tests/test_two.py",
+                "tests/b/test_three.py",
+                "tests/test_four.py",
+                "a/b/four.py",
+                "a/b/rows.py=X",
+            ],
+            "pytest",
+            &[
+                "four: a/b/four.py | tests/test_four.py | pytest tests/test_four.py",
+                "three: a/b/three.py | tests/b/test_three.py | pytest tests/b/test_three.py",
+                "two: a/b/two.py | tests/test_two.py | pytest tests/test_two.py",
+                "one: a/one.py | tests/test_one.py | pytest tests/test_one.py",
+                "rows: a/b/rows.py | tests/test_rows.py | pytest tests/test_rows.py",
+            ],
+        ),
+        (
+            &[
+                "package.json",
+                "src/mean.ts",
+                "src/mean.test.ts",
+                "src/view/row.tsx=X",
+                "src/index.ts",
+            ],
+            "npx --no-install vitest run",
+            &[
+                "mean: src/mean.ts | src/mean.test.ts | npx --no-install vitest run src/mean.test.ts",
+                "row: src/view/row.tsx | src/view/row.test.ts | npx --no-install vitest run src/view/row.test.ts",
+            ],
+        ),
+        (
+            &[
+                "go.mod",
+                "mean/mean.go",
+                "mean/mean_test.go",
+                "rows/rows.go=X",
+            ],
+            "go test ./...",
+            &[
+                "mean: mean/mean.go | mean/mean_test.go | go test ./mean",
+                "rows: rows/rows.go | rows/rows_test.go | go test ./rows",
+            ],
+        ),
+        // Without any test, the language says where the first one goes.
+        (
+            &["go.mod", "rows/rows.go=X", "rows/names.go"],
+            "go test ./...",
+            &["rows: rows/rows.go | rows/rows_test.go | go test ./rows"],
+        ),
+        (
+            &["package.json", "src/rows.mjs=X", "src/names.js"],
+            "node --test",
+            &["rows: src/rows.mjs | src/rows.test.mjs | node --test src/rows.test.mjs"],
+        ),
+        (
+            &[
+                "rows.py=X",
+                "sums/__init__.py",
+                "sums/cell.py=X",
+                "tool/run.py=X",
+            ],
+            "sh -c python3_-m_unittest_||_test_$?_-eq_5",
+            &[
+                "rows: rows.py | test_rows.py | python3 -m unittest test_rows.py",
+                "cell: sums/cell.py | sums/test_cell.py | python3 -m unittest sums/test_cell.py",
+            ],
+        ),
+        // In Rust they stand in the source.
+        (
+            &[
+                "Cargo.toml",
+                "src/lib.rs",
+                "src/mean.rs=#[cfg(test)] mod tests {}\n",
+                "src/rows/mod.rs=X",
+                "src/names.rs",
+            ],
+            "cargo test --locked",
+            &[
+                "mean: src/mean.rs | src/mean.rs | cargo test mean:: --locked",
+                "rows: src/rows/mod.rs | src/rows/mod.rs | cargo test rows:: --locked",
+            ],
+        ),
+        // In these a file is no test before somebody says so, and here no test shows where.
+        (
+            &[
+                "CMakeLists.txt",
+                "src/mean.cpp",
+                "tests/mean_test.cpp",
+                "src/rows.cpp=X",
+                "tool/run.py=X",
+            ],
+            "make test",
+            &["mean: src/mean.cpp | tests/mean_test.cpp | make test"],
+        ),
+    ];
+    for (files, check, wanted) in rows {
+        let text = |name: &&str| name.replace("=X", "=ok = a < 1 or b > 2\n");
+        let files: Vec<_> = files.iter().map(text).collect();
+        let files: Vec<_> = files.iter().map(String::as_str).collect();
+        let check = match check.strip_prefix("sh -c ") {
+            Some(script) => json!({"shell": script.replace('_', " ")}),
+            None => json!(check),
+        };
+        let f = Factory::with(&files, json!([check]));
+        assert_eq!(f.areas(), *wanted, "{files:?}");
+    }
+    let f = Factory::with(
+        &[
+            "sums/mean.py",
+            "tests/test_mean.py",
+            "sums/rows.py=ok = a < 1 or b > 2\n",
+            "sums/names.py",
+        ],
+        json!(["pytest -q"]),
+    );
+    let (said, program) = f.drafted();
+    assert_eq!(program["areas"][1]["read"], json!(["tests/test_mean.py"]));
+    let left = said["left_out"].to_string();
+    assert!(
+        left.contains("sums/names.py") && !left.contains("sums/rows.py"),
+        "{said}"
+    );
 }

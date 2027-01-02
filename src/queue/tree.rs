@@ -26,14 +26,30 @@ pub(super) struct Tree {
     pub(super) hosts: Vec<String>,
 }
 
+/// The checks that the project's latest commits fail by themselves, and how that is said.
+#[derive(Debug)]
+pub(super) struct Unsound(pub(super) String, pub(super) String);
+
+impl std::fmt::Display for Unsound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.1)
+    }
+}
+
+impl std::error::Error for Unsound {}
+
 /// Nothing can be put on commits that fail by themselves.
 fn sound(failing: &[String]) -> Result<()> {
-    ensure!(
-        failing.is_empty(),
-        "the project's latest commits fail its own checks: {}",
-        failing.join(", ")
-    );
+    let failing = failing.join(", ");
+    let said = format!("the project's latest commits fail its own checks: {failing}");
+    ensure!(failing.is_empty(), Unsound(failing, said));
     Ok(())
+}
+
+/// The jobs whose changes a commit with this text has. A squash can have many.
+pub(super) fn jobs(text: &str) -> impl Iterator<Item = &str> {
+    text.lines()
+        .filter_map(|line| line.strip_prefix("Spool-Job: "))
 }
 
 /// How long that may take, however busy this computer is.
@@ -121,7 +137,7 @@ impl Tree {
         base: &str,
         use_tree: impl FnOnce(&Self) -> Result<T>,
     ) -> Result<T> {
-        let room = tempfile::tempdir()?;
+        let room = crate::storage::Folder::new()?;
         let dir = room.path().join("tree");
         let path = dir.to_str().context("expected a UTF-8 path")?;
         let git = |args| transport::project_git(repo, args, &[], None);
@@ -306,11 +322,11 @@ impl Tree {
         Ok(beside)
     }
 
-    /// Carry on from the project's newest commit, before or after a merge.
-    pub(super) fn follow(&self, repo: &Path) -> Result<Vec<String>> {
+    /// The project's newest commit, before or after a merge. The branch carries on from it.
+    pub(super) fn newest(repo: &Path) -> Result<String> {
         let base = transport::project_git(repo, &["rev-parse", "HEAD"], &[], None)?;
         ensure!(base.success, "commit your project first");
-        self.take(String::from_utf8(base.stdout)?.trim())
+        Ok(String::from_utf8(base.stdout)?.trim().into())
     }
 
     /// Whether one commit is part of the history of another one.
@@ -330,6 +346,16 @@ impl Tree {
             true => Ok((base.to_owned(), vec![])),
             false => self.join(base, &[]),
         })
+    }
+
+    /// The same with commits that fail by themselves, because a repair can only be made on top of
+    /// them. Until that lands, nothing says that the branch passes.
+    pub(super) fn take_unsound(&self, base: &str) -> Result<Vec<String>> {
+        let unchecked = Self {
+            elsewhere: true,
+            ..self.clone()
+        };
+        unchecked.take(base)
     }
 
     /// The branch with `base` in it, without some changes that fail elsewhere and
@@ -665,9 +691,9 @@ impl Tree {
         self.text(&["log", "--merges", trailer, range])
     }
 
-    /// Whether somebody else than the loop changed one of these files after this commit.
-    pub(super) fn touched(&self, from: &str, files: &[&String]) -> bool {
-        let range = format!("{from}..HEAD");
+    /// Whether somebody else than the loop changed one of these files between these commits.
+    pub(super) fn touched(&self, from: &str, to: &str, files: &[&String]) -> bool {
+        let range = format!("{from}..{to}");
         let form = "--format=%x00%(trailers:key=Spool-Job,valueonly)";
         let log = ["log", "--no-merges", form, &range, "--"];
         let files = files.iter().map(|file| file.as_str());
@@ -685,6 +711,16 @@ impl Tree {
         let names = self.text(&log)?;
         let names = names.split('\0').filter(|name| !name.is_empty());
         Ok(names.map(str::to_owned).collect())
+    }
+
+    /// The last change of the loop to one of these files between these commits.
+    pub(super) fn last_own(&self, from: &str, to: &str, files: &[&String]) -> Option<String> {
+        let range = format!("{from}..{to}");
+        let log = ["log", "--no-merges", "--max-count=1", "--format=%H"];
+        let log = log.into_iter().chain(["--grep=^Spool-Job: ", &range, "--"]);
+        let files = files.iter().map(|file| file.as_str());
+        let last = self.text(&Vec::from_iter(log.chain(files))).ok();
+        last.filter(|commit| !commit.is_empty())
     }
 
     /// What came between these two commits, for whoever has to find out what broke: the
@@ -807,7 +843,8 @@ impl Tree {
             if there.is_none() && next.is_none() {
                 continue;
             }
-            if let Some(old) = old {
+            // A job makes a new file out of an empty one.
+            if let Some(old) = old.filter(|old| there.is_some() || !old.is_empty()) {
                 if there.as_deref() != Some(old.as_bytes()) {
                     let args = ["hash-object", "-w", "--no-filters", "--stdin"];
                     let kept = self.git(&args, old.as_bytes())?;
@@ -831,7 +868,7 @@ impl Tree {
         // In a copy of the index and without a look at the files. Of one that is stored with
         // other line ends than `.gitattributes` asks for since then, Git says that it has changed
         // in every fresh copy, and changes nothing there.
-        let room = tempfile::tempdir()?;
+        let room = crate::storage::Folder::new()?;
         let copy = room.path().join("index");
         fs::copy(
             self.dir
@@ -1570,14 +1607,20 @@ impl Tree {
     }
 
     /// Begin the branch anew from `base`, with Spool's own changes that are not in there yet,
-    /// and nothing else of its history. The one before stays under `refs/spool/before/`.
-    /// Returns the commit that each of these changes has now, or none if it no longer fits.
-    pub(super) fn anew(&self, base: &str) -> Result<Vec<(String, Option<String>)>> {
+    /// but for those of the jobs in `out`, and nothing else of its history. The one before
+    /// stays under `refs/spool/before/`. Returns the commit that each of these changes has
+    /// now, or none if it is left out or no longer fits.
+    pub(super) fn anew(
+        &self,
+        base: &str,
+        out: &BTreeSet<String>,
+    ) -> Result<Vec<(String, Option<String>)>> {
         let head = self.head()?;
         let own = self.made(&format!("{base}..{head}"))?.into_iter();
         let own = own.filter(|(_, text)| text.contains("\nSpool-Job: "));
         let (mut last, mut moved) = (base.to_owned(), vec![]);
         for (change, text) in own {
+            let out = jobs(&text).any(|job| out.contains(job));
             let one = (self.patch(&change, false)?, text);
             let made = self.stack(&last, &[one], true)?.pop().flatten();
             if let Some(commit) = &made {
@@ -1585,9 +1628,11 @@ impl Tree {
                 if self.git(&["diff", "--quiet", &last, commit], &[])?.success {
                     continue;
                 }
-                last.clone_from(commit);
+                if !out {
+                    last.clone_from(commit);
+                }
             }
-            moved.push((change, made));
+            moved.push((change, made.filter(|_| !out)));
         }
         let before = format!("refs/spool/before/{}", self.branch);
         self.text(&["update-ref", &before, &head])?;
