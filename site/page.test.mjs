@@ -10,8 +10,10 @@ import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
+import { inline } from '../desktop/src/markdown.mjs'
 import { persistentReceipts } from './persistent-receipts.mjs'
 import { starSnapshot } from './latest-numbers.mjs'
+import { overnight } from './overnight.mjs'
 import './pace.test.mjs'
 import './stars.test.mjs'
 import './contact.test.mjs'
@@ -159,6 +161,53 @@ const moving = page => page.evaluate(async () => {
 })
 
 describe('site pages', { concurrency: 6 }, () => {
+  for (const [width, colorScheme] of [[320, 'light'], [390, 'dark'], [1280, 'light']]) test(`The README story can play from its still at ${width}px`, async () => {
+    const intro = readFileSync(at('../README.md'), 'utf8').split('\n# Spool\n')[0]
+    const [picture, action] = intro.slice(intro.lastIndexOf('<picture>')).trim().split('\n\n')
+    const [play] = inline(action ?? '')
+    assert.equal(play?.to, 'https://spoolsf.com/docs/images/story.svg')
+    assert.deepEqual(play.children, ['Play the 21-second story'])
+    const page = await browser.newPage({ viewport: { width, height: 844 }, isMobile: width < 600, hasTouch: width < 600, colorScheme, reducedMotion: 'reduce' })
+    try {
+      // Use the README picture and the site's own files. Neither step fetches from a live server.
+      await page.route('**/*', route => {
+        const { origin, pathname } = new URL(route.request().url())
+        if (origin !== 'https://spoolsf.com' || !/^\/docs\/images\/story(-still)?(-dark)?\.svg$/.test(pathname)) return route.abort()
+        return route.fulfill({ path: join(out, pathname), headers: { [policy.key]: policy.value } })
+      })
+      await page.setContent(`<meta name="viewport" content="width=device-width"><base href="https://spoolsf.com/">${picture}<p><a href="${play.to}">${play.children[0]}</a></p>`)
+      const image = page.locator('picture img'), theme = colorScheme === 'dark' ? '-dark' : ''
+      const selected = () => image.evaluate(img => img.complete && img.naturalWidth > 0 && new URL(img.currentSrc).pathname)
+      const frame = async () => createHash('sha256').update(await page.screenshot()).digest('hex')
+      const poster = `/docs/images/story-still${theme}.svg`
+      await expect.poll(selected).toBe(poster)
+      // A picture can be complete before it is painted with its own font. So show both once,
+      // and take the still when two looks at it agree.
+      await page.emulateMedia({ reducedMotion: 'no-preference' })
+      await expect.poll(selected).toBe(`/docs/images/story${theme}.svg`)
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await expect.poll(selected).toBe(poster)
+      let still = await frame()
+      await expect.poll(async () => {
+        const before = still
+        still = await frame()
+        return still === before
+      }, { intervals: [250] }).toBe(true)
+      await page.emulateMedia({ reducedMotion: 'no-preference' })
+      await expect.poll(selected).toBe(`/docs/images/story${theme}.svg`)
+      await expect.poll(frame).not.toBe(await frame())
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await expect.poll(selected).toBe(poster)
+      await expect.poll(frame).toBe(still)
+      await page.getByRole('link', { name: 'Play the 21-second story' }).press('Enter')
+      await expect(page).toHaveURL(play.to)
+      await expect(page.locator('svg:root')).toBeVisible()
+      await expect.poll(frame).not.toBe(await frame())
+    } finally {
+      await page.close()
+    }
+  })
+
   for (const [width, colorScheme] of [[250, 'light'], [320, 'dark'], [351, 'light'], [390, 'light'], [1280, 'dark']]) test(`The GitHub star link and dated count fit at ${width}px without scripts`, () => withPage({ viewport:{width,height:844}, colorScheme, javaScriptEnabled:false }, async page => {
     const star = page.locator('.star-cta')
     await expect(star).toHaveAttribute('href', 'https://github.com/ashlrai/spool')
@@ -1018,8 +1067,8 @@ describe('site pages', { concurrency: 6 }, () => {
     let visualTop
     const at=async i=>{
       await scroll(anchors[i]);await expect(visual).toBeInViewport({ratio:1})
-      await expect(caption.locator('h2')).toHaveText(captions[i][0])
-      await expect(caption.locator('p')).toHaveText(captions[i][1])
+      await expect(caption.locator(':scope > h2')).toHaveText(captions[i][0])
+      await expect(caption.locator(':scope > p')).toHaveText(captions[i][1])
       await expect(caption).toBeInViewport({ratio:1})
       assert.ok(await caption.evaluate((el,terminal)=>{
         const box=el.getBoundingClientRect(), visual=el.previousElementSibling.getBoundingClientRect(), stage=el.parentElement.getBoundingClientRect()
@@ -1054,13 +1103,13 @@ describe('site pages', { concurrency: 6 }, () => {
     const partial=await canvas.evaluate(el=>el.toDataURL())
     await page.waitForTimeout(700)
     assert.equal(await canvas.evaluate(el=>el.toDataURL()),partial)
-    await expect(caption.locator('h2')).toHaveText(captions[2][0])
+    await expect(caption.locator(':scope > h2')).toHaveText(captions[2][0])
     await expect(caption).toBeInViewport({ratio:1})
     await at(2);await expect.poll(async()=> (await frame()).graph).toBe(1)
     assert.ok(!(await frame()).labels)
     const travel=await page.locator('.track').evaluate(el=>el.clientHeight-el.querySelector('.stage').clientHeight)
     await scroll(anchors[2]+(anchors[3]-anchors[2])*.85)
-    await expect(caption.locator('h2')).toHaveText(captions[3][0])
+    await expect(caption.locator(':scope > h2')).toHaveText(captions[3][0])
     await expect.poll(()=>loopDrawn(canvas)).toBe(true)
     const crop=async()=>canvas.evaluate(el=>{
       const r=el.getBoundingClientRect(),v=el.parentElement.getBoundingClientRect(),scale=el.height/r.height
@@ -1131,10 +1180,10 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(page.getByRole('heading',{name:'Story details'})).toBeHidden()
   },providerFrames))
 
-  for (const [width,height] of [[320,568],[390,844],[430,932]]) test(`Chapter words rise and settle with reversible scroll at ${width}px`,()=>withPage({
+  for (const [width,height] of [[320,568],[390,844],[430,932]]) test(`Chapter words fly into the picture and return with reversible scroll at ${width}px`,()=>withPage({
     viewport:{width,height},hasTouch:true,reducedMotion:'no-preference',
   },async page=>{
-    const caption=page.locator('.stage-caption'),heading=caption.locator('h2')
+    const caption=page.locator('.stage-caption'),heading=caption.locator(':scope > h2')
     await expect(page.locator('.story > .step .hole canvas')).toBeVisible()
     const headings=await page.locator('.step').evaluateAll(steps=>steps.map(step=>step.querySelector('h1,h2').textContent))
     const copies=await page.locator('.step').evaluateAll(steps=>steps.map(step=>step.querySelector('p').textContent))
@@ -1143,59 +1192,53 @@ describe('site pages', { concurrency: 6 }, () => {
       return {start:el.getBoundingClientRect().top+scrollY-head,travel:el.clientHeight-el.querySelector('.stage').clientHeight}
     })
     const reading=()=>caption.evaluate(el=>{
-      const style=child=>{const s=getComputedStyle(child);return [Number(s.opacity),s.transform==='none'?0:new DOMMatrixReadOnly(s.transform).m42]}
-      const r=el.getBoundingClientRect(),v=el.previousElementSibling.getBoundingClientRect()
-      return {title:[...el.querySelectorAll('h2 span')].map(style),copy:[...el.querySelectorAll('p span')].map(style),text:el.querySelector('p').textContent,top:r.top,bottom:r.bottom,visual:v.top}
+      const card=el.getBoundingClientRect(), stage=el.parentElement.getBoundingClientRect(), head=document.querySelector('.top').getBoundingClientRect().bottom
+      const old=el.querySelector('.caption-flight'), wash=el.querySelector('.caption-wash')
+      const read=sel=>[...el.querySelectorAll(sel)].map(word=>{
+        const r=word.getBoundingClientRect(), s=getComputedStyle(word)
+        return {text:word.textContent,alpha:Number(s.opacity),y:s.transform==='none'?0:new DOMMatrixReadOnly(s.transform).m42,top:r.top,bottom:r.bottom,left:r.left,right:r.right}
+      })
+      return {title:el.querySelector(':scope > h2').textContent,copy:el.querySelector(':scope > p').textContent,
+        oldTitle:old?.querySelector('h2')?.textContent??'',oldCopy:old?.querySelector('p')?.textContent??'',
+        fresh:read(':scope > h2 span,:scope > p span'),old:old&&getComputedStyle(old).display!=='none'?read('.caption-flight span'):[],
+        wash:wash?Number(getComputedStyle(wash).opacity):1,top:card.top,bottom:card.bottom,left:card.left,right:card.right,stage:stage.bottom,head,
+        mask:getComputedStyle(el).overflow,aria:old?.getAttribute('aria-hidden'),track:el.closest('.track').getAttribute('aria-hidden')}
     })
     const go=async phase=>{
       await page.evaluate(y=>scrollTo({top:y,behavior:'instant'}),rail.start+rail.travel*phase/3)
-      await expect(heading).toHaveText(headings[Math.round(phase)])
-      const offset=phase-Math.round(phase), v=Math.min(1,Math.max(0,(.5-Math.abs(offset))/.30)), settled=v*v*(3-2*v)
-      // Wait for the actual scroll sample, not the previous crossing's
-      // similar-but-different opacity while the next frame is pending.
-      await expect.poll(async()=>{
-        const [opacity,y]=(await reading()).title[0]??[1,0]
-        return Math.abs(opacity-(.68+.32*settled))<.004&&Math.abs(y+Math.sign(offset)*(1-settled)*8)<.15
-      }).toBe(true)
-      const r=await reading()
-      for(const line of [r.title,r.copy])assert.ok(line.length>=3&&line.every(([o,y],i)=>o>=.68&&o<=1&&Math.abs(y)<=8.01&&(!i||o<=line[i-1][0]+.001)))
-      assert.equal(r.text,copies[Math.round(phase)])
-      assert.equal(r.title.length,headings[Math.round(phase)].match(/\S+/g).length)
-      assert.equal(r.copy.length,copies[Math.round(phase)].match(/\S+/g).length)
-      assert.ok(await caption.evaluate(el=>{
-        const b=el.getBoundingClientRect()
-        return getComputedStyle(el).overflow==='hidden'&&[...el.querySelectorAll('h2 span,p span')].every(word=>{
-          const r=word.getBoundingClientRect()
-          return r.top>=b.top-1&&r.bottom<=b.bottom+1&&r.left>=b.left-1&&r.right<=b.right+1
-        })
-      }), 'every animated word stays whole inside the masked card')
-      assert.ok(r.title[0][0]>=.68&&r.bottom<=height+1)
-      assert.ok(await caption.evaluate(el=>el.querySelectorAll('h2,p').length===2&&el.closest('.track').getAttribute('aria-hidden')==='true'))
+      const whole=Math.floor(phase), f=phase-whole, flying=whole<3&&f>.22&&f<.82, p=Math.min(1,Math.max(0,(f-.22)/.60))
+      const chapter=flying?whole+1:Math.round(phase)
+      await expect(heading).toHaveText(headings[chapter])
+      await expect.poll(async()=>Math.abs((await reading()).wash-(flying?1-.85*Math.sin(Math.PI*p):1))).toBeLessThan(.02)
+      const r=await reading(), old=r.old.filter(w=>w.alpha>.12), fresh=r.fresh.filter(w=>w.alpha>.12)
+      assert.equal(r.copy,copies[chapter])
+      assert.equal(r.fresh.length,(headings[chapter]+' '+copies[chapter]).match(/\S+/g).length)
+      assert.equal(r.track,'true');assert.equal(r.aria,'true')
+      if(flying){assert.equal(r.oldTitle,headings[whole]);assert.equal(r.oldCopy,copies[whole]);assert.ok(r.mask==='visible')}
+      else assert.equal(r.old.length,0)
+      for(const word of [...old,...fresh])assert.ok(word.top>=r.head-1&&word.bottom<=r.stage+1&&word.left>=0&&word.right<=width+1,'no visible word runs into nav or next section')
+      assert.ok(!old.some(a=>fresh.some(b=>a.bottom>b.top&&a.top<b.bottom&&a.right>b.left&&a.left<b.right)),'outgoing and incoming words never ghost over one another')
+      assert.ok(Math.max(...[...old,...fresh].map(w=>w.alpha))>.3,'there is no blank transition dwell')
       return r
     }
     const first=await go(0)
-    for (const chapter of [0,1,2]) {
-      const out=await go(chapter+.46)
-      await page.evaluate(y=>scrollTo({top:y,behavior:'instant'}),rail.start+rail.travel*(chapter+.5)/3)
-      await expect.poll(async()=> (await reading()).title[0][0]).toBeLessThan(.69)
-      const crossing=await reading()
-      assert.ok(crossing.title[0][0]>=.68&&[headings[chapter],headings[chapter+1]].includes(await heading.textContent()))
-      assert.ok(crossing.copy.every(([v])=>v>=.68&&v<.70))
-      const incoming=await go(chapter+.54)
-      assert.ok(out.title[0][0]<.9&&out.title[0][1]<-3&&incoming.title[0][0]<.9&&incoming.title[0][1]>3)
-      for (const value of [out,incoming]) {
-        assert.ok(Math.abs(value.top-first.top)<2&&Math.abs(value.bottom-first.bottom)<2&&Math.abs(value.visual-first.visual)<2)
-      }
-      const gradual=await go(chapter+.75)
-      assert.ok(gradual.title[0][0]>gradual.title.at(-1)[0]&&gradual.title[0][0]>gradual.copy[0][0]&&gradual.copy[0][0]>gradual.copy.at(-1)[0],'headline leads progressively staggered supporting words')
-      const settled=await go(chapter+1)
-      assert.ok([...settled.title,...settled.copy].every(([o,y])=>o>.99&&Math.abs(y)<.1))
-      const incomingAgain=await go(chapter+.54),outAgain=await go(chapter+.46)
-      assert.deepEqual([incomingAgain.title,incomingAgain.copy],[incoming.title,incoming.copy])
-      assert.deepEqual([outAgain.title,outAgain.copy],[out.title,out.copy])
+    for(const chapter of [0,1,2]){
+      const early=await go(chapter+.26), rise=await go(chapter+.42), cross=await go(chapter+.50), incoming=await go(chapter+.58), later=await go(chapter+.74), settled=await go(chapter+1)
+      assert.ok(early.old.some(w=>w.alpha>.8))
+      // The old words must actually leave the former card, not just change
+      // a CSS property while remaining inside it. This fails the old design.
+      assert.ok([rise,cross,incoming].some(r=>r.old.some(w=>w.alpha>.18&&w.y<-36&&w.bottom<r.top-8)), 'visible words fly behind the picture beyond the old card boundary')
+      assert.ok(incoming.fresh.some(w=>w.alpha>.12&&w.y>12)&&later.fresh.some(w=>w.alpha>.8&&w.y<8))
+      assert.ok(cross.wash<.3,'the rigid card deliberately lets go during the crossing')
+      assert.equal(settled.wash,1);assert.equal(settled.old.length,0)
+      assert.ok(settled.fresh.every(w=>w.alpha===1&&Math.abs(w.y)<.1))
+      assert.ok(Math.abs(settled.bottom-settled.top-(first.bottom-first.top))<2)
+      const again=await go(chapter+.58)
+      assert.deepEqual([again.old.map(w=>[w.text,w.alpha,w.y]),again.fresh.map(w=>[w.text,w.alpha,w.y])],[incoming.old.map(w=>[w.text,w.alpha,w.y]),incoming.fresh.map(w=>[w.text,w.alpha,w.y])])
+      const backwards=await go(chapter+.42)
+      assert.deepEqual([backwards.old.map(w=>[w.text,w.alpha,w.y]),backwards.fresh.map(w=>[w.text,w.alpha,w.y])],[rise.old.map(w=>[w.text,w.alpha,w.y]),rise.fresh.map(w=>[w.text,w.alpha,w.y])])
     }
-    // A fast jump directly to the last chapter has no pending transition.
-    await go(0);const last=await go(3);assert.equal(last.title[0][0],1)
+    await go(0);const last=await go(3);assert.ok(last.fresh.every(w=>w.alpha===1)&&last.old.length===0)
     await expect(page.locator('.top .button')).toBeInViewport({ratio:1})
     await page.emulateMedia({reducedMotion:'reduce'})
     await expect(caption).not.toBeVisible()
@@ -1214,7 +1257,7 @@ describe('site pages', { concurrency: 6 }, () => {
         const track=el.parentElement,r=track.getBoundingClientRect(),head=document.querySelector('.top').getBoundingClientRect().bottom
         scrollTo({top:r.top+scrollY-head+(track.clientHeight-el.clientHeight)*2/3,behavior:'instant'})
       })
-      await expect(caption.locator('h2')).toHaveText('A good night’s work')
+      await expect(caption.locator(':scope > h2')).toHaveText('A good night’s work')
       await expect(caption).toBeInViewport({ratio:1})
       await expect(page.locator('.top .button')).toBeInViewport({ratio:1})
       assert.ok(await caption.evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight&&el.previousElementSibling.getBoundingClientRect().bottom<=el.getBoundingClientRect().top+1))
@@ -1621,12 +1664,12 @@ describe('site pages', { concurrency: 6 }, () => {
 
   // The build fixture above deliberately has a different date and count. A
   // historical example must stay on its own public receipt through refreshes.
-  for (const width of [320, 1280]) test(`The overnight evidence fits at ${width}px and keeps its own date`, () => withPage({
-    viewport: { width, height: 800 }, reducedMotion: 'reduce', javaScriptEnabled: width > 320,
+  for (const width of [320, 390, 430, 1280]) for (const script of [false, true]) test(`The overnight evidence fits at ${width}px with script ${script} and keeps its own date`, () => withPage({
+    viewport: { width, height: 800 }, reducedMotion: 'reduce', javaScriptEnabled: script,
   }, async page => {
     const night = page.locator('#change'), proof = night.locator('details')
     await expect(night.locator('.beside h2')).toHaveText('1,423 verified changes overnight')
-    await expect(night.locator('.lede')).toHaveText(/7 PM on December 22 to 7 AM on December 23, 2026 \(EST\).*1,495/)
+    await expect(night.locator('.lede')).toHaveText(/Dec 22 to 23, 2026, 7 PM to 7 AM EST: 1,495/)
     await expect(night.locator('[data-latest-total], [data-latest-label], [data-latest-at]')).toHaveCount(0)
     assert.doesNotMatch(await page.locator('main').textContent(), /nobody was (awake|looking)/i)
     const earlier = page.locator('#night tbody')
@@ -1639,21 +1682,41 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect.poll(() => picture.evaluate(img => img.complete && img.naturalWidth > 0)).toBe(true)
     const hours = [118, 122, 47, 106, 73, 94, 282, 103, 50, 95, 283, 50]
     const marked = [113, 115, 28, 78, 0, 0, 172, 0, 0, 0, 172, 0]
+    const prs = [6, 9, 9, 13, 30, 36, 46, 35, 34, 30, 30, 22]
     const alt = await picture.getAttribute('alt')
-    assert.ok(alt.includes(hours.join(', ')) && alt.includes(marked.join(', ')))
+    assert.ok(alt.includes(hours.join(', ')) && alt.includes(marked.join(', ')) && alt.includes(prs.join(', ')))
+    assert.equal(readFileSync(at('../docs/images/overnight-throughput.svg'), 'utf8'), overnight(true).svg)
+    assert.equal(prs.reduce((sum, count) => sum + count, 0), 300)
+    // Measure labels in the browser's own SVG text layout at the same scale as the image.
+    assert.deepEqual(await picture.evaluate((image, svg) => {
+      const node = new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement
+      const chart = document.importNode(node, true)
+      Object.assign(chart.style, { position: 'fixed', left: '-10000px', width: '720px', height: '665px' })
+      document.body.append(chart)
+      try {
+        const labels = [...chart.querySelectorAll('text')].map(text => text.getBBox())
+        const inside = labels.every(box => box.x >= 0 && box.y >= 0 && box.x + box.width <= 720 && box.y + box.height <= 665)
+        const overlap = labels.some((a, i) => labels.slice(i + 1).some(b =>
+          a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height))
+        return { inside, overlap, readable: 28 * image.getBoundingClientRect().width / 720 >= 10 }
+      } finally {
+        chart.remove()
+      }
+    }, overnight().svg), { inside: true, overlap: false, readable: true })
     // Count the actual marks, including partial rows, independently of the labels.
     assert.deepEqual(await picture.evaluate(async img => {
       await img.decode()
       const canvas = document.createElement('canvas')
-      canvas.width = 720; canvas.height = 304
+      canvas.width = 720; canvas.height = 665
       const ctx = canvas.getContext('2d')
-      ctx.drawImage(img, 0, 0, 720, 304)
-      const pixels = ctx.getImageData(0, 0, 720, 304).data
+      ctx.drawImage(img, 0, 0, 720, 665)
+      const pixels = ctx.getImageData(0, 0, 720, 665).data
       return Array.from({ length: 12 }, (_, i) => {
-        let dots = 0, white = 0
-        for (let y = 250; y >= 40; y -= 6) {
+        let dots = 0, white = 0, green = 0
+        const base = i < 6 ? 168 : 559, center = 120 * (i % 6) + 60
+        for (let y = base; y >= base - 220; y -= 6) {
           const before = dots
-          for (let x = i * 60 + 9; x <= i * 60 + 51; x += 6) {
+          for (let x = center - 21; x <= center + 21; x += 6) {
             const at = 4 * (720 * y + x)
             if (pixels[at + 3] < 220) continue
             dots++
@@ -1661,15 +1724,19 @@ describe('site pages', { concurrency: 6 }, () => {
           }
           if (before === dots) break // Clear space before the printed number.
         }
-        return [dots, white]
+        for (let x = center - 46; x < center + 46; x++) {
+          const at = 4 * (720 * (base + 20) + x)
+          if (pixels[at + 3] > 220 && pixels[at + 1] > 210 && pixels[at] < 150) green++
+        }
+        return [dots, white, green]
       })
-    }), hours.map((count, i) => [count, marked[i]]))
+    }), hours.map((count, i) => [count, marked[i], 2 * prs[i]]))
 
     await proof.locator('summary').press('Enter')
     await expect(proof).toHaveAttribute('open', '')
     const receipt = 'https://github.com/ashlrai/spool/blob/8a207767daf3aef9b9e6c990b1b7d9fe543beb8f'
     await expect(proof.locator('a[href*="numbers.json"]')).toHaveAttribute('href', receipt + '/numbers.json#L353-L430')
-    await expect(proof.locator('a[href*="verified.tsv"]')).toHaveAttribute('href', receipt + '/verified.tsv?plain=1#L49-L349')
+    await expect(proof.locator('a[href*="verified.tsv"]')).toHaveAttribute('href', receipt + '/verified.tsv?plain=1#L49-L348')
     await expect(night.locator('.beside figcaption')).toContainText('678')
     await expect(proof).toContainText('300 pull requests')
     await expect(proof).toContainText('72 commits')
@@ -1686,7 +1753,7 @@ describe('site pages', { concurrency: 6 }, () => {
     assert.ok(await night.evaluate(el => el.scrollWidth <= innerWidth))
   }))
 
-  for (const width of [320, 393]) test(`The portrait Spool graph follows the recorded clock at ${width}px`, () => withPage({
+  for (const width of [320, 390, 393, 430]) test(`The portrait Spool graph follows the recorded clock at ${width}px`, () => withPage({
     viewport: { width, height: width === 320 ? 568 : 844 }, reducedMotion: 'reduce', colorScheme: width === 320 ? 'light' : 'dark',
   }, async page => {
     const hole = page.locator('.hole.night'), heading = page.getByRole('heading', { name: 'A good night’s work' })
@@ -1728,6 +1795,7 @@ describe('site pages', { concurrency: 6 }, () => {
     await table.locator('summary').press('Enter')
     await expect(table).toHaveAttribute('open', '')
     await expect(table.locator('tbody tr')).toHaveCount(35)
+    await expect(table.getByRole('link',{name:'Later: 1,423 checked commits.'})).toHaveAttribute('href','#change')
   }, `
     const proto = CanvasRenderingContext2D.prototype, frames = new WeakMap()
     window.nightFrame = () => frames.get(document.querySelector('.hole.night canvas'))

@@ -429,7 +429,10 @@ fn asked(p: &Round, change: &Change) -> Result<Option<String>> {
 pub fn takes_back(p: &Round, change: &Change) -> String {
     let of = |job: &String| {
         let first = p.progress.log.iter().find(|c| c.job == *job)?;
-        let (title, why) = wrote(&p.tree, first.commit.as_ref()?)?;
+        let body = p
+            .tree
+            .text(&["log", "-1", "--format=%B", first.commit.as_ref()?]);
+        let (title, why) = wrote(&body.ok()?)?;
         Some(format!(
             "\n- {job}: {} because {}",
             json!(title),
@@ -637,7 +640,9 @@ pub fn recent(tree: &Tree, files: &[String]) -> String {
         .iter()
         .map(|file| blamed(tree, file, &["HEAD"], "", DAYS));
     let seen: BTreeSet<_> = lines.flat_map(BTreeMap::into_values).collect();
-    let seen: Vec<_> = seen.iter().filter_map(|(c, _)| wrote(tree, c)).collect();
+    let bodies = bodies(tree, seen.iter().map(|(commit, _)| &**commit));
+    let seen = seen.iter().filter_map(|(commit, _)| bodies.get(commit));
+    let seen: Vec<_> = seen.filter_map(|body| wrote(body)).collect();
     if seen.is_empty() {
         return String::new();
     }
@@ -746,19 +751,22 @@ fn removed_from(
 /// repairs.
 fn undone(tree: &Tree, removed: &[(String, u64)], repairs: Option<&str>) -> Option<String> {
     let recent = removed.iter().filter(|(_, at)| fresh(*at));
-    let others =
-        recent.filter(|(commit, _)| repairs.is_none() || job(tree, commit).as_deref() != repairs);
-    others
-        .filter_map(|(commit, _)| Some(wrote(tree, commit)?.0))
-        .next()
+    let recent = recent.map(|(commit, _)| &**commit);
+    let bodies = bodies(tree, recent.clone());
+    recent
+        .filter_map(|commit| bodies.get(commit))
+        .filter(|body| repairs.is_none() || job(body) != repairs)
+        .find_map(|body| Some(wrote(body)?.0))
 }
 
 /// Jobs of the loop whose lines this change removes, if they landed this week.
 pub fn undone_jobs(tree: &Tree, removed: &[(String, u64)]) -> Vec<String> {
-    let mut jobs = Vec::new();
-    for job in removed.iter().filter_map(|(commit, _)| job(tree, commit)) {
-        if !jobs.contains(&job) {
-            jobs.push(job);
+    let bodies = bodies(tree, removed.iter().map(|(commit, _)| &**commit));
+    let mut jobs: Vec<String> = Vec::new();
+    for (commit, _) in removed {
+        let job = bodies.get(commit).and_then(|body| job(body));
+        if let Some(job) = job.filter(|job| !jobs.iter().any(|one| one == job)) {
+            jobs.push(job.to_owned());
         }
     }
     jobs
@@ -783,15 +791,36 @@ fn undone_by(tree: &Tree, commit: &str) -> Vec<String> {
     )
 }
 
-/// The loop job that wrote this commit, if it is one.
-fn job(tree: &Tree, commit: &str) -> Option<String> {
-    let body = tree.text(&["log", "-1", "--format=%B", commit]).ok()?;
-    let job = body
-        .lines()
-        .rev()
-        .find_map(|line| line.strip_prefix("Spool-Job: "))?;
-    let job = job.trim();
-    (!job.is_empty()).then(|| job.to_owned())
+/// What each of these commits says. Git takes longer to start than to answer, so it is asked for
+/// many at once. One that does not exist is left out.
+fn bodies<'a>(tree: &Tree, commits: impl Iterator<Item = &'a str>) -> BTreeMap<String, String> {
+    let form = "--format=%H%n%B";
+    let args = [
+        "log",
+        "--no-walk=unsorted",
+        "--ignore-missing",
+        "--stdin",
+        "-z",
+        form,
+    ];
+    let commits = Vec::from_iter(commits);
+    let mut bodies = BTreeMap::new();
+    for some in commits.chunks(128) {
+        let Ok(out) = tree.git(&args, some.join("\n").as_bytes()) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&out.stdout);
+        let each = text.split('\0').filter_map(|one| one.split_once('\n'));
+        bodies.extend(each.map(|(commit, body)| (commit.to_owned(), body.trim().to_owned())));
+    }
+    bodies
+}
+
+/// The loop job that wrote a commit with these words, if it is one.
+fn job(body: &str) -> Option<&str> {
+    let mut lines = body.lines().rev();
+    let job = lines.find_map(|line| line.strip_prefix("Spool-Job: "))?;
+    Some(job.trim()).filter(|job| !job.is_empty())
 }
 
 /// The lines of the file that were written in the last `days`, each by its number from zero,
@@ -846,23 +875,36 @@ fn header(line: &str) -> Option<(&str, std::ops::Range<usize>)> {
     hex.then_some((sha, first..first.checked_add(many)?))
 }
 
-/// Title and reason of a loop job, if this commit is one.
-fn wrote(tree: &Tree, commit: &str) -> Option<(String, String)> {
-    let body = tree.text(&["log", "-1", "--format=%B", commit]).ok()?;
+/// Title and reason of a loop job, if a commit with these words is one.
+fn wrote(body: &str) -> Option<(String, String)> {
     let said = body.split("\n\nSpool-Job: ").next()?;
     if said.len() == body.len() {
         return None;
     }
-    let mut parts = said.split("\n\n");
-    let title = parts.next()?.trim();
+    let (title, below) = said.split_once("\n\n").unwrap_or((said, ""));
+    let title = title.trim();
     if title.is_empty() {
         return None;
     }
-    let brief = parts.next().unwrap_or(title);
-    let judged = parts.find_map(|part| part.strip_prefix("Reviewed by ")?.split_once(": "));
-    let reason = judged.map(|(_, why)| why);
-    let reason = reason.unwrap_or_else(|| after_first(brief).unwrap_or(brief));
-    Some((title.to_owned(), line(reason, 300)))
+    let judged = |part: &str| {
+        Some(
+            part.strip_prefix("Reviewed by ")?
+                .split_once(": ")?
+                .1
+                .into(),
+        )
+    };
+    let reason = below.split("\n\n").find_map(judged).unwrap_or_else(|| {
+        // Older versions say the title once more below it.
+        let first = below.split("\n\n").next().unwrap_or_default();
+        let plain = title.rsplit_once(" (#").map_or(title, |(title, _)| title);
+        match super::below(plain, first) {
+            all if title.ends_with('…') => after_first(&all).map_or(all.clone(), str::to_owned),
+            rest if rest.is_empty() => title.to_owned(),
+            rest => rest,
+        }
+    });
+    Some((title.to_owned(), line(&reason, 300)))
 }
 
 /// What the one who repairs it is told.
@@ -919,6 +961,36 @@ mod tests {
             after_first("Return 0.5 for half. One was wrong."),
             Some("One was wrong.")
         );
+    }
+
+    #[test]
+    fn the_reason_of_a_commit_leaves_out_its_title() {
+        let long = format!("Raise on {}", "an empty list and on ".repeat(5));
+        let cut = super::super::title(&long);
+        for (said, reason) in [
+            (
+                "Raise on a\n\nZero hid it. So did one.",
+                "Zero hid it. So did one.",
+            ),
+            (
+                "Raise on a\n\nIt helps.\n\nReviewed by b: I ran it.",
+                "I ran it.",
+            ),
+            ("Raise on a\n\nReviewed by b: I ran it.", "I ran it."),
+            ("Raise on a", "Raise on a"),
+            // What older versions wrote, also once GitHub put a number behind it.
+            ("Raise on a\n\nRaise on a. Zero hid it.", "Zero hid it."),
+            ("Raise on a\n\nRaise on a Zero hid it.", "Zero hid it."),
+            ("Raise on a\n\nRaise on a.", "Raise on a"),
+            (
+                "Raise on a (#7)\n\nRaise on a. Zero hid it.",
+                "Zero hid it.",
+            ),
+            (&format!("{cut}\n\n{long}. Zero hid it."), "Zero hid it."),
+        ] {
+            let told = wrote(&format!("{said}\n\nSpool-Job: job-1\n")).unwrap();
+            assert_eq!(told.1, reason, "{said}");
+        }
     }
 
     #[test]

@@ -10,6 +10,8 @@
   <img src="docs/images/story.svg" alt="Every tool in one loop. Sixty-four tools start in a tangle, line up on a map around Spool, work through a historical night and end as beads on one endless loop.">
 </picture>
 
+[Play the 21-second story](https://spoolsf.com/docs/images/story.svg)
+
 # Spool
 
 Spool is an open-source software factory for your coding agents. Give it a bug,
@@ -21,6 +23,16 @@ for review.
 [![GitHub stars](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.github.com%2Frepos%2Fashlrai%2Fspool&query=%24.stargazers_count&label=Spool%20stars&logo=github&color=535ed5&cacheSeconds=120)](https://github.com/ashlrai/spool)
 [![App and CLI downloads](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fashlrai%2Fspool%2Fnumbers%2Fnumbers.json&query=%24.downloads.total&label=downloads&color=535ed5&cacheSeconds=120)](https://github.com/ashlrai/spool/blob/numbers/downloads.json)<br>
 <sub>Downloads count app and CLI file requests, including repeats.</sub>
+
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/images/workshop/fleet-dark.webp">
+  <img src="site/images/workshop/fleet.webp" width="860" alt="Spool’s sample fleet map connects computers and cloud sessions to agents and models. A dashed line marks a subscription at its limit.">
+</picture>
+</p>
+
+*Sample fleet · [Map guide](docs/map.md) · [Full size (light)](site/images/workshop/fleet@2x.webp) ·
+[Full size (dark)](site/images/workshop/fleet@2x-dark.webp)*
 
 ## Install
 
@@ -175,6 +187,17 @@ regression tests and run your project’s checks.
 
 ## Read the Spool graph
 
+From 7 PM on December 22 to 7 AM on December 23, 2026 (EST), **1,423 checked non-merge commits** reached main through **300 distinct checked pull requests**. The chart separates those measures by landing hour; it does not count calls or outcomes.
+
+<p align="center">
+<a href="https://spoolsf.com/#change"><img src="docs/images/overnight-throughput.svg" width="560" alt="Verified commits and checked pull requests by hour, 7 PM to 7 AM EST. Dots count commits and green bars count pull requests."></a>
+</p>
+
+*White dots carry Spool’s job marker. [Hourly counts](https://github.com/ashlrai/spool/blob/8a207767daf3aef9b9e6c990b1b7d9fe543beb8f/numbers.json#L353-L430) and [300 checked pull requests](https://github.com/ashlrai/spool/blob/8a207767daf3aef9b9e6c990b1b7d9fe543beb8f/verified.tsv?plain=1#L49-L348).*
+
+<details>
+<summary>See a detailed writer-and-reviewer trace from an earlier night</summary>
+
 On December 22, 2026, Spool recorded [35 outcomes](https://spoolsf.com/#night)
 in just over two hours. **19 changes landed.** In one case, Antigravity wrote
 [a pairing fix](https://github.com/ashlrai/spool/commit/5644ec0b5c0289833fb3ae308290e4a3799ce9c9).
@@ -189,6 +212,8 @@ When the review stalled, Spool moved it to another Mac.
 
 *Follow the lines from writing to review to the dots that mark merges.
 Hollow bars show work that stopped or didn’t land.*
+
+</details>
 
 <details>
 <summary>How this repository counts verified changes</summary>
@@ -253,10 +278,16 @@ computer online and reachable. Code and patches stay on that computer.
 **Project workers with a completed job here** · [Connect a project](docs/providers.md#use-any-other-agent).
 
 [<img src="site/images/tool-aider.svg" alt="Aider" title="Aider" width="48" height="48">](https://aider.chat/docs/install.html)
+[<img src="site/images/tool-crush.svg" alt="Charm Crush" title="Charm Crush" width="48" height="48">](https://github.com/charmbracelet/crush)
 [<img src="site/images/tool-continue.svg" alt="Continue" title="Continue" width="48" height="48">](https://docs.continue.dev/cli/headless-mode)
+[<img src="site/images/tool-gemini.svg" alt="Gemini CLI" title="Gemini CLI" width="48" height="48">](https://geminicli.com/docs/)
+[<img src="site/images/tool-github-copilot.svg" alt="GitHub Copilot" title="GitHub Copilot" width="48" height="48">](https://docs.github.com/en/copilot/how-tos/copilot-cli)
 [<img src="site/images/tool-goose.svg" alt="Goose" title="Goose" width="48" height="48">](https://goose-docs.ai/docs/quickstart)
 [<img src="site/images/tool-cursor.svg" alt="Grok Build ACP (Cursor)" title="Grok Build ACP (Cursor)" width="48" height="48">](docs/providers.md#grok-build)
 [<img src="site/images/tool-kilocode.svg" alt="Kilo Code" title="Kilo Code" width="48" height="48">](https://kilo.ai/docs/code-with-ai/platforms/cli)
+[<img src="site/images/tool-kimi.svg" alt="Kimi Code" title="Kimi Code" width="48" height="48">](https://moonshotai.github.io/kimi-code/)
+[<img src="site/images/tool-mistral.svg" alt="Mistral Vibe" title="Mistral Vibe" width="48" height="48">](https://docs.mistral.ai/vibe/code/overview)
+[<img src="site/images/tool-openclaw.svg" alt="OpenClaw" title="OpenClaw" width="48" height="48">](https://docs.openclaw.ai/cli/agent)
 [<img src="site/images/tool-opencode.svg" alt="OpenCode" title="OpenCode" width="48" height="48">](https://opencode.ai/docs/cli)
 [<img src="site/images/tool-openhands.svg" alt="OpenHands" title="OpenHands" width="48" height="48">](https://docs.openhands.dev/openhands/usage/cli/installation)
 [<img src="site/images/tool-pi.svg" alt="Pi" title="Pi" width="48" height="48">](https://github.com/earendil-works/pi)
@@ -266,21 +297,15 @@ computer online and reachable. Code and patches stay on that computer.
 
 [<img src="site/images/tool-amp.svg" alt="Amp (amp-acp)" title="Amp (amp-acp)" width="48" height="48">](https://github.com/tao12345666333/amp-acp)
 [<img src="site/images/tool-auggie.svg" alt="Auggie" title="Auggie" width="48" height="48">](https://docs.augmentcode.com/cli/overview)
-[<img src="site/images/tool-crush.svg" alt="Charm Crush" title="Charm Crush" width="48" height="48">](https://github.com/charmbracelet/crush)
 [<img src="site/images/tool-cline.svg" alt="Cline" title="Cline" width="48" height="48">](https://docs.cline.bot/usage/cli-overview)
 [<img src="site/images/tool-codebuddy.svg" alt="CodeBuddy" title="CodeBuddy" width="48" height="48">](https://www.workbuddy.ai/docs/cli/acp)
 [<img src="site/images/tool-droid.svg" alt="Droid" title="Droid" width="48" height="48">](https://docs.factory.ai/cli/getting-started/quickstart)
-[<img src="site/images/tool-gemini.svg" alt="Gemini CLI" title="Gemini CLI" width="48" height="48">](https://geminicli.com/docs/)
-[<img src="site/images/tool-github-copilot.svg" alt="GitHub Copilot" title="GitHub Copilot" width="48" height="48">](https://docs.github.com/en/copilot/how-tos/copilot-cli)
 [<img src="site/images/tool-gitlab.svg" alt="GitLab Duo" title="GitLab Duo" width="48" height="48">](https://docs.gitlab.com/user/gitlab_duo_cli/)
 [<img src="site/images/tool-hermes.svg" alt="Hermes Agent" title="Hermes Agent" width="48" height="48">](https://hermes-agent.nousresearch.com/docs/)
 [<img src="site/images/tool-ibm-bob.svg" alt="IBM Bob" title="IBM Bob" width="48" height="48">](https://bob.ibm.com/docs/shell/features/acp)
 [<img src="site/images/tool-junie.svg" alt="Junie" title="Junie" width="48" height="48">](https://junie.jetbrains.com/docs/junie-cli.html)
-[<img src="site/images/tool-kimi.svg" alt="Kimi Code" title="Kimi Code" width="48" height="48">](https://moonshotai.github.io/kimi-code/)
 [<img src="site/images/tool-kiro.svg" alt="Kiro" title="Kiro" width="48" height="48">](https://kiro.dev/docs/cli)
-[<img src="site/images/tool-mistral.svg" alt="Mistral Vibe" title="Mistral Vibe" width="48" height="48">](https://docs.mistral.ai/vibe/code/overview)
 [<img src="site/images/tool-muse.svg" alt="Muse Code" title="Muse Code" width="48" height="48">](https://dev.meta.ai/docs/muse-code)
-[<img src="site/images/tool-openclaw.svg" alt="OpenClaw" title="OpenClaw" width="48" height="48">](https://docs.openclaw.ai/cli/agent)
 [<img src="site/images/tool-poolside.svg" alt="Poolside" title="Poolside" width="48" height="48">](https://github.com/poolsideai/pool)
 [<img src="site/images/tool-qoder.svg" alt="Qoder" title="Qoder" width="48" height="48">](https://docs.qoder.com/cli/acp)
 [<img src="site/images/tool-stakpak.svg" alt="Stakpak" title="Stakpak" width="48" height="48">](https://github.com/stakpak/agent)

@@ -102,6 +102,85 @@ fn an_unsteady_test_proves_nothing_by_failing_once_without_the_change() {
 }
 
 #[test]
+fn first_tests_have_to_find_half_of_the_faults_that_spool_puts_into_the_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git_repo(&root.join("app"));
+    // One fault in it makes a loop that never ends.
+    let code = "def low(n):\n    at = 0\n    while at < n:\n        at += 2\n    return at == n\n";
+    for side in ["original", "changed"] {
+        put(&root.join(side), &[("low.py", code), ("check.py", "")]);
+    }
+    let changed = root.join("changed");
+    let ways = ["--test-file", "check.py", "--planted", "--seconds", "2"];
+    let says = |test: &str| {
+        fs::write(changed.join("check.py"), test).unwrap();
+        // Python may keep what it made of a file, as it does by itself.
+        in_project(root, &[&ways[..], &["--", "python3", "check.py"]].concat())
+    };
+    let failed = |why: &str| json!({"version":1,"failed":[why]});
+    assert_eq!(says(""), failed("no-new-test"));
+    assert_eq!(
+        says("from low import low\nassert low(3)\n"),
+        failed("tests-fail")
+    );
+    assert_eq!(says("import low\n"), failed("misses-faults"));
+    let good = "from low import low\nassert low(4) and not low(3)\n";
+    assert_eq!(says(good), json!({"version":1,"status":"proven"}));
+    // It leaves the code as it is, and there has to be something to find.
+    fs::write(changed.join("low.py"), code.replace("2", "1")).unwrap();
+    assert_eq!(says(good), failed("changes-code"));
+    for side in ["original", "changed"] {
+        put(&root.join(side), &[("low.py", "NAME = 'low'\n")]);
+    }
+    assert_eq!(
+        says("from low import NAME\nassert NAME == 'low'\n"),
+        failed("misses-faults")
+    );
+}
+
+#[test]
+fn first_tests_can_stand_in_the_source_where_rust_has_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git_repo(&root.join("app"));
+    let code = "fn low() { 1 == 2 && 3 < 4 }\n";
+    for side in ["original", "changed"] {
+        put(&root.join(side), &[("src/low.rs", code)]);
+    }
+    // Stands for a test that sees each fault in the code.
+    let test = "want=$(sed -n 's/.*want //p' src/low.rs); grep -qF \"{ $want }\" src/low.rs";
+    let ways = [
+        "--test-file",
+        "src/low.rs",
+        "--planted",
+        "--",
+        "sh",
+        "-c",
+        test,
+    ];
+    let says = |text: &str| {
+        put(&root.join("changed"), &[("src/low.rs", text)]);
+        in_project(root, &ways)
+    };
+    let failed = |why: &str| json!({"version":1,"failed":[why]});
+    let tests = |want: &str| format!("\n#[cfg(test)]\nmod tests {{\n    // want {want}\n}}\n");
+    let proven = json!({"version":1,"status":"proven"});
+    assert_eq!(says(&(code.to_owned() + &tests("1 == 2 && 3 < 4"))), proven);
+    // A fault in a test says nothing about the code.
+    let blind = tests("") + "#[cfg(test)]\nfn more() { 5 == 6 && 7 < 8 || 1 > 2 }\n";
+    assert_eq!(
+        says(&(code.replace("{ 1", "{  } { 1") + &blind)),
+        failed("changes-code")
+    );
+    assert_eq!(says(&code.replace('4', "5")), failed("changes-code"));
+    assert_eq!(
+        says(&(code.replace('4', "5") + &tests("1 == 2 && 3 < 5"))),
+        failed("changes-code")
+    );
+}
+
+#[test]
 fn a_change_that_holds_only_a_test_proves_nothing_whatever_that_test_says() {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let dir = tempfile::tempdir().unwrap();
@@ -1301,6 +1380,12 @@ fn what_tools_and_git_put_beside_the_code_makes_it_no_longer() {
 /// A job in a project with all of these files, whose agent gets some of them and answers with
 /// `edits`. Its tests are what `check` says, and `other` if that is there.
 fn job_in(project: &[(&str, &str)], files: &[&str], edits: Value) -> Value {
+    job_with(project, files, edits, &[])
+}
+
+/// The same with the sandbox of a pool around its check. Its row also has why an answer was
+/// turned down before that.
+fn job_with(project: &[(&str, &str)], files: &[&str], edits: Value, inside: &[&str]) -> Value {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     put(&root.join("project"), project);
@@ -1316,6 +1401,10 @@ fn job_in(project: &[(&str, &str)], files: &[&str], edits: Value) -> Value {
             "probe":true,"command":["python3","-I","-S",root.join("worker.py")]}},
         "actions":{"write":{"writer":"writer"}}
     });
+    let mut pool = pool;
+    if !inside.is_empty() {
+        pool["check_inside"] = json!(inside);
+    }
     // As a person writes it down, with the name of the program alone.
     let mission = json!({
         "version":1,"family":"proof","goal":"Prove the change.","root":"project",
@@ -1351,7 +1440,13 @@ fn job_in(project: &[(&str, &str)], files: &[&str], edits: Value) -> Value {
     };
     run(&["add", "m.json", "--id", "proof"]);
     run(&["work"]);
-    run(&["status", "proof"])
+    let mut row = run(&["status", "proof"]);
+    let record = fs::read(root.join(".spool/runs/q-proof/record.json")).unwrap();
+    let record: Value = serde_json::from_slice(&record).unwrap();
+    let mut events = record["events"].as_array().unwrap().iter();
+    let turned = events.find(|event| event["event"] == "proposal_rejected");
+    row["turned_down"] = turned.map_or(Value::Null, |event| event["detail"]["why"].clone());
+    row
 }
 
 #[test]
@@ -1369,6 +1464,58 @@ fn a_job_is_proven_with_its_own_files_when_another_test_of_the_project_fails() {
     let real = json!({"code":"new\n","check":"grep -q new code\n"});
     let job = job_in(&project, &files, real);
     assert_eq!(job["status"], "verified", "{job}");
+}
+
+/// What is not in the folder of a job can still be in the project, and there it has to go too.
+#[test]
+fn a_change_can_take_a_file_away_but_not_the_test_that_it_has_to_bring() {
+    let project = [("code", "old\n"), ("unused", "x\n"), ("check", "true\n")];
+    let files = ["code", "unused", "check"];
+    let test = "test ! -e unused\n";
+    let job = job_in(&project, &files, json!({"unused":null,"check":test}));
+    assert_eq!(job["status"], "verified", "{job}");
+    // That is no reason to wait, and the next try can do better.
+    let job = job_in(&project, &files, json!({"code":"new\n","check":null}));
+    assert_eq!(job["status"], "failed", "{job}");
+    // The Spool in a sandbox can be one that knows nothing of this.
+    let old = "case \"$*\" in *--gone*) exit 2;; esac; exec \"$@\"";
+    for (inside, status) in [
+        (&["env"][..], "verified"),
+        (&["sh", "-c", old, "sh"], "failed"),
+    ] {
+        let edits = json!({"unused":null,"check":test});
+        let job = job_with(&project, &files, edits, inside);
+        assert_eq!(job["status"], status, "{job}");
+        let why = job["turned_down"].as_str().unwrap_or_default();
+        let told = why.contains("It deleted unused.") && why.contains("an older Spool");
+        assert_eq!(told, status == "failed", "{job}");
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let app = root.join("app");
+    git_repo(&app);
+    put(&app, &project);
+    let git = |args: &str| {
+        let mut git = Command::new("git");
+        git.current_dir(&app).args(args.split(' '));
+        assert!(git.status().unwrap().success(), "{args}");
+    };
+    git("add --all");
+    git("-c user.name=t -c user.email=t@example.test commit --quiet --message more");
+    put(&root.join("original"), &project);
+    put(&root.join("changed"), &[("code", "old\n"), ("check", test)]);
+    for more in ["--part", "--project ../app --at main --memory ../memory"] {
+        let args = format!(
+            "prove --original ../original --gone unused --test-file check {more} -- sh check"
+        );
+        let mut prove = spool();
+        prove
+            .current_dir(root.join("changed"))
+            .env("XDG_CACHE_HOME", root.join("cache"));
+        let out = prove.args(args.split(' ')).output().unwrap();
+        assert_eq!(said(&out)["status"], "proven", "{more}: {out:?}");
+    }
 }
 
 #[test]

@@ -71,7 +71,7 @@ pub(super) fn read(q: &Queue, ids: &[String], snapshot: Option<&Ledger>) -> Vec<
     };
     let found = spread(ids, |id| match copy(id) {
         Some(e) => (Ok(e), true),
-        None => (q.get_at(id, snapshot), false),
+        None => (q.usable(id, snapshot), false),
     });
     let new = |(e, copied): &(Result<Entry>, bool)| !copied && e.as_ref().is_ok_and(Entry::closed);
     let new = found.iter().zip(ids).filter(|(row, _)| new(row));

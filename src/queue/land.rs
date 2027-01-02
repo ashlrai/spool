@@ -2,8 +2,8 @@
 //! are checked together. What does not go with the others is left out, and the
 //! answer says why.
 use super::{
-    improve::{line, title, unlinked},
-    tree::{Landing, Tree, Trial, as_kept},
+    improve::{below, title, unlinked},
+    tree::{Landing, Tree, Trial, as_kept, kept_as},
     *,
 };
 use crate::{Permissions, checks, engine::Engine, init::cd, transport};
@@ -108,7 +108,7 @@ impl Queue<'_> {
 pub(super) fn both_add(base: &str, one: &str, two: &str) -> Result<Option<String>> {
     // No line of a file begins like this, so none is taken for one of these marks.
     const WIDTH: usize = 77;
-    let dir = tempfile::tempdir()?;
+    let dir = crate::storage::Folder::new()?;
     let mut args = vec!["merge-file".to_owned(), "-p".into(), "--diff3".into()];
     args.push(format!("--marker-size={WIDTH}"));
     for (name, text) in [("one", one), ("base", base), ("two", two)] {
@@ -166,6 +166,9 @@ impl Job {
                     gone.display()
                 );
             }
+            if let Some(why) = checks::unreadable(&root)? {
+                bail!(why);
+            }
             bail!(
                 "run this in the project that the job is for, since {} is not in a Git repository",
                 root.display()
@@ -179,7 +182,7 @@ impl Job {
             let mut above = above.filter(|dir| *dir != Path::new(""));
             above.any(|dir| root.join(dir).join(".git").exists())
         };
-        if let Some(name) = after.keys().find(other) {
+        if let Some(name) = before.keys().find(other) {
             bail!(
                 "{name} is in a submodule or another Git repository, so it cannot land here. `spool queue patch {}` gives you the change",
                 entry.id
@@ -188,7 +191,7 @@ impl Job {
         let changed = |files: &Map<String>| {
             let new = files
                 .iter()
-                .filter(|(name, _)| before[*name] != after[*name]);
+                .filter(|(name, _)| before.get(*name) != after.get(*name));
             new.map(|(name, text)| (format!("{prefix}{name}"), text.clone()))
                 .collect()
         };
@@ -207,12 +210,15 @@ impl Job {
     /// The same job, for a branch that has the change it was made instead of. What is
     /// there then is that change, and not the files that both started from.
     fn instead_of(&self, old: Self) -> Self {
-        let (mut before, mut after) = (self.before.clone(), old.before);
         // A file that only the old one changed goes back to how it was.
-        before.extend(old.after);
-        after.extend(self.after.clone());
-        after.retain(|name, text| before[name] != *text);
-        before.retain(|name, _| after.contains_key(name));
+        let before = with_edits(&self.before, &edits_between(&old.before, &old.after));
+        let after = with_edits(&old.before, &edits_between(&self.before, &self.after));
+        let changed = edits_between(&before, &after);
+        let changed = |files: Map<String>| {
+            let files = files.into_iter();
+            files.filter(|(name, _)| changed.contains_key(name))
+        };
+        let (before, after) = (changed(before).collect(), changed(after).collect());
         Self {
             before,
             after,
@@ -220,20 +226,33 @@ impl Job {
         }
     }
 
+    /// The files that it changes, also those that are gone or new with it.
+    fn names(&self) -> BTreeSet<&String> {
+        self.before.keys().chain(self.after.keys()).collect()
+    }
+
+    /// A file that it began with and that it keeps. A commit has to have that.
+    fn uncommitted(&self, tree: &Tree) -> Option<&String> {
+        let mut kept = self.after.keys().filter(|n| self.before.contains_key(*n));
+        kept.find(|name| !tree.dir.join(name).is_file())
+    }
+
     fn base_check(&self, base: &BTreeMap<&str, Vec<u8>>) -> Value {
         let (mut present, mut review) = (vec![], vec![]);
-        for (name, after) in &self.after {
+        let names = self.names();
+        for name in &names {
             let content = base.get(name.as_str()).map(Vec::as_slice);
-            let there = content.unwrap_or_default();
-            let (before, after) = as_kept(there, &self.before[name], after);
-            if content == Some(after.as_bytes()) {
+            let text = |files: &Map<String>| files.get(*name).cloned();
+            let (before, after) = kept_as(content, text(&self.before), text(&self.after));
+            let is = |text: &Option<String>| content == text.as_ref().map(String::as_bytes);
+            if is(&after) {
                 present.push(name);
-            } else if content != Some(before.as_bytes()) {
+            } else if !is(&before) {
                 review.push(name);
             }
         }
         let id = &self.entry.id;
-        if present.len() == self.after.len() {
+        if present.len() == names.len() {
             return json!({"id":id,"status":"already_present"});
         }
         if present.is_empty() && review.is_empty() {
@@ -258,9 +277,10 @@ impl Job {
 
     fn message(&self) -> Result<String> {
         let (id, writer) = (&self.entry.id, self.entry.writer.as_deref());
-        let said = match line(&self.brief, 1200) {
-            brief if brief.is_empty() => format!("Land {id}"),
-            brief => unlinked(&format!("{}\n\n{brief}", title(&self.brief))),
+        let title = title(&self.brief);
+        let said = match below(&title, &self.brief) {
+            _ if title.is_empty() => format!("Land {id}"),
+            more => unlinked(format!("{title}\n\n{more}").trim_end()),
         };
         let (writer, mark) = (writer.unwrap_or("unknown"), self.mark()?);
         Ok(format!(
@@ -273,6 +293,10 @@ impl Job {
     fn beside(&self, tree: &Tree, commit: &str) -> Result<Option<Self>> {
         let mut new = self.clone();
         let mut any = false;
+        // There is no beside for a file that is gone.
+        if self.before.len() != self.after.len() {
+            return Ok(None);
+        }
         for name in self.after.keys() {
             let there = tree.git(&["cat-file", "blob", &format!("{commit}:{name}")], &[])?;
             let Ok(there) = String::from_utf8(there.stdout) else {
@@ -319,7 +343,7 @@ impl Job {
             let own = name.strip_prefix(&self.prefix);
             own.is_some_and(|name| self.mission.files.iter().any(|file| file == name))
         };
-        other.after.keys().any(reads)
+        other.names().into_iter().any(reads)
     }
 
     /// Its own check on another commit. None if it cannot run there.
@@ -376,9 +400,10 @@ impl Job {
     ) -> Result<(&'static str, Value)> {
         let id = &self.entry.id;
         // A job can start from a file that nobody committed.
-        for name in self.after.keys() {
-            let there = tree.dir.join(name).is_file();
-            ensure!(there, "{name} is not committed");
+        if let Some(name) = self.uncommitted(tree) {
+            // One that was there has gone with a job that landed before this one.
+            let was = tree.git(&["cat-file", "-e", &format!("{base}:{name}")], &[])?;
+            ensure!(was.success, "{name} is not committed");
         }
         let (mut there, mut tried) = (false, String::new());
         let patch = tree.change(&self.before, &self.after)?;
@@ -412,8 +437,11 @@ impl Job {
                     return job.land(queue, pool, tree, (base, gone, lacks), true);
                 }
                 let mut files = vec![];
-                for name in self.after.keys() {
-                    let one = |all: &Map<String>| Map::from([(name.clone(), all[name].clone())]);
+                for name in self.names() {
+                    let one = |all: &Map<String>| {
+                        let text = all.get(name).map(|text| (name.clone(), text.clone()));
+                        text.into_iter().collect()
+                    };
                     let part = tree.change(&one(&self.before), &one(&self.after))?;
                     if !part.is_empty() && !tree.fits(&part, "HEAD")? {
                         files.push(name);
@@ -450,7 +478,7 @@ fn together(
     if jobs.len() < 2 || !tree.planned(&head)? {
         return Ok(rows);
     }
-    let known = |job: &&&Job| job.after.keys().all(|name| tree.dir.join(name).is_file());
+    let known = |job: &&&Job| job.uncommitted(tree).is_none();
     let mut jobs: Vec<_> = jobs.iter().filter(known).copied().collect();
     let made = loop {
         let made = pile(tree, &head, &jobs)?;
@@ -706,7 +734,7 @@ fn landed(tree: &Tree, range: &str) -> Result<Vec<(String, String, String)>> {
 fn plan(repo: &Path, base: &str, jobs: &[Job], left_out: Vec<Value>) -> Result<Value> {
     let mut files = BTreeMap::<_, Vec<_>>::new();
     for job in jobs {
-        for name in job.after.keys() {
+        for name in job.names() {
             files.entry(name).or_default().push(&job.entry.id);
         }
     }
@@ -767,8 +795,15 @@ pub(super) fn run(queue: &Queue, pool: &Pool, opts: Options) -> Result<Value> {
     let name = opts.onto.as_deref().unwrap_or("HEAD");
     let args = ["rev-parse", "--verify", &format!("{name}^{{commit}}")];
     let base = transport::project_git(repo, &args, &[], None)?;
-    ensure!(base.success, "there is no commit called {name}");
+    ensure!(
+        base.success,
+        match name {
+            "HEAD" => "commit your project first".to_owned(),
+            name => format!("there is no commit called {name}"),
+        }
+    );
     let base = String::from_utf8(base.stdout)?.trim().to_owned();
+    improve::complete(repo, &base)?;
     if opts.plan {
         return plan(repo, &base, &jobs, left_out);
     }

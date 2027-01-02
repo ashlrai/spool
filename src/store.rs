@@ -585,8 +585,8 @@ impl Reservation {
             crate::activity::alive(&dir)
         };
         let late = self.until.is_some_and(|end| end <= now());
-        if works != late {
-            return works;
+        if works && !late {
+            return true;
         }
         match own_record(&dir, run) {
             // While a computer sleeps its calls stand still, so the Spool that
@@ -605,15 +605,16 @@ impl Reservation {
             // It has joined, or nothing was sent.
             return true;
         };
+        let mut notes = workers(&rec.events[call])
+            .map(|id| crate::trace::path(dir, call, id).with_extension("group"));
+        // Nobody else ends one here that goes on, and the next one would work beside it.
+        if self.end(rec) <= now() {
+            return notes.all(|note| crate::transport::overdue(&note));
+        }
         // An agent on this computer can be looked for, unless somebody waited
         // for its answer and still could not tell how it went.
         let mut since = rec.events[call..].iter();
-        self.end(rec) <= now()
-            || since.all(|e| e["event"] != "unknown")
-                && workers(&rec.events[call]).all(|id| {
-                    let steps = crate::trace::path(dir, call, id);
-                    crate::transport::ended(&steps.with_extension("group"))
-                })
+        since.all(|e| e["event"] != "unknown") && notes.all(|note| crate::transport::ended(&note))
     }
 
     pub(crate) fn wait(&self, rec: &Record) -> String {
@@ -1203,13 +1204,48 @@ pub(crate) fn patient(state: &Path, seconds: u64) {
     PATIENT.fetch_max(now().saturating_add(seconds), Ordering::AcqRel);
 }
 
+/// How many calls of this process are open, and when the last one that is over ended.
+static OPEN: AtomicU64 = AtomicU64::new(0);
+static ANSWERED: AtomicU64 = AtomicU64::new(0);
+
+/// An agent works for this process as long as this is there.
+pub(crate) struct Call;
+
+impl Call {
+    pub(crate) fn begin() -> Self {
+        OPEN.fetch_add(1, Ordering::AcqRel);
+        Self
+    }
+}
+
+impl Drop for Call {
+    fn drop(&mut self) {
+        ANSWERED.store(now(), Ordering::Release);
+        OPEN.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Whether an agent still works for this shift, or answered so lately that its answer may not
+/// be written down yet. What it did is paid, so whatever asked the shift to end waits for
+/// that. Only a further `stop` does not.
+fn answers_come(queue: &Path) -> bool {
+    const RECEIPT: u64 = 300;
+    static STOPPED: OnceLock<Option<u64>> = OnceLock::new();
+    let stops = || read::<u64>(&queue.join("stop-generation.json")).ok();
+    let again = queue.join("stop").exists() && *STOPPED.get_or_init(stops) != stops();
+    let open = OPEN.load(Ordering::Acquire) > 0;
+    OWN.get().is_some()
+        && !again
+        && (open || !went_by(ANSWERED.load(Ordering::Acquire), RECEIPT, now()))
+}
+
 fn waits(state: &Path, err: &anyhow::Error) -> bool {
     static SAID: AtomicU64 = AtomicU64::new(0);
     let queue = state.join("queue");
-    if now() >= PATIENT.load(Ordering::Acquire)
+    let ends = now() >= PATIENT.load(Ordering::Acquire)
         || crate::queue::ENDED.load(Ordering::Acquire) > 0
-        || queue.join("stop").exists()
-    {
+        || queue.join("stop").exists();
+    if ends && !answers_come(&queue) {
         return false;
     }
     // Every thread comes here every few seconds.
@@ -1318,6 +1354,10 @@ pub struct Record {
     /// What the map told a leader after each round. A resumed one reads the same.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub looked: std::collections::BTreeMap<u8, Value>,
+    /// What writers had changed when their plan or their time ran out, the last one at the end.
+    /// Whoever finishes the work empties this. No check saw it, and it is nobody's proposal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unfinished: Vec<crate::spec::Map<Option<String>>>,
 }
 
 /// A record up to its replies. They are most of it and come after all that a
@@ -1386,6 +1426,7 @@ pub fn valid_stage(stage: &str) -> bool {
             | "proposal_json"
             | "proposal_shape"
             | "reply_size"
+            | "context"
             | "refused"
     )
 }
@@ -1622,14 +1663,26 @@ impl Record {
 
     pub(crate) fn check_candidate(&self, dir: &Path) -> Result<()> {
         if self.candidate_sha256.is_some() {
-            holds(&dir.join("candidate"), self.checked()?)
-                .context("verified candidate has changed")?;
+            let candidate = dir.join("candidate");
+            let (mut there, mut gone) = (Map::new(), vec![]);
+            for (name, text) in self.checked()? {
+                match text {
+                    Some(text) => _ = there.insert(name.clone(), text.clone()),
+                    None => gone.push(name),
+                }
+            }
+            let back = |name: &&String| candidate.join(name).symlink_metadata().is_ok();
+            let all = holds(&candidate, &there).and_then(|()| match gone.into_iter().find(back) {
+                Some(name) => bail!("{name} is there again"),
+                None => Ok(()),
+            });
+            all.context("verified candidate has changed")?;
         }
         Ok(())
     }
 
-    /// The files that the answer wrote which the last check saw.
-    pub(crate) fn checked(&self) -> Result<&Map<String>> {
+    /// What the answer changed that the last check saw.
+    pub(crate) fn checked(&self) -> Result<&Map<Option<String>>> {
         let check = self.events.iter().rev().find(|e| e["event"] == "check");
         let step = check.context("missing check")?["detail"]["step"].as_u64();
         let prefix = format!("{}-writer-", step.context("missing attempt")?);

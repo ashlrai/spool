@@ -15,7 +15,7 @@ from unittest.mock import patch
 import messages_bus as bus
 
 
-BIN = Path(os.getenv("SPOOL_BIN", "target/debug/spool")).absolute()
+BIN = Path(os.getenv("SPOOL_BIN", "target/debug/spool")).resolve()
 ROUTE = dict(transport="imessage", workspace="local", target="instinct")
 BODY = "PRIVATE_HANDOFF\n\t$HOME 👋 «résumé»\r\n"
 # The line ends of Windows become plain ones when a message is written.
@@ -75,6 +75,47 @@ class PacketTests(unittest.TestCase):
                 with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
                     bus.packet(self.args, "preview")
 
+    def test_emoji_checks_do_not_copy_growing_prefixes(self):
+        class Counted(str):
+            copied = 0
+
+            def __getitem__(self, key):
+                value = super().__getitem__(key)
+                if isinstance(key, slice):
+                    self.copied += len(value)
+                return value
+
+        body = Counted("\U0001f3f3\ufe0f\u200d\U0001f308" * 256)
+        self.assertEqual(bus.seen(body), "\U0001f3f3\U0001f308" * 256)
+        self.assertLessEqual(body.copied, len(body))
+
+    def test_joiner_checks_do_not_reread_variation_selector_runs(self):
+        class Counted(str):
+            def __getitem__(self, key):
+                value = super().__getitem__(key)
+                self.reads += len(value)
+                return value
+
+        unit = "🙂" + "\ufe0f" * 32 + "\u200d🙂"
+        body = Counted(unit * 8)
+        body.reads = 0
+        self.assertEqual(bus.seen(body), ("🙂" + "\ufe0f" * 31 + "🙂") * 8)
+        self.assertLessEqual(body.reads, len(body) // 4)
+
+    def test_emoji_checks_look_up_each_distinct_character_category_once(self):
+        body = "\U0001f3f3\ufe0f\u200d\U0001f308" * 256
+        with patch.object(bus.unicodedata, "category",
+                          wraps=bus.unicodedata.category) as counted:
+            self.assertEqual(bus.seen(body), "\U0001f3f3\U0001f308" * 256)
+        self.assertEqual(counted.call_count, 2)
+
+    def test_joiner_checks_skip_category_lookup_outside_emoji_range(self):
+        body = "".join(chr(0x400 + index) + "\u200d" for index in range(64))
+        with patch.object(bus.unicodedata, "category",
+                          wraps=bus.unicodedata.category) as counted:
+            self.assertEqual(bus.seen(body), body)
+        self.assertEqual(counted.call_count, 0)
+
     def test_a_heart_a_keycap_and_a_family_go_out(self):
         for text in ["Thanks \u2764\ufe0f", "1\ufe0f\u20e3 first the test", "\U0001f469\u200d\U0001f4bb is on it",
                      "\U0001f468\U0001f3fd\u200d\U0001f4bb \U0001f3f3\ufe0f\u200d\U0001f308 \u2139\ufe0f \u203c\ufe0f"]:
@@ -82,7 +123,10 @@ class PacketTests(unittest.TestCase):
             with self.subTest(text), patch.object(bus.subprocess, "run", return_value=output):
                 self.assertEqual(bus.packet(self.args, "preview")["text"], text)
         # Behind a letter, or one after the other, they could hide a text.
-        for text, sign in [("a\ufe0fb", "U+FE0F"), ("1\ufe0f now", "U+FE0F"), ("a\u200db", "U+200D"),
+        for text, sign in [("\ufe0f\u20e3", "U+FE0F"), ("\ufe0e\u20e3", "U+FE0E"),
+                           ("1\ufe0e\u20e3", "U+FE0E"), ("a\ufe0fb", "U+FE0F"),
+                           ("1\ufe0f now", "U+FE0F"), ("\u2010\ufe0f", "U+FE0F"),
+                           ("a\u200db", "U+200D"),
                            ("\u2764\ufe0f\ufe0f", "U+FE0F"), ("\u2764\ufe0f\u200d now", "U+200D"),
                            ("\u2764\u200d\u200d\u2764", "U+200D"), ("now\u200b", "U+200B ZERO WIDTH SPACE")]:
             output = SimpleNamespace(returncode=0, stdout=json.dumps(dict(self.row, text=text)).encode())
@@ -91,12 +135,42 @@ class PacketTests(unittest.TestCase):
                     bus.packet(self.args, "preview")
                 self.assertTrue(held.exception.sign.startswith(sign), held.exception.sign)
 
+    def test_joiners_cannot_hide_between_non_emoji_symbols(self):
+        text = "\u2194\u200d\u2195"
+        data = json.dumps(dict(self.row, text=text)).encode()
+        output = SimpleNamespace(returncode=0, stdout=data)
+        with patch.object(bus.subprocess, "run", return_value=output):
+            with self.assertRaisesRegex(bus.Hold, "invalid_packet") as held:
+                bus.packet(self.args, "preview")
+        self.assertEqual(held.exception.sign, "U+200D ZERO WIDTH JOINER")
+
+    def test_arrows_join_only_inside_an_emoji_sequence(self):
+        text = "\U0001f642\u200d\u2194\ufe0f"
+        data = json.dumps(dict(self.row, text=text)).encode()
+        output = SimpleNamespace(returncode=0, stdout=data)
+        with patch.object(bus.subprocess, "run", return_value=output):
+            self.assertEqual(bus.packet(self.args, "preview")["text"], text)
+        data = json.dumps(dict(self.row, text="\u21e6\u200d\u21e8")).encode()
+        output = SimpleNamespace(returncode=0, stdout=data)
+        with patch.object(bus.subprocess, "run", return_value=output):
+            with self.assertRaisesRegex(bus.Hold, "invalid_packet") as held:
+                bus.packet(self.args, "preview")
+        self.assertEqual(held.exception.sign, "U+200D ZERO WIDTH JOINER")
+
     def test_combining_grapheme_joiner_is_rejected_before_the_shortcut(self):
         data = json.dumps(dict(self.row, text="approve\u034f now")).encode()
         output = SimpleNamespace(returncode=0, stdout=data)
         with patch.object(bus.subprocess, "run", return_value=output):
             with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
                 bus.packet(self.args, "preview")
+
+    def test_khmer_inherent_vowels_are_rejected_before_the_shortcut(self):
+        for text in ["approve\u17b4 now", "approve\u17b5 now"]:
+            data = json.dumps(dict(self.row, text=text)).encode()
+            output = SimpleNamespace(returncode=0, stdout=data)
+            with patch.object(bus.subprocess, "run", return_value=output):
+                with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
+                    bus.packet(self.args, "preview")
 
     def test_braille_blank_is_rejected_before_the_shortcut(self):
         data = json.dumps(dict(self.row, text="approve\u2800now")).encode()
@@ -114,7 +188,8 @@ class PacketTests(unittest.TestCase):
                     bus.packet(self.args, "preview")
 
     def test_variation_selectors_are_rejected_before_the_shortcut(self):
-        for text in ["approve\ufe00 now", "approve\ufe0f now",
+        for text in ["approve\u180b now", "approve\u180c now", "approve\u180d now",
+                     "approve\ufe00 now", "approve\ufe0f now",
                      "approve\U000e0100 now", "approve\U000e01ef now"]:
             data = json.dumps(dict(self.row, text=text)).encode()
             output = SimpleNamespace(returncode=0, stdout=data)
@@ -129,6 +204,22 @@ class PacketTests(unittest.TestCase):
             with patch.object(bus.subprocess, "run", return_value=output):
                 with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
                     bus.packet(self.args, "preview")
+
+    def test_ascii_body_skips_the_hidden_marker_search(self):
+        class Counted(str):
+            searches = []
+
+            def __contains__(self, mark):
+                self.searches.append(mark)
+                return super().__contains__(mark)
+
+        text = Counted("a" * 4096)
+        row = dict(self.row, text=text)
+        output = SimpleNamespace(returncode=0, stdout=json.dumps(row).encode())
+        with patch.object(bus.subprocess, "run", return_value=output):
+            with patch.object(bus.json, "loads", return_value=row):
+                self.assertEqual(bus.packet(self.args, "preview")["text"], text)
+        self.assertEqual(Counted.searches, [])
 
     def test_ascii_body_skips_unicode_category_lookup(self):
         text = "a" * 4096
@@ -156,6 +247,22 @@ class PacketTests(unittest.TestCase):
 
     def test_category_checks_collect_only_non_ascii_characters(self):
         text = "".join(chr(index) for index in range(32, 127)) + "\u00a0" * 10
+        data = json.dumps(dict(self.row, text=text)).encode()
+        output = SimpleNamespace(returncode=0, stdout=data)
+        collected = []
+
+        def counting_set(items=()):
+            kept = set(items)
+            collected.append(len(kept))
+            return kept
+
+        with patch.object(bus.subprocess, "run", return_value=output), \
+                patch.object(bus, "set", counting_set, create=True):
+            self.assertEqual(bus.packet(self.args, "preview")["text"], text)
+        self.assertEqual(collected, [1])
+
+    def test_category_checks_skip_printable_non_ascii_characters(self):
+        text = "".join(chr(0xAC00 + index) for index in range(1024)) + "\u00a0" * 10
         data = json.dumps(dict(self.row, text=text)).encode()
         output = SimpleNamespace(returncode=0, stdout=data)
         collected = []
@@ -248,7 +355,8 @@ class PacketTests(unittest.TestCase):
                    "--id", "task", "--target", "instinct", "submit", "--expect", "b" * 64,
                    "--confirm", "instinct"]
             for data in [b"", json.dumps(self.row).encode()[:-1], b"\xff", b"[" * 20000,
-                         json.dumps(dict(self.row, text="a\ud800")).encode()]:
+                         json.dumps(dict(self.row, text="a\ud800")).encode(),
+                         json.dumps(dict(self.row, text="a" * 1024 + "\ud800")).encode()]:
                 stdout = io.StringIO()
                 with patch.object(bus, "available", return_value=True), \
                         patch.object(bus.subprocess, "run", return_value=SimpleNamespace(
@@ -259,8 +367,9 @@ class PacketTests(unittest.TestCase):
                     "next": ("The engine returned a malformed or disallowed message packet, so this "
                              "run wrote no claim and sent nothing. Confirm that --spool is a "
                              "compatible spool binary and that the queued message text is neither empty "
-                             "nor whitespace-only, stays within 4096 UTF-8 bytes, and has no invisible "
-                             "characters or control characters other than tab, line feed, or carriage "
+                             "nor whitespace-only, stays within 4096 UTF-8 bytes, and has no invisible or "
+                             "private-use characters, characters unknown to this Python's Unicode data, "
+                             "or control characters other than tab, line feed, or carriage "
                              "return, then retry.")})
                 self.assertEqual(runner.call_count, 1)
                 self.assertIn("preview", runner.call_args[0][0])
@@ -302,6 +411,22 @@ class PacketTests(unittest.TestCase):
             result = json.loads(stdout.getvalue())
             self.assertEqual(result["reason"], "invalid_packet")
             self.assertIn("neither empty nor whitespace-only", result["next"])
+
+    def test_guidance_says_why_a_private_use_character_is_held(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            engine.touch(mode=0o700)
+            cmd = ["--spool", str(engine), "--pool", str(engine), "--expect-pool", "a" * 64,
+                   "--id", "task", "--target", "instinct", "preview"]
+            data = json.dumps(dict(self.row, text="sent from \uf8ff")).encode()
+            output = SimpleNamespace(returncode=0, stdout=data)
+            stdout = io.StringIO()
+            with patch.object(bus.subprocess, "run", return_value=output), redirect_stdout(stdout):
+                self.assertEqual(bus.main(cmd), 2)
+            result = json.loads(stdout.getvalue())
+            self.assertEqual(result["reason"], "invalid_packet")
+            self.assertIn("private-use characters", result["next"])
+            self.assertIn("unknown to this Python's Unicode data", result["next"])
 
     def test_engine_refusal_says_nothing_was_sent_and_how_to_see_why(self):
         with tempfile.TemporaryDirectory() as root:
@@ -409,6 +534,41 @@ class PacketTests(unittest.TestCase):
         self.assertIn("Do not submit again", result["next"])
         self.assertIn("queue it as a new message only if it is absent", result["next"])
 
+    def test_missing_shortcut_runner_after_claim_reports_nothing_sent(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            engine.touch(mode=0o700)
+            self.args.__dict__.update(action="submit", confirm="instinct", spool=engine, pool=engine)
+            packet = SimpleNamespace(returncode=0, stdout=json.dumps(self.row).encode())
+            outputs = [packet, packet, FileNotFoundError("PRIVATE")]
+            with patch.object(bus, "available", return_value=True), \
+                    patch.object(bus.subprocess, "run", side_effect=outputs) as runner:
+                code, result = bus.bridge(self.args)
+        self.assertEqual(code, 2)
+        self.assertEqual(result["state"], "submitted")
+        self.assertTrue(result["check_local_receipt"])
+        self.assertIn("sent nothing", result["next"])
+        self.assertIn("/usr/bin/shortcuts list", result["next"])
+        self.assertIn("Do not submit again", result["next"])
+        self.assertNotIn("PRIVATE", result["next"])
+        self.assertEqual(runner.call_count, 3)
+
+    def test_denied_shortcut_runner_after_claim_reports_nothing_sent(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            engine.touch(mode=0o700)
+            self.args.__dict__.update(action="submit", confirm="instinct", spool=engine, pool=engine)
+            packet = SimpleNamespace(returncode=0, stdout=json.dumps(self.row).encode())
+            outputs = [packet, packet, PermissionError("PRIVATE")]
+            with patch.object(bus, "available", return_value=True), \
+                    patch.object(bus.subprocess, "run", side_effect=outputs):
+                code, result = bus.bridge(self.args)
+        self.assertEqual(code, 2)
+        self.assertEqual(result["state"], "submitted")
+        self.assertIn("permission was denied", result["next"])
+        self.assertIn("sent nothing", result["next"])
+        self.assertNotIn("PRIVATE", result["next"])
+
     def test_unexpected_error_after_claim_reports_submitted(self):
         with tempfile.TemporaryDirectory() as root:
             engine = Path(root) / "spool"
@@ -459,14 +619,18 @@ class PacketTests(unittest.TestCase):
         self.assertIn("nothing was sent", result["next"])
         self.assertIn("claim may have been written", result["next"])
         self.assertIn("Check the local receipt", result["next"])
+        self.assertIn("deliveries", result["next"])
+        self.assertIn("SPOOL --pool POOL bus status", result["next"])
+        self.assertIn("do not retry the same message", result["next"])
 
     def test_oversized_body_is_rejected_without_scanning_it(self):
-        data = json.dumps(dict(self.row, text="a" * 30000)).encode()
-        with patch.object(bus.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=data)), \
-                patch.object(bus.re, "search", wraps=bus.re.search) as scan:
-            with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
-                bus.packet(self.args, "preview")
-        self.assertEqual(scan.call_count, 0)
+        for text in ("a" * 30000, "💡" * 1025):
+            data = json.dumps(dict(self.row, text=text)).encode()
+            with patch.object(bus.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=data)), \
+                    patch.object(bus.re, "search", wraps=bus.re.search) as scan:
+                with self.assertRaisesRegex(bus.Hold, "invalid_packet"):
+                    bus.packet(self.args, "preview")
+            self.assertEqual(scan.call_count, 0)
 
     def test_missing_shortcut_is_held_before_any_claim(self):
         name = b"Spool iMessage - instinct"
@@ -623,6 +787,18 @@ class PacketTests(unittest.TestCase):
                 self.assertEqual(len(calls), 3)
                 self.assertTrue(all("preview" in argv for argv in calls))
 
+    def test_unknown_action_cannot_claim_a_reviewed_message(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            engine.touch(mode=0o700)
+            self.args.__dict__.update(action="status", confirm="instinct", spool=engine, pool=engine)
+            output = SimpleNamespace(returncode=0, stdout=json.dumps(self.row).encode())
+            with patch.object(bus, "available", return_value=True), \
+                    patch.object(bus.subprocess, "run", return_value=output) as runner:
+                with self.assertRaisesRegex(bus.Hold, "review_required"):
+                    bus.bridge(self.args)
+            runner.assert_not_called()
+
     def test_unconfirmed_review_says_nothing_was_sent_and_how_to_submit(self):
         with tempfile.TemporaryDirectory() as root:
             engine = Path(root) / "spool"
@@ -741,6 +917,38 @@ class PacketTests(unittest.TestCase):
                         bus.bridge(self.args)
                 self.assertEqual(listed.call_count, expected_calls)
 
+    def test_parent_traversal_paths_are_rejected_without_lstat(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            sub = Path(root) / "sub"
+            sub.mkdir()
+            engine.touch(mode=0o700)
+            traversing = sub / ".." / "spool"
+            for spool, pool, expected_calls in [(traversing, engine, 0),
+                                                (engine, traversing, 1)]:
+                self.args.__dict__.update(action="preview", spool=spool, pool=pool)
+                with patch.object(bus.os, "lstat", wraps=bus.os.lstat) as listed:
+                    with self.assertRaisesRegex(bus.Hold, "invalid_paths"):
+                        bus.bridge(self.args)
+                self.assertEqual(listed.call_count, expected_calls)
+
+    def test_parent_traversal_guidance_names_dot_dot_segments(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            sub = Path(root) / "sub"
+            sub.mkdir()
+            engine.touch(mode=0o700)
+            traversing = sub / ".." / "spool"
+            cmd = ["--spool", str(traversing), "--pool", str(engine), "--expect-pool", "a" * 64,
+                   "--id", "task", "--target", "instinct", "preview"]
+            stdout = io.StringIO()
+            with patch.object(bus.subprocess, "run") as runner, redirect_stdout(stdout):
+                self.assertEqual(bus.main(cmd), 2)
+            result = json.loads(stdout.getvalue())
+            self.assertEqual(result["reason"], "invalid_paths")
+            self.assertIn("without '..' segments", result["next"])
+            runner.assert_not_called()
+
     def test_foreign_owned_trusted_files_are_held_before_the_engine_runs(self):
         with tempfile.TemporaryDirectory() as root:
             engine = Path(root) / "spool"
@@ -808,6 +1016,34 @@ class PacketTests(unittest.TestCase):
                 self.assertIn("remove write permission for the group and others", result["next"])
                 runner.assert_not_called()
 
+    def test_setuid_or_setgid_trusted_files_are_held_before_the_engine_runs(self):
+        with tempfile.TemporaryDirectory() as root:
+            engine = Path(root) / "spool"
+            pool = Path(root) / "pool.json"
+            engine.touch(mode=0o700)
+            pool.touch()
+            real_lstat = os.lstat
+            cmd = ["--spool", str(engine), "--pool", str(pool), "--expect-pool", "a" * 64,
+                   "--id", "task", "--target", "instinct", "preview"]
+            for target in (engine, pool):
+                for bit in (bus.stat.S_ISUID, bus.stat.S_ISGID):
+                    def elevated_mode(path, target=target, bit=bit):
+                        fields = list(real_lstat(path))
+                        if Path(path) == target:
+                            fields[0] |= bit
+                        return os.stat_result(fields)
+
+                    stdout = io.StringIO()
+                    with patch.object(bus.os, "lstat", side_effect=elevated_mode), \
+                            patch.object(bus.subprocess, "run") as runner, redirect_stdout(stdout):
+                        self.assertEqual(bus.main(cmd), 2)
+                    result = json.loads(stdout.getvalue())
+                    self.assertEqual(result["reason"], "invalid_paths")
+                    self.assertIn("wrote no claim and sent nothing", result["next"])
+                    self.assertIn("not setuid or setgid", result["next"])
+                    self.assertIn("clear the setuid and setgid bits", result["next"])
+                    runner.assert_not_called()
+
     def test_invalid_engine_says_nothing_was_sent_and_how_to_fix_it(self):
         with tempfile.TemporaryDirectory() as root:
             engine = Path(root) / "not-spool"
@@ -829,6 +1065,7 @@ class PacketTests(unittest.TestCase):
             ["--expect-pool", "not-a-digest", "--id", "task", "--target", "instinct"],
             ["--expect-pool", "a" * 64, "--id", "_bad", "--target", "instinct"],
             ["--expect-pool", "a" * 64, "--id", "task", "--target", "user@example.invalid"],
+            ["--expect-pool", "a" * 64, "--id", "task", "--target", "1team"],
         ]:
             cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", *scope, "preview"]
             stdout = io.StringIO()
@@ -838,8 +1075,44 @@ class PacketTests(unittest.TestCase):
             self.assertEqual(result["reason"], "invalid_scope")
             self.assertIn("wrote no claim and sent nothing", result["next"])
             self.assertIn("64-character lowercase hex pool_sha256", result["next"])
-            self.assertIn("lowercase local alias", result["next"])
+            self.assertIn("1 to 64 ASCII letters, digits, hyphens or underscores", result["next"])
+            self.assertIn("Start --id with a letter or digit", result["next"])
+            self.assertIn("lowercase local alias starting with a letter", result["next"])
             runner.assert_not_called()
+
+    def test_missing_or_closed_stdout_after_submit_reports_the_outcome(self):
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "submit", "--expect",
+               "b" * 64, "--confirm", "instinct"]
+        class Unusable:
+            closed = False
+
+            def write(self, text):
+                raise ValueError("closed")
+
+            def flush(self):
+                pass
+
+            def close(self):
+                raise ValueError("closed")
+
+        closed = io.StringIO()
+        closed.close()
+        for stream in (None, closed, Unusable()):
+            def submit(args, stream=stream):
+                bus.sys.stdout = stream
+                return 0, {"state": "submitted", "text": "PRIVATE"}
+
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors, \
+                    patch.object(bus, "bridge", side_effect=submit):
+                self.assertEqual(bus.main(cmd), 2)
+            self.assertIn("state: submitted", errors.getvalue())
+            self.assertIn("Check the local receipt", errors.getvalue())
+            self.assertIn("deliveries", errors.getvalue())
+            self.assertIn("SPOOL --pool POOL bus status", errors.getvalue())
+            self.assertIn("if no claim was written", errors.getvalue())
+            self.assertIn("do not retry the same message", errors.getvalue())
+            self.assertNotIn("PRIVATE", errors.getvalue())
 
     def test_closed_output_pipe_still_reports_the_outcome(self):
         cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
@@ -900,6 +1173,17 @@ class PacketTests(unittest.TestCase):
             runner.assert_not_called()
             self.assertNotIn("PRIVATE", errors.getvalue())
 
+    def test_closed_standard_error_still_exits_for_invalid_arguments(self):
+        cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
+               "a" * 64, "--id", "task", "--target", "instinct", "preview", "--he"]
+        closed = io.StringIO()
+        closed.close()
+        with redirect_stderr(closed), patch.object(bus.subprocess, "run") as runner:
+            with self.assertRaises(SystemExit) as exited:
+                bus.main(cmd)
+        self.assertEqual(exited.exception.code, 2)
+        runner.assert_not_called()
+
     def test_preview_rejects_abbreviated_flags(self):
         cmd = ["--spool", "/trusted/spool", "--pool", "/trusted/pool.json", "--expect-pool",
                "a" * 64, "--id", "task", "--target", "instinct", "preview", "--he"]
@@ -924,6 +1208,8 @@ class PacketTests(unittest.TestCase):
             self.assertEqual(result["state"], "unavailable")
             self.assertTrue(result["check_local_receipt"])
             self.assertIn("Check the local receipt", result["next"])
+            self.assertIn("deliveries", result["next"])
+            self.assertIn("SPOOL --pool POOL bus status", result["next"])
             self.assertIn("do not retry the same message", result["next"])
             self.assertNotIn("PRIVATE", stdout.getvalue())
 

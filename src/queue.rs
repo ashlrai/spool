@@ -679,6 +679,17 @@ fn validate_id(id: &str) -> Result<()> {
     Ok(())
 }
 
+/// What the tests of a change have to show.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Shows {
+    /// A new one fails without it.
+    New,
+    /// They failed before already.
+    Failing,
+    /// They are the first ones, and find faults that are put into the code.
+    Faults,
+}
+
 pub(crate) struct Snapshot {
     pub(crate) mission: Mission,
     pub(crate) files: Map<String>,
@@ -691,6 +702,27 @@ pub(crate) struct Snapshot {
 fn origin(mission: &Mission, root: &Path) -> Option<(PathBuf, String)> {
     let named = || mission.source.at.clone().or_else(|| Source::of(root).at);
     mission.public.then(named).flatten()
+}
+
+/// A job makes a new file out of an empty one. So where it may write one that is not there yet,
+/// it gets its files from a folder of its own, for as long as this is kept.
+fn room_for_new(mission: &mut Mission) -> Result<Option<tempfile::TempDir>> {
+    let new = |name: &String| !mission.root.join(name).exists();
+    if !mission.writable.iter().any(new) {
+        return Ok(None);
+    }
+    let text = |name: &String| {
+        let text = match new(name) {
+            true => String::new(),
+            false => fs::read_to_string(mission.root.join(name))?,
+        };
+        Ok::<_, anyhow::Error>((name.clone(), text))
+    };
+    let files = mission.files.iter().map(text).collect::<Result<_>>()?;
+    let room = tempfile::tempdir()?;
+    crate::spec::materialize(room.path(), &files)?;
+    mission.root = room.path().into();
+    Ok(Some(room))
 }
 
 impl Snapshot {
@@ -963,10 +995,39 @@ impl Queue<'_> {
         {
             e.update_route(&rec);
             e.units = rec.units;
-            e.status = Status::Abandoned;
+            // Somebody cancelled it, and the shift was killed before it wrote that down.
+            let wish = self.wish(&e.run).filter(|wish| wish.exists());
+            e.status = wish.map_or(Status::Abandoned, |_| Status::Cancelled);
             e.reason = None;
         }
         Ok(e)
+    }
+    /// The same for a list, where an open job counts as one that nobody can read if its folder
+    /// is closed.
+    fn usable(&self, id: &str, snapshot: Option<&Ledger>) -> Result<Entry> {
+        let e = self.get_at(id, snapshot)?;
+        ensure!(!e.open() || !self.shut(id), "its folder is closed");
+        Ok(e)
+    }
+    /// Whether nothing can be written into the folder of this job, as into those of others.
+    fn shut(&self, id: &str) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let closed = |path: &Path| {
+                let path = std::ffi::CString::new(path.as_os_str().as_bytes());
+                let all = libc::W_OK | libc::X_OK;
+                // SAFETY: the path ends with a zero and lives as long as the call.
+                path.is_ok_and(|path| unsafe { libc::access(path.as_ptr(), all) } != 0)
+            };
+            closed(&self.path(id)) && !closed(&self.dir.join("jobs"))
+        }
+        // The rights of a folder do not say that on Windows.
+        #[cfg(not(unix))]
+        {
+            let _ = id;
+            false
+        }
     }
     fn entries(&self) -> Result<(Vec<Entry>, Vec<String>)> {
         self.entries_at(None)
@@ -1127,7 +1188,7 @@ impl Queue<'_> {
 
     pub(crate) fn active_entries(&self) -> Result<Vec<Entry>> {
         let ids = self.active_ids(true)?;
-        let found = spread(&ids, |id| self.get(id));
+        let found = spread(&ids, |id| self.usable(id, None));
         let mut entries = Vec::new();
         let mut stale = Vec::new();
         for (id, receipt) in ids.into_iter().zip(found) {
@@ -1438,7 +1499,7 @@ impl Queue<'_> {
         id: &str,
         pool: &Pool,
         mission: &Path,
-        (tests, failing): (&[String], bool),
+        (tests, shows): (&[String], Shows),
         note: &str,
         project: Option<([&Path; 3], Option<improve::Lot>, Option<u64>)>,
     ) -> Result<Value> {
@@ -1479,11 +1540,15 @@ impl Queue<'_> {
         }
         if tests.is_empty() {
             verify.push("--shorter".into());
-        } else if let Some(seconds) = project.as_ref().and_then(|(_, _, seconds)| *seconds) {
+        } else if let Some(seconds) = project.as_ref().and_then(|(_, _, seconds)| *seconds)
+            && shows != Shows::Faults
+        {
             verify.extend(["--parallel".into(), "--seconds".into(), seconds.to_string()]);
         }
-        if failing {
-            verify.push("--failing".into());
+        match shows {
+            Shows::New => {}
+            Shows::Failing => verify.push("--failing".into()),
+            Shows::Faults => verify.push("--planted".into()),
         }
         verify.push("--".into());
         verify.append(&mut mission.verify);
@@ -1501,9 +1566,9 @@ impl Queue<'_> {
         // Only the loop supplies optional history. A news job needs its whole note.
         mission.goal.push_str(note);
         // On the original files, prove always returns this hint before the first call.
-        let hint = match (tests.is_empty(), failing) {
+        let hint = match (tests.is_empty(), shows) {
             (true, _) => "not-shorter",
-            (_, true) => "tests-fail",
+            (_, Shows::Failing) => "tests-fail",
             _ => "no-new-test",
         };
         let history = (project.is_some() && !note.is_empty()).then_some((note, hint));
@@ -1511,7 +1576,16 @@ impl Queue<'_> {
         // The off switch is only a packing hint before this newly generated job
         // is frozen. Unknown or unreadable state keeps the static sizing rule.
         let off = history.and_then(|_| Ledger::off_snapshot(self.state));
+        let root = mission.root.clone();
+        let room = match project.is_some() {
+            true => room_for_new(&mut mission)?,
+            false => None,
+        };
         let mut snapshot = Snapshot::with_history(mission, parent, pool, history, off.as_ref())?;
+        if room.is_some() {
+            snapshot.identity.origin = origin(&snapshot.mission, &root);
+            snapshot.root = root;
+        }
         snapshot.identity.trial = project.and_then(|(_, lot, _)| lot);
         self.publish(id.into(), 0, snapshot)
     }
@@ -1564,6 +1638,7 @@ impl Queue<'_> {
         let files = mission.snapshot(&base)?;
         mission.root = "source".into();
         mission.began = after::began(self, entry, &files);
+        mission.gone = split::gone(self, entry, &files);
         // Older jobs did not keep it, and a worktree can be gone by now.
         let root = read(&base.join("root.json")).ok();
         let root = root.filter(|root: &PathBuf| root.is_dir());
@@ -1793,12 +1868,11 @@ impl Queue<'_> {
         let mut e = self.get(id)?;
         if retry {
             let back = e.status == Status::Cancelled && can_return(self.state, id);
+            let large = |why| crate::engine::compact_input_size(why).is_some();
+            // One that was split and tried again says only that it is split.
             let size_blocked = e.status == Status::Blocked
                 && e.reason.as_deref() == Some("no_eligible_route")
-                && e.why
-                    .as_deref()
-                    .and_then(crate::engine::compact_input_size)
-                    .is_some();
+                && (split::marked(&e) || e.why.as_deref().is_some_and(large));
             ensure!(
                 e.status == Status::Held || back || size_blocked,
                 "only a held job can be tried again, a cancelled one that had not begun, or one \
@@ -2185,6 +2259,8 @@ pub(crate) fn activity(
     let mut last_verified = None;
     let mut last_finished = known.last_finished;
     let mut all_counts = Map::<usize>::new();
+    // Smaller pieces that ended. They are listed like any job, and none of the counts has them.
+    let mut pieces = 0;
     let mut jobs = Vec::new();
     let over = |e: &Entry| e.closed() && !e.in_hand(ledger);
     let ended = entries.iter().filter(|e| over(e)).map(|e| e.updated_at);
@@ -2197,6 +2273,7 @@ pub(crate) fn activity(
         older = too_many;
     }
     for (pool, sums) in &known.rest {
+        pieces += sums.pieces.values().sum::<usize>();
         let whole = sums.statuses.iter().map(|(status, n)| {
             let pieces = sums.pieces.get(status).copied().unwrap_or(0);
             (status, n.saturating_sub(pieces))
@@ -2237,6 +2314,8 @@ pub(crate) fn activity(
         let counts_too = !e.over_as_a_piece();
         if counts_too {
             *all_counts.entry(status.into()).or_default() += 1;
+        } else {
+            pieces += 1;
         }
         // The next shift takes the others along to its pool.
         if e.identity.pool_sha256 == pool_hash || e.open() && !e.pinned() {
@@ -2267,6 +2346,9 @@ pub(crate) fn activity(
         "last_finished_at":last_finished,
         "other_pool_pending":other_pending + skipped.len(), "unreadable":unreadable.len()
     });
+    if pieces > 0 {
+        report["pieces"] = json!(pieces);
+    }
     q.tell_hold(&mut report)?;
     q.computers(active, &mut report);
     report["jobs"] = Value::Array(jobs);
@@ -2454,19 +2536,20 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
             if json {
                 // Use the same locked reconstruction as Git export. A consuming
                 // agent needs only the verified changes, never read-only inputs.
-                let (before, mut edits) = patch::verified(state, &mission, &e.run)?;
+                let (before, after) = patch::verified(state, &mission, &e.run)?;
                 ensure!(
-                    Some(hash(&edits)?) == e.candidate_sha256,
+                    Some(hash(&after)?) == e.candidate_sha256,
                     "job candidate changed"
                 );
-                edits.retain(|path, text| before.get(path) != Some(text));
+                let edits = edits_between(&before, &after);
                 ensure!(!edits.is_empty(), "no change to export");
                 return Ok(json!({
                     "version":1, "id":id, "input_sha256":e.identity.input_sha256,
                     "candidate_sha256":e.candidate_sha256, "edits":edits
                 }));
             }
-            patch::emit(state, &mission, &e.run)?;
+            let root = queue.stored_snapshot(&e)?.root;
+            patch::emit(state, &mission, &e.run, &root)?;
             Ok(Value::Null)
         }
         cmd => {

@@ -191,17 +191,28 @@ function memory() {
   }
 }
 
-function neonUrl(databaseUrl) {
-  const host = new URL(databaseUrl.replace(/^postgres(ql)?:/, 'https:')).hostname
-  const api = host.startsWith('api.') ? host : host.replace(/^[^.]+/, 'api.')
-  return `https://${api}/sql`
+// Keep HTTP transport confined to documented Neon database host shapes.
+// The serverless driver's default password-authenticated endpoint replaces
+// the first label *and its dot* with api., retaining the region/cell suffix.
+const neonRegions = {
+  aws: new Set(['us-east-1', 'us-east-2', 'us-west-2', 'eu-central-1', 'eu-west-2', 'ap-southeast-1', 'ap-southeast-2', 'sa-east-1']),
+  azure: new Set(['eastus2', 'westus3', 'gwc']), // Existing regions, deprecated for new projects.
+}
+function neonUrl(host) {
+  const labels = host.split('.')
+  if (host.length > 253 || labels.some(label => label.length > 63 || !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label))) return null
+  const [name, ...suffix] = labels
+  if (name !== 'api' && !name.startsWith('ep-')) return null
+  if (suffix.length !== 4 && !(suffix.length === 5 && /^c-[0-9]+$/.test(suffix[0]))) return null
+  const [region, provider, domain, tld] = suffix.slice(-4)
+  if (domain !== 'neon' || tld !== 'tech' || !Object.hasOwn(neonRegions, provider) || !neonRegions[provider].has(region)) return null
+  return `https://api.${suffix.join('.')}/sql`
 }
 
-function neon(databaseUrl, fetcher) {
-  const endpoint = neonUrl(databaseUrl)
+function neon(databaseUrl, endpoint, fetcher) {
   return async (text, params = []) => {
     const response = await fetcher(endpoint, {
-      method: 'POST',
+      method: 'POST', redirect: 'error',
       headers: { 'Content-Type': 'application/json', 'Neon-Connection-String': databaseUrl },
       body: JSON.stringify({ query: text, params }),
     })
@@ -212,7 +223,7 @@ function neon(databaseUrl, fetcher) {
 }
 
 /** Only Neon answers over HTTPS. All others, such as the pooled URL of Supabase, speak Postgres. */
-const isNeon = databaseUrl => new URL(databaseUrl.replace(/^postgres(ql)?:/, 'https:')).hostname.endsWith('.neon.tech')
+const isNeon = host => host === 'neon.tech' || host === 'neon.tech.' || host.endsWith('.neon.tech') || host.endsWith('.neon.tech.')
 
 const meterRows = `jsonb_to_recordset($1::jsonb) AS batch(
   user_id text, meter text, period text, sequence bigint, units bigint)`
@@ -510,9 +521,14 @@ export function openStore({ env = process.env, fetcher = fetch, store } = {}) {
   if (env.SPOOL_TEST_STORE === 'memory') return memory()
   const url = env.DATABASE_URL
   if (typeof url !== 'string' || !/^postgres(ql)?:\/\//.test(url)) return null
+  let host
+  try { host = new URL(url.replace(/^postgres(ql)?:/, 'https:')).hostname } catch { return null }
+  const neonHost = isNeon(host)
+  const endpoint = neonHost ? neonUrl(host) : null
+  if (neonHost && !endpoint) return null
   const known = opened.get(fetcher) ?? new Map()
   opened.set(fetcher, known)
-  if (!known.has(url)) known.set(url, tables(isNeon(url) ? neon(url, fetcher) : postgres(url, { ca: env.DATABASE_CA })))
+  if (!known.has(url)) known.set(url, tables(neonHost ? neon(url, endpoint, fetcher) : postgres(url, { ca: env.DATABASE_CA })))
   return known.get(url)
 }
 

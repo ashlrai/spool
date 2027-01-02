@@ -2,7 +2,7 @@
 //! gets an arbitrary text channel to a worker, even across a resume.
 use crate::{
     patch,
-    spec::{Map, Mission, Reply},
+    spec::{Map, Mission, Reply, with_edits},
     store::Record,
 };
 use anyhow::{Context, Result, ensure};
@@ -38,6 +38,15 @@ pub fn select(approved: &Map<String>, stdout: &[u8]) -> Vec<String> {
     d.failed
 }
 
+/// What an attempt proposed.
+fn written(rec: &Record, step: u8) -> Option<&Reply> {
+    let start = format!("{step}-writer-");
+    let mut replies = rec.replies.iter();
+    replies
+        .find(|(id, _)| id.starts_with(&start))
+        .map(|(_, reply)| reply)
+}
+
 /// An older edit that failed would only fail again. Name each one once,
 /// newest first, while they fit beside the last. Prefer the whole edit,
 /// then its diff, then the names of the files it changed.
@@ -45,16 +54,14 @@ fn with_earlier(
     rec: &Record,
     prior: u8,
     files: &Map<String>,
-    edits: &Map<String>,
+    edits: &Map<Option<String>>,
     mut writer: String,
     mut tell: impl FnMut(&[Value]) -> String,
 ) -> String {
     let mut seen = vec![edits];
     let mut earlier: Vec<Value> = vec![];
     for older in (1..prior).rev() {
-        let start = format!("{older}-writer-");
-        let found = rec.replies.iter().find(|(id, _)| id.starts_with(&start));
-        let Some((_, reply)) = found else {
+        let Some(reply) = written(rec, older) else {
             continue;
         };
         if seen.contains(&&reply.edits) {
@@ -80,7 +87,7 @@ fn with_earlier(
         let names: Vec<_> = reply
             .edits
             .iter()
-            .filter(|(path, text)| files.get(*path) != Some(*text))
+            .filter(|(path, text)| files.get(*path) != text.as_ref())
             .map(|(path, _)| path)
             .collect();
         if !names.is_empty() {
@@ -91,16 +98,16 @@ fn with_earlier(
 }
 
 /// What a proposal changed. An answer is mostly whole files, too long to repeat.
-fn changed(files: &Map<String>, edits: &Map<String>) -> Option<String> {
-    let mut after = files.clone();
-    after.extend(edits.clone());
-    String::from_utf8(patch::diff(files, &after).ok()?).ok()
+fn changed(files: &Map<String>, edits: &Map<Option<String>>) -> Option<String> {
+    String::from_utf8(patch::diff(files, &with_edits(files, edits)).ok()?).ok()
 }
 
 #[derive(Default)]
 pub struct Feedback {
     pub reader: String,
     pub writer: String,
+    /// All that each attempt changed. The words above show only what has room in them.
+    pub attempts: Vec<Map<Option<String>>>,
 }
 
 fn proposal_rejections(rec: &Record, step: u8) -> Vec<&str> {
@@ -161,9 +168,14 @@ impl Feedback {
             return Ok(Self {
                 reader: told.clone(),
                 writer: told,
+                attempts: vec![],
             });
         }
         let (prior, previous) = last.map_or((0, None), |(n, reply)| (n, Some(&reply.edits)));
+        let mut attempts: Vec<_> = (1..=prior)
+            .filter_map(|n| Some(written(rec, n)?.edits.clone()))
+            .collect();
+        attempts.dedup();
         let ids = rec.hint_ids.get(&prior).map_or(&[][..], Vec::as_slice);
         if m.verify_hints.is_empty() {
             // Keep v1 writer feedback and old input digests compatible.
@@ -192,12 +204,14 @@ impl Feedback {
                 Self {
                     reader: format!("{plain}Previous proposal failed. Try a different approach."),
                     writer,
+                    attempts,
                 }
             } else {
                 let told = plain.trim_end().to_string();
                 Self {
                     reader: told.clone(),
                     writer: told,
+                    attempts,
                 }
             });
         }
@@ -268,6 +282,10 @@ impl Feedback {
                 told.to_string()
             });
         }
-        Ok(Self { reader, writer })
+        Ok(Self {
+            reader,
+            writer,
+            attempts,
+        })
     }
 }

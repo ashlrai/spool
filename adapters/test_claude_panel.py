@@ -108,6 +108,7 @@ simulate(twice,[fresh,later])
 simulate(twice,[fresh,screen(5,4)])
 simulate(twice,[fresh,screen(3,5)])
 simulate([busy],attempts:0)
+simulate([busy,tab,tab]+twice,[fresh,fresh],expected:fresh)
 simulate([tab],previous:nil,attempts:0)
 simulate([tab,tab],accepted:false)
 simulate([tab,tab,busy,busy])
@@ -125,6 +126,76 @@ for changed in others {
     simulate([tab,tab,tab,tab,changed],[fresh])
 }
 simulate([tab,tab] + Array(repeating:busy,count:64) + [tab,tab])
+// A tab that loads again between a read and its check is polled again.
+simulate([tab,tab,tab,busy,tab,tab,tab,tab],[fresh,fresh,fresh],expected:fresh)
+// A tab that just finished loading can still be hydrating before its first reading.
+let preTimeline = [busy,tab,tab,tab,tab,tab,tab,tab,tab]
+var preIndex = 0, prePriors = 0, preReloads = 0
+let hydratedPrior = try refreshed(selected: {
+    defer { preIndex += 1 }
+    return preTimeline[preIndex]
+}, prior: { url in
+    precondition(url == route)
+    prePriors += 1
+    if prePriors == 1 { throw PanelError.unavailable }
+    if prePriors == 2 { throw PanelError.accountMismatch }
+    return old
+}, reload: { target in
+    precondition(target == tab)
+    preReloads += 1
+    return true
+}, read: { _ in fresh }, pause: { preIndex < preTimeline.count })
+precondition(hydratedPrior == fresh.data && prePriors == 3 && preReloads == 1)
+var preMismatchPauses = 0
+do {
+    _ = try refreshed(selected: { tab }, prior: { _ in throw PanelError.accountMismatch },
+                      reload: { _ in preconditionFailure("Unexpected reload") },
+                      read: { _ in fresh }, pause: { preMismatchPauses += 1; return preMismatchPauses < 3 })
+    preconditionFailure("Expected account mismatch before reload")
+} catch let error as PanelError {
+    precondition(error == .accountMismatch && preMismatchPauses == 3)
+} catch {
+    preconditionFailure("Unexpected error")
+}
+var preQuitPauses = 0
+do {
+    _ = try refreshed(selected: { tab }, prior: { _ in throw PanelError.chromeNotRunning },
+                      reload: { _ in preconditionFailure("Unexpected reload") },
+                      read: { _ in fresh }, pause: { preQuitPauses += 1; return true })
+    preconditionFailure("Expected chromeNotRunning before reload")
+} catch let error as PanelError {
+    precondition(error == .chromeNotRunning && preQuitPauses == 0)
+} catch {
+    preconditionFailure("Unexpected error")
+}
+var preSwitch = 0
+do {
+    _ = try refreshed(selected: { preSwitch += 1; return preSwitch == 1 ? tab : others[0] },
+                      prior: { _ in throw PanelError.unavailable },
+                      reload: { _ in preconditionFailure("Unexpected reload") },
+                      read: { _ in fresh }, pause: { true })
+    preconditionFailure("Expected unavailable after tab change before reload")
+} catch let error as PanelError {
+    precondition(error == .unavailable && preSwitch == 2)
+} catch {
+    preconditionFailure("Unexpected error")
+}
+
+// A final loading poll preserves the error from the last reading.
+var finalLoad = 0
+do {
+    _ = try refreshed(selected: {
+        finalLoad += 1
+        return finalLoad <= 40 ? tab : busy
+    }, prior: { _ in throw PanelError.accountMismatch },
+                      reload: { _ in preconditionFailure("Unexpected reload") },
+                      read: { _ in fresh }, pause: { true })
+    preconditionFailure("Expected account mismatch across a final loading poll")
+} catch let error as PanelError {
+    precondition(error == .accountMismatch && finalLoad == 41)
+} catch {
+    preconditionFailure("Unexpected error")
+}
 
 // A lookup can fail once after a read without ending the refresh.
 var lookups = 0
@@ -148,7 +219,8 @@ precondition(recovered == fresh.data)
 let readErrors: [(PanelError, Int32)] = [
     (.accessibility,41), (.automation,42), (.chromeNotRunning,43),
     (.chromeActive,44), (.pageMissing,45), (.unavailable,46),
-    (.arguments,1), (.accountInput,1), (.accountMismatch,1), (.partialGrants,1)
+    (.arguments,1), (.accountInput,1), (.accountMismatch,1), (.partialGrants,1),
+    (.duplicateGrantExpiry,1)
 ]
 for flags in [["--reload"],["--open","--reload"],["--behind","--reload"]] {
     for (error, code) in readErrors {
@@ -183,6 +255,10 @@ opening([others[1]],[])
 opening([tab,busy],[fresh])
 opening([tab,others[0]],[fresh])
 opening([],[])
+// The address can change between a read and its check while a new tab settles.
+opening([others[2],tab,tab,tab],[fresh,fresh],expected:fresh)
+// Either direction of that normalization confirms the same reading.
+opening([tab,others[2],tab,tab],[later,later],expected:later)
 for (flags,site,page) in [(["--reload"],"Claude",direct),(["--grok","--reload"],"Grok","https://grok.com/dashboard/usage"),
                           (["--grant","openai","--reload"],"organization grant","https://platform.openai.com/settings/organization/billing/credit-grants")] {
     let message = panelFailure(flags)
@@ -202,7 +278,12 @@ do {
 }
 precondition(panelFailure(["--reload"], PanelError.accessibility).contains("--request accessibility"))
 precondition(panelFailure(["--reload"], PanelError.automation).contains("--request automation"))
-precondition(panelFailure(["--redeem-free","15","5"], PanelError.unavailable).contains("if the This week meter already reset, do not try again"))
+for error in [PanelError.accessibility, PanelError.automation] {
+    precondition(panelFailure(["--reload"], error).contains("the Pool sha256 that `spool pool` prints"))
+}
+let redeemFailure = panelFailure(["--redeem-free","15","5"], PanelError.unavailable)
+precondition(redeemFailure.contains("If the This week meter already reset, the reset deadline has passed, or the free reset is no longer shown, do not try again"))
+precondition(redeemFailure.contains("Otherwise, close other dialogs and extra copies"))
 precondition(panelFailure(["--reload"], PanelError.chromeNotRunning).contains("Google Chrome is not running"))
 precondition(panelFailure(["--reload"], PanelError.chromeNotRunning).contains("then try again"))
 precondition(panelFailure(["--behind","--reload"], PanelError.chromeActive).contains("--behind"))
@@ -581,11 +662,13 @@ precondition(wrongOpen == nil)
 final class Node {
     var fields: [String:String]
     var items: [Node]
+    var titleReads = 0
     init(_ role: String, _ kind: String = "", _ items: [Node] = []) {
         self.fields = ["AXRole":role,"AXSubrole":kind]
         self.items = items
     }
     func field(_ key: String) -> String? {
+        if key == "AXTitle" { titleReads += 1 }
         if fields[key] == "PRIVATE" { fatalError("Inspected an unrelated field") }
         return fields[key]
     }
@@ -621,6 +704,13 @@ func result(_ expected: String = label) -> [[String]]? {
 let captured = try result().unwrap()
 let expected = [["weekly","1% used",line]]
 precondition(captured == expected)
+precondition(panel.titleReads == 0 && bar.titleReads == 0)
+precondition(button.titleReads == 1 && credits.titleReads == 1)
+let navRegion = Node("AXGroup","AXLandmarkRegion",[button])
+navRegion.fields["AXTitle"] = week
+nav.items = [navRegion]
+precondition(result() == expected && navRegion.titleReads == 0)
+nav.items = [button]
 precondition(result() == expected && result("Other") == nil)
 let precomposed = "Caf\u{E9} Plan"
 let decomposed = "Cafe\u{301} Plan"
@@ -699,6 +789,18 @@ busyText.fields[kAXElementBusyAttribute] = "busy"
 panel.items.append(busyText)
 precondition(result() == nil)
 panel.items.removeLast()
+button.fields["AXTitle"] = ""
+bar.fields[kAXElementBusyAttribute] = "busy"
+do {
+    _ = try grokRows(area,account:label,field:{ $0.field($1) },descend:{ $0.items })
+    preconditionFailure("Expected unavailable for busy weekly meter")
+} catch let error as PanelError {
+    precondition(error == .unavailable)
+} catch {
+    preconditionFailure("Unexpected error")
+}
+button.fields["AXTitle"] = label
+bar.fields[kAXElementBusyAttribute] = nil
 precondition(result() == expected)
 invalid(reset,"AXValue",["Resets today",line+" extra","Resets Dec 28, 2026 (PT)",
                          "Resets Dec 0, 2026 (UTC)","Resets Xxx 2, 2026 (UTC)",nil])
@@ -706,6 +808,15 @@ for (parent,node) in [(nav,button),(main,panel),(panel,bar),(panel,reset),(panel
                       (area,Node("AXGroup","AXApplicationDialog")),(area,Node("AXWebArea"))] {
     parent.items.append(node)
     precondition(result() == nil)
+    parent.items.removeLast()
+}
+let nestedFrame = Node("AXGroup","AXWebArea",[Node("AXLandmarkForm")])
+for parent in [area,nav,panel] {
+    parent.items.append(nestedFrame)
+    precondition((try? grokRows(area,account:label,field:{ $0.field($1) },descend:{
+        precondition($0 !== nestedFrame)
+        return $0.items
+    }).rows) == nil)
     parent.items.removeLast()
 }
 for value in ["01% used","1.0% used","-1% used","101% used","100% left","10% used\n"," 1% used"] {
@@ -774,11 +885,13 @@ final class Node: Equatable {
     var items: [Node]
     var visible: [Node]? = nil
     var unreadable = false
+    var busyReads = 0
     init(_ role: String, _ items: [Node] = [], _ title: String = "") {
         self.fields = ["AXRole":role,"AXTitle":title]
         self.items = items
     }
     func field(_ key: String) -> String? {
+        if key == kAXElementBusyAttribute { busyReads += 1 }
         precondition(!unreadable || key == "AXRole", "Read unrelated content")
         precondition(key != "AXValue" || fields["AXRole"] == "AXStaticText")
         return fields[key]
@@ -819,6 +932,8 @@ let sensitive = [Node("AXTextField"),Node("AXTextArea"),Node("AXStaticText")]
 sensitive.forEach { $0.unreadable = true }
 let main = Node("AXGroup",[table,invoices] + sensitive)
 main.fields["AXSubrole"] = "AXLandmarkMain"
+let landmarks = ["AXLandmarkNavigation","AXLandmarkRegion","AXToolbar"].map { Node($0) }
+main.items.append(contentsOf:landmarks)
 let area = Node("AXWebArea",[main,button])
 func capture(_ name: String = label) -> [[String]]? {
     try? grantRows(area,site:site,account:name,field:{ $0.field($1) },list:{ $0.nodes($1) }).rows
@@ -851,7 +966,25 @@ let counted = try grantRows(area,site:site,account:label,field:{ $0.field($1) },
     return node.nodes(key)
 })
 precondition(counted.rows == expected && headerReads == 1)
+// An impossible child count rules out a cell before reading its text.
+for cell in [active.items[0],money] {
+    let saved = cell.items
+    cell.items = (0..<128).map { _ in leaf("extra") }
+    var valueReads = 0, readsBeforeCell = -1
+    let bad = try? grantRows(area,site:site,account:label,field:{ node, key in
+        if key == "AXValue" { valueReads += 1 }
+        return node.field(key)
+    },list:{ node, key in
+        if node === cell { readsBeforeCell = valueReads }
+        return node.nodes(key)
+    }).rows
+    precondition(bad == nil && valueReads == readsBeforeCell)
+    cell.items = saved
+}
 precondition(capture() == expected && capture("Other") == nil)
+landmarks.forEach { $0.busyReads = 0 }
+precondition(capture() == expected)
+precondition(landmarks.allSatisfy { $0.busyReads == 1 })
 do {
     _ = try grantRows(area,site:site,account:"Other",field:{ $0.field($1) },list:{ $0.nodes($1) })
     preconditionFailure("Expected account mismatch")
@@ -874,6 +1007,16 @@ do {
 }
 area.items.removeLast()
 precondition(capture() == expected)
+let precomposed = "Caf\u{E9} Plan"
+let decomposed = "Cafe\u{301} Plan"
+button.fields["AXTitle"] = decomposed
+button.fields["AXDescription"] = precomposed
+table.unreadable = true
+precondition(capture(decomposed) == nil)
+table.unreadable = false
+button.fields["AXDescription"] = decomposed
+precondition(capture(decomposed) == expected)
+button.fields["AXTitle"] = label
 button.fields["AXDescription"] = nil
 precondition(capture() == expected)
 func invalid(_ node: Node, _ key: String, _ values: [String?]) {
@@ -889,6 +1032,18 @@ invalid(button,"AXTitle",[nil,"Sample","Sample Org ","SAMPLE ORG"])
 invalid(button,"AXDescription",["Other"])
 invalid(table,"AXRowCount",["2","14"])
 invalid(table,"AXARIARowCount",["-1"])
+// A contradictory row count can disappear on a second read.
+for attr in ["AXRowCount","AXARIARowCount"] {
+    var reads = 0
+    let changed = try? grantRows(area,site:site,account:label,field:{ node, key in
+        if node === table && key == attr {
+            reads += 1
+            return reads == 1 ? "2" : nil
+        }
+        return node.field(key)
+    },list:{ $0.nodes($1) }).rows
+    precondition(changed == nil && reads == 1)
+}
 invalid(table,"AXColumnCount",["15"])
 invalid(active,"AXIndex",["2"])
 invalid(active,"AXARIARowIndex",["6"])
@@ -923,7 +1078,8 @@ precondition(grantField(kCFBooleanTrue,kAXElementBusyAttribute) == "busy")
 precondition(grantField(kCFBooleanFalse,kAXElementBusyAttribute) == nil)
 let prev = Node("AXButton")
 prev.fields["AXDescription"] = " Prev "
-for extra in [table,button,Node("AXButton",[],"Next page"),Node("AXLink",[],"Show more"),
+let shortTable = Node("AXTable",[row([openAI ? "Received" : "Name","Balance"])])
+for extra in [table,shortTable,button,Node("AXButton",[],"Next page"),Node("AXLink",[],"Show more"),
               Node("AXLandmarkNavigation",[],"Pagination"),Node("AXPopUpButton",[],"Filters"),
               Node("AXButton",[],"Show 5 more"),Node("AXButton",[]," Next "),
               Node("AXButton",[],"Next\npage"),Node("AXLink",[],"Show  5\u{00A0}more"),
@@ -1019,6 +1175,14 @@ button.fields[kAXElementBusyAttribute] = "busy"
 precondition(grantError() == .unavailable)
 button.fields["AXTitle"] = label
 button.fields[kAXElementBusyAttribute] = nil
+table.fields[kAXElementBusyAttribute] = "busy"
+button.fields["AXTitle"] = ""
+precondition(grantError() == .unavailable)
+button.fields["AXTitle"] = label
+main.items.append(Node("AXPopUpButton",[],"Filters"))
+precondition(grantError() == .unavailable)
+main.items.removeLast()
+table.fields[kAXElementBusyAttribute] = nil
 if !openAI {
     info.fields[kAXElementBusyAttribute] = "busy"
     precondition(grantError() == .unavailable)
@@ -1028,13 +1192,27 @@ precondition(capture() == expected)
 let sameEnd = row(openAI ? ["Jan 2, 2030","Active","$1.00 / $2.00","Feb 1, 2030"] :
                            ["Extra","$1.00 of $2.00","API","Feb 1, 2030","Jan 2, 2030"])
 table.items.append(sameEnd)
-precondition(capture() == nil)
+precondition(grantError() == .duplicateGrantExpiry)
+do {
+    _ = try opened(target:tab, lookup:{ tab }, read:{ (_: String) throws -> RenderedUsage<Int>? in
+        _ = try grantRows(area,site:site,account:label,field:{ $0.field($1) },list:{ $0.nodes($1) })
+        return RenderedUsage(area:1,panel:2)
+    }, pause:{})
+    preconditionFailure("Expected duplicate grant expiry error")
+} catch let error as PanelError {
+    precondition(error == .duplicateGrantExpiry)
+    let message = panelFailure(flags+["--open","--reload"], error)
+    precondition(message.contains(url) && message.contains("expire at the same time") && !message.contains(label))
+    precondition(message.contains("Remove this grant source from `browser.json`") && !message.lowercased().contains("wait"))
+} catch {
+    preconditionFailure("Unexpected error")
+}
 table.items.removeLast()
 precondition(capture() == expected)
 if openAI {
     let inactiveSameEnd = row(["Dec 2, 2029","Inactive","$0.00 / $2.00","Feb 1, 2030"])
     table.items.append(inactiveSameEnd)
-    precondition(capture() == nil)
+    precondition(grantError() == .duplicateGrantExpiry)
     table.items.removeLast()
     precondition(capture() == expected)
 }
@@ -1050,6 +1228,7 @@ CLAUDE_FIXTURE = r"""
 var fields = [AXUIElement:[String:Any]](), page = AXUIElementCreateApplication(900_000), extraPages = [AXUIElement]()
 var reads = [AXUIElement:Int](), subroleReads = [AXUIElement:Int](), childReads = [AXUIElement:Int](), valueReads = [AXUIElement:Int](), pressed = [AXUIElement](), modal = page
 var onPress: (() -> Void)? = nil
+var onAttr: ((AXUIElement, String) -> Void)? = nil
 var nameReads = 0
 var parentReads = [AXUIElement:Int]()
 var attrReads = 0, areaCalls = 0
@@ -1061,15 +1240,22 @@ func press(_ b: AXUIElement, _ area: AXUIElement) throws {
     fields[area]!["AXChildren"] = items
     fields[modal]!["AXParent"] = area
 }
+var settling = [AXUIElement:Int]()
 func attr(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
     attrReads += 1
+    if key == kAXElementBusyAttribute, let left = settling[node], left > 0 {
+        settling[node] = left - 1
+        return kCFBooleanTrue
+    }
     if key == "AXRole" { reads[node,default:0] += 1 }
     if key == "AXSubrole" { subroleReads[node,default:0] += 1 }
     if key == "AXChildren" { childReads[node,default:0] += 1 }
     if key == "AXValue" { valueReads[node,default:0] += 1 }
     if key == "AXDescription" || key == "AXTitle" { nameReads += 1 }
     if key == "AXParent" { parentReads[node,default:0] += 1 }
-    return fields[node]?[key] as CFTypeRef?
+    let value = fields[node]?[key] as CFTypeRef?
+    onAttr?(node, key)
+    return value
 }
 func areas(_ site: UsageSite = .claude) throws -> [AXUIElement] { areaCalls += 1; return [page] + extraPages }
 
@@ -1132,7 +1318,13 @@ precondition(rows([week,fable,fable]) == nil)
 // A confirmation inside Usage covers it like one beside it.
 let confirmation = node("AXGroup",["AXSubrole":"AXApplicationAlertDialog"],[node("AXButton",["AXTitle":"Cancel"])])
 precondition(rows([week],[confirmation]) == nil && (try? View()) == nil)
+let roleless = node("AXGroup")
+fields[roleless]!["AXRole"] = ""
+precondition(rows([week],[roleless]) == nil)
+let listedWeek = node("AXList",[:],[card(week[0],week[1],week[2])])
+precondition(rows([],[listedWeek]) == [week])
 for covering in [node("AXSheet"),node("AXDialog"),node("AXApplicationDialog"),
+                 node("AXList",[:],[confirmation]),
                  node("AXApplicationAlertDialog"),node("AXGroup",["AXSubrole":"AXSheet"])] {
     precondition(rows([week],[covering]) == nil && (try? View()) == nil)
 }
@@ -1161,6 +1353,21 @@ for sibling in [blank,settings] {
     precondition((try? View())?.rows == [week] && reads[note] == 2)
 }
 extraPages = []
+// A second reset time rules out the card without reading the remaining labels.
+let weekBar = node("AXLevelIndicator",["AXSubrole":"AXMeter","AXDescription":week[0],"AXValueDescription":week[1]])
+let oneReset = [weekBar,node("AXStaticText",["AXValue":week[2]])]
+let secondReset = node("AXStaticText",["AXValue":day[2]])
+precondition(rows([],[node("AXGroup",[:],oneReset+spare)]) == [week])
+precondition(rows([],[node("AXGroup",[:],oneReset+spare+[secondReset])]) == nil)
+valueReads = [:]
+precondition(rows([],[node("AXGroup",[:],oneReset+[secondReset]+spare)]) == nil)
+precondition(valueReads.values.reduce(0,+) == 2)
+// An incomplete weekly value rules out the card before reading any reset text.
+fields[weekBar]!["AXValueDescription"] = "70%"
+valueReads = [:]
+precondition(rows([],[node("AXGroup",[:],oneReset+spare)]) == nil)
+precondition(valueReads.values.reduce(0,+) == 0)
+fields[weekBar]!["AXValueDescription"] = week[1]
 let deepDialog = node("AXGroup",["AXSubrole":"AXApplicationDialog"],[
     node("AXHeading",["AXTitle":"Usage"]),node("AXGroup",[:],[card(week[0],week[1],week[2])])])
 var shell = deepDialog
@@ -1257,6 +1464,23 @@ let trailingBanner = node("AXGroup",["AXSubrole":"AXApplicationGroup","AXDescrip
 precondition(rows([week],[trailingBanner]) == [week])
 let trailingView = try View()
 precondition(trailingView.boost.isEmpty && trailingView.deadline.isEmpty)
+// A weekly reset without a button cannot be claimed. Leave its labels unread.
+let offerLines = ["Weekly reset","Expires Dec 25, 2:59 AM EST"] + Array(repeating:"Note",count:32)
+let offerLabels = offerLines.map { node("AXStaticText",["AXValue":$0]) }
+let noButton = node("AXGroup",["AXSubrole":"AXApplicationGroup","AXTitle":"Weekly reset"],offerLabels)
+precondition(rows([week],[noButton]) == [week])
+valueReads = [:]
+let noButtonView = try View()
+precondition(noButtonView.rows == [week] && noButtonView.buttons.isEmpty && noButtonView.expiration.isEmpty)
+precondition(valueReads.values.reduce(0,+) == 3 && offerLabels.allSatisfy { valueReads[$0] == nil })
+// A disabled reset button cannot be claimed either. Leave the same labels unread.
+let disabledReset = node("AXButton",["AXDescription":"Reset for free Weekly reset","AXEnabled":false])
+let disabledOffer = node("AXGroup",["AXSubrole":"AXApplicationGroup","AXTitle":"Weekly reset"],[disabledReset]+offerLabels)
+precondition(rows([week],[disabledOffer]) == [week])
+valueReads = [:]
+let disabledView = try View()
+precondition(disabledView.rows == [week] && disabledView.buttons.isEmpty && disabledView.expiration.isEmpty)
+precondition(valueReads.values.reduce(0,+) == 3 && offerLabels.allSatisfy { valueReads[$0] == nil })
 // Offer and promo lookup reads each application group's description and title once.
 let sectionReset = node("AXButton",["AXDescription":"Reset for free Weekly reset","AXEnabled":true])
 let titledOffer = node("AXGroup",["AXSubrole":"AXApplicationGroup","AXTitle":"Weekly reset"],
@@ -1290,24 +1514,44 @@ func confirms(_ extra: [AXUIElement], _ title: String = "") -> Bool {
     pressed = []
     parentReads = [:]
     valueReads = [:]
+    subroleReads = [:]
+    nameReads = 0
     let done = (try? redeem(view,deadline:deadline,remaining:0)) != nil
     precondition(pressed == (done ? [reset,confirm] : [reset]))
     precondition(parentReads.values.reduce(0,+) == 0)
     precondition(valueReads.values.allSatisfy { $0 <= 1 })
+    precondition(!done || subroleReads[branch] == 1)
     return done
 }
 precondition(confirms([]) && confirms([node("AXImage")]))
+precondition(confirms([node("AXButton",["AXTitle":"Cancel"]),node("AXButton",["AXDescription":"Close"])]) && nameReads == 43)
+precondition(!confirms([node("AXButton",["AXTitle":"Other"])]))
 precondition(!confirms([node("AXStaticText",["AXValue":"Loading",kAXElementBusyAttribute:true])]))
 for kind in ["AXRadioGroup","AXPopUpButton","AXTable"] {
     precondition(!confirms([node(kind,[:],[node("AXRadioButton",["AXTitle":"Pay $5"])])]))
 }
 precondition(!confirms([node("AXGroup",["AXSubrole":"AXSheet"])]))
+for landmark in ["AXLandmarkForm","AXLandmarkNavigation","AXTextField","AXTextArea"] {
+    let secret = node("AXStaticText",["AXValue":"Secret"])
+    let region = node("AXGroup",["AXSubrole":landmark],[secret])
+    reads = [:]
+    childReads = [:]
+    valueReads = [:]
+    precondition(!confirms([region]))
+    precondition(childReads[region] == nil && reads[secret] == nil && valueReads[secret] == nil)
+}
+let corruptChildren = node("AXGroup")
+fields[corruptChildren]!["AXChildren"] = "corrupt"
+precondition(!confirms([corruptChildren]))
+precondition((try? children(corruptChildren)) == nil)
 // A charge named outside the prose still stops the confirmation.
 precondition(!confirms([],"Buy extra usage"))
 precondition(!confirms([node("AXStaticText",["AXValue":"This reset costs €5"])]))
 for wording in ["This reset costs 5 dollars","A fee applies to this reset","The price is 5 dollars"] {
     precondition(!confirms([node("AXStaticText",["AXValue":wording])]))
 }
+precondition(!confirms([node("AXStaticText",["AXValue":"This reset requires 5 USD"])]))
+precondition(!confirms([node("AXStaticText",["AXValue":"This reset requires 5 U\u{200B}SD"])]))
 for kind in ["AXImage","AXGroup"] {
     precondition(!confirms([node(kind,["AXDescription":"You will be charged $5"])]))
 }
@@ -1369,6 +1613,127 @@ onPress = {
 }
 pressed = []
 precondition((try? redeem(morphedView,deadline:deadline,remaining:0)) == nil && pressed == [morphedReset])
+// A confirmation that opens while still loading is confirmed once it settles.
+let lateConfirm = node("AXButton",["AXTitle":"Reset for free"])
+let lateSlot = node("AXGroup")
+let (lateView, lateReset) = try redeemSetup([lateSlot])
+onPress = {
+    fields[lateSlot]!["AXSubrole"] = "AXApplicationAlertDialog"
+    let prompt = node("AXStaticText",["AXValue":"Use your weekly reset?"])
+    fields[lateSlot]!["AXChildren"] = [prompt, lateConfirm]
+    fields[prompt]!["AXParent"] = lateSlot
+    fields[lateConfirm]!["AXParent"] = lateSlot
+    settling[lateSlot] = 2
+    settling[lateView.panel] = 2
+    settling[page] = 2
+}
+pressed = []
+precondition((try? redeem(lateView,deadline:deadline,remaining:0)) != nil)
+precondition(pressed == [lateReset, lateConfirm] && settling[lateSlot] == 0)
+precondition(settling[lateView.panel] == 0 && settling[page] == 0)
+// So is one whose text is still loading inside it.
+let slowConfirm = node("AXButton",["AXTitle":"Reset for free"])
+let slowPrompt = node("AXStaticText",["AXValue":"Use your weekly reset?"])
+let slowSlot = node("AXGroup")
+let (slowView, slowReset) = try redeemSetup([])
+fields[page]!["AXChildren"] = try children(page) + [slowSlot]
+fields[slowSlot]!["AXParent"] = page
+onPress = {
+    fields[slowSlot]!["AXSubrole"] = "AXApplicationAlertDialog"
+    fields[slowSlot]!["AXChildren"] = [slowPrompt, slowConfirm]
+    fields[slowPrompt]!["AXParent"] = slowSlot
+    fields[slowConfirm]!["AXParent"] = slowSlot
+    settling[slowPrompt] = 2
+}
+pressed = []
+precondition((try? redeem(slowView,deadline:deadline,remaining:0)) != nil)
+precondition(pressed == [slowReset, slowConfirm] && settling[slowPrompt] == 0)
+let changedConfirm = node("AXButton",["AXTitle":"Reset for free"])
+let changedSlot = node("AXGroup")
+let (changedView, changedReset) = try redeemSetup([])
+fields[page]!["AXChildren"] = try children(page) + [changedSlot]
+fields[changedSlot]!["AXParent"] = page
+onPress = {
+    fields[changedSlot]!["AXSubrole"] = "AXApplicationAlertDialog"
+    let prompt = node("AXStaticText",["AXValue":"Use your weekly reset?"])
+    fields[changedSlot]!["AXChildren"] = [prompt, changedConfirm]
+    fields[prompt]!["AXParent"] = changedSlot
+    fields[changedConfirm]!["AXParent"] = changedSlot
+}
+onAttr = { element, key in
+    if CFEqual(element, changedConfirm) && key == "AXTitle" {
+        fields[changedConfirm]!["AXTitle"] = "Buy credits"
+    }
+}
+pressed = []
+precondition((try? redeem(changedView,deadline:deadline,remaining:0)) == nil && pressed == [changedReset])
+onAttr = nil
+let changedCancel = node("AXButton",["AXTitle":"Cancel"])
+let cancelSlot = node("AXGroup")
+let (cancelView, cancelReset) = try redeemSetup([])
+fields[page]!["AXChildren"] = try children(page) + [cancelSlot]
+fields[cancelSlot]!["AXParent"] = page
+onPress = {
+    fields[cancelSlot]!["AXSubrole"] = "AXApplicationAlertDialog"
+    let prompt = node("AXStaticText",["AXValue":"Use your weekly reset?"])
+    let confirm = node("AXButton",["AXTitle":"Reset for free"])
+    fields[cancelSlot]!["AXChildren"] = [prompt, confirm, changedCancel]
+    fields[prompt]!["AXParent"] = cancelSlot
+    fields[confirm]!["AXParent"] = cancelSlot
+    fields[changedCancel]!["AXParent"] = cancelSlot
+}
+onAttr = { element, key in
+    if CFEqual(element, changedCancel) && key == "AXTitle" {
+        fields[changedCancel]!["AXTitle"] = "Buy credits"
+    }
+}
+pressed = []
+precondition((try? redeem(cancelView,deadline:deadline,remaining:0)) == nil && pressed == [cancelReset])
+onAttr = nil
+let addedTitle = node("AXButton",["AXDescription":"Reset for free"])
+let addedTitleSlot = node("AXGroup")
+let (addedTitleView, addedTitleReset) = try redeemSetup([])
+fields[page]!["AXChildren"] = try children(page) + [addedTitleSlot]
+fields[addedTitleSlot]!["AXParent"] = page
+onPress = {
+    fields[addedTitleSlot]!["AXSubrole"] = "AXApplicationAlertDialog"
+    let prompt = node("AXStaticText",["AXValue":"Use your weekly reset?"])
+    fields[addedTitleSlot]!["AXChildren"] = [prompt, addedTitle]
+    fields[prompt]!["AXParent"] = addedTitleSlot
+    fields[addedTitle]!["AXParent"] = addedTitleSlot
+}
+onAttr = { element, key in
+    if CFEqual(element, addedTitle) && key == "AXDescription" {
+        fields[addedTitle]!["AXTitle"] = "Buy credits"
+    }
+}
+pressed = []
+precondition((try? redeem(addedTitleView,deadline:deadline,remaining:0)) == nil && pressed == [addedTitleReset])
+onAttr = nil
+let confirmedTitle = node("AXButton",["AXTitle":"Reset for free","AXDescription":"Confirm"])
+let confirmedTitleSlot = node("AXGroup")
+let (confirmedTitleView, confirmedTitleReset) = try redeemSetup([])
+fields[page]!["AXChildren"] = try children(page) + [confirmedTitleSlot]
+fields[confirmedTitleSlot]!["AXParent"] = page
+onPress = {
+    fields[confirmedTitleSlot]!["AXSubrole"] = "AXApplicationAlertDialog"
+    let prompt = node("AXStaticText",["AXValue":"Use your weekly reset?"])
+    fields[confirmedTitleSlot]!["AXChildren"] = [prompt, confirmedTitle]
+    fields[prompt]!["AXParent"] = confirmedTitleSlot
+    fields[confirmedTitle]!["AXParent"] = confirmedTitleSlot
+}
+var confirmedDescriptionReads = 0
+onAttr = { element, key in
+    if CFEqual(element, confirmedTitle) && key == "AXDescription" {
+        confirmedDescriptionReads += 1
+        if confirmedDescriptionReads == 2 {
+            fields[confirmedTitle]!["AXTitle"] = "Buy credits"
+        }
+    }
+}
+pressed = []
+precondition((try? redeem(confirmedTitleView,deadline:deadline,remaining:0)) == nil && pressed == [confirmedTitleReset])
+onAttr = nil
 onPress = nil
 // Refresh polling skips walking an unchanged document before Chrome swaps it.
 func claudePage(_ used: String, _ count: Int) -> AXUIElement {

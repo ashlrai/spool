@@ -517,14 +517,13 @@ impl Pool {
     }
 
     fn cache(&self, kind: &str, host: &str) -> PathBuf {
-        let suffix = if kind == "compute" {
-            String::new()
-        } else {
-            format!("-{}", sha(host.as_bytes()))
-        };
-        self.state()
-            .join("inventory")
-            .join(format!("{kind}-{}{suffix}.json", self.revision))
+        let (pool, host) = (&self.revision, sha(host.as_bytes()));
+        self.state().join("inventory").join(match kind {
+            "compute" => format!("{kind}-{pool}.json"),
+            // What is installed on a computer is so whatever the pool is.
+            "software" => format!("{kind}-{host}.json"),
+            _ => format!("{kind}-{pool}-{host}.json"),
+        })
     }
 
     fn ledger(&self) -> Value {
@@ -682,7 +681,11 @@ fn caches_are_exactly_scoped_to_pool_host_and_registry() {
     assert!(current["machines"][PEER].is_null());
     let integrations = p.ok(&["integrations", "--host", PEER]);
     assert!(integrations["machines"][PEER]["connectors"].is_null());
-    assert!(integrations["machines"][PEER]["software"].is_null());
+    assert_eq!(
+        integrations["machines"][PEER]["software"],
+        software(p.now),
+        "a new pool installs nothing"
+    );
     assert!(p.cache("providers", PEER).is_file());
 }
 
@@ -1618,6 +1621,46 @@ fn ambiguous_tool_update_holds_until_observed_and_is_never_replayed() {
 
 #[cfg(unix)]
 #[test]
+fn an_update_that_never_began_is_tried_again() {
+    let p = Pool::new();
+    let attempt = |state: &str, current: &str| {
+        let mut said = software(p.now);
+        let row = &mut said["tools"]["codex"];
+        (row["state"], row["current"]) = (json!(state), json!(current));
+        p.stub("ssh", &said);
+        let args = "upkeep apply --tool codex --expect-current 1.0.0 --expect-available 1.1.0";
+        let args: Vec<_> = args.split(' ').chain(["--host", PEER]).collect();
+        let said: Value = serde_json::from_slice(&p.command(&args).stdout).unwrap();
+        said["status"].clone()
+    };
+    // Its start took too long, and an older Spool called that unknown.
+    assert_eq!(attempt("unknown", "1.0.0"), "unknown");
+    assert_eq!(attempt("blocked", "1.0.0"), "blocked");
+    assert_eq!(attempt("updated", "1.1.0"), "updated");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_update_that_a_person_took_back_is_done_again_when_they_ask() {
+    let p = Pool::new();
+    let mut done = software(p.now);
+    let row = &mut done["tools"]["codex"];
+    (row["state"], row["current"]) = (json!("updated"), json!("1.1.0"));
+    p.stub("ssh", &done);
+    let args = "upkeep apply --tool codex --expect-current 1.0.0 --expect-available 1.1.0";
+    let args: Vec<_> = args.split(' ').chain(["--host", PEER]).collect();
+    assert_eq!(p.ok(&args)["status"], "updated");
+    // The person went back to 1.0.0. Nothing undoes that by itself.
+    let left = p.ok(&args);
+    assert_eq!(left["status"], "already_attempted");
+    assert!(left["next"].as_str().unwrap().contains("--now"), "{left}");
+    assert_eq!(p.ok(&[&args[..], &["--now"]].concat())["status"], "updated");
+    let calls = fs::read_to_string(p.root().join("calls")).unwrap();
+    assert_eq!(calls.matches("--apply").count(), 2, "{calls}");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_tool_that_is_held_back_keeps_no_other_from_its_update() {
     let p = Pool::new();
     let ready = &software(p.now)["tools"]["codex"];
@@ -1807,6 +1850,133 @@ fn an_update_waits_since_it_was_first_seen() {
     assert_eq!(check(&row("1.0.0", "1.2.0", used)), p.now);
     let done = json!({"state":"current"});
     assert_eq!(check(&row("1.2.0", "1.2.0", done)), Value::Null);
+}
+
+#[cfg(unix)]
+#[test]
+fn what_waits_stays_known_through_looks_that_cannot_tell_and_a_new_pool() {
+    let mut p = Pool::new();
+    let since = p.now - 2 * DAY;
+    let mut old = software(p.now - 7200);
+    old["tools"]["codex"]["since"] = json!(since);
+    write(&p.cache("software", PEER), old.to_string());
+    let knows = |p: &Pool| {
+        let row =
+            p.ok(&["upkeep", "status", "--host", PEER])["machines"][PEER]["tools"]["codex"].take();
+        (row, p.ok(&["status"])["updates"].clone())
+    };
+    let before = knows(&p);
+    assert_eq!(before.0["since"], since);
+    assert_eq!(before.1, 1);
+
+    // Refresh in Resources only looks at what is installed.
+    let installed = |p: &Pool, current: &str| {
+        let row = json!({"state":"installed","detail":"inventory","manager":"npm",
+            "current":current,"available":null});
+        let gone = json!({"state":"missing","detail":"not_found","manager":"none",
+            "current":null,"available":null});
+        let tools = p.ok(&["upkeep", "status"])["tools"].clone();
+        let tools = tools.as_array().unwrap().iter().map(|id| {
+            let id = id.as_str().unwrap().to_owned();
+            let row = if id == "codex" { &row } else { &gone };
+            (id, row.clone())
+        });
+        json!({"version":1,"platform":"linux","observed_at":p.now,
+            "tools":tools.collect::<serde_json::Map<_, _>>()})
+    };
+    let refresh = ["integrations", "--host", PEER, "--refresh"];
+    p.stub("ssh", &installed(&p, "1.0.0"));
+    let seen = p.ok(&refresh)["machines"][PEER]["software"].take();
+    assert_eq!(seen["tools"]["codex"], before.0, "{seen}");
+    assert_eq!(knows(&p), before);
+
+    // So does a look that the network or a busy computer cut short, whatever it says.
+    for (detail, current) in [
+        ("release_unavailable", json!("1.0.0")),
+        ("check_incomplete", Value::Null),
+    ] {
+        let mut lost = software(p.now);
+        lost["tools"]["codex"] = json!({"state":"blocked","detail":detail,"manager":"npm",
+            "current":current,"available":null});
+        p.stub("ssh", &lost);
+        let check = ["upkeep", "check", "--host", PEER, "--tool", "codex"];
+        p.ok(&check);
+        let row = knows(&p).0;
+        assert_eq!(
+            json!([
+                row["state"],
+                row["detail"],
+                row["current"],
+                row["available"],
+                row["since"]
+            ]),
+            json!(["blocked", detail, "1.0.0", "1.1.0", since])
+        );
+        p.stub("ssh", &software(p.now));
+        p.ok(&check);
+        assert_eq!(knows(&p).0["since"], since);
+    }
+
+    // An edit of the pool changes nothing on a computer.
+    p.config["groups"]["plan"]["limit"] = json!(12);
+    p.save();
+    assert_eq!(knows(&p).1, 1);
+
+    // Somebody installed another one. That look knows better.
+    write(&p.cache("software", PEER), old.to_string());
+    p.stub("ssh", &installed(&p, "1.1.0"));
+    p.ok(&refresh);
+    let (row, waits) = knows(&p);
+    assert_eq!(
+        json!([row["current"], row["since"]]),
+        json!(["1.1.0", null])
+    );
+    assert_eq!(waits, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_look_while_the_clock_was_ahead_stops_no_later_one() {
+    let p = Pool::new();
+    let ahead = p.now + 30 * DAY;
+    let mut old = software(ahead);
+    old["tools"]["codex"]["since"] = json!(ahead);
+    old["tools"]["gemini"] = old["tools"]["codex"].clone();
+    write(&p.cache("software", PEER), old.to_string());
+    p.stub("ssh", &software(p.now));
+    let check = ["upkeep", "check", "--host", PEER, "--tool", "codex"];
+    let row = p.ok(&check)["machines"][PEER]["tools"]["codex"].take();
+    assert_eq!(row["since"], p.now, "{row}");
+    let seen = p.ok(&["upkeep", "status", "--host", PEER])["machines"][PEER].take();
+    assert_eq!(seen["observed_at"], p.now);
+    // The other one is still installed, and nobody knows when somebody saw that.
+    let other = &seen["tools"]["gemini"];
+    assert_eq!(
+        json!([other["current"], other["observed_at"], other["since"]]),
+        json!(["1.0.0", 0, null])
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_update_that_went_in_counts_also_when_the_reading_cannot_be_saved() {
+    let p = Pool::new();
+    let mut done = software(p.now);
+    let row = &mut done["tools"]["codex"];
+    (row["state"], row["current"]) = (json!("updated"), json!("1.1.0"));
+    p.stub("ssh", &done);
+    let lock = p.cache("software", PEER).with_extension("lock");
+    write(&lock, "");
+    let lock = File::open(&lock).unwrap();
+    lock.lock().unwrap();
+    let attempt = [
+        ["upkeep", "apply", "--host", PEER],
+        ["--tool", "codex", "--expect-current", "1.0.0"],
+    ];
+    let attempt = [&attempt.concat()[..], &["--expect-available", "1.1.0"]].concat();
+    assert_eq!(p.ok(&attempt)["status"], "updated");
+    drop(lock);
+    assert_eq!(p.ok(&attempt)["status"], "already_attempted");
 }
 
 #[cfg(unix)]
@@ -2424,7 +2594,7 @@ fn a_failed_peer_sign_in_scan_stays_failed_until_a_current_replacement() {
     assert_eq!(calls.lines().count(), 4);
     // Match the executable order exercised by the SSH worker fixture.
     assert!(calls.lines().all(|line| line.contains(
-        r#"export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.lmstudio/bin:/usr/bin:/bin:/usr/sbin:/sbin"; exec python3 -I -S -"#
+        r#"export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.lmstudio/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"; exec python3 -I -S -"#
     )));
 }
 

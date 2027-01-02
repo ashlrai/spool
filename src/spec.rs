@@ -276,6 +276,18 @@ impl Resource {
         self.context_bytes.min(MAX)
     }
 
+    /// Whether it gets a copy of the project and opens the files of a job there itself.
+    pub fn opens_files(&self) -> bool {
+        self.tool().is_some() && self.own().iter().any(|a| a == "--project")
+    }
+
+    /// How large a request may be in which the files hold this much. Whoever opens them
+    /// itself is only told their names.
+    pub fn room(&self, text: usize) -> usize {
+        let more = if self.opens_files() { text } else { 0 };
+        self.input_limit().saturating_add(more).min(MAX)
+    }
+
     /// The computer it works on. None when that is a service in the cloud, or one
     /// that only an `ssh` in its command names.
     pub fn computer(&self) -> Option<&str> {
@@ -410,6 +422,9 @@ pub struct Mission {
     /// project yet.
     #[serde(skip)]
     pub(crate) began: Option<Map<String>>,
+    /// Files of the whole that the smaller jobs before this last one took away.
+    #[serde(skip)]
+    pub(crate) gone: Vec<String>,
     /// What the operator sent an earlier change back with. Kept out for the same
     /// reason, and because it is private.
     #[serde(skip)]
@@ -715,12 +730,12 @@ impl Pool {
                     "{name} works on {host}, so its variables are set there. Remove its env"
                 );
                 for word in &r.command {
-                    let plain = |c: &char| c.is_ascii_alphanumeric() || "._/-:=+".contains(*c);
+                    let plain = |c: &char| c.is_ascii_alphanumeric() || "._/-:=+@".contains(*c);
                     let odd = word.chars().find(|c| !plain(c));
                     ensure!(
                         !word.is_empty() && odd.is_none(),
                         "{name} works on {host}, where a command has only letters, digits and \
-                         ._/-:=+ in its words, not {:?}",
+                         ._/-:=+@ in its words, not {:?}",
                         odd.map(String::from).unwrap_or_default()
                     );
                 }
@@ -921,10 +936,32 @@ pub(crate) fn starts(_: &fs::Metadata) -> bool {
 #[serde(deny_unknown_fields)]
 pub struct Reply {
     pub brief: String,
+    /// What each of these files holds now. One with `null` is gone.
     #[serde(deserialize_with = "unique_map")]
-    pub edits: Map<String>,
+    pub edits: Map<Option<String>>,
     #[serde(default)]
     pub tokens: Option<u64>,
+}
+
+/// The files with what an answer changed in them.
+pub(crate) fn with_edits(files: &Map<String>, edits: &Map<Option<String>>) -> Map<String> {
+    let mut files = files.clone();
+    for (name, text) in edits {
+        match text {
+            Some(text) => files.insert(name.clone(), text.clone()),
+            None => files.remove(name),
+        };
+    }
+    files
+}
+
+/// What makes the second of these out of the first.
+pub(crate) fn edits_between(before: &Map<String>, after: &Map<String>) -> Map<Option<String>> {
+    let names = before.keys().chain(after.keys());
+    let changed = names.filter(|name| before.get(*name) != after.get(*name));
+    changed
+        .map(|name| (name.clone(), after.get(name).cloned()))
+        .collect()
 }
 
 impl Reply {
@@ -940,6 +977,7 @@ impl Reply {
             self.brief = self.brief.replace(value, &format!("[{name}]"));
         }
         self.edits.iter().find_map(|(path, text)| {
+            let text = text.as_deref()?;
             let new = |value: &str| text.contains(value) && !had(path, value);
             let (name, _) = keys.iter().find(|(_, value)| new(value))?;
             Some((name.clone(), path.clone()))
@@ -981,6 +1019,16 @@ pub struct Request<'a> {
     pub writable: &'a [String],
     pub briefs: &'a [String],
     pub feedback: &'a str,
+    /// The files of each proposal that the checks turned down, the last one at the end, and
+    /// null for a file that it deleted. Only Spool's own worker with `--project` gets this.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub attempts: &'a [Map<Option<String>>],
+    /// The files as they were each time that a worker on this task had to stop before it was
+    /// finished, the last one at the end. No check saw them. Whoever gets this, even if it is
+    /// empty, may send its own with `quota_paused` or `worker_stopped`. It also goes only to
+    /// Spool's own worker with `--project`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unfinished: Option<&'a [Map<Option<String>>]>,
     /// Spool ends the call then. A worker that stops earlier can still say how
     /// it went.
     #[schemars(range(min = 1, max = 3600000))]
@@ -1014,6 +1062,8 @@ impl<'a> Request<'a> {
             writable: if role == "writer" { &m.writable } else { &[] },
             briefs,
             feedback,
+            attempts: &[],
+            unfinished: None,
             timeout_ms: m.timeout_ms,
         }
     }
@@ -1025,9 +1075,17 @@ impl<'a> Request<'a> {
 pub(crate) struct InputSizes {
     pub reader: usize,
     pub writer: usize,
+    /// What the contents of the files take up of each.
+    pub text: usize,
 }
 
 impl InputSizes {
+    /// What the contents of the files take up in a request.
+    pub fn text(files: &Map<String>) -> usize {
+        let held = |text| serde_json::to_vec(text).map_or(0, |encoded| encoded.len() - 2);
+        files.values().map(held).sum()
+    }
+
     pub fn minimum(m: &Mission, files: &Map<String>) -> Result<Self> {
         let goal = m.asked(false);
         let size = |role| {
@@ -1037,7 +1095,14 @@ impl InputSizes {
         Ok(Self {
             reader: size("reader")?,
             writer: size("writer")?,
+            text: Self::text(files),
         })
+    }
+
+    /// How much of a request of this size counts for a worker, and how much of it may.
+    pub fn told(self, r: &Resource, request: usize) -> (usize, usize) {
+        let known = if r.opens_files() { self.text } else { 0 };
+        (request - known, r.room(self.text).saturating_sub(known))
     }
 
     /// When every allowed route is too small, name the job, the largest allowed
@@ -1049,38 +1114,38 @@ impl InputSizes {
         files: &Map<String>,
     ) -> Result<Option<String>> {
         let sizes = Self::minimum(mission, files)?;
-        let mut largest: Option<(&str, usize)> = None;
+        let mut largest: Option<(&str, RouteRoom)> = None;
         for (name, action) in &pool.actions {
-            let Some(room) = route_room(pool, mission, action) else {
+            let Some(room) = route_room(pool, mission, action, sizes) else {
                 continue;
             };
-            if room.writer >= sizes.writer && room.reader >= sizes.reader {
+            if room.fits {
                 return Ok(None);
             }
-            if largest.is_none_or(|(_, size)| room.limit > size) {
-                largest = Some((name, room.limit));
+            if largest.as_ref().is_none_or(|(_, r)| room.limit > r.limit) {
+                largest = Some((name, room));
             }
         }
-        let needed = sizes.writer.max(sizes.reader);
         let files = if mission.files.len() > 1 {
             "more than one file"
         } else {
             "one file"
         };
         Ok(Some(match largest {
-            Some((route, limit)) => format!(
+            Some((route, RouteRoom { needed, limit, .. })) => format!(
                 "This job needs {needed} bytes. The largest allowed route {route} holds {limit} bytes. It has {files}."
             ),
             None => format!(
-                "This job needs {needed} bytes. No allowed route can take it. It has {files}."
+                "This job needs {} bytes. No allowed route can take it. It has {files}.",
+                sizes.writer.max(sizes.reader)
             ),
         }))
     }
 }
 
 struct RouteRoom {
-    writer: usize,
-    reader: usize,
+    fits: bool,
+    needed: usize,
     limit: usize,
 }
 
@@ -1089,23 +1154,26 @@ fn allowed_worker<'a>(pool: &'a Pool, mission: &Mission, id: &str) -> Option<&'a
     (!resource.disabled && mission.permits(id, resource)).then_some(resource)
 }
 
-fn route_room(pool: &Pool, mission: &Mission, action: &Action) -> Option<RouteRoom> {
+fn route_room(
+    pool: &Pool,
+    mission: &Mission,
+    action: &Action,
+    sizes: InputSizes,
+) -> Option<RouteRoom> {
     let writer = allowed_worker(pool, mission, &action.writer)?;
-    let mut reader = usize::MAX;
-    for id in &action.readers {
-        reader = reader.min(allowed_worker(pool, mission, id)?.input_limit());
-    }
-    let writer_limit = writer.input_limit();
-    let reader_limit = if action.readers.is_empty() {
-        usize::MAX
-    } else {
-        reader
+    let (needed, limit) = sizes.told(writer, sizes.writer);
+    let mut room = RouteRoom {
+        fits: needed <= limit,
+        needed,
+        limit,
     };
-    Some(RouteRoom {
-        writer: writer_limit,
-        reader: reader_limit,
-        limit: writer_limit.min(reader_limit),
-    })
+    for id in &action.readers {
+        let (needed, limit) = sizes.told(allowed_worker(pool, mission, id)?, sizes.reader);
+        room.fits &= needed <= limit;
+        room.needed = room.needed.max(needed);
+        room.limit = room.limit.min(limit);
+    }
+    Some(room)
 }
 
 // Keep duplicate labels from silently replacing stricter limits or source bindings.

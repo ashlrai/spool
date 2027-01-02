@@ -38,6 +38,14 @@ names another test, the loop uses the one that the command names, or the usual t
 beside the remaining source.
 An area left with no files is left out, and `missing` names the first that it lacks.
 
+An area whose tests are not there yet, and never were, gets them first. That job brings only
+tests. They have to pass on the code as it is, and then Spool puts small faults into the code,
+one at a time, such as a comparison turned round or a number that is one off. Tests that miss
+more than half of them are refused. So is any change to the code. Once they have landed, the
+area goes on like any other. Until the first such job has landed, no second one starts, and
+after three in a row that came to nothing there is none for a day. Where the code has nothing
+that a fault could be put into, the area waits. What you ask for there brings the first test.
+
 Before a writer is asked, the area's test command runs on the base. If it fails, no change
 can prove itself there, so the area waits and `failing` in `spool improve status` says so,
 with the last line that it printed. It runs in a copy of the project without the packages in
@@ -81,9 +89,12 @@ at what it says, and press **Start improving**.
 
 Each source with a test of its own name becomes an area, such as `src/mean.py` with
 `tests/test_mean.py`, or `mean.ts` with `mean.test.ts`. So does a source in Rust that holds
-its own tests. What runs just these tests comes from `checks.json`. The answer also names the
-sources without any, because no change there could prove itself. In a project with more than
-256 such sources, those that changed last are taken. No agent starts, no test runs, and a
+its own tests. In C and C++ the header of a source goes with it, also from another folder.
+What runs just these tests comes from `checks.json`. A source without a test becomes an area
+too, and the loop writes its first tests. They go where the sources around it have theirs,
+and in Rust into the source itself. That is not so in C, or where the code has nothing that a
+fault could be put into. The answer names these sources. In a project with more than 256 areas, those with a
+test come first, and of them those that changed last. No agent starts, no test runs, and a
 file that is there stays as it is. Correct by hand what the names cannot say:
 
 ```json
@@ -114,6 +125,9 @@ spool improve run improve.json --for-seconds 21600
 ```
 
 Both end after six hours. Spool can also [keep them running](queue.md#keep-it-running).
+What you commit meanwhile to the branch that was checked out when the loop began, it takes
+in by itself. If such a commit fails the project's own checks, the loop says so and goes on
+without it until the next one. With [`ship`](#give-it-full-authority), all that comes from GitHub instead.
 
 `budget` counts units, one for each call unless the pool says more. A change sets
 aside one for each of its `attempts`, usually two, and a call that judges sets aside

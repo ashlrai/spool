@@ -164,7 +164,7 @@ pub fn deliver<T: DeserializeOwned>(
             _ => format!("-c '{}'", loader()),
         };
         let cmd = format!(
-            r#"export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.lmstudio/bin:/usr/bin:/bin:/usr/sbin:/sbin"; exec python3 -I -S {script} {}"#,
+            r#"export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.lmstudio/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"; exec python3 -I -S {script} {}"#,
             args.join(" ")
         );
         (

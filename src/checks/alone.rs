@@ -1,7 +1,7 @@
 //! The command of a check, for some of its tests alone. What works on one part of a project
 //! needs the answer for that part, and soon.
 use super::{
-    draft::{argv, for_pytest, inside, language, one_of},
+    draft::{argv, for_pytest, in_folder, inside, language, one_of},
     *,
 };
 
@@ -20,9 +20,24 @@ const TOOLS: &[(&str, &str)] = &[
     ("rspec", "rb"),
     ("phpunit", "php"),
     ("pest", "php"),
+    ("mvn test", "java"),
+    ("mvnw test", "java"),
+    ("gradle test", "java"),
+    ("gradlew test", "java"),
+    ("sbt test", "scala"),
+    ("dotnet test", "cs"),
+    ("swift test", "swift"),
+    ("mix test", "exs"),
+    ("rake test", "rb"),
+    ("deno test", "ts"),
+    ("deno task test", "ts"),
+    ("dart test", "dart"),
+    ("flutter test", "dart"),
 ];
 /// What a cargo command takes along beside the named tests.
-const ALL: &str = "--all-targets --tests --lib --bins --examples --benches";
+const ALL: &str = "--all-targets --tests --lib --bins --examples --benches --workspace --all";
+/// How a script at the top of a workspace runs that of each package.
+const EACH: &str = "--workspaces -ws workspaces -r --recursive";
 /// Words of a command that runs tests in some other way.
 const TESTS: &str = "test tests spec specs verify";
 
@@ -72,6 +87,23 @@ fn module(path: &str) -> Option<(&str, Vec<String>)> {
     })
 }
 
+/// The class that a file is named after, if it holds that. These tools ask for a class and not for
+/// a file.
+fn class<'a>(path: &'a str, folder: &Path) -> Option<&'a str> {
+    let name = path.rsplit('/').next()?.rsplit_once('.')?.0;
+    let text = fs::read_to_string(folder.join(path)).ok()?;
+    let mut words = text.split(|c: char| !c.is_alphanumeric() && c != '_');
+    words.any(|word| word == name).then_some(name)
+}
+
+/// The part of a project in Java that a file belongs to. Its code lies in `src` of that part.
+fn part(path: &str) -> Option<&str> {
+    match path.strip_prefix("src/") {
+        Some(_) => Some(""),
+        None => Some(path.split_once("/src/")?.0),
+    }
+}
+
 /// Whether this argument names tests, as a file, a folder or a pattern.
 fn names_tests(arg: &str) -> bool {
     let path = !arg.starts_with('-') && arg.contains(['/', '.']);
@@ -85,6 +117,18 @@ fn meant(run: &[String], tests: &[String]) -> bool {
     named.is_empty() || tests.iter().all(has)
 }
 
+/// Python's `discover` finds no test outside the folder that it starts in.
+fn finds(run: &[String], test: &str) -> bool {
+    let Some(at) = run.iter().position(|arg| arg == "discover") else {
+        return true;
+    };
+    let rest = &run[at + 1..];
+    let named = rest.iter().position(|a| one_of(a, "-s --start-directory"));
+    let from = rest.get(named.map_or(0, |at| at + 1));
+    let from = from.filter(|from| !from.starts_with('-'));
+    from.is_none_or(|from| from == "." || Path::new(test).starts_with(from))
+}
+
 /// The commands that run only these tests, if this check can do so.
 fn narrow(group: &Group, tests: &[&str], repo: &Path) -> Option<Vec<Vec<String>>> {
     if let Some(each) = &group.each {
@@ -95,8 +139,11 @@ fn narrow(group: &Group, tests: &[&str], repo: &Path) -> Option<Vec<Vec<String>>
         return tests.iter().map(one).collect();
     }
     let run = &group.run;
-    // A tool sees the names from the folder that it works in.
-    let folder = inside(run).map(|folder| format!("{folder}/"));
+    // A tool sees the names from the folder that it works in. Pytest takes only its settings
+    // from there.
+    let settings = after(run, "pytest").is_some_and(|at| run[at..].iter().any(|arg| arg == "-c"));
+    let folder = inside(run).filter(|_| !settings);
+    let folder = folder.map(|folder| format!("{folder}/"));
     let local = |test: &&str| {
         test.strip_prefix(folder.as_deref().unwrap_or(""))
             .map(str::to_owned)
@@ -109,16 +156,24 @@ fn narrow(group: &Group, tests: &[&str], repo: &Path) -> Option<Vec<Vec<String>>
         all.find_map(|(tool, _)| Some((*tool, after(run, tool)?)))
     };
     let Some((tool, at)) = tool(run) else {
-        return script(run, repo, folder.as_deref(), |run| tool(run).is_some())
-            .map(|to| vec![[to, local].concat()]);
+        return script(run, repo, folder.as_deref(), &local, |run| {
+            tool(run).is_some()
+        })
+        .map(|run| vec![run]);
     };
     let (head, tail) = run.split_at(at + 1);
-    let mut tail = tail.to_vec();
+    let at_work = repo.join(folder.as_deref().unwrap_or(""));
+    let (mut head, mut tail) = (head.to_vec(), tail.to_vec());
+    if settings && let Some(at) = tail.iter().position(|arg| arg == "-c") {
+        head.extend(tail.drain(at..(at + 2).min(tail.len())));
+    }
+    let head = &head[..];
     Some(match tool {
         "cargo test" | "cargo nextest run" => {
             tail.retain(|arg| !one_of(arg, ALL));
-            let says = |arg: &String| one_of(arg, "--workspace --all --manifest-path -p");
-            let named = run.iter().any(says);
+            let named = run
+                .iter()
+                .any(|arg| one_of(arg, "--manifest-path -p --package"));
             let mut names = vec![];
             for test in &local {
                 let (at, name) = test.strip_suffix(".rs")?.rsplit_once('/')?;
@@ -145,12 +200,74 @@ fn narrow(group: &Group, tests: &[&str], repo: &Path) -> Option<Vec<Vec<String>>
             let places: BTreeSet<_> = local.iter().map(place).collect();
             vec![[head, &tail, &places.into_iter().collect::<Vec<_>>()].concat()]
         }
+        "mvn test" | "mvnw test" => {
+            let names: Vec<_> = local
+                .iter()
+                .map(|test| class(test, &at_work))
+                .collect::<Option<_>>()?;
+            let parts: BTreeSet<_> = local.iter().map(|test| part(test)).collect::<Option<_>>()?;
+            let mut more = vec![format!("-Dtest={}", names.join(","))];
+            if parts.iter().any(|part| !part.is_empty()) {
+                // The parts that it is built from have no such test.
+                more.push("-Dsurefire.failIfNoSpecifiedTests=false".into());
+                more.extend(["-pl".into(), Vec::from_iter(parts).join(","), "-am".into()]);
+            }
+            vec![[head, &more, &tail].concat()]
+        }
+        "gradle test" | "gradlew test" => {
+            let mut names = BTreeMap::<String, Vec<String>>::new();
+            for test in &local {
+                let (part, name) = (part(test)?, class(test, &at_work)?);
+                // Elsewhere the name of a part need not be that of its folder.
+                let begins = |file: &str| at_work.join(part).join(file).is_file();
+                if !begins("build.gradle") && !begins("build.gradle.kts") {
+                    return None;
+                }
+                let task = format!(":{part}:test").replace('/', ":").replace("::", ":");
+                let names = names.entry(task).or_default();
+                names.extend(["--tests".into(), name.to_owned()]);
+            }
+            let names = names
+                .into_iter()
+                .flat_map(|(task, names)| [vec![task], names].concat());
+            vec![[&head[..at], &Vec::from_iter(names), &tail].concat()]
+        }
+        "sbt test" | "dotnet test" | "swift test" => {
+            let names = local.iter().map(|test| class(test, &at_work));
+            let names: Vec<_> = names.collect::<Option<_>>()?;
+            let (head, more) = match tool {
+                "sbt test" => (&head[..at], vec![format!("testOnly *{}", names.join(" *"))]),
+                "dotnet test" => {
+                    let names = names
+                        .iter()
+                        .map(|name| format!("FullyQualifiedName~{name}"));
+                    (
+                        head,
+                        vec!["--filter".into(), Vec::from_iter(names).join("|")],
+                    )
+                }
+                _ => {
+                    let names = names
+                        .iter()
+                        .flat_map(|name| ["--filter".into(), (*name).to_owned()]);
+                    (head, names.collect())
+                }
+            };
+            vec![[head, &more, &tail].concat()]
+        }
+        "rake test" => {
+            let one = |test| [head, &[format!("TEST={test}")], &tail].concat();
+            local.iter().map(one).collect()
+        }
         _ => {
             let text = |test: &&str| fs::read_to_string(repo.join(test)).unwrap_or_default();
             if tool == "unittest" && tests.iter().any(|test| for_pytest(&text(test))) {
                 return None;
             }
             if tail.first().is_some_and(|arg| arg == "discover") {
+                if !local.iter().all(|test| finds(&tail, test)) {
+                    return None;
+                }
                 // It makes a difference where a test is found from, so that stays.
                 if let Some(at) = tail.iter().position(|a| one_of(a, "-p --pattern")) {
                     tail.drain(at..(at + 2).min(tail.len()));
@@ -168,12 +285,13 @@ fn narrow(group: &Group, tests: &[&str], repo: &Path) -> Option<Vec<Vec<String>>
     })
 }
 
-/// `npm test` and the like, so that names can follow: if the script is such a tool and
-/// nothing else.
+/// `npm test` and the like with the names of these tests, if the script is such a tool and
+/// nothing else. At the top of a workspace, that of the package they belong to can be one.
 fn script(
     run: &[String],
     repo: &Path,
     folder: Option<&str>,
+    tests: &[String],
     is_tool: impl Fn(&[String]) -> bool,
 ) -> Option<Vec<String>> {
     let program = run.first()?.as_str();
@@ -181,14 +299,34 @@ fn script(
         return None;
     }
     let name = run.last().filter(|name| !name.starts_with('-'))?;
-    let text = fs::read_to_string(repo.join(folder.unwrap_or("")).join("package.json")).ok()?;
-    let package: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
-    let script = package["scripts"][name.as_str()].as_str()?;
-    (!script.contains(['&', '|', ';', '$', '`', '"', '\'']) && is_tool(&argv(script)))
-        .then_some(())?;
+    let says = |at: &str| {
+        let at = repo.join(folder.unwrap_or("")).join(at);
+        let text = fs::read_to_string(at.join("package.json")).ok()?;
+        let package: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+        package["scripts"][name.as_str()]
+            .as_str()
+            .map(str::to_owned)
+    };
+    let plain = |script: &str| {
+        !script.contains(['&', '|', ';', '$', '`', '"', '\'']) && is_tool(&argv(script))
+    };
     // The others hand on all that follows.
-    let more = (program == "npm").then(|| "--".to_owned());
-    Some(run.iter().cloned().chain(more).collect())
+    let more = Vec::from_iter((program == "npm").then(|| "--".to_owned()));
+    let top = says("")?;
+    if plain(&top) {
+        return Some([run.to_vec(), more, tests.to_vec()].concat());
+    }
+    if folder.is_some() || !argv(&top).iter().any(|word| one_of(word, EACH)) {
+        return None;
+    }
+    let mut above = Path::new(&tests[0]).ancestors().skip(1);
+    let package = above.find(|at| repo.join(at).join("package.json").is_file())?;
+    let package = package.to_str().filter(|at| !at.is_empty())?;
+    let own = |test: &String| Some(test.strip_prefix(package)?.strip_prefix('/')?.to_owned());
+    let own: Vec<_> = tests.iter().map(own).collect::<Option<_>>()?;
+    plain(&says(package)?).then_some(())?;
+    let start = [program, in_folder(program), package, "run", name].map(str::to_owned);
+    Some([start.to_vec(), more, own].concat())
 }
 
 /// The commands that run these test files of the project, as few others with them as the tool
@@ -232,7 +370,10 @@ pub(crate) fn alone(plan: &Plan, tests: &[&str], repo: &Path) -> Option<Vec<Vec<
             let local = local
                 .map(|test| test.map(str::to_owned))
                 .collect::<Option<Vec<_>>>();
-            local.is_some_and(|local| meant(&run, &local)) && fits(&run)
+            let own = |local: Vec<String>| {
+                meant(&run, &local) && local.iter().all(|test| finds(&run, test))
+            };
+            local.is_some_and(own) && fits(&run)
         })
     };
     let found = found.or_else(|| {

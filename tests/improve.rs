@@ -511,7 +511,8 @@ fn a_loop_finds_its_areas_and_takes_new_ones_as_the_project_grows() {
     let mut all = none;
     all["find_areas"] = json!(true);
     fs::write(f.root().join("improve.json"), all.to_string()).unwrap();
-    assert_eq!(parts(), ["more", "rows"]);
+    // `check.py` has no test of its own, so it gets one.
+    assert_eq!(parts(), ["check", "more", "rows"]);
     f.pass();
     let idea = |area: &str| f.run(&["improve", "idea", area, "Say two in place of one."]);
     assert!(!idea("late").status.success());
@@ -561,6 +562,30 @@ fn nobody_is_asked_while_the_project_fails_its_own_checks() {
         "{err}"
     );
     assert!(!f.root().join(".spool/queue/jobs").exists());
+}
+
+#[test]
+fn a_change_that_took_several_smaller_jobs_lands_like_any_other() {
+    let f = Factory::new();
+    // Each file fits into one call, and both together do not.
+    let long = |text: &str| format!("{text}#{}\n", "x".repeat(40_000));
+    let (code, test) = (long(CODE), long(TEST));
+    fs::write(f.root().join("app/code_.py"), &code).unwrap();
+    fs::write(f.root().join("app/check.py"), &test).unwrap();
+    f.commit("Longer");
+    f.program(json!({"judge":"after"}));
+    let edits = json!({"code_.py":long(FIXED),"check.py":format!("{test}assert mean([]) == 0\n")});
+    let answer = json!({"brief":"Return zero for an empty list.","edits":edits});
+    fs::write(f.root().join("change"), answer.to_string()).unwrap();
+    let done = f.round();
+    assert_eq!(done["landed"], 1, "{done:#}");
+    assert_eq!(f.asked(false).len(), 2);
+    let said = f.git(&["log", "-1", "--format=%B", "spool/improve"]);
+    assert!(said.contains("Return zero for an empty list"), "{said}");
+    assert!(
+        said.contains("Written-By: ann") || said.contains("Written-By: bob"),
+        "{said}"
+    );
 }
 
 #[test]
@@ -1404,6 +1429,72 @@ fn the_repair_of_what_broke_waits_for_no_other_job_in_its_part() {
     f.commit("Return two");
     assert_eq!(open(&f), 2);
     assert_eq!(open(&f), 2);
+}
+
+#[test]
+fn a_running_loop_sees_what_is_committed_meanwhile() {
+    let f = four_parts("");
+    edit(&f.root().join("improve.json"), |p| p["at_once"] = json!(1));
+    f.fails("Nothing here helps.");
+    f.turns(4);
+    let app = f.root().join("app");
+    let breaks = |part: &str| {
+        let text = "def value():\n    return 2\n";
+        fs::write(app.join(format!("{part}.py")), text).unwrap();
+        f.commit("Return two");
+    };
+    let has = |commit: &str| {
+        let args = ["merge-base", "--is-ancestor", commit, "spool/improve"];
+        let mut git = Command::new("git");
+        git.current_dir(&app).args(args).status().unwrap().success()
+    };
+    let soon = |what: &dyn Fn() -> bool| {
+        let end = Instant::now() + Duration::from_secs(40);
+        while !what() && Instant::now() < end {
+            sleep(Duration::from_millis(100));
+        }
+        assert!(what());
+    };
+
+    let log = f.root().join("log");
+    let run = "improve run improve.json --for-seconds 90 --interval-seconds 1";
+    let mut running = f.spool(&run.split(' ').collect::<Vec<_>>());
+    running.stdout(Stdio::null());
+    running.stderr(fs::File::create(&log).unwrap());
+    let mut running = running.spawn().unwrap();
+    let open = || f.json(&["improve", "status", "--all"])["open"].clone();
+    // The one place there is has an agent that takes long.
+    soon(&|| open()[0]["area"] == "a");
+
+    // Somebody tries something on another branch. That is not for the loop.
+    f.git(&["checkout", "-qb", "aside"]);
+    breaks("c");
+    sleep(Duration::from_secs(3));
+    f.git(&["checkout", "-q", "main"]);
+
+    // A commit that fails the checks of the project is left alone, and said once.
+    let whole = fs::read(app.join("whole.py")).unwrap();
+    fs::write(app.join("whole.py"), "raise SystemExit(1)\n").unwrap();
+    f.commit("Broken");
+    let said = || fs::read_to_string(&log).unwrap();
+    soon(&|| said().contains("goes on without the last commit"));
+    assert!(!has("main"));
+    sleep(Duration::from_secs(3));
+    assert_eq!(said().matches("goes on without the last commit").count(), 1);
+
+    fs::write(app.join("whole.py"), whole).unwrap();
+    breaks("b");
+    soon(&|| open().as_array().unwrap().len() == 2);
+    running.kill().unwrap();
+    running.wait().unwrap();
+    let parts = open()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|job| job["area"].clone())
+        .collect();
+    assert_eq!(Value::Array(parts), json!(["a", "b"]));
+    assert!(has("main") && !has("aside"));
 }
 
 /// The part that each open job is for.

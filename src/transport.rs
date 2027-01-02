@@ -17,9 +17,9 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 #[cfg(unix)]
-pub(crate) use unix::{begin, end, ended};
+pub(crate) use unix::{begin, end, ended, overdue};
 #[cfg(windows)]
-pub(crate) use windows::{end, ended, wait_stdio};
+pub(crate) use windows::{end, ended, overdue, wait_stdio};
 
 /// While `spool check` runs, Ctrl-C, SIGTERM and a terminal that closes end every
 /// command it started.
@@ -123,11 +123,21 @@ pub(crate) fn with_runtime(script: &str) -> String {
     out
 }
 
-/// An adapter without its comments. Windows takes 32,767 letters for a whole command line, and
-/// the paths and options need some of them.
+/// An adapter without its comments, and with one space for each step inside. Windows takes
+/// 32,767 letters for a whole command line, and the paths and options need some of them.
 pub(crate) fn uncommented(script: &str) -> String {
-    let code = |line: &&str| !line.trim_start().starts_with('#');
-    script.lines().filter(code).collect::<Vec<_>>().join("\n")
+    let mut out = String::with_capacity(script.len());
+    for line in script.lines() {
+        let code = line.trim_start_matches(' ');
+        if code.is_empty() || code.starts_with('#') {
+            continue;
+        }
+        let inside = line.len() - code.len();
+        out.extend(std::iter::repeat_n(' ', inside / 4 + inside % 4));
+        out.push_str(code);
+        out.push('\n');
+    }
+    out
 }
 
 pub(crate) fn with_runtime_bytes(script: &[u8]) -> Vec<u8> {
@@ -304,6 +314,15 @@ pub(crate) fn lend(variables: Vec<(&'static str, PathBuf)>) {
 
 pub(crate) const SSH_ENV: [&str; 2] = ["HOME", "SSH_AUTH_SOCK"];
 
+/// In front of a command for another computer, whose sshd knows few folders. Its own come
+/// last, because what a Mac has in them only offers to install Python. Every login shell
+/// understands it with `env`.
+pub(crate) const THERE: &str =
+    r#"env "PATH=$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH""#;
+
+/// The most that a worker may say about whether it is ready.
+const PROBE: usize = 4096;
+
 /// How Spool calls another computer. A line that died is noticed within about a minute, and
 /// not only when the time of the call is over. A call can use a connection that a person
 /// shares, but never becomes one that others use. They would end with it.
@@ -315,6 +334,9 @@ pub(crate) fn ssh(alias: &str) -> Vec<String> {
         "-oStrictHostKeyChecking=yes".into(),
         "-oConnectTimeout=10".into(),
         "-oForwardAgent=no".into(),
+        // A port that a tunnel of this person already has would end the call.
+        "-oClearAllForwardings=yes".into(),
+        "-oPermitLocalCommand=no".into(),
         "-oServerAliveInterval=15".into(),
         "-oServerAliveCountMax=4".into(),
         "-oControlMaster=no".into(),
@@ -506,6 +528,7 @@ pub fn worker(
         let asks = ear.iter().flat_map(crate::trace::Ear::asks);
         argv.splice(1..1, asks.map(|name| format!("-oSendEnv={name}")));
         env = SSH_ENV.map(String::from).to_vec();
+        argv.push(THERE.into());
     }
     argv.extend(crate::models::command(r));
     let (input, timeout_ms, limit) = match request {
@@ -513,7 +536,11 @@ pub fn worker(
         None => {
             ensure!(r.probe, "worker has no probe protocol");
             argv.push("--probe".into());
-            (&[][..], 5000, 4096)
+            // Elsewhere the way there takes time too, and a login can greet with a picture.
+            match r.host {
+                None => (&[][..], 5000, PROBE),
+                Some(_) => (&[][..], 15_000, 64 * 1024),
+            }
         }
     };
     let work = Folder::new()?;
@@ -533,6 +560,7 @@ pub fn worker(
     let answer = |mut out: Output| {
         if r.host.is_some() {
             out.stdout = after_greeting(out.stdout);
+            out.success &= request.is_some() || out.stdout.len() <= PROBE;
         }
         out
     };
@@ -544,6 +572,7 @@ pub fn worker(
         };
         return watch(command, input, timeout_ms, limit, None, Some(end), None).map(answer);
     };
+    let _call = crate::store::Call::begin();
     let (told, tells) = {
         let _turn = turn();
         std::io::pipe()?
@@ -1231,6 +1260,21 @@ pub(crate) fn run_logged(
     Ok(supervise(command, &[], timeout_ms, 0, None)?.success)
 }
 
+/// The same for what ends with Spool, and sooner once nobody wants it any more.
+pub(crate) fn run_wanted(
+    mut command: Command,
+    timeout_ms: u64,
+    log: std::fs::File,
+    over: &dyn Fn() -> bool,
+) -> Result<bool> {
+    command
+        .stdin(Stdio::piped())
+        .stdout(log.try_clone()?)
+        .stderr(log);
+    let run = || supervise(command, &[], timeout_ms, 0, Some(Look::Over(over)));
+    Ok(ends_with_spool(run)?.success)
+}
+
 /// One of `spool check`. It has failed when it prints without end, or its log would fill
 /// the disk before its time is up.
 pub(crate) fn run_check(mut command: Command, timeout_ms: u64, log: std::fs::File) -> Result<bool> {
@@ -1268,16 +1312,18 @@ impl std::fmt::Display for Silent {
 impl std::error::Error for Silent {}
 
 /// What is looked at while a call works.
-enum Look {
+enum Look<'a> {
     /// Whether its agent has begun.
     Step(Silence),
     /// How long the log of a check is.
     Log(std::fs::File),
+    /// Whether nobody wants it any more.
+    Over(&'a dyn Fn() -> bool),
 }
 
 pub(crate) const ENDLESS: &str = "it printed more than 100 MB";
 
-impl Look {
+impl Look<'_> {
     const MOST: u64 = 100_000_000;
 
     fn check(&self, elapsed: Duration, end: Option<&End>) -> Result<()> {
@@ -1286,6 +1332,10 @@ impl Look {
             Self::Log(log) => {
                 let long = log.metadata().is_ok_and(|log| log.len() > Self::MOST);
                 ensure!(!long, ENDLESS);
+                Ok(())
+            }
+            Self::Over(over) => {
+                ensure!(!over(), "stopped");
                 Ok(())
             }
         }
@@ -1374,6 +1424,22 @@ mod tests {
     /// No program here needs a second. A check on a full computer can wait far longer
     /// for its turn, and then a change would fail that has nothing to do with it.
     const PATIENT: u64 = 60_000;
+
+    #[test]
+    fn a_shorter_adapter_does_the_same() {
+        let script = "# About it.\ndef add(rows):\n    total = 0\n\n    for row in rows:\n        \
+            # Only these.\n        if row > 1:\n            total += (row +\n                      \
+            0)\n    return total\n\nprint(add([1, 2, 3]), '#  kept    ')\n";
+        let short = uncommented(script);
+        assert!(short.len() * 4 < script.len() * 3, "{short}");
+        let said = |script: &str| {
+            let out = isolated_python(script).unwrap().output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert_eq!(said(&short).trim_end(), "5 #  kept");
+        assert_eq!(said(&short), said(script));
+    }
 
     #[test]
     fn a_start_waits_for_a_place_and_every_other_error_is_told_at_once() {
