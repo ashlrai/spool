@@ -1032,7 +1032,7 @@ fn app(mut cli: Cli) -> Result<Value> {
             if moved {
                 inbox::by_a_person("write where a factory is")?;
                 let _one = agents::one_edit(state)?;
-                return kit::settle(&path);
+                return kit::settle(&path, state, &pool);
             }
             if let Some(id) = disconnect {
                 return hosted::remove(&path, state, &id);

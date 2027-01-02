@@ -957,6 +957,19 @@ fn stop(name: Option<&str>, entry: &Entry, state: &Path) -> Result<Value> {
     )
 }
 
+/// This factory was moved, so the system starts nothing at its old place any more.
+pub(crate) fn forget(old: &Path, state: &Path) -> Result<()> {
+    let entry = Entry::new(old)?;
+    if entry.known() {
+        entry.remove()?;
+        // One that still ends its work came along and goes by itself.
+        if !alive(state) {
+            entry.unload();
+        }
+    }
+    Ok(())
+}
+
 fn follow_links(out: &mut PathBuf, path: &Path, links: &mut u8) {
     for part in path.components() {
         match part {
