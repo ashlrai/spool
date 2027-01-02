@@ -412,6 +412,32 @@ fn a_test_program_that_takes_no_names_proves_nothing_by_that() {
 }
 
 #[test]
+fn code_with_the_name_of_a_test_may_get_shorter() {
+    let dir = tempfile::tempdir().unwrap();
+    let [original, changed] = ["original", "changed"].map(|name| dir.path().join(name));
+    let says = |name: &str, was: &str, is: &str| {
+        put(&original, &[(name, was)]);
+        put(&changed, &[(name, is)]);
+        let args = ["--original", "../original", "--shorter", "--", "true"];
+        said(&prove(&changed, &args))
+    };
+    let long = "    def test_connection(self):\n        if self.ping():\n            return True\n        return False\n";
+    let short = "    def test_connection(self):\n        return bool(self.ping())\n";
+    let client = |own: &str| format!("class Client:\n{own}");
+    assert_eq!(
+        says("client.py", &client(long), &client(short))["status"],
+        "proven"
+    );
+    let rows = "const it = rows.values();\nlet n = it.next();\nit.count = 0;\nit.count += 1;\n";
+    let less = rows.replace(" 0;\nit.count +=", "");
+    assert_eq!(says("rows.js", rows, &less)["status"], "proven");
+    // What a test runner would find stays as it is.
+    let tests = |own: &str| format!("class ClientTest(Base):\n{own}");
+    let result = says("client.py", &tests(long), &tests(short));
+    assert_eq!(result["failed"], json!(["changes-tests"]));
+}
+
+#[test]
 fn what_looks_like_a_comment_elsewhere_is_code_in_c() {
     let dir = tempfile::tempdir().unwrap();
     let [original, changed] = ["original", "changed"].map(|name| dir.path().join(name));
