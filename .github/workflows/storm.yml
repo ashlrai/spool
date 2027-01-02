@@ -29,16 +29,19 @@ jobs:
         with:
           python-version: '3.13'
       - run: cargo build --locked
-      # One of the two finds what is bad on its own computer, and the other only on GitHub.
+      # One of the first two finds what is bad on its own computer, and the other only on GitHub.
+      # In the third one sessions in the cloud work, too.
       - id: storm
         run: |
           mkdir "$RUNNER_TEMP/storm"
           export TMPDIR="$RUNNER_TEMP/storm" seed=$((GITHUB_RUN_NUMBER * 2))
           python3 -B bench/storm.py --seconds 900 --seed "$seed" > "$RUNNER_TEMP/one.json" & one=$!
+          python3 -B bench/storm.py --seconds 900 --seed "$((seed + 1))" > "$RUNNER_TEMP/two.json" & two=$!
           end=0
-          python3 -B bench/storm.py --seconds 900 --seed "$((seed + 1))" > "$RUNNER_TEMP/two.json" || end=1
+          python3 -B bench/session_storm.py --seconds 900 --seed "$GITHUB_RUN_NUMBER" > "$RUNNER_TEMP/three.json" || end=1
           wait "$one" || end=1
-          cat "$RUNNER_TEMP/one.json" "$RUNNER_TEMP/two.json"
+          wait "$two" || end=1
+          cat "$RUNNER_TEMP"/{one,two,three}.json
           exit "$end"
       - if: failure() && steps.storm.outcome == 'failure'
         run: tar -czf "$RUNNER_TEMP/storm.tgz" --exclude='./*/spool' -C "$RUNNER_TEMP/storm" .
@@ -52,9 +55,9 @@ jobs:
         run: |
           title="A storm broke the improvement loop"
           {
-            echo "[\`bench/storm.py\`](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/bench/storm.py) found what must not be. [Its run]($RUN) keeps the folder of the storm for two weeks."
+            echo "[A storm](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/bench/README.md#put-the-improvement-loop-through-a-storm) found what must not be. [Its run]($RUN) keeps the folder of the storm for two weeks."
             printf '\n```json\n'
-            cat "$RUNNER_TEMP/one.json" "$RUNNER_TEMP/two.json"
+            cat "$RUNNER_TEMP"/{one,two,three}.json
             printf '```\n\nFind the cause and repair it. A storm that finds nothing later proves nothing, so this issue does not close by itself.\n'
           } > said.md
           number=$(gh issue list --state open --label "agent ready" --limit 200 --json number,title --jq "map(select(.title == \"$title\"))[0].number // empty")
