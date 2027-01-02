@@ -368,6 +368,14 @@ pub(super) const WORDS: &[Words] = &[
         ],
         best: "",
         nothing: "If you do nothing, Spool keeps trying." },
+    Words { of: "schedule", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "What it does now, and since when.", ""),
+            NOT_NOW,
+        ],
+        best: "",
+        nothing: "If you do nothing, it adds no job." },
     Words { of: "blind", several: "",
         ask: "", why: "",
         answers: &[

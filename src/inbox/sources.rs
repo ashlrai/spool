@@ -935,6 +935,22 @@ impl<'a> See<'a> {
                 )
             });
         }
+        for (_, name, stuck) in service::stuck(self.state) {
+            let why = show::plain(&stuck.why);
+            out.push(Entry {
+                since: Some(stuck.since),
+                answers: vec![
+                    Answer::open("See what runs", "queue", &["service", "status"]),
+                    Answer::go("Not now"),
+                ],
+                ..Entry::new(
+                    "schedule",
+                    &format!("{name}-{}", &digest(why.as_bytes())[..8]),
+                    format!("Look at why the schedule {name} adds no job."),
+                    why,
+                )
+            });
+        }
         for (name, lost, again) in service::blind(self.state, self.pool) {
             let what = if name == "queue" { "the queue" } else { &name };
             out.push(Entry {

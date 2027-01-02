@@ -271,6 +271,8 @@ spool service start queue schedule schedules.json
 
 The first line looks once. It says for each schedule what it did, or why it added nothing. The
 second [keeps it running](#keep-it-running) beside your shift and looks every minute.
+If a schedule that is kept running can add no job, for example since its mission changed, [your
+inbox](inbox.md) and `spool service status` say why until it can again.
 
 - **You approve each mission.** `mission_sha256` is the SHA-256 of its file. With another one
   nothing is added, and the answer names the right one. Read the mission, then put that in.

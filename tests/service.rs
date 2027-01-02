@@ -950,21 +950,67 @@ fn a_command_that_waits_for_its_next_try_is_off_once_the_queue_is_stopped() {
     place.end();
 }
 
+impl Place {
+    /// A schedule that is due all the time, with the mission as it is now or as nobody approved it.
+    fn nights(&self, approved: bool) {
+        let sum =
+            "import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())";
+        let out = Command::new("python3")
+            .args(["-c", sum])
+            .arg(self.at("m.json"))
+            .output();
+        let sha = match approved {
+            true => String::from_utf8(out.unwrap().stdout).unwrap(),
+            false => "0".repeat(64),
+        };
+        let nights = json!({"version":1,"schedules":[{
+            "name":"tidy","enabled":true,"mission":"m.json","mission_sha256":sha.trim(),
+            "schedule":{"kind":"hourly","minute":0},"daily_limit":24,"precheck":["true"]}]});
+        fs::write(self.at("nights.json"), nights.to_string()).unwrap();
+    }
+}
+
+#[test]
+fn a_kept_schedule_that_adds_nothing_says_so_until_it_can() {
+    let place = Place::new();
+    place.nights(false);
+    place.start("--name nights queue schedule nights.json");
+    let asks = |ask: &str| {
+        let inbox = place.json(&["inbox"]);
+        let entries = inbox["entries"].as_array().unwrap().iter();
+        entries.filter(|entry| entry["ask"] == ask).count()
+    };
+    let stands = "Look at why the schedule tidy adds no job.";
+    let why = "is not the one that was approved";
+    place.until("a question", || asks(stands) == 1);
+    let status = place.status();
+    assert!(says(&status, "summary", why), "{status}");
+    let row = &status["commands"]["nights"];
+    assert_eq!(row["status"], "running");
+    assert!(says(&row["stuck"], "tidy", why), "{status}");
+
+    place.nights(true);
+    place.until("no question", || asks(stands) == 0);
+    assert!(!says(&place.status(), "summary", why));
+    let all = place.json(&["queue", "status", "--all"]);
+    assert_eq!(all["jobs"].as_array().unwrap().len(), 1);
+
+    // The file itself can be broken. One bad look can be an edit that goes on.
+    place.until("an end", || {
+        let mut file = fs::OpenOptions::new();
+        let mut file = file.append(true).open(place.at("nights.json")).unwrap();
+        std::io::Write::write_all(&mut file, b"{").unwrap();
+        std::thread::sleep(Duration::from_secs(3));
+        asks("Look at why nights cannot run.") == 1
+    });
+    place.json(&["queue", "stop"]);
+    place.end();
+}
+
 #[test]
 fn a_schedule_is_kept_going_beside_the_shift() {
     let place = Place::new();
-    let mission = place.at("m.json");
-    let sum =
-        "import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())";
-    let out = Command::new("python3")
-        .args(["-c", sum])
-        .arg(mission)
-        .output();
-    let sha = String::from_utf8(out.unwrap().stdout).unwrap();
-    let nights = json!({"version":1,"schedules":[{
-        "name":"tidy","enabled":true,"mission":"m.json","mission_sha256":sha.trim(),
-        "schedule":{"kind":"hourly","minute":0},"daily_limit":24,"precheck":["true"]}]});
-    fs::write(place.at("nights.json"), nights.to_string()).unwrap();
+    place.nights(true);
 
     // It is no shift, so nobody may take it for one.
     place.start("queue schedule nights.json");

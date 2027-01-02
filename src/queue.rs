@@ -10,7 +10,7 @@ mod forecast;
 pub(crate) mod improve;
 mod land;
 mod receipt;
-mod schedule;
+pub(crate) mod schedule;
 mod split;
 mod tree;
 pub(crate) use forecast::forecast;
