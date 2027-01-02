@@ -21,8 +21,10 @@ one month for all seats together. "spool" is what ran on computers of Spool and
 "own" on those of the customer. Both kinds of hours and runs count. Spool charges
 no minutes of the customer's own computers.
 
-Only plans that people can buy by themselves ("checkout") are compared. A plan
-for each seat costs and includes its amounts once a seat, for at least its
+Plans with subscription checkout, and the hosted pay-as-you-go plan that
+has no subscription checkout, are compared. This estimates list prices only:
+being listed here does not make a plan available or grant an entitlement.
+A plan for each seat costs and includes its amounts once a seat, for at least its
 fewest seats. What goes beyond is paid at "overage_usd". A plan without a fee
 of its own pays "payg_usd" for every unit. Where "billing.outcome" of a plan is
 true, each verified outcome costs "outcome.price_usd", up to
@@ -103,7 +105,15 @@ def compare(data):
             raise ValueError("a plan is there twice")
         seen.add(name)
         if not field(plan, "checkout", bool, name):
-            continue
+            # Pay as you go has no subscription price or Checkout button. It is
+            # still an estimate candidate, not an offer to open checkout.
+            if (name != "payg" or plan.get("hosted_factory") is not True
+                    or plan.get("contact") is not False):
+                continue
+            metered = field(plan, "billing", dict, name)
+            if (field(metered, "plan", bool, name) or not field(metered, "usage", bool, name)
+                    or amount(plan, "monthly_usd", name) != 0):
+                continue
         included, billing = field(plan, "included", dict, name), field(plan, "billing", dict, name)
         each = field(plan, "per_seat", bool, name)
         seats = max(people, amount(plan, "min_seats", name, whole=True)) if each else 1
