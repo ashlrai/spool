@@ -884,7 +884,7 @@ impl Engine<'_> {
     }
 
     /// The ledger and, when all plans are to be used up, which of them end too early.
-    fn ledger(&self, at: u64) -> Result<Ledger> {
+    pub(crate) fn ledger(&self, at: u64) -> Result<Ledger> {
         let mut ledger = self.books()?;
         ledger.crowded = crate::compute::History::all_crowded(self.state, self.pool, at);
         if self.permissions.all_in {
@@ -1292,21 +1292,31 @@ impl Engine<'_> {
         self.route(forced, policy, planner, ledger, (cache, true), at)
     }
 
+    /// Who would get the job. With `probe`, one whose calls broke off is asked first, as a
+    /// shift does before it sends a job there again.
     pub(crate) fn preview(
         &self,
         forced: Option<&str>,
         policy: Option<&Policy>,
         planner: bool,
-        snapshot: Option<(&Ledger, u64)>,
+        (ledger, at): (&Ledger, u64),
+        probe: bool,
     ) -> Result<Choice> {
-        let (ledger, at) = if let Some(snapshot) = snapshot {
-            snapshot
-        } else {
-            let at = now();
-            let ledger = self.ledger(at)?;
-            return self.preview_on(forced, policy, planner, &ledger, &mut Map::new(), at);
-        };
-        self.preview_on(forced, policy, planner, ledger, &mut Map::new(), at)
+        let mut cache = Map::new();
+        let mut route =
+            |ledger: &Ledger| self.route(forced, policy, planner, ledger, (&mut cache, probe), at);
+        if ledger.last.is_empty() {
+            return route(ledger);
+        }
+        // As a job in the queue finds it, if nobody puts that first.
+        let mut kept = ledger.clone();
+        kept.leaves_last = true;
+        route(&kept).or_else(|_| {
+            let mut choice = route(ledger)?;
+            choice.why += " In a queue only a job with a `--priority` gets it now, because the \
+                last tenth of a plan is for judges and second tries.";
+            Ok(choice)
+        })
     }
 
     pub(crate) fn preview_on(
