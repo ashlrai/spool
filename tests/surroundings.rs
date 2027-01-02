@@ -168,7 +168,10 @@ fn an_agent_hears_how_this_computer_reaches_the_internet() {
     let agent =
         "echo \"$HTTPS_PROXY|$NO_PROXY|$NODE_EXTRA_CA_CERTS|$HTTP_PROXY|$OTHER\" > \"$LOG\"";
     let place = Place::new("app", "true", agent);
-    let mut run = place.spool("pool", &["run", "job.json", "--id", "one"]);
+    let mut run = place.spool(
+        "pool",
+        &["run", "job.json", "--id", "one", "--allow", "subscription"],
+    );
     run.env("HTTPS_PROXY", "http://proxy.example:3128")
         .env("NO_PROXY", "localhost")
         .env("NODE_EXTRA_CA_CERTS", "/etc/company.pem")
@@ -207,7 +210,10 @@ fn a_python_of_a_version_manager_finds_its_real_one() {
 #[test]
 fn a_reader_that_leaves_early_is_no_error_of_a_trace() {
     let place = Place::new("app", "true", "");
-    let mut run = place.spool("pool", &["run", "job.json", "--id", "one"]);
+    let mut run = place.spool(
+        "pool",
+        &["run", "job.json", "--id", "one", "--allow", "subscription"],
+    );
     said(run.output().unwrap());
     let mut trace = place.spool("pool", &["trace", "one"]);
     let mut trace = trace.stdout(Stdio::piped()).stderr(Stdio::piped());

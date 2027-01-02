@@ -153,13 +153,27 @@ pub(crate) fn program_in(path: &std::ffi::OsStr, name: &str) -> Option<std::path
         .find(|file| runs(file))
 }
 
+/// Whether this is no small program that stands in front of Python.
+fn itself(file: &Path) -> bool {
+    let named = file.canonicalize().is_ok_and(|file| {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        name.starts_with("python")
+    });
+    let mut start = [0; 2];
+    let read = std::fs::File::open(file).and_then(|mut file| file.read_exact(&mut start));
+    named && read.is_ok() && &start != b"#!"
+}
+
 pub(crate) fn isolated_python(script: &str) -> Option<Command> {
-    let mut cmd = Command::new(program(PYTHON)?);
+    let python = program(PYTHON)?;
+    let mut cmd = Command::new(&python);
     cmd.args(["-I", "-S", "-B", "-X", "utf8", "-c", script])
         .env_clear();
-    // It can be the small script of a version manager, which finds the real one with these.
-    for name in ["PATH", "HOME"] {
-        cmd.envs(std::env::var_os(name).map(|value| (name, value)));
+    // That of a version manager finds the real one only with these.
+    if cfg!(unix) && !itself(&python) {
+        for name in ["PATH", "HOME"] {
+            cmd.envs(std::env::var_os(name).map(|value| (name, value)));
+        }
     }
     #[cfg(windows)]
     cmd.env("SystemRoot", std::env::var_os("SystemRoot")?);
