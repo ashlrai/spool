@@ -281,6 +281,13 @@ pub(crate) fn lend(variables: Vec<(&'static str, PathBuf)>) {
 
 pub(crate) const SSH_ENV: [&str; 2] = ["HOME", "SSH_AUTH_SOCK"];
 
+/// In front of a command for another computer, whose sshd knows few folders. Its own come
+/// last, because what a Mac has in them only offers to install Python.
+pub(crate) const THERE: &str = r#"PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH""#;
+
+/// The most that a worker may say about whether it is ready.
+const PROBE: usize = 4096;
+
 /// How Spool calls another computer. A line that died is noticed within about a minute, and
 /// not only when the time of the call is over. A call can use a connection that a person
 /// shares, but never becomes one that others use. They would end with it.
@@ -292,6 +299,9 @@ pub(crate) fn ssh(alias: &str) -> Vec<String> {
         "-oStrictHostKeyChecking=yes".into(),
         "-oConnectTimeout=10".into(),
         "-oForwardAgent=no".into(),
+        // A port that a tunnel of this person already has would end the call.
+        "-oClearAllForwardings=yes".into(),
+        "-oPermitLocalCommand=no".into(),
         "-oServerAliveInterval=15".into(),
         "-oServerAliveCountMax=4".into(),
         "-oControlMaster=no".into(),
@@ -373,6 +383,7 @@ pub fn worker(
         let asks = ear.iter().flat_map(crate::trace::Ear::asks);
         argv.splice(1..1, asks.map(|name| format!("-oSendEnv={name}")));
         env = SSH_ENV.map(String::from).to_vec();
+        argv.push(THERE.into());
     }
     argv.extend(crate::models::command(r));
     let (input, timeout_ms, limit) = match request {
@@ -380,7 +391,11 @@ pub fn worker(
         None => {
             ensure!(r.probe, "worker has no probe protocol");
             argv.push("--probe".into());
-            (&[][..], 5000, 4096)
+            // Elsewhere the way there takes time too, and a login can greet with a picture.
+            match r.host {
+                None => (&[][..], 5000, PROBE),
+                Some(_) => (&[][..], 15_000, 64 * 1024),
+            }
         }
     };
     let work = Folder::new()?;
@@ -400,6 +415,7 @@ pub fn worker(
     let answer = |mut out: Output| {
         if r.host.is_some() {
             out.stdout = after_greeting(out.stdout);
+            out.success &= request.is_some() || out.stdout.len() <= PROBE;
         }
         out
     };

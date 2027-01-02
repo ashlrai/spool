@@ -48,7 +48,8 @@ QUOTA_RECEIPT = b'{"version":1,"status":"quota_paused"}'
 EDIT_RECEIPT = b'{"version":1,"status":"edit_rejected"}'
 PROPOSAL_RECEIPT = b'{"version":1,"status":"proposal_rejected"}'
 # Execute the actual worker entry point with both transports replaced. Assert
-# that an error response was neither read nor retried, even on process exit.
+# that an error response was not retried, even on process exit, and read only where it
+# can say why.
 FAKE_HTTP = """
 import json, os, runpy, sys
 from unittest.mock import patch
@@ -65,17 +66,18 @@ with patch("http.client.HTTPSConnection") as remote, patch("http.client.HTTPConn
     try:
         runpy.run_path(sys.argv[0], run_name="__main__")
     finally:
-        assert remote.call_count + local.call_count == 1
+        # Ollama is first asked what it has in memory.
+        asked = 2 if sys.argv[1] == "ollama" else 1
+        assert remote.call_count + local.call_count == asked
         if sys.argv[1] == "litellm":
             assert local.call_args.args == ("127.0.0.1", 4000)
-        conn.request.assert_called_once()
+        assert conn.request.call_count == asked
         if "--replace" in sys.argv:
             body = json.loads(conn.request.call_args.args[2])
             prompt = body.get("system") or body["messages"][0]["content"]
             assert '"replacements":' in prompt and '"edits":' not in prompt
-        conn.getresponse.assert_called_once()
-        conn.close.assert_called_once()
-        if status != 200 and (status, sys.argv[1]) != (400, "anthropic"):
+        assert conn.getresponse.call_count == conn.close.call_count == asked
+        if status not in (200, 400, 413) and asked == 1:
             response.read.assert_not_called()
 """
 FAKE_CLI = """
@@ -1433,11 +1435,16 @@ sys.exit({code})
         self.expect_failure(result)
         self.assertIn(b"deadline", result.stderr)
 
-    def serve(self, payload, status=200):
+    def serve(self, payload, status=200, held=None):
+        """Without `held`, a question about what is in memory counts as a request too."""
         requests = []
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
+                if self.path == "/api/ps" and held is not None:
+                    self.send_response(200)
+                    self.end_headers()
+                    return self.wfile.write(json.dumps({"models": held}).encode())
                 self.respond(None)
 
             def do_POST(self):
@@ -1980,7 +1987,7 @@ print("You are not authenticated.")
             ("local", "/v1/chat/completions", CHAT),
             ("ollama", "/api/chat", ollama),
         ]:
-            port, requests = self.serve(payload)
+            port, requests = self.serve(payload, held=[])
             self.expect_ok(self.invoke(name, "--model", "fixture", "--port", port), tokens=11)
             ((actual, headers, body),) = requests
             self.assertEqual(actual, path)
@@ -2102,7 +2109,7 @@ ThreadingHTTPServer((host, int(port)), Handler).serve_forever()
             self.assertNotIn(b"TMPDIR=", Path(f"/proc/{keeper}/environ").read_bytes())
 
     def test_ollama_that_somebody_else_started_is_used_and_never_ended(self):
-        port, requests = self.serve({"done": True, "message": {"content": json.dumps(ANSWER)}})
+        port, requests = self.serve({"done": True, "message": {"content": json.dumps(ANSWER)}}, held=[])
         _, args = self.models()
         args = [port if word == args[2] else word for word in args]
         self.expect_ok(self.invoke(*args, "m:7b"))
@@ -2166,7 +2173,7 @@ ThreadingHTTPServer((host, int(port)), Handler).serve_forever()
             ("reader", ["--response-schema", "--replace"], reader, reader),
         ):
             with self.subTest(role=role, flags=flags):
-                port, requests = self.serve(dict(done=True, message=dict(content=json.dumps(proposal))))
+                port, requests = self.serve(dict(done=True, message=dict(content=json.dumps(proposal))), held=[])
                 request = dict(REQUEST, role=role, files=files, writable=writable)
                 result = self.invoke(
                     "ollama", "--model", "fixture", "--port", port, "--max-tokens", "123",
@@ -2222,7 +2229,7 @@ ThreadingHTTPServer((host, int(port)), Handler).serve_forever()
             (True, json.dumps(dict(brief="ignored", edits={"guide": "forbidden"}))),
         ):
             with self.subTest(done=done, content=content):
-                port, requests = self.serve(dict(done=done, message=dict(content=content)))
+                port, requests = self.serve(dict(done=done, message=dict(content=content)), held=[])
                 result = self.invoke(
                     "ollama", "--model", "fixture", "--port", port, "--response-schema",
                     request=dict(REQUEST, files={**REQUEST["files"], "guide": "read-only"}),
@@ -2419,7 +2426,7 @@ ThreadingHTTPServer((host, int(port)), Handler).serve_forever()
         self.expect_end(self.invoke_mock_http("anthropic", 400, low), 75, QUOTA_RECEIPT)
         for text in ("PRIVATE", self.LIMITED["error"]["message"].replace("2030-01-01", "2030-13-41")):
             self.expect_failure(self.invoke_mock_http("anthropic", 400, dict(error=dict(message=text))))
-        # Nobody else says it, and their answer is not even read.
+        # Nobody else says it.
         self.expect_failure(self.invoke_mock_http("openai", 400, self.LIMITED))
 
     @unittest.skipIf(worker.WINDOWS, "fake CLIs are scripts")
@@ -2521,6 +2528,68 @@ sys.exit(int((home / "code").read_text()))
         ):
             self.expect_failure(self.invoke_mock_http("openai", status, body, "--replace"))
         self.expect_pause(self.invoke_mock_http("openai", 429, response, "--replace"))
+
+    def test_a_request_that_the_model_cannot_hold_is_no_broken_call(self):
+        full = PROPOSAL_RECEIPT[:-1] + b',"stage":"context"}'
+        for provider, status, body in (
+            # llama-server, vLLM, LM Studio, Ollama, OpenAI and Anthropic.
+            ("local", 400, dict(error=dict(code=400, type="exceed_context_size_error", message="the request exceeds the "
+                                           "available context size (4096 tokens), try increasing it"))),
+            ("local", 400, dict(object="error", message="This model's maximum context length is 4096 tokens.")),
+            ("local", 400, dict(error="Trying to keep the first 9000 tokens when context the overflows. However, the "
+                                      "model is loaded with context length of only 4096 tokens")),
+            ("ollama", 400, dict(error="prompt too long; exceeded max context length by 12 tokens")),
+            ("openai", 400, dict(error=dict(message="This model's maximum context length is 128000 tokens."))),
+            ("anthropic", 400, dict(error=dict(message="prompt is too long: 208310 tokens > 200000 maximum"))),
+            ("local", 413, "PRIVATE"),
+        ):
+            with self.subTest(provider, body=body):
+                self.expect_end(self.invoke_mock_http(provider, status, body), 66, full)
+        # Another no can have a reason that passes, and a request that it repeats is no reason.
+        for body in ({}, [], dict(error="PRIVATE"), dict(error=dict(message="invalid field: " + "x" * 500 + " context size"))):
+            self.expect_stopped(self.invoke_mock_http("local", 400, body), "transport")
+
+    def test_ollama_hears_how_much_a_request_needs(self):
+        def asked(size, held, *more, model="fixture", tokens="4096", letter="x"):
+            port, requests = self.serve(dict(done=True, message=dict(content=json.dumps(ANSWER))), held=held)
+            request = dict(REQUEST, files={**REQUEST["files"], "notes": letter * size})
+            args = ("--model", model, "--port", port, "--max-tokens", tokens, *more)
+            done = self.invoke("ollama", *args, request=request)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            ((_, _, body),) = requests
+            self.assertEqual((body["truncate"], body["shift"]), (False, False))
+            return body["options"]["num_ctx"]
+
+        def holds(length, name="fixture:latest"):
+            return [dict(name=name, model=name, context_length=length)]
+
+        self.assertEqual(asked(0, []), 8192)
+        self.assertEqual(asked(30_000, []), 16384)
+        self.assertEqual(asked(0, [], tokens="9000"), 16384)
+        # Many models count each digit.
+        self.assertEqual(asked(30_000, [], letter="7"), 40960)
+        # What the server that Spool starts has anyway.
+        self.assertEqual(asked(0, [], "--models", str(self.home / "models")), 65536)
+        # What is in memory with more stays there. With less, or as another model, it is no help.
+        self.assertEqual(asked(0, holds(40_000)), 40_000)
+        self.assertEqual(asked(0, holds(40_000, "team/fixture:8b"), model="team/fixture:8b"), 40_000)
+        self.assertEqual(asked(30_000, holds(4096)), 16384)
+        self.assertEqual(asked(0, holds(40_000, "fixture:8b")), 8192)
+        for odd in ([{}], [7], holds("many")):
+            self.assertEqual(asked(0, odd), 8192)
+
+    def test_what_a_model_thought_first_is_no_part_of_its_answer(self):
+        said = json.dumps(ANSWER)
+        about = json.dumps(dict(ANSWER, edits={"x.py": "a = '</think>'\n"}))
+        for text, answer in (
+            ("<think>\nIs {this} it?\n</think>\n\n" + said, said),
+            # As templates do that write the first mark themselves.
+            ("It is {this}.</think>" + said, said),
+            ("<think></think>\n```json\n" + said + "\n```", said),
+            (about, about), ("```json\n" + about + "\n```", about),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(json.loads(worker.bare(text)), json.loads(answer))
 
     def test_provider_429_pauses_once_without_output_leaks(self):
         for name in ("anthropic", "openai", "xai", "meta", "openrouter"):
@@ -2721,6 +2790,17 @@ sys.exit(int((home / "code").read_text()))
         ):
             with self.subTest(provider, body=body):
                 self.expect_end(self.invoke_mock_http(provider, 200, body), 66, receipt)
+        # Long before its own limit, so the context that it shares with the request is full.
+        full = PROPOSAL_RECEIPT[:-1] + b',"stage":"context"}'
+        for provider, body in (
+            ("local", dict(chat("length"), usage=dict(total_tokens=2048, completion_tokens=130))),
+            ("ollama", dict(done=True, done_reason="length", eval_count=130, message=dict(content="{"))),
+            ("anthropic", dict(stop_reason="model_context_window_exceeded", content=[])),
+        ):
+            with self.subTest(provider, body=body):
+                self.expect_end(self.invoke_mock_http(provider, 200, body), 66, full)
+        whole = dict(chat("length"), usage=dict(total_tokens=6000, completion_tokens=4096))
+        self.expect_end(self.invoke_mock_http("local", 200, whole), 66, cut)
         # Nobody knows how these ended, or whether the count of a gateway is right.
         for provider, body in (
             ("openai", chat("tool_calls")), ("openai", chat(None)), ("anthropic", dict(stop_reason="pause_turn", content=[])),

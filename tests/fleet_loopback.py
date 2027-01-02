@@ -137,7 +137,8 @@ class Fleet:
 
     def peer(self, home, host, port):
         argv = ["-I", "spool-home/worker.py", "local", "--model", host + "-id", "--port", port]
-        expected = " ".join(["python3", *argv])
+        folders = 'PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"'
+        expected = " ".join([folders, "python3", *argv])
 
         async def run(process):
             try:

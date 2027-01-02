@@ -231,8 +231,9 @@ had used anything takes nothing of the `budget` of its job.
   again or change the key, `no_model`, when the provider does not offer the model to this
   account, or `no_answer`, when a model ended its turn without a word, or without a look at
   the project that it was to work on. With 66 it says why there is no proposal:
-  `reply_size`, when the answer was cut off at the limit of its length, or `refused`, when
-  the model did not want to answer. The next attempt is told so.
+  `reply_size`, when the answer was cut off at the limit of its length, `context`, when the
+  request and the answer did not fit into the context of the model, or `refused`, when the
+  model did not want to answer. The next attempt is told so.
 - With 75, `resets_at` may say in Unix seconds when the limit starts over. The account then
   rests until that moment, and without it for five minutes. With `"of":"model"` only the model
   of this worker has reached a limit. Then only this worker rests.
@@ -338,7 +339,8 @@ worker that does not know them has to refuse.
 ### Say whether it is ready
 
 With `"probe": true` in the pool, `--live` runs the same command with `--probe` at
-the end and an empty input. It has five seconds and must start no work. A worker
+the end and an empty input. It has five seconds, or 15 on another computer, and must start no
+work. A worker
 without it gets nothing to do under `--live`. If a worker on another computer says nothing
 at all, a shift gives out the next jobs without waiting for it, and asks it again beside the
 work every 30 seconds.
