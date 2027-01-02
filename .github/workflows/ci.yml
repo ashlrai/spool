@@ -26,11 +26,14 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    env: &env
+      # What the compiler keeps to go on from grew to 6 GB. To load that took longer than it saves.
+      CARGO_INCREMENTAL: '0'
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {name: Linux 1, os: ubuntu-latest, build: engine, part: 1/4, groups: &linux --except app --except ui --except screens --except page --except types --except bridge --long unit --long engine/improve --long engine/improve_land --long engine/improve_red --long engine/service --long engine/teammates --long lint --long engine/improve_repairs --long engine/improve_issues --long engine/queue --long engine/contribute --long engine/again --long engine/improve_ship --long adapters-with-engine}
+          - {name: Linux 1, os: ubuntu-latest, build: engine, part: 1/4, groups: &linux --except app --except ui --except screens --except page --except types --except bridge --long lint --long engine/improve_red --long engine/improve_ship --long engine/queue --long engine/improve --long adapters-with-engine --long engine/contribute --long engine/improve_issues --long unit --long engine/service --long engine/outside --long engine/improve_land --long engine/keep --long engine/away --long engine/improve_repairs --long engine/scale --long engine/remote --long engine/newest --long engine/feeds --long engine/again}
     steps: &steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -79,7 +82,8 @@ jobs:
           cargo build --locked --target-dir "$built"
           mkdir -p target/debug
           cp "$built/debug/spool" target/debug/spool
-      - run: du -m --max-depth=5 "$RUNNER_TEMP/checks/built" ~/.npm ~/.cargo/registry | sort -rn | head -70
+      - run: rm -rf "$RUNNER_TEMP"/checks/built/*/*/target/debug/incremental "$RUNNER_TEMP"/checks/built/*/*/target/*/debug/incremental
+      - run: du -m --max-depth=8 "$RUNNER_TEMP/checks/built" | sort -rn | grep -v windows | head -60
       # At once, so that whoever begins while the checks run does not build the same again.
       - if: steps.checker.outputs.cache-hit != 'true' && startsWith(matrix.part, '1/') && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -135,6 +139,7 @@ jobs:
     if: github.event_name != 'merge_group' && github.event_name != 'schedule'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    env: *env
     strategy:
       fail-fast: false
       matrix:
