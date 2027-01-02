@@ -4,6 +4,10 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
 import unittest
 
 import storm
@@ -56,6 +60,44 @@ class Faults(unittest.TestCase):
         rest = "The loop is not at rest after 9 seconds: checking"
         # What it did not send yet can still come.
         self.assertEqual(self.faults(main={TWO: 1}, rest=rest), [rest])
+
+
+class GitHub(unittest.TestCase):
+    def test_a_merged_request_keeps_the_head_it_was_merged_with(self):
+        # The loop can send what comes next before it hears of the merge.
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "bin").mkdir()
+            stand_in = shutil.copy(storm.GITHUB, root / "bin/gh")
+            (root / "ci").write_text("[]")
+            (root / "queue").touch()
+
+            def git(*args):
+                who = ["-c", "user.name=Ann", "-c", "user.email=ann@localhost"]
+                return subprocess.run(["git", *who, *args], cwd=root / "app", check=True, capture_output=True, text=True).stdout.strip()
+
+            def gh(*args):
+                run = subprocess.run([sys.executable, "-B", stand_in, "pr", *args], input="", check=True, capture_output=True, text=True)
+                return json.loads(run.stdout) if args[0] == "view" else None
+
+            def change(text):
+                git("commit", "-q", "--allow-empty", "-m", text)
+                git("push", "-q", str(root / "hub.git"), "HEAD:refs/heads/spool/improve")
+                return git("rev-parse", "HEAD")
+
+            (root / "app").mkdir()
+            git("init", "-q", "-b", "main")
+            git("commit", "-q", "--allow-empty", "-m", "Start")
+            git("clone", "-q", "--bare", ".", str(root / "hub.git"))
+            first = change("First")
+            gh("create", "--head", "spool/improve", "--title", "First")
+            self.assertEqual(gh("view", "7")["headRefOid"], first)
+            second = change("Second")
+            self.assertEqual(gh("view", "7")["headRefOid"], second)
+            gh("merge", "7", "--match-head-commit", second, "--from-queue")
+            change("Third")
+            now = gh("view", "7")
+            self.assertEqual((now["state"], now["headRefOid"]), ("MERGED", second))
 
 
 @unittest.skipUnless(os.environ.get("SPOOL_BIN"), "set SPOOL_BIN for the real engine")
