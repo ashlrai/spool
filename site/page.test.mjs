@@ -1422,8 +1422,7 @@ describe('site pages', { concurrency: 6 }, () => {
 
   test('Local model examples name their serving runtime and retain honest marks', () => withPage({ viewport: { width: 320, height: 844 }, colorScheme: 'dark' }, async page => {
     const models = page.locator('.works section').filter({ has: page.getByRole('heading', { name: 'Models', exact: true }) })
-    await expect(models.locator('p')).toHaveText('Model services, gateways, and local models through Ollama. Check interfaces and limits.')
-    await expect(models.getByRole('link', {name:'Check interfaces and limits',exact:true})).toHaveAttribute('href','/docs/providers')
+    await expect(models.locator('p')).toHaveText('Model services, gateways, local and cloud compute.')
     const plain = readFileSync(join(out, 'llms.txt'), 'utf8')
     for (const [name, mark, model] of [['DeepSeek','deepseek','deepseek-r1'], ['Qwen','qwen','qwen4'], ['Mistral','mistral','mistral-small3.2'], ['Gemma','gemma','gemma3'], ['Nemotron',null,'nemotron-3.5-lightning']]) {
       const row = models.getByRole('link', { name: new RegExp('^' + name) })
@@ -2474,8 +2473,10 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(page.getByText('Spool does not manage their sessions', { exact: false })).toBeVisible()
   }))
 
-  for (const [width,colorScheme] of [[320,'light'],[390,'dark'],[1440,'light']]) test(`Unlisted agents have a readable independent gallery at ${width}px`,()=>withPage({viewport:{width,height:844},colorScheme,reducedMotion:'reduce',javaScriptEnabled:false},async page=>{
-    const group=page.getByRole('list',{name:'Bring your own agents'}), links=group.getByRole('link')
+  for (const [width,colorScheme] of [[320,'light'],[390,'dark'],[1440,'light']]) test(`Documented agents share the coding gallery at ${width}px`,()=>withPage({viewport:{width,height:844},colorScheme,reducedMotion:'reduce',javaScriptEnabled:false},async page=>{
+    const group=page.getByRole('list',{name:'Coding agents'}), links=group.locator('a[href="/docs/providers#tools-outside-the-catalog"]')
+    await expect(group.getByRole('link')).toHaveCount(50)
+    await expect(page.getByRole('heading',{name:'Bring your own agents'})).toHaveCount(0)
     const names=['Ante','Autohand Code','Codebuff','Command Code','DeepSeek Harness','Freebuff','MiMo Code','MiniMax Code','oh-my-pi','OpenClaude','Prime Agent','Reasonix','Rovo Dev','TRAE CN','ZCode']
     await expect(links).toHaveCount(names.length)
     for(const name of names){
@@ -2497,7 +2498,7 @@ describe('site pages', { concurrency: 6 }, () => {
   }))
   test('Unlisted guide navigation reaches its heading with default motion',()=>withPage({viewport:{width:390,height:844},javaScriptEnabled:false,reducedMotion:'no-preference'},async page=>{
     assert.equal(await page.evaluate(()=>getComputedStyle(document.documentElement).scrollBehavior),'smooth')
-    await page.getByRole('list',{name:'Bring your own agents'}).getByRole('link',{name:'ZCode',exact:true}).click()
+    await page.getByRole('list',{name:'Coding agents'}).getByRole('link',{name:'ZCode',exact:true}).click()
     await expect(page).toHaveURL(/\/docs\/providers#tools-outside-the-catalog$/)
     await page.waitForLoadState('load')
     assert.equal(await page.evaluate(()=>getComputedStyle(document.documentElement).scrollBehavior),'auto')
@@ -2507,7 +2508,7 @@ describe('site pages', { concurrency: 6 }, () => {
     })).toBe(true)
   }))
   for (const reducedMotion of ['no-preference','reduce']) test(`Unlisted badges enter once with ${reducedMotion} motion`,()=>withPage({viewport:{width:390,height:844},reducedMotion},async page=>{
-    const badges=page.locator('.extra li i'),first=badges.first()
+    const badges=page.locator('.coding li i'),first=badges.first()
     const show=()=>first.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}))
     await show();await expect(first).toBeInViewport()
     const count=await badges.count(), starts=()=>page.evaluate(()=>window.badgeStarts)
@@ -2519,7 +2520,7 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(first).toHaveCSS('opacity','1')
     await page.emulateMedia({reducedMotion:'reduce'})
     await expect.poll(()=>badges.evaluateAll(rows=>rows.every(el=>!el.getAnimations().length))).toBe(true)
-  },`window.badgeStarts=0;const animate=Element.prototype.animate;Element.prototype.animate=function(...args){const motion=animate.apply(this,args);if(this.matches('.extra li i')&&motion.id==='tool-in')window.badgeStarts++;return motion}`))
+  },`window.badgeStarts=0;const animate=Element.prototype.animate;Element.prototype.animate=function(...args){const motion=animate.apply(this,args);if(this.matches('.coding li i')&&motion.id==='tool-in')window.badgeStarts++;return motion}`))
 
   for (const reducedMotion of ['no-preference', 'reduce']) test(`Logo grids enter once with ${reducedMotion} motion`, () => withPage({
     viewport: { width: 390, height: 844 }, reducedMotion,
@@ -2570,10 +2571,11 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(places.locator('.guides')).toHaveCount(0)
     await expect(places.locator('.hosts')).toContainText('Colab GPUs')
     for (const name of ['Plan usage','Session reports','Compute pool']) await expect(places.getByRole('link',{name,exact:true})).toHaveCount(0)
-    await expect(group('Models').locator('p')).toHaveText('Model services, gateways, and local models through Ollama. Check interfaces and limits.')
-    await expect(group('Models').getByRole('link',{name:'Check interfaces and limits',exact:true})).toHaveAttribute('href','/docs/providers')
+    await expect(group('Models').locator('p')).toHaveText('Model services, gateways, local and cloud compute.')
     await expect(group('Models').getByRole('link',{name:/^Gemini/})).toHaveCount(1)
     await expect(group('Models').getByRole('link',{name:/^Gemini/})).toHaveAttribute('href','/docs/providers#antigravity')
+    await expect(group('Models').getByRole('link',{name:/^Gemini/}).locator('img')).toHaveAttribute('src','/marks/gemini.svg')
+    assert.deepEqual(readFileSync(join(out,'marks','gemini.svg')),readFileSync(at('../desktop/public/brands/gemini.svg')))
     const plain = readFileSync(join(out, 'llms.txt'), 'utf8').replaceAll('`', '')
     for (const [section, columns] of [[chat, chatColumns], [places, placeColumns]]) {
       const links = section.getByRole('list').getByRole('link')
@@ -2638,7 +2640,7 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(page.getByText('Public hosted signup is not available', { exact:false })).toHaveCount(0)
   }))
 
-  for (const [width, colorScheme] of [[320, 'light'], [390, 'dark'], [1280, 'light']]) test(`Coding agent labels fit on one line at ${width}px`, () => withPage({ viewport: { width, height: 844 }, colorScheme }, async page => {
+  for (const [width, colorScheme] of [[320, 'light'], [390, 'dark'], [1280, 'light']]) test(`Coding agent labels fit their grid at ${width}px`, () => withPage({ viewport: { width, height: 844 }, colorScheme }, async page => {
     const section = page.locator('.works section').first()
     const rows = section.locator('a')
     for (const [name, mark] of [['Grok Build TUI', 'grok'], ['Grok Build ACP', 'cursor']]) {
@@ -2654,11 +2656,9 @@ describe('site pages', { concurrency: 6 }, () => {
       range.selectNodeContents(text)
       return { lines: range.getClientRects().length, fits: link.scrollWidth <= link.clientWidth + 1, height: link.getBoundingClientRect().height }
     }))
-    assert.ok(bounds.every(row => row.lines === 1 && row.fits))
-    if (width <= 390) {
-      assert.ok(bounds.every(row => row.height >= 44))
-      assert.equal(new Set(bounds.map(row => row.height)).size, 1)
-    }
+    assert.ok(bounds.every(row => row.lines <= 2 && row.fits && row.height >=44))
+    if (width <=390) assert.equal(await rows.evaluateAll(links=>new Set(links.map(a=>Math.round(a.getBoundingClientRect().left))).size),2)
+    else assert.ok(bounds.slice(0,35).every(row=>row.lines===1))
   }))
 
   test('Every page fits into the window', async () => {
