@@ -2,10 +2,12 @@
 
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import urllib.error
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -190,6 +192,35 @@ class VerifiedCommentTests(unittest.TestCase):
         self.assertEqual(run(["success", "skipped"], [mine]), [("PATCH", "7", "closed", None)])
         # A run that somebody stopped says nothing about `main`.
         self.assertEqual(run(["success", "cancelled"], [mine]), [])
+
+    def test_a_green_push_does_not_close_what_the_daily_run_found(self):
+        # Every day one of the four Macs failed, and the next push closed the issue about it.
+        issues = []
+
+        def request(url, token, *, method="GET", payload=None, opener=None):
+            if method == "POST":
+                issues.append({"number": len(issues) + 1, "state": "open", **payload})
+            elif method == "PATCH":
+                issues[int(url.rpartition("/")[2]) - 1].update(payload)
+            return [issue for issue in issues if issue["state"] == "open"]
+
+        def run(event, results):
+            needs = {str(n): {"result": result} for n, result in enumerate(results)}
+            env = {"GITHUB_EVENT_NAME": event, "GITHUB_REPOSITORY": "ashlrai/spool", "GITHUB_RUN_ID": "1",
+                   "GITHUB_SHA": "a" * 40, "GITHUB_TOKEN": "tok", "NEEDS": json.dumps(needs)}
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(ci_verified, "_request", request), \
+                    mock.patch.object(ci_verified, "fetch_failed_jobs", lambda *_: []):
+                ci_verified.main([])
+            return [(issue["title"], issue["state"]) for issue in issues]
+
+        daily = "Repair the daily check of main on a Mac"
+        self.assertEqual(run("schedule", ["success", "failure"]), [(daily, "open")])
+        self.assertEqual(run("push", ["success"]), [(daily, "open")])
+        self.assertEqual(run("push", ["failure"]), [(daily, "open"), ("Repair main", "open")])
+        # Each run closes only what runs like it found.
+        self.assertEqual(run("schedule", ["success", "skipped"]), [(daily, "closed"), ("Repair main", "open")])
+        self.assertEqual(run("push", ["success"]), [(daily, "closed"), ("Repair main", "closed")])
 
     def test_a_failure_in_the_merge_queue_is_told_on_the_request(self):
         self.assertEqual(ci_verified.queued("refs/heads/gh-readonly-queue/main/pr-123-0a1b2c"), "123")

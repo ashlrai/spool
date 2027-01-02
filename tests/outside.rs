@@ -978,7 +978,7 @@ fn an_offered_change_cannot_use_an_unchanged_timeout_as_proof() {
     let said = f.said(50);
     assert!(
         said.iter()
-            .any(|note| note.contains("does not come to an end")),
+            .any(|note| note.contains("A required test command did not finish within its time or resource limit, so its result is unknown.")),
         "{said:?}"
     );
 }
