@@ -284,6 +284,32 @@ fn each_source_with_a_test_of_its_own_becomes_an_area() {
             ],
         ),
         (
+            &[
+                "CMakeLists.txt",
+                "include/sums/mean.h",
+                "src/mean.cpp",
+                "src/rows.c",
+                "src/rows.h",
+                "tests/mean_test.cpp",
+                "tests/rows_test.c",
+            ],
+            "make test",
+            &[
+                "mean: include/sums/mean.h src/mean.cpp | tests/mean_test.cpp | make test",
+                "rows: src/rows.c src/rows.h | tests/rows_test.c | make test",
+            ],
+        ),
+        (
+            &["deno.json", "src/mean.ts", "src/mean_test.ts"],
+            "deno test",
+            &["mean: src/mean.ts | src/mean_test.ts | deno test src/mean_test.ts"],
+        ),
+        (
+            &["pubspec.yaml", "lib/mean.dart", "test/mean_test.dart"],
+            "flutter test",
+            &["mean: lib/mean.dart | test/mean_test.dart | flutter test test/mean_test.dart"],
+        ),
+        (
             &["lib/mean.rb", "test/mean_test.rb"],
             "rake test",
             &["mean: lib/mean.rb | test/mean_test.rb | rake test TEST=test/mean_test.rb"],

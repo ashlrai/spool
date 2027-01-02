@@ -121,7 +121,7 @@ impl Tree {
         base: &str,
         use_tree: impl FnOnce(&Self) -> Result<T>,
     ) -> Result<T> {
-        let room = tempfile::tempdir()?;
+        let room = crate::storage::Folder::new()?;
         let dir = room.path().join("tree");
         let path = dir.to_str().context("expected a UTF-8 path")?;
         let git = |args| transport::project_git(repo, args, &[], None);
@@ -807,7 +807,8 @@ impl Tree {
             if there.is_none() && next.is_none() {
                 continue;
             }
-            if let Some(old) = old {
+            // A job makes a new file out of an empty one.
+            if let Some(old) = old.filter(|old| there.is_some() || !old.is_empty()) {
                 if there.as_deref() != Some(old.as_bytes()) {
                     let args = ["hash-object", "-w", "--no-filters", "--stdin"];
                     let kept = self.git(&args, old.as_bytes())?;
@@ -831,7 +832,7 @@ impl Tree {
         // In a copy of the index and without a look at the files. Of one that is stored with
         // other line ends than `.gitattributes` asks for since then, Git says that it has changed
         // in every fresh copy, and changes nothing there.
-        let room = tempfile::tempdir()?;
+        let room = crate::storage::Folder::new()?;
         let copy = room.path().join("index");
         fs::copy(
             self.dir

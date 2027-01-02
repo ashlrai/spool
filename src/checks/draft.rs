@@ -24,7 +24,8 @@ const TOOLS: &str = "cargo test|cargo nextest run|cargo clippy|cargo check|cargo
     flake8|pylint|mypy|pyright|node --test|bun test|eslint|tsc|prettier|vitest run|jest|mocha|\
     mvn test|mvn -B test|./mvnw test|./mvnw -B test|gradle test|./gradlew test|sbt test|\
     dotnet test|swift test|mix test|php vendor/bin/phpunit|php vendor/bin/pest|\
-    bundle exec rspec|bundle exec rake test|rake test";
+    bundle exec rspec|bundle exec rake test|rake test|deno test|deno task test|dart test|\
+    flutter test";
 /// Other programs that check, by their own name. Spool cannot tell what they change or load,
 /// so it only says that they were left out.
 const LEFT: &str = "tox nox pre-commit prek rspec minitest rubocop rake phpunit pest phpstan psalm \
@@ -48,21 +49,23 @@ const STARTS: &[(&str, &str)] = &[
 /// The endings of one language in one text, and the names of the files that begin a project in it.
 /// A check that read one of them can find another by looking.
 const LANGUAGES: &[&str] = &[
-    "js mjs cjs jsx ts mts cts tsx vue svelte package.json",
+    "js mjs cjs jsx ts mts cts tsx vue svelte package.json deno.json deno.jsonc",
     "py pyi pyproject.toml",
     "rs Cargo.toml",
     "go go.mod",
     "java kt kts scala sbt groovy gradle pom.xml",
-    "c h cc cpp cxx hpp hh m mm",
+    "c h cc cpp cxx hpp hh m mm CMakeLists.txt meson.build",
     "cs fs vb csproj fsproj sln slnx",
     "rb gemspec Gemfile Rakefile",
     "php composer.json",
     "ex exs",
     "swift",
-    "dart",
+    "dart pubspec.yaml",
     "lua",
     "zig",
 ];
+/// How a usual command begins that only a shell can run.
+const SH: &str = "sh -c ";
 /// What can stand before it.
 const THROUGH: &str = "python3 -m |npx --no-install |pnpm exec |bunx |yarn |uv run |poetry run ";
 /// Tools that change files, unless one of `LOOK` tells them not to.
@@ -394,6 +397,15 @@ fn tool(run: Vec<String>) -> Result<Group, String> {
     Ok(group(name, run, fix))
 }
 
+/// The same for a usual command. What builds and then tests needs a shell.
+fn usually(line: &str) -> Result<Group, String> {
+    let Some(script) = line.strip_prefix(SH) else {
+        return tool(argv(line));
+    };
+    let name = format!("{} test", script.split(' ').next().unwrap_or_default());
+    Ok(group(&name, arguments(["sh", "-c", script]), vec![]))
+}
+
 /// The manifest of what a program works on.
 fn manifest(program: &str) -> &'static str {
     match program {
@@ -410,6 +422,10 @@ fn manifest(program: &str) -> &'static str {
         "mix" => "mix.exs",
         "php" => "composer.json",
         "bundle" | "rake" => "Rakefile",
+        "deno" => "deno.json",
+        "dart" | "flutter" => "pubspec.yaml",
+        // Only a usual command starts one.
+        "sh" => "CMakeLists.txt",
         _ => "pyproject.toml",
     }
 }
@@ -438,7 +454,8 @@ pub(crate) fn begins(path: &str) -> bool {
     one_of(
         name,
         "package.json pyproject.toml pom.xml Gemfile Rakefile composer.json go.mod \
-         settings.gradle settings.gradle.kts",
+         settings.gradle settings.gradle.kts CMakeLists.txt meson.build deno.json deno.jsonc \
+         pubspec.yaml",
     ) || STARTS.iter().any(|(start, _)| name == *start)
 }
 
@@ -776,7 +793,7 @@ impl<'a> Project<'a> {
                 !self.found.iter().any(tests)
             });
             for (line, from) in lines {
-                self.take(tool(argv(&line)), &line, from);
+                self.take(usually(&line), &line, from);
             }
         }
         self.below();
@@ -852,6 +869,30 @@ impl<'a> Project<'a> {
             (_, true) => named("Rakefile").map(|from| (format!("{bundle}rake test"), from)),
             _ => None,
         };
+        let build = self.build();
+        let ctest = self.says("CMakeLists.txt", "enable_testing")
+            || self.says("CMakeLists.txt", "include(CTest)");
+        let cmake = format!(
+            "{SH}cmake -S . -B {build} && cmake --build {build} --parallel 4 && \
+             ctest --test-dir {build} --output-on-failure"
+        );
+        let meson = format!("{SH}meson setup {build} && meson test -C {build} --print-errorlogs");
+        let deno = named("deno.json deno.jsonc").map(|from| {
+            let own = self
+                .text
+                .get(from)
+                .and_then(|text| serde_json::from_str(text).ok());
+            let own: Value = own.unwrap_or_default();
+            let task = !own["tasks"]["test"].is_null();
+            (
+                if task { "deno task test" } else { "deno test" }.to_owned(),
+                from,
+            )
+        });
+        let dart = match self.says("pubspec.yaml", "sdk: flutter") {
+            true => "flutter test",
+            false => "dart test",
+        };
         let solution = |path: &str| [".sln", ".slnx"].iter().any(|end| path.ends_with(end));
         let project = |path: &str| [".csproj", ".fsproj"].iter().any(|end| path.ends_with(end));
         let usual = [
@@ -864,6 +905,12 @@ impl<'a> Project<'a> {
                 .map(|from| ("dotnet test".into(), from)),
             named("Package.swift").map(|from| ("swift test".into(), from)),
             named("mix.exs").map(|from| ("mix test".into(), from)),
+            named("CMakeLists.txt")
+                .filter(|_| ctest)
+                .map(|from| (cmake, from)),
+            named("meson.build").map(|from| (meson, from)),
+            deno,
+            named("pubspec.yaml").map(|from| (dart.into(), from)),
             php.and_then(|tool| Some((format!("php vendor/bin/{tool}"), named("composer.json")?))),
             ruby,
         ];
@@ -875,6 +922,12 @@ impl<'a> Project<'a> {
         };
         let usual = usual.map(|one| Vec::from_iter(one.filter(|(_, from)| code(from))));
         usual.into()
+    }
+
+    /// A folder for what CMake and Meson build, without a file of the project in it.
+    fn build(&self) -> &'static str {
+        let taken = self.files.keys().any(|path| path.starts_with("build/"));
+        if taken { "build-tests" } else { "build" }
     }
 
     /// The folder of the Python project below the top that this file belongs to, and the file
@@ -1005,7 +1058,10 @@ impl<'a> Project<'a> {
     /// read, as when `make test` turned out to run something else.
     fn fill(&mut self, drafts: &[Draft], tried: &[Vec<String>]) {
         for (line, from) in self.usual().into_iter().flatten() {
-            let run = argv(&line);
+            let run = match line.strip_prefix(SH) {
+                Some(script) => arguments(["sh", "-c", script]),
+                None => argv(&line),
+            };
             let of = language(manifest(&run[0]));
             let read = |d: &Draft| d.seen.iter().any(|p| language(p) == of && !begins(p));
             let own = |p: &&String| {
@@ -1015,7 +1071,7 @@ impl<'a> Project<'a> {
                 && !drafts.iter().any(read)
                 && !tried.iter().any(|was| was.starts_with(&run))
             {
-                self.take(tool(run), &line, from);
+                self.take(usually(&line), &line, from);
             }
         }
     }
@@ -1285,6 +1341,16 @@ impl<'a> Project<'a> {
                 (argv("vendor"), "")
             }
             "Rakefile" => (vec![], "GEM_HOME GEM_PATH BUNDLE_PATH"),
+            "CMakeLists.txt" => (
+                argv(self.build()),
+                "CC CXX CMAKE_PREFIX_PATH PKG_CONFIG_PATH",
+            ),
+            "deno.json" => (vec![], "DENO_DIR"),
+            "pubspec.yaml" => {
+                group.first = argv(&format!("{} pub get", group.run[0]));
+                group.first_needs = argv("pubspec.yaml pubspec.lock");
+                (argv(".dart_tool"), "PUB_CACHE")
+            }
             _ => return,
         };
         group.keep = keep;
@@ -1483,13 +1549,17 @@ fn ran_none(said: &str) -> bool {
         count.is_some_and(|rest| rest.ends_with(" test") || rest.ends_with(" tests"))
     };
     let cargo: Vec<_> = said.lines().map(str::trim).filter(cargo).collect();
-    // Maven, Gradle, .NET and Mix.
-    let nothing =
-        "No tests to run.|:test NO-SOURCE|No test is available in|There are no tests to run";
+    // CTest, Meson, Maven, Gradle, .NET and Mix.
+    let nothing = "No tests were found!!!|No tests defined.|No tests to run.|:test NO-SOURCE|\
+        No test is available in|There are no tests to run";
     let nothing = |line: &str| nothing.split('|').any(|said| line.contains(said));
     let other = |line: &&str| {
         let gradle = line.starts_with("> Task :") && line.ends_with(":test");
-        gradle || line.contains("Tests run:") || line.contains("Passed!") || nothing(line)
+        gradle
+            || line.contains(" tests passed, ")
+            || line.contains("Tests run:")
+            || line.contains("Passed!")
+            || nothing(line)
     };
     let other: Vec<_> = said.lines().map(str::trim).filter(other).collect();
     let none = |line: &&str| {
@@ -1628,6 +1698,9 @@ fn tools(files: &Files, drafts: &[Draft]) -> Vec<Vec<String>> {
         ("build.gradle.kts", "java --version"),
         ("Rakefile", "ruby --version"),
         ("Gemfile", "ruby --version"),
+        ("CMakeLists.txt", "cmake --version"),
+        ("CMakeLists.txt", "c++ --version"),
+        ("meson.build", "meson --version"),
     ];
     let has = |end: &str| files.keys().any(|p| p.ends_with(end));
     let languages = languages.into_iter().filter(|(end, _)| has(end));
@@ -1780,7 +1853,10 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
             || any("package.json sh")
             || p.ends_with("/Cargo.toml") && !aside(p) && !files.contains_key("Cargo.toml")
             || one_of(p, "Cargo.toml pyproject.toml pytest.ini tox.ini setup.cfg")
-            || one_of(p, "composer.json Rakefile")
+            || one_of(
+                p,
+                "composer.json Rakefile CMakeLists.txt pubspec.yaml deno.json deno.jsonc",
+            )
             || p.starts_with(".github/workflows/") && any(".yml .yaml")
     };
     let said: Vec<_> = files.iter().filter(|(p, id)| known(p, &id.1)).collect();
@@ -2475,6 +2551,9 @@ mod tests {
         let gradle = "> Task :a:compileJava\n> Task :a:test NO-SOURCE\n";
         assert!(ran_none(gradle));
         assert!(!ran_none(&format!("{gradle}> Task :b:test\n")));
+        let ctest = "Test project /p/build\nNo tests were found!!!\n";
+        assert!(ran_none(ctest));
+        assert!(!ran_none("100% tests passed, 0 tests failed out of 2\n"));
         let maven = "[INFO] No tests to run.\n";
         assert!(ran_none(maven));
         assert!(!ran_none(&format!(

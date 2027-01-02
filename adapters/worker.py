@@ -731,11 +731,23 @@ def model_feedback(request):
     if "proposal_rejections" in info:
         require(strings(info["proposal_rejections"]))
         feedback["proposal_rejections"] = info["proposal_rejections"]
+    if "hints_for_original_files" in info:
+        require(strings(info["hints_for_original_files"]))
+        feedback["verifier_hints_for_original_files"] = info["hints_for_original_files"]
     if request["role"] == "writer" and info["stage"] == "retry":
+        edits = lambda each: string_map(each, gone=True) and each.keys() <= set(request["writable"])
         if "previous_edits" in info:
-            previous = info["previous_edits"]
-            require(string_map(previous, gone=True) and previous.keys() <= set(request["writable"]))
-            feedback["rejected_edits"] = previous
+            require(edits(info["previous_edits"]))
+            feedback["rejected_edits"] = info["previous_edits"]
+        if "previous_edits_omitted" in info:
+            require(strings(info["previous_edits_omitted"]))
+            feedback["rejected_files"] = info["previous_edits_omitted"]
+        if "earlier_edits" in info:
+            # Each is whole, or its diff, or only the names of its files.
+            earlier = info["earlier_edits"]
+            named = lambda each: isinstance(each, dict) and [*each] == ["earlier_failed_files"] and strings(*each.values())
+            require(isinstance(earlier, list) and all(isinstance(each, str) or named(each) or edits(each) for each in earlier))
+            feedback["earlier_rejected_edits"] = earlier
         for name, shown in (("previous_diff", "rejected_diff"), ("message", "message")):
             if name in info:
                 require(isinstance(info[name], str))
@@ -2596,7 +2608,9 @@ def hands_prompt(request, args, apps):
         said = model_feedback(request)
         first = isinstance(said, dict) and said["stage"] == "baseline" and not said.get("proposal_rejections")
         what = "What the checks say before anything is changed" if first else "The last attempt was not accepted. What the checks said"
-        parts.append(f"{what}:\n{said}")
+        # A leader gets here what it looked up.
+        answers = isinstance(said, str) and said.startswith("The map answers ")
+        parts.append(said if answers else f"{what}:\n{said}")
     return "\n\n".join([*parts, end, ASK]).encode()
 
 

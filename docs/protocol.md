@@ -149,10 +149,11 @@ keeps the call reserved, which takes up one of the account's `slots`, and asks n
 else to do the same work.
 
 That ends by itself: on this computer when the agent has ended, and elsewhere a minute
-after the time that the call had. This is `timeout_ms`, or the `--timeout` of the worker
-if that is longer. If the shift is gone, every worker elsewhere said `ends` and none here
-still runs, the next shift ends a leftover `ssh` and the place comes back a minute later.
-Where it cannot tell which `ssh` that was, the call keeps its time. `until` in
+after the time that the call had. This is `timeout_ms`, or the `--timeout` of the
+worker if that is longer. An agent on this computer that still works then is ended. If
+the shift is gone, every worker elsewhere said `ends` and none here still runs, the
+next shift ends a leftover `ssh` and the place comes back a minute later. Where it
+cannot tell which `ssh` that was, the call keeps its time. `until` in
 `spool status RUN` is that moment, in seconds since 1970.
 The units of the call stay spent.
 
