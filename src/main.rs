@@ -522,6 +522,24 @@ fn go_on<T>(
     upkeep::go_on(pool, next, &rest)
 }
 
+/// Whether an all-in plan would choose from a reading the shift will replace.
+fn stale_reading(pool: &Pool, state: &std::path::Path) -> Result<bool> {
+    if pool.collectors.is_empty() {
+        return Ok(false);
+    }
+    let ledger = Ledger::load(state)?;
+    let at = now();
+    Ok(pool.windows.iter().any(|(id, window)| {
+        matches!(
+            window,
+            quota::Window::Observed {
+                estimate: false,
+                ..
+            }
+        ) && ledger.usage.remaining(pool, id, at).is_err()
+    }))
+}
+
 fn app(cli: Cli) -> Result<Value> {
     awake::allow_sleep(cli.allow_sleep);
     let Some(cmd) = cli.command else {
@@ -1169,28 +1187,27 @@ fn app(cli: Cli) -> Result<Value> {
             "--all-in needs automatic routing"
         );
     }
-    if refresh || (permissions.all_in && id.is_some()) {
+    // The shift reads the meters again before it chooses, and it probes a worker
+    // whose last calls broke off. A plan whose reading is still good leaves the
+    // meters alone. A stale one is read again, or the plan names another agent
+    // than the shift then takes.
+    if refresh || permissions.all_in && (id.is_some() || stale_reading(&pool, state)?) {
         meter::refresh(&pool, state)?;
     }
     // A probe can span a debit or reset. The preview must describe the same
     // capacity and instant that selected its primary route.
-    let snapshot = if forecast {
-        Some((Ledger::load(state)?, now()))
-    } else {
-        None
+    let at = now();
+    let mut snapshot = match id {
+        None => Some(e.ledger(at)?),
+        Some(_) => None,
     };
     let choice = route
         .map(|r| {
             let policy: Option<Policy> = r.policy.as_deref().map(read).transpose()?;
-            if id.is_none() {
-                e.preview(
-                    r.action.as_deref(),
-                    policy.as_ref(),
-                    r.planner,
-                    snapshot.as_ref().map(|(ledger, at)| (ledger, *at)),
-                )
-            } else {
-                e.choose(r.action.as_deref(), policy.as_ref(), r.planner)
+            let (action, policy) = (r.action.as_deref(), policy.as_ref());
+            match &snapshot {
+                Some(ledger) => e.preview(action, policy, r.planner, (ledger, at), true),
+                None => e.choose(action, policy, r.planner),
             }
         })
         .transpose()?;
@@ -1216,8 +1233,10 @@ fn app(cli: Cli) -> Result<Value> {
         if let Some(pace) = &c.pace {
             report["pace"] = json!(pace);
         }
-        if let Some((ledger, at)) = snapshot {
-            report["forecast"] = queue::forecast(&e, &c, &ledger, at)?;
+        if let Some(ledger) = snapshot.as_mut().filter(|_| forecast) {
+            // Who answered a probe meanwhile no longer rests.
+            ledger.rests = Ledger::load(state)?.rests;
+            report["forecast"] = queue::forecast(&e, &c, ledger, at)?;
         }
         report["cloud"] = flow::requests::cloud(&pool, state, &m, &e.files)?;
         Ok(report)
