@@ -49,7 +49,7 @@ def replay(row, kept):
         if row["kind"] == "acp":
             (said, _), tokens = worker.acp_reply(io.BytesIO(), iter(output.readlines()), "", Path("/"), Path("/")), None
         else:
-            said, tokens = worker.one_object(output, steps) or worker.stream_reply(row["kind"], output) or (None, None)
+            said, tokens = worker.one_object(output, steps, program=kept["argv"]) or worker.stream_reply(row["kind"], output) or (None, None)
         with steps.follow(output, "/"):
             pass
     tokens = tokens or worker.total(steps.used())
