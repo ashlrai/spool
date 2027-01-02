@@ -3842,6 +3842,24 @@ fn a_first_plan_leaves_out_the_few_tests_that_fail_already() {
         }
         assert_eq!(said["left_out"].as_array().unwrap().len(), left_out.len());
     }
+    // `unittest` cannot leave out a test, and pytest runs the same ones.
+    let unit = "import unittest\nclass A(unittest.TestCase): pass\n";
+    let repo = Repo::plain(&[
+        ("rows/__init__.py", ""),
+        ("rows/rows.py", ""),
+        ("rows/tests/__init__.py", ""),
+        ("rows/tests/test_rows.py", unit),
+    ]);
+    repo.program(
+        "python3",
+        "#!/bin/sh\ncat rows/rows.py > /dev/null\ncase \"$*\" in *--version) ;;\n\
+         *--deselect=rows/tests/test_rows.py::A::test_old) echo '9 passed in 0.1s' ;;\n\
+         *) echo 'FAILED rows/tests/test_rows.py::A::test_old - no network'; exit 1 ;; esac\n",
+    );
+    let Some(said) = drafted(&repo) else { return };
+    let run = "python3 -m pytest --deselect=rows/tests/test_rows.py::A::test_old";
+    assert_eq!(said["checks"][0]["runs"], run);
+    assert!(left(&said, "python3 -m unittest").contains("fails here"));
     // It tells what each of them said.
     let repo = Repo::plain(&[("Cargo.toml", ""), ("src/lib.rs", "")]);
     repo.program("cargo", cargo);

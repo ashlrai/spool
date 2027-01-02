@@ -679,6 +679,12 @@ impl<'a> Project<'a> {
     fn has(&self, path: &str) -> bool {
         self.files.contains_key(path)
     }
+    /// Whether `unittest` gets to this file from the top. It goes into a folder only if that is a
+    /// package.
+    fn packaged(&self, path: &str) -> bool {
+        let mut ends = path.match_indices('/').map(|(end, _)| &path[..end]);
+        ends.all(|folder| self.has(&format!("{folder}/__init__.py")))
+    }
     fn says(&self, path: &str, what: &str) -> bool {
         self.text.get(path).is_some_and(|t| t.contains(what))
     }
@@ -961,11 +967,7 @@ impl<'a> Project<'a> {
             all.is_empty() || all.contains(&language(like))
         };
         let mut lines = vec![];
-        // It goes into a folder only if that is a package.
-        let found = |path: &&str| {
-            let mut ends = path.match_indices('/').map(|(end, _)| &path[..end]);
-            code(path) && ends.all(|folder| self.has(&format!("{folder}/__init__.py")))
-        };
+        let found = |path: &&str| code(path) && self.packaged(path);
         if let Some(from) = all("py").find(found)
             && !all("py").any(test)
             // Django starts its tests in another way.
@@ -1224,6 +1226,17 @@ impl<'a> Project<'a> {
                 self.take(usually(&line), &line, from);
             }
         }
+        // It runs the tests of `unittest` too, and can leave out those that fail.
+        let (one, other) = ("python3 -m unittest", "python3 -m pytest");
+        let was = |with: &str| tried.iter().any(|run| starts(&run.join(" "), with));
+        let read = |d: &Draft| d.seen.iter().any(|path| code(path));
+        if was(one)
+            && !was(other)
+            && !drafts.iter().any(read)
+            && let Some((_, from)) = self.unittest().into_iter().next()
+        {
+            self.take(tool(argv(other)), other, from);
+        }
     }
 
     /// Names what begins a project here and is read by no check, or nobody would miss it. Before
@@ -1350,13 +1363,15 @@ impl<'a> Project<'a> {
     /// The tests of a Python project that needs nothing but Python, a line for each folder
     /// that has some, and a file there that says so.
     fn unittest(&self) -> Vec<(String, &'a str)> {
-        let tests = self
-            .text
-            .iter()
-            .filter(|(path, _)| python_test(path).is_some());
-        let tests: Vec<_> = tests.map(|(path, text)| (*path, text)).collect();
-        let own = tests.iter().filter(|(_, text)| brings(text, "unittest"));
-        let own = own.filter_map(|(path, _)| Some((python_test(path)?.0, *path)));
+        let folder = |path| match python_test(path) {
+            Some((folder, _)) => Some(folder),
+            // Those inside of a package are found from the top.
+            None => (named_a_test(path) && !aside(path) && self.packaged(path)).then_some(""),
+        };
+        let own = self.text.iter().filter_map(|(path, text)| {
+            let folder = folder(path)?;
+            brings(text, "unittest").then_some((folder, *path))
+        });
         let own = BTreeMap::from_iter(own);
         let package = |folder: &str| self.has(&format!("{folder}/__init__.py"));
         let line = |(&folder, &from): (&&str, &&'a str)| {
@@ -2547,6 +2562,13 @@ mod tests {
         );
         let both = [places[0], places[2], ("tests/__init__.py", "")];
         assert_eq!(one(&both), ["unittest: python3 -m unittest, "]);
+        let inside = [
+            ("a/tests/test_a.py", unit),
+            ("a/__init__.py", ""),
+            ("a/tests/__init__.py", ""),
+        ];
+        assert_eq!(one(&inside), ["unittest: python3 -m unittest, "]);
+        assert_eq!(one(&inside[..2]), [""; 0]);
         for asks in [
             &[("tests/test_a.py", "import unittest, \\\n    pytest\n")][..],
             &[
