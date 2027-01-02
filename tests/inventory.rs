@@ -2424,7 +2424,7 @@ fn a_failed_peer_sign_in_scan_stays_failed_until_a_current_replacement() {
     assert_eq!(calls.lines().count(), 4);
     // Match the executable order exercised by the SSH worker fixture.
     assert!(calls.lines().all(|line| line.contains(
-        r#"export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.lmstudio/bin:/usr/bin:/bin:/usr/sbin:/sbin"; exec python3 -I -S -"#
+        r#"export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.lmstudio/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"; exec python3 -I -S -"#
     )));
 }
 

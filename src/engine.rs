@@ -225,6 +225,8 @@ fn goal<'a>(mission: &'a Mission, last_time: &str, extra: Extra) -> Cow<'a, str>
 const NO_PROPOSAL: &str = "The worker did not return a usable proposal.";
 const NO_EDITS: &str = "The proposal did not include any edits.";
 const CUT: &str = "The answer was cut off, because it was longer than --max-tokens allows.";
+const FULL: &str = "The files and the answer together did not fit into the context of this model. \
+                    Its server needs a larger one, or the job fewer files.";
 const REFUSED: &str = "The model refused to answer.";
 const GIVEN_UP: &str = "The other computer that shares this queue can be at this job by now, so \
                         the call was ended.";
@@ -1597,6 +1599,7 @@ impl Engine<'_> {
             let how = said.stage.map(|stage| match (kind, stage.as_str()) {
                 // The next attempt hears it too, see `proposal_rejections`.
                 ("proposal_rejected", "reply_size") => ("why", CUT.to_owned()),
+                ("proposal_rejected", "context") => ("why", FULL.to_owned()),
                 ("proposal_rejected", "refused") => ("why", REFUSED.to_owned()),
                 _ => ("stage", stage),
             });
@@ -1651,10 +1654,12 @@ impl Engine<'_> {
             return unusable("The proposal edits a file that is not writable.");
         } else {
             // Nobody could ever take it, however well it does in the check.
-            let mut files = self.files.clone();
-            files.extend(reply.edits.clone());
-            if !crate::patch::room(&files) {
+            if !crate::patch::room(&with_edits(&self.files, &reply.edits)) {
                 return unusable("The files would be larger than 2 MiB together.");
+            }
+            let gone = reply.edits.iter().find(|(_, text)| text.is_none());
+            if let Some(((name, _), why)) = gone.zip(self.needs_all()) {
+                return unusable(&format!("It deleted {name}. {why}"));
             }
         }
         Ok(Outcome::Reply(reply, question))
@@ -2299,6 +2304,35 @@ impl Engine<'_> {
         (own, own && proof && (!project || *files != self.files))
     }
 
+    /// Why no file of this job can go, or nothing.
+    fn needs_all(&self) -> Option<&'static str> {
+        let guards = self.mission.guards.iter().map(|guard| &guard.verify);
+        let mut all = std::iter::once(&self.mission.verify).chain(guards);
+        let own = |command: &&Vec<String>| crate::upkeep::ours(&command[0]);
+        let proof = |command: &Vec<String>| command.get(1).is_some_and(|name| name == "prove");
+        if all.clone().filter(own).any(|command| !proof(command)) {
+            return Some("The check reads all files of this job, so each has to stay.");
+        }
+        self.pool.check_inside.as_ref()?;
+        // The Spool in there can be an older one, and would take the file for one that stays.
+        let asks = |command: &Vec<String>| {
+            let ask = [&*command[0], "prove", "--gone=it", "--help"].map(str::to_owned);
+            let dir = crate::storage::Folder::new()?;
+            sandbox::run(self.pool, &ask, dir.path(), 30_000, &[])
+        };
+        let old = |command| !asks(command).is_ok_and(|out| out.success);
+        all.find(own).filter(|command| old(command)).map(|_| {
+            "The check runs in a sandbox with an older Spool, which cannot tell that a file is \
+             gone. So leave it in its place."
+        })
+    }
+
+    /// The files of this job that are not there any more.
+    fn gone<'a>(&'a self, files: &'a Map<String>) -> impl Iterator<Item = &'a String> {
+        let all = self.files.keys().chain(&self.mission.gone);
+        all.filter(|name| !files.contains_key(*name))
+    }
+
     /// Room for a check on this computer. Those of Spool only read the answer,
     /// except for the proof of a change, which runs tests. A factory in a temp folder leaves
     /// all others alone.
@@ -2316,7 +2350,8 @@ impl Engine<'_> {
         command: &[String],
     ) -> Result<Option<cores::Turn>, (String, crate::checks::Said)> {
         let hosts = crate::fleet::checkers(self.pool);
-        let alone = hosts.is_empty() || self.pool.check_inside.is_some();
+        let whole = self.gone(files).next().is_none();
+        let alone = hosts.is_empty() || self.pool.check_inside.is_some() || !whole;
         if alone || self.mission.began.is_some() || !self.proves(files, command).1 {
             return Ok(self.turn(files, command));
         }
@@ -2381,6 +2416,12 @@ impl Engine<'_> {
                 .any(|arg| matches!(&**arg, "--project" | "--shorter" | "--part"))
         {
             own.insert(2, "--part".into());
+        }
+        // The project has these still, and the folder alone does not say that they were here.
+        if proves {
+            for name in self.gone(files) {
+                own.insert(2, format!("--gone={name}"));
+            }
         }
         // What the project's checks get, its tests need here too.
         let project = crate::prove::project(command).filter(|_| proves);
@@ -2733,8 +2774,7 @@ impl Engine<'_> {
                 crate::lead::look(self, &mut rec, attempt, &asked)?;
                 continue;
             }
-            let mut files = self.files.clone();
-            files.extend(reply.edits);
+            let files = with_edits(&self.files, &reply.edits);
             let sha = hash(&files)?;
             // The change that was sent back passes the checks. It is still not
             // what the operator asked for, whichever agent makes it again.
@@ -3040,6 +3080,7 @@ mod tests {
             "proposal_json",
             "proposal_shape",
             "reply_size",
+            "context",
             "refused",
         ] {
             let raw = serde_json::to_vec(&json!({"version":1,"status":"uncertain","stage":stage}))

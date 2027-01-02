@@ -66,7 +66,7 @@ The landing pace on [Spool's numbers page](https://spoolsf.com/numbers) can show
 Spool schedules a fresh public count every 30 minutes. GitHub may delay a run; the
 README uses the newest published picture. The numbers page's headline, history and
 `/numbers.json` are the dated build snapshot; its landing pace panel and the homepage
-count can update from a newer validated public receipt. Each view names its own count.
+count and release downloads can update from a newer validated public receipt. Each view names its own count.
 A missing check record is not proof that a change failed.
 
 No e-mail address is in the result, also where a commit has one behind `Written-By`. Of a
@@ -87,8 +87,9 @@ identity. Neither requires adding another account or rewriting old commits.
 The [Numbers page](https://spoolsf.com/numbers) shows a dated
 sum of [GitHub’s release asset counters](https://docs.github.com/en/rest/releases/assets)
 (`download_count`) for the app and command-line files still
-listed on a public, stable Spool release. The README badge covers all release
-assets, including checksums. The two counts also refresh at different times.
+listed on a public, stable Spool release. The README download badge reads
+`downloads.total` from the published `numbers.json`, so it uses the same
+package-only definition. The badge and page can refresh at different times.
 
 For each published `vMAJOR.MINOR.PATCH` release, Spool matches the tag and exact
 x86-64 or Arm64 package name. The app column includes macOS disk images and app
@@ -103,10 +104,29 @@ next total. Never add snapshots together or treat their difference as new users.
 
 The `downloads` summary in `numbers.json` and the per-file counts in
 `downloads.json` share a commit on [Spool’s numbers branch](https://github.com/ashlrai/spool/tree/numbers).
-The site shows the count from its last build. Match the files’
-`observed_at` times when comparing a cached site build to that branch.
+The site starts with its dated build receipt; when a newer valid public receipt
+is accepted, the existing download table can update in the browser. Match the
+files’ `observed_at` times to compare either receipt with that branch.
 Earlier commits keep the previous IDs and counters. An absent summary means
 the count is unavailable. No earlier downloads are estimated.
+These public counters do not report website visits, installer completion, or
+which website or repository visitor requested a file. They cannot establish a
+site-to-download conversion rate.
+
+For product adoption, keep these measurements separate:
+
+| Stage | What this receipt can establish |
+| --- | --- |
+| Site and repository discovery | Repository stars are interest, not visits or attributable acquisition. |
+| Download | Dated package file requests, not completed installations. |
+| Onboarding | Not measured by this receipt. |
+| First verified outcome | This repository's verified changes are not a count of new users' first successful jobs. |
+| Paid conversion | Not measured by this receipt. |
+
+Do not divide unrelated public totals to estimate conversion. A first-party
+product funnel would require separately reviewed, voluntary event definitions
+and aggregate reporting. Keep local use private by default; no job contents,
+code, credentials or customer identifiers belong in the public numbers.
 
 ## Keep the proof
 

@@ -850,6 +850,7 @@ fn read(pool: &Pool, state: &Path, by: &[String], permissions: &Permissions) -> 
         public: false,
         piece_of: None,
         began: None,
+        gone: vec![],
         last_time: String::new(),
         limits: Map::new(),
         revision: None,

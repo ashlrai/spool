@@ -25,8 +25,8 @@ time.sleep(60)
 /// Like SSH: what runs there has a session of its own, and only its pipes end when the
 /// connection does.
 const SSH: &str = r#"#!/usr/bin/env python3
-import os, shlex, subprocess, sys, threading
-line = shlex.split(" ".join(sys.argv[sys.argv.index("computer") + 1:]))
+import os, subprocess, sys, threading
+line = ["/bin/sh", "-c", " ".join(sys.argv[sys.argv.index("computer") + 1:])]
 there = subprocess.Popen(line, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     start_new_session=True, env={**os.environ, "SSH_CONNECTION": "made up"})
 def pour(source, target):

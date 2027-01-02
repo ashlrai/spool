@@ -1071,7 +1071,7 @@ impl<'a> Desk<'a> {
             self.keep(book, sent)?;
             let reply = ask(self.pool, self.state, id, u64::MAX, &request)?;
             let said = reply.and_then(|reply| {
-                improve::verdict(reply.edits.get(VERDICT)?.as_bytes(), &sent.diff)
+                improve::verdict(reply.edits.get(VERDICT)?.as_ref()?.as_bytes(), &sent.diff)
             });
             match said {
                 Some(said) if said.verdict == "land" => {

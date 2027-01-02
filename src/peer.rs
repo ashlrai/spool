@@ -23,7 +23,7 @@ const FENCE: &[u8] = include_bytes!("../adapters/fence.py");
 const PATH: &str = "spool-home/worker.py";
 
 /// What can be wrong with a path there, in a word that a script can compare, and what helps.
-const REPAIRS: [(&str, &str); 5] = [
+const REPAIRS: [(&str, &str); 6] = [
     (
         "others_can_write",
         "Others can write to {path}. Run there: chmod go-w {path}",
@@ -40,6 +40,10 @@ const REPAIRS: [(&str, &str); 5] = [
         "link",
         "{path} is a link or behind one, and Spool follows none. What it leads to has to be in \
          its place. To see that, run there: readlink -f {path}",
+    ),
+    (
+        "full",
+        "The disk of that computer is full. To see how much is free, run there: df -h ~",
     ),
     (
         "other",
@@ -191,7 +195,7 @@ impl Receipt {
         let row = REPAIRS
             .iter()
             .find(|(why, _)| self.why.as_deref() == Some(why));
-        let (why, help) = row.unwrap_or(&REPAIRS[4]);
+        let (why, help) = row.unwrap_or(&REPAIRS[5]);
         (why, help.replace("{path}", at.unwrap_or(&"~/spool-home")))
     }
 }
