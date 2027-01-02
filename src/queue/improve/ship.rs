@@ -2059,18 +2059,24 @@ impl<'a> Hub<'a> {
         self.send_less(d)
     }
 
-    /// Send the same changes once more, without what was left out of them.
+    /// Once something was left out, send only the rest of the same changes.
     fn send_less(&self, d: &mut Delivery) -> Result<()> {
         if d.blame.is_some() || self.held(d)? {
             return Ok(());
         }
         let (seen, left) = self.prepare(d)?;
-        if seen.as_ref().is_some_and(|commit| !d.sent(commit)) {
-            // What somebody else added to it is on our branch now, on top of all.
+        // What somebody else added to it is on our branch now, on top of all.
+        if d.out.is_empty() || seen.as_ref().is_some_and(|commit| !d.sent(commit)) {
             d.newest = None;
         }
         let newest = self.tree.head()?;
         let mut head = self.same(d, &d.gone())?;
+        let range = format!("{}..{head}", self.there());
+        if d.newest.is_some() && self.tree.made(&range)?.is_empty() {
+            // Nothing of it is left, so the others take its place.
+            d.newest = None;
+            head = self.rest(d)?;
+        }
         if let Some(red) = &d.red {
             let already = !d.commit.is_empty()
                 && !self
