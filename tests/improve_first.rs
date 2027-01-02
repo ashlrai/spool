@@ -42,7 +42,7 @@ fn a_part_without_a_test_gets_its_first_one_and_then_goes_on_like_any_other() {
     assert_eq!(asked.len(), 1);
     let goal = asked[0]["goal"].as_str().unwrap();
     assert!(
-        goal.contains("Nobody has written a test") && goal.contains("tests/test_level.py"),
+        goal.contains("no test of its own") && goal.contains("tests/test_level.py"),
         "{goal}"
     );
     assert_eq!(asked[0]["files"]["tests/test_level.py"], "");

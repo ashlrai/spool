@@ -3080,8 +3080,7 @@ fn keep_reasons(progress: &mut Progress, q: &Queue) {
 }
 
 const STYLE: &str = "\n\nWrite in the style of the file";
-const NO_TEST: &str =
-    "Nobody has written a test for this part of the project yet. Write its first ones. ";
+const NO_TEST: &str = "This part of the project has no test of its own yet. Write its first ones. ";
 const ONE: &str = "Make one improvement to this part of the project. ";
 
 /// An older Spool did not keep the words of a person beside the job that it made of them. Its
