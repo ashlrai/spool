@@ -805,6 +805,14 @@ sys.exit()
                 self.assertEqual("The last attempt was not accepted" in self.seen["said"], not first)
                 self.assertEqual("before anything is changed" in self.seen["said"], first)
 
+    def test_what_the_map_answers_is_not_called_a_refusal(self):
+        said = "The map answers what you asked. Answer now. You cannot ask again. []"
+        for more, refused in (("", False), ("Previous proposal rejected. It was cut off. ", True)):
+            with self.subTest(more):
+                self.work("pass", feedback=more + said)
+                self.assertIn(more + said, self.seen["said"])
+                self.assertEqual("The last attempt was not accepted" in self.seen["said"], refused)
+
     def test_an_agent_that_needs_a_person_can_ask_and_leave_all_as_it_is(self):
         ask = "**Ask the operator:** May it be negative? I would say no.\n- yes\n- no"
         do = f"text = 'I looked.\\n\\n' + {ask!r}"
