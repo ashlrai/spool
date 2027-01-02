@@ -430,10 +430,6 @@ def process(app, item, entry, now):
         del entry["due"]
         say(app, item, "clock_ahead")
     due = latest_due(item, now)
-    # A time that has not come was written while the clock was ahead. It would hold back
-    # each run until then.
-    if entry.get("due", 0) > now:
-        del entry["due"]
     if due is None or entry.get("due", 0) >= due:
         return True
     due = int(due)
