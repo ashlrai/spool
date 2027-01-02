@@ -369,8 +369,9 @@ impl Group {
     /// The one of its checks that has this file as its own, as a group by itself.
     fn of(&self, path: &str) -> Option<Self> {
         let name = self.needs.iter().find_map(|p| {
-            let (before, _) = p.trim_start_matches('!').split_once(NAME)?;
-            path.strip_prefix(before)?.split_once('/')
+            let (before, after) = p.trim_start_matches('!').split_once(NAME)?;
+            let own = path.strip_prefix(before)?.split_once('/');
+            own.filter(|_| after.starts_with('/'))
         });
         let (name, _) = name?;
         let it = |all: &[String]| all.iter().map(|a| a.replace(NAME, name)).collect();

@@ -121,43 +121,41 @@ fn row(
 ) -> Option<Row> {
     let (parent, _) = like.each.split_once(NAME)?;
     // The package next to these that a file is in, and the rest of its path.
-    let beside = |path: &'_ str| -> Option<(String, String)> {
+    let beside = |path: &str| {
         let (package, rest) = path.strip_prefix(parent)?.split_once('/')?;
         Some((package.to_owned(), rest.to_owned()))
     };
     let tried = |at: usize| drafts[at].seconds > 0.0;
-    let others = |name: &str, at: usize| -> BTreeSet<String> {
-        let read = drafts[at]
-            .seen
-            .iter()
-            .filter(|p| tried(at) && !p.ends_with('/'));
-        let read = read
-            .filter_map(|path| beside(path))
-            .map(|(package, _)| package);
-        read.filter(|package| package != name).collect()
-    };
+    // With the others that it reads.
+    let names = names.iter().map(|(name, at)| {
+        let read = drafts[*at].seen.iter().filter(|p| !p.ends_with('/'));
+        let read = read.filter_map(|path| Some(beside(path)?.0));
+        let read = read.filter(|package| tried(*at) && package != name);
+        (*name, *at, read.collect::<BTreeSet<_>>())
+    });
+    let names: Vec<_> = names.collect();
     // A package that reads another one has a row of its own. If there are more of these, what
     // most of them read goes to all.
-    let mut read: BTreeMap<String, usize> = BTreeMap::new();
-    for other in names.iter().flat_map(|(name, at)| others(name, *at)) {
+    let mut read: BTreeMap<&String, usize> = BTreeMap::new();
+    for other in names.iter().flat_map(|(.., others)| others) {
         *read.entry(other).or_default() += 1;
     }
     let mut read = Vec::from_iter(read);
     read.sort_by_key(|(_, count)| *count);
     let mut shared = BTreeSet::new();
     let of: BTreeMap<&str, usize> = loop {
-        let of = names.iter().map(|(name, at)| (*name, *at));
-        let of: BTreeMap<_, _> = of
-            .filter(|(name, at)| others(name, *at).is_subset(&shared))
-            .collect();
+        let of = names
+            .iter()
+            .filter(|(.., others)| others.is_subset(&shared));
+        let of: BTreeMap<_, _> = of.map(|(name, at, _)| (*name, *at)).collect();
         match read.pop_if(|_| names.len() - of.len() > FEW / 2) {
-            Some((name, _)) => shared.insert(name),
+            Some((name, _)) => shared.insert(name.clone()),
             None => break of,
         };
     };
     let out = files.keys().filter_map(|path| varying(&like.each, path));
     let out: Vec<_> = out.filter(|name| !of.contains_key(name)).collect();
-    if of.len() <= FEW || out.len() > of.len() {
+    if of.len() <= FEW {
         return None;
     }
 
