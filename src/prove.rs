@@ -834,6 +834,11 @@ fn options(command: &[String]) -> Option<Options> {
     Some(options)
 }
 
+/// The project whose tests it runs, if any.
+pub(crate) fn project(command: &[String]) -> Option<PathBuf> {
+    options(command)?.project
+}
+
 pub(crate) fn parallel_requested(command: &[String]) -> bool {
     options(command).is_some_and(|options| options.parallel)
 }
@@ -1127,10 +1132,11 @@ pub(crate) struct Base {
 }
 
 /// What the command says about these files, if wanted at the second try. A red base must not
-/// spend a writer call.
+/// spend a writer call. With `env` it has no other variables, as in the check of a job.
 pub(crate) fn on_base(
     command: &[String],
     dir: &Path,
+    env: Option<&[String]>,
     timeout_ms: u64,
     twice: bool,
 ) -> Result<Base> {
@@ -1138,7 +1144,14 @@ pub(crate) fn on_base(
     // full, and pick() still has to decide where the next job goes.
     let limit = timeout_ms.clamp(1000, 3_600_000);
     let log = tempfile::NamedTempFile::new()?;
-    let run = |log| transport::run_check(tests(command, dir, None), limit, log);
+    let run = |log| {
+        let mut run = match env {
+            Some(env) => transport::command(command, dir, env)?,
+            None => tests(command, dir, None),
+        };
+        run.envs(transport::own_python(dir));
+        transport::run_check(run, limit, log)
+    };
     let once = || match in_time(run(log.reopen()?)) {
         Err(error) if format!("{error:#}").contains(transport::ENDLESS) => Ok(Some(false)),
         said => said,
@@ -1211,7 +1224,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let on = |script: &str| {
             let command = ["sh", "-c", script].map(str::to_owned);
-            let base = on_base(&command, dir.path(), 20_000, true).unwrap();
+            let base = on_base(&command, dir.path(), None, 20_000, true).unwrap();
             (base.passed != Some(true)).then_some(base.said)
         };
         assert_eq!(on("echo fine"), None);

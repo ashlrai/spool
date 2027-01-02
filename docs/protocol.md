@@ -86,7 +86,8 @@ The check has to fail before anyone starts. If it already passes, the job ends a
 
 A check is a program with your rights. It gets `PATH`, a temp folder and fresh files
 it must not change, no other variables, and no sandbox unless
-[your pool names one](sandbox.md).
+[your pool names one](sandbox.md). In [a loop of improvements](improve.md#checks) the tests
+also get what the project's `checks.json` names.
 
 ## The pool
 

@@ -3438,6 +3438,28 @@ pub(crate) fn committed_plan(source: &Source, files: &Files) -> Result<Option<Pl
     Plan::parse(&source.plan(id)?).map(Some)
 }
 
+/// The variables that the checks of this project get, as far as they read one of these files.
+pub(crate) fn variables<'a>(
+    repo: &Path,
+    files: impl IntoIterator<Item = &'a String>,
+) -> Vec<String> {
+    // Without readable checks nothing is promised, and whoever runs them says what is wrong.
+    let plan = std::fs::read(repo.join(FILE)).ok();
+    let Some(plan) = plan.and_then(|raw| Plan::parse(&raw).ok()) else {
+        return vec![];
+    };
+    let files = files.into_iter().map(|name| (name.clone(), <_>::default()));
+    let files: Files = files.collect();
+    let reads = |group: &&Group| !select(&files, &group.needs).is_empty();
+    let names: BTreeSet<_> = plan
+        .groups
+        .iter()
+        .filter(reads)
+        .flat_map(|g| &g.env)
+        .collect();
+    names.into_iter().cloned().collect()
+}
+
 /// One memory per repository, shared by all of its worktrees.
 pub(crate) fn home(repo: &Path) -> Result<PathBuf> {
     let objects = objects(&repo.canonicalize()?)?;

@@ -2347,11 +2347,16 @@ impl Engine<'_> {
         {
             own.insert(2, "--part".into());
         }
+        // What the project's checks get, its tests need here too.
+        let project = crate::prove::project(command).filter(|_| proves);
+        let env = project.map_or_else(Vec::new, |project| {
+            crate::checks::variables(&project, &self.mission.writable)
+        });
         let once = || {
             let dir = crate::storage::Folder::new()?;
             self.mission.place(dir.path(), files)?;
             admitted()?;
-            let out = sandbox::run(self.pool, &own, dir.path(), timeout_ms)?;
+            let out = sandbox::run(self.pool, &own, dir.path(), timeout_ms, &env)?;
             Ok::<_, anyhow::Error>((dir, out))
         };
         let (mut dir, mut out) = once()?;
