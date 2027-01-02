@@ -112,8 +112,7 @@ pub(crate) fn proof(pool: &Pool, engine: &Engine<'_>, rec: &Record) -> Option<u8
         if edits.is_empty() || edits.keys().any(|k| !engine.mission.writable.contains(k)) {
             return None;
         }
-        let mut files = engine.files.clone();
-        files.extend(edits.clone());
+        let files = crate::spec::with_edits(&engine.files, edits);
         let check = take(&mut events, "check")?;
         let passed = verified && step == attempts;
         let sha = hash(&files).ok()?;

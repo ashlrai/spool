@@ -70,7 +70,7 @@ One job, with everything needed to do it and to judge it:
 | `family` | A name for this kind of job. Spool learns per family who is good at it |
 | `root` | Where the files are, from the mission file. `run` and `plan` refuse one with `..`, because a mission that comes with somebody else's project could lead out of it that way. An absolute path works |
 | `files` | What the agent gets: up to 512 text files of 2 MiB together, also after the change. No links, no `.git`. They have to exist, so make an empty one for a new file |
-| `writable` | Which of them it may change |
+| `writable` | Which of them it may change or delete |
 | `verify` | The command that decides. It runs in a fresh copy of the files and can start those that are programs. 0 is a pass, 1 a wrong answer, anything else an error that [stops the job](queue.md#when-a-job-does-not-get-done) |
 | `verify_files` | Absolute paths of other files the check reads. If one changes, the job stops |
 | `timeout_ms` | The most one agent call or one check may take, up to an hour. Ten minutes without it. A bundled worker stops its agent a little earlier, to say how it went |
@@ -190,7 +190,8 @@ It prints one reply and exits with 0:
 {"brief": "Use multiplication.", "edits": {"double.py": "def double(x): return x * 2\n"}}
 ```
 
-A writer returns whole files. A reader returns a brief and `"edits": {}`. Spool
+A writer returns whole files, and `null` for one that should go. A reader returns a
+brief and `"edits": {}`. Spool
 cuts a brief at 4,096 bytes and refuses fields it does not know. `tokens` is
 optional. The request has to fit in the worker's `context_bytes`, and both sides
 in 2 MiB. After `timeout_ms` Spool ends the worker. Stop before that, end your agent
@@ -395,7 +396,7 @@ Adding the same job again answers `"duplicate": true` and does nothing. A differ
 job under the same ID is refused.
 
 `spool queue patch ID --json` gives the new text of each changed file instead of a
-diff. Treat it as untrusted input.
+diff, and `null` for one that is gone. Treat it as untrusted input.
 
 ## Compare ways of working
 

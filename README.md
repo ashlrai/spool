@@ -187,6 +187,17 @@ regression tests and run your project’s checks.
 
 ## Read the Spool graph
 
+From 7 PM on December 22 to 7 AM on December 23, 2026 (EST), **1,423 checked non-merge commits** reached main through **300 distinct checked pull requests**. The chart separates those measures by landing hour; it does not count calls or outcomes.
+
+<p align="center">
+<a href="https://spoolsf.com/#change"><img src="docs/images/overnight-throughput.svg" width="560" alt="Verified commits and checked pull requests by hour, 7 PM to 7 AM EST. Dots count commits and green bars count pull requests."></a>
+</p>
+
+*White dots carry Spool’s job marker. [Hourly counts](https://github.com/ashlrai/spool/blob/8a207767daf3aef9b9e6c990b1b7d9fe543beb8f/numbers.json#L353-L430) and [300 checked pull requests](https://github.com/ashlrai/spool/blob/8a207767daf3aef9b9e6c990b1b7d9fe543beb8f/verified.tsv?plain=1#L49-L348).*
+
+<details>
+<summary>See a detailed writer-and-reviewer trace from an earlier night</summary>
+
 On December 22, 2026, Spool recorded [35 outcomes](https://spoolsf.com/#night)
 in just over two hours. **19 changes landed.** In one case, Antigravity wrote
 [a pairing fix](https://github.com/ashlrai/spool/commit/5644ec0b5c0289833fb3ae308290e4a3799ce9c9).
@@ -201,6 +212,8 @@ When the review stalled, Spool moved it to another Mac.
 
 *Follow the lines from writing to review to the dots that mark merges.
 Hollow bars show work that stopped or didn’t land.*
+
+</details>
 
 <details>
 <summary>How this repository counts verified changes</summary>
