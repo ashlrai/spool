@@ -5,12 +5,14 @@ from fractions import Fraction
 import io
 import json
 import os
+import socket
 import ssl
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import glm_usage
 
@@ -33,6 +35,63 @@ WEEK = {
     "nextResetTime": (NOW + 4 * 86400) * 1000,
 }
 MCP = {"type": "TIME_LIMIT", "unit": 5, "number": 1, "remaining": 500, "percentage": 0}
+
+
+class Proxy:
+    """Takes one tunnel and answers the request in it. What comes before the tunnel is all
+    that a real one could read."""
+
+    def __init__(self, body):
+        self.server = socket.create_server(("127.0.0.1", 0))
+        self.at = "127.0.0.1:%d" % self.server.getsockname()[1]
+        self.body, self.heard = body, []
+        threading.Thread(target=self.work, daemon=True).start()
+
+    def work(self):
+        line, _ = self.server.accept()
+        with line, line.makefile("rb") as read:
+            for answer in (b"", b"Content-Type: application/json\r\nContent-Length: %d\r\n" % len(self.body)):
+                self.heard.append(b"".join(iter(read.readline, b"\r\n")).decode())
+                line.sendall(b"HTTP/1.1 200 OK\r\n" + answer + b"\r\n")
+            line.sendall(self.body)
+
+    def ask(self, module, call, **variables):
+        """What a reader says and where it wanted to go, with TLS that hides nothing."""
+        context = Mock()
+        context.wrap_socket.side_effect = lambda line, server_hostname: line
+        self.named = context.wrap_socket
+        with self.server, patch.object(module, "trust", return_value=context), patch.dict(os.environ, variables, clear=True):
+            return call()
+
+
+class ProxyTests(unittest.TestCase):
+    def test_behind_a_proxy_the_plan_is_read_through_its_tunnel(self):
+        for name, user, sent in (("HTTPS_PROXY", "", ""), ("all_proxy", "ann:p%40ss@", "Basic YW5uOnBAc3M=")):
+            proxy = Proxy(b"the quota")
+            raw = proxy.ask(glm_usage, lambda: glm_usage.fetch(key=KEY), **{name: f"http://{user}{proxy.at}"})
+            self.assertEqual(raw, b"the quota")
+            tunnel, request = proxy.heard
+            self.assertTrue(tunnel.startswith("CONNECT api.z.ai:443 HTTP/1."), tunnel)
+            self.assertEqual(sent, tunnel.partition("Proxy-Authorization: ")[2].partition("\r\n")[0])
+            # The key goes only to Z.ai, and its certificate counts.
+            self.assertNotIn(KEY, tunnel)
+            self.assertIn(KEY, request)
+            self.assertNotIn("Proxy-Authorization", request)
+            self.assertEqual(proxy.named.call_args.kwargs, {"server_hostname": "api.z.ai"})
+
+    def test_only_a_proxy_that_python_can_use_and_that_is_meant_for_it_is_asked(self):
+        direct = ("api.z.ai", None)
+        for variables, way in (
+            ({}, direct),
+            ({"HTTP_PROXY": "http://proxy.example:1"}, direct),
+            ({"HTTPS_PROXY": "proxy.example"}, ("proxy.example:80", {})),
+            ({"HTTPS_PROXY": "http://[::1]:3128/"}, ("[::1]:3128", {})),
+            ({"HTTPS_PROXY": "http://proxy.example:1", "NO_PROXY": "localhost, z.ai"}, direct),
+            ({"ALL_PROXY": "socks5://proxy.example:1"}, direct),
+            ({"HTTPS_PROXY": "https://proxy.example:1"}, direct),
+        ):
+            with self.subTest(variables), patch.dict(os.environ, variables, clear=True):
+                self.assertEqual(glm_usage.way_to("api.z.ai"), way)
 
 
 def envelope(*rows):

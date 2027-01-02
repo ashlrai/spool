@@ -376,7 +376,10 @@ def exchange(path):
     }
 
     def send():
-        conn = http.client.HTTPSConnection(BUILD, timeout=12, context=trust())
+        address, proxy = way_to(BUILD)
+        conn = http.client.HTTPSConnection(address, timeout=12, context=trust())
+        if proxy is not None:
+            conn.set_tunnel(BUILD, headers=proxy)
         try:
             conn.request("GET", path, headers=headers)
             response = conn.getresponse()

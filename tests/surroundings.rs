@@ -4,6 +4,8 @@
 use serde_json::{Value, json};
 use std::{
     fs,
+    io::{BufRead, BufReader},
+    net::{TcpListener, TcpStream},
     os::unix::fs::PermissionsExt,
     path::PathBuf,
     process::{Command, Output, Stdio},
@@ -230,6 +232,35 @@ fn a_check_hears_it_too_unless_it_runs_in_a_sandbox() {
         assert_eq!(said(run.output().unwrap())["status"], "verified");
         assert_eq!(place.log().trim(), told);
     }
+}
+
+#[test]
+fn the_list_of_models_of_a_provider_comes_through_the_proxy() {
+    let place = Place::new("app", "true", "");
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let here = proxy.local_addr().unwrap();
+    let asked = std::thread::spawn(move || {
+        let (line, _) = proxy.accept().unwrap();
+        let mut first = String::new();
+        BufReader::new(line).read_line(&mut first).unwrap();
+        first
+    });
+    let path = std::env::var_os("PATH").unwrap();
+    let python = std::env::split_paths(&path).map(|dir| dir.join("python3"));
+    let python = python.into_iter().find(|file| file.is_file()).unwrap();
+    std::os::unix::fs::symlink(python, place.path("bin/python3")).unwrap();
+    // No tool of whoever runs this is asked.
+    let mut run = place.spool("pool", &["providers", "--refresh", "--cloud"]);
+    run.env("PATH", place.path("bin"))
+        .env("GROK_BUILD_API_KEY", "made-up-secret")
+        .env("HTTPS_PROXY", format!("http://{here}"))
+        .env_remove("https_proxy")
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy");
+    said(run.output().unwrap());
+    // If nobody has asked it, this ends the wait.
+    let _ = TcpStream::connect(here);
+    assert!(asked.join().unwrap().starts_with("CONNECT "));
 }
 
 #[test]

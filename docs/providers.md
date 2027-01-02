@@ -146,8 +146,9 @@ certificate: `PIP_CERT`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO
 `CARGO_HTTP_CAINFO` and `NPM_CONFIG_CAFILE`. Their own settings files, such as `.npmrc`, do
 not count in a check, because it has no home folder. `HTTP_PROXY` is not
 among them, because a model on this computer would be asked through it too. An agent that
-needs it gets it when `env` of its worker in `pool.json` names it. What Spool asks by itself,
-such as OpenAI's and Anthropic's APIs or a page of news, does not go through a proxy.
+needs it gets it when `env` of its worker in `pool.json` names it. Spool's own reader of a
+Z.ai plan uses only a proxy whose address begins with `http://`. What else Spool asks by
+itself, such as OpenAI's and Anthropic's APIs or a page of news, does not go through a proxy.
 
 ## When a tool updates itself
 

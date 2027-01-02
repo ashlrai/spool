@@ -118,8 +118,11 @@ def fetch(connections=None, key=None):
             "(1 to 1024 printable ASCII characters) without a prefix, spaces or line breaks."
         )
     # A dedicated TLS context verifies the hostname and certificate without
-    # enabling SSLKEYLOGFILE. http.client has no proxy or redirect handler.
-    connection = http.client.HTTPSConnection("api.z.ai", timeout=6, context=trust())
+    # enabling SSLKEYLOGFILE. http.client has no redirect handler.
+    address, proxy = way_to("api.z.ai")
+    connection = http.client.HTTPSConnection(address, timeout=6, context=trust())
+    if proxy is not None:
+        connection.set_tunnel("api.z.ai", headers=proxy)
     with ExitStack() as cleanup:
         cleanup.callback(connection.close)
         if connections is not None:
@@ -457,7 +460,7 @@ def main(argv):
     except http.client.RemoteDisconnected:
         reason = "api.z.ai closed the connection before replying. Try again later."
     except (OSError, http.client.HTTPException):
-        reason = "Could not read the quota response. Check your connection and TLS settings."
+        reason = "Could not read the quota response. Check your connection, proxy and TLS settings."
     except (UnicodeDecodeError, json.JSONDecodeError):
         reason = INVALID_JSON
     except Exception:
