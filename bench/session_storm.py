@@ -106,6 +106,8 @@ class SessionStorm(storm.Storm):
             (offers / name).symlink_to(self.box / name)
         (offers / "pulls").write_text("{}")
         (offers / "number").write_text("1000")
+        if self.squash:
+            (offers / "squash").touch()
         if self.way == "queue":
             (offers / "queue").write_text("[]")
         gh = self.box / "bin/gh"
