@@ -106,8 +106,12 @@ def mentioned(body, name):
 
 
 def link(url, repo, kind, number):
-    """The address the event itself gave, or one made of known-safe parts."""
-    if isinstance(url, str) and re.fullmatch(r"https://github\.com/[\x21-\x7e]{1,300}", url):
+    """The address the event itself gave, or one made of known-safe parts.
+
+    A company can have GitHub on a host of its own, where the project has the same path."""
+    own = r"[a-z0-9.-]{1,253}(?=/(?i:" + re.escape(repo) + r")/)"
+    there = r"https://(?:github\.com|" + own + r")/[\x21-\x7e]{1,300}"
+    if isinstance(url, str) and re.fullmatch(there, url):
         return url
     return f"https://github.com/{repo}/{kind}/{number}"
 

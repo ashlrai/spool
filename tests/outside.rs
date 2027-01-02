@@ -44,9 +44,10 @@ print((root / f"{name}.{action}").read_text())
 /// hears of it, with `rule` nothing may be merged, and with `shut` the issues
 /// are closed before that shows in the list. With `queue` it holds there what it
 /// shall merge, until a test does it. With `down` it opens no issue, and `beside`
-/// has what another factory opens just before or after the next one.
+/// has what another factory opens just before or after the next one. In `among` is what others
+/// write on an issue just before and after the next comment, and what else changes there.
 const GH: &str = r#"#!/usr/bin/env python3
-import json, re, subprocess, sys
+import json, re, subprocess, sys, time
 from pathlib import Path
 root = Path(sys.argv[0]).parent.parent
 argv = sys.argv[1:]
@@ -83,9 +84,22 @@ if what == "issue" and verb == "create":
         sys.exit(1)
     print(f"https://github.com/acme/app/issues/{number}")
 elif what == "issue" and verb == "comment":
-    said = next(i for i in issues if i["number"] == int(argv[2]))["comments"]["nodes"]
-    said.append(dict(createdAt=f"2026-01-02T12:00:{len(said):02}Z", bodyText=after("--body"),
-                     authorAssociation="OWNER", author=dict(login="keeper")))
+    one = next(i for i in issues if i["number"] == int(argv[2]))
+    said, among = one["comments"]["nodes"], load("among", {})
+    save("among", {})
+    own = dict(bodyText=after("--body"), authorAssociation="OWNER", author=dict(login="keeper"))
+    for word in among.get("before", []) + [own] + among.get("after", []):
+        word["url"] = f"https://github.com/acme/app/issues/{argv[2]}#issuecomment-{9 + len(said)}"
+        word["createdAt"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        said.append(word)
+    one.update(among.get("issue", {}))
+    save("issues", issues)
+    print(own["url"])
+elif argv[:3] == ["api", "--method", "DELETE"]:
+    gone = "issuecomment-" + argv[3].split("/issues/comments/")[1]
+    for one in issues:
+        said = one["comments"]["nodes"]
+        said[:] = [word for word in said if not word.get("url", "").endswith(gone)]
     save("issues", issues)
 elif what == "issue" and verb == "view":
     here = [i for i in issues if i["number"] == int(argv[2]) and not (root / "shut").exists()]
@@ -127,7 +141,7 @@ elif what == "api" and verb == "graphql" and any("pullRequest(number:" in a or "
 elif what == "api":
     label = next(a[6:] for a in argv if a.startswith("label="))
     shown = [i for i in issues if label.lower() in [l["name"].lower() for l in i["labels"]["nodes"]]]
-    print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="acme/app", issues=dict(nodes=shown))))))
+    print(json.dumps(dict(data=dict(viewer=dict(login="keeper"), repository=dict(nameWithOwner="acme/app", issues=dict(nodes=shown))))))
 elif verb == "list":
     asked = after("--json").split(",")
     ci = load("ci", [dict(name="Linux", conclusion="SUCCESS")])
@@ -2246,6 +2260,73 @@ fn whoever_takes_an_issue_says_so_and_the_loop_does_too() {
     f.pass();
     assert_eq!(f.status(12), "It is being worked on.");
     assert_eq!(f.called("issue", "comment"), 0);
+}
+
+#[test]
+fn two_loops_that_find_one_issue_free_do_it_once() {
+    let issue = json!({"number":12,"title":"An empty list fails","bodyText":"","lastEditedAt":null,
+        "authorAssociation":"NONE","author":{"login":"stranger"},"comments":{"nodes":[]},
+        "labels":{"nodes":[{"name":"agent ready"},{"name":"mean"}]},
+        "timelineItems":{"nodes":[{"createdAt":"2026-01-01T12:00:00Z",
+            "label":{"name":"agent ready"},"actor":{"login":"keeper"}}]}});
+    let word = |login: &str, rights: &str| {
+        json!({"bodyText":"Taking this. Spool",
+        "authorAssociation":rights,"author":{"login":login}})
+    };
+    let (ben, own) = (word("ben", "MEMBER"), word("keeper", "OWNER"));
+    let who = |f: &Outside| {
+        let all = f.read("issues")[0]["comments"]["nodes"].take();
+        let login = |word: &Value| word["author"]["login"].as_str().unwrap().to_owned();
+        Vec::from_iter(all.as_array().unwrap().iter().map(login))
+    };
+    let begun = |f: &Outside| {
+        let done = f.pass();
+        let open = done["open"].as_array().cloned().unwrap_or_default();
+        open.iter().filter(|change| change["issue"] == 12).count()
+    };
+    for (among, by, left) in [
+        // Whoever was first has it, and only that word stays. Both can have one account.
+        (json!({"before":[ben]}), "@ben Spool", vec!["ben"]),
+        (json!({"before":[own]}), "@keeper Spool", vec!["keeper"]),
+        (
+            json!({"issue":{"assignees":{"nodes":[{"login":"ben"}]}}}),
+            "@ben",
+            vec![],
+        ),
+        (json!({"after":[ben]}), "", vec!["keeper", "ben"]),
+    ] {
+        let f = Outside::new(json!({}));
+        f.write("issues", &json!([issue]));
+        f.write("among", &among);
+        assert_eq!(begun(&f), usize::from(by.is_empty()), "{among}");
+        assert_eq!(who(&f), left, "{among}");
+        f.pass();
+        let (status, name) = match by {
+            "" => ("It is being worked on.", Value::Null),
+            by => ("It is taken.", json!(by)),
+        };
+        assert_eq!((f.status(12).as_str(), &f.row(12)["by"]), (status, &name));
+        // It is said once, and nobody is asked again and again.
+        assert_eq!(f.called("issue", "comment"), 1, "{among}");
+    }
+
+    // Ben had it for a day and did not finish it. He can take it once more, and a stranger
+    // cannot, or anybody could keep it for good.
+    let mut old = issue;
+    old["comments"]["nodes"] = json!([ben]);
+    old["comments"]["nodes"][0]["createdAt"] = json!("2026-01-02T12:00:00Z");
+    for (again, open) in [(ben, 0), (word("stranger", "NONE"), 1)] {
+        let f = Outside::new(json!({}));
+        f.write("issues", &json!([old]));
+        f.json(&["improve", "pause"]);
+        assert_eq!(begun(&f), 0);
+        assert_eq!(f.status(12), "It is taken.");
+        f.later(DAY);
+        f.json(&["improve", "continue"]);
+        f.write("among", &json!({"before":[again]}));
+        assert_eq!(begun(&f), open, "{again}");
+        assert_eq!(who(&f).len(), 2 + open, "{again}");
+    }
 }
 
 #[test]

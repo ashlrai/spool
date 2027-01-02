@@ -3,13 +3,20 @@
 #[cfg(unix)]
 fn four_are_ready(file: &str, text: &str, log: &str) -> Factory {
     let f = four_wait("import a, b, c, d");
-    f.ships();
-    fs::write(f.root().join("said"), log).unwrap();
-    f.checks(
-        json!([{"name":"Linux","conclusion":"SUCCESS"}, {"name":"Windows","with":[file, text],
-        "detailsUrl":"https://github.com/acme/app/actions/runs/1/job/22"}]),
-    );
+    f.waits_for_github(file, text, log);
     f
+}
+
+#[cfg(unix)]
+impl Factory {
+    fn waits_for_github(&self, file: &str, text: &str, log: &str) {
+        self.ships();
+        fs::write(self.root().join("said"), log).unwrap();
+        self.checks(
+            json!([{"name":"Linux","conclusion":"SUCCESS"}, {"name":"Windows","with":[file, text],
+            "detailsUrl":"https://github.com/acme/app/actions/runs/1/job/22"}]),
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -245,32 +252,247 @@ fn an_open_request_brings_nothing_back_that_was_taken_out_by_force() {
 }
 
 #[cfg(unix)]
+impl Factory {
+    /// Somebody merges the request by hand, so that its commits never get there.
+    fn merges_without_its_commits(&self, how: &str) {
+        self.git(&["fetch", "-q", "origin", "main", "spool/improve"]);
+        self.git(&["reset", "-q", "--hard", "origin/main"]);
+        if how == "squash" {
+            return self.squashes();
+        }
+        // As GitHub does it, each one is made again.
+        let own = ["rev-list", "--reverse", "--no-merges", "main..origin/spool/improve"];
+        for commit in self.git(&own).lines() {
+            self.git(&["cherry-pick", "--allow-empty", "--no-commit", commit]);
+            self.git(&["commit", "-q", "--allow-empty", "-C", commit, "--reset-author"]);
+        }
+        self.git(&["push", "-q", "origin", "main"]);
+        edit(&self.root().join("request"), |request| {
+            request["state"] = json!("MERGED");
+            request["mergeCommit"] = json!({"oid":self.git(&["rev-parse", "main"])});
+        });
+    }
+}
+
+#[cfg(unix)]
 #[test]
 fn a_squash_or_a_rebase_on_github_rewrites_nothing() {
-    let f = four_wait("import a, b, c, d");
-    f.ships();
-    f.checks(json!([{"name":"Linux"}]));
-    assert_eq!(f.pass()["delivery"]["stage"], "checking");
-    f.squashes();
-    f.checks(json!([{"name":"Linux","conclusion":"SUCCESS"}]));
-    assert_eq!(f.pass()["delivery"]["merged"], 1);
-    // And a branch of theirs lands by a rebase, as other commits than those it had.
-    f.git(&["checkout", "-q", "-b", "theirs", "main^"]);
-    for n in ["one", "two"] {
-        fs::write(f.root().join("app").join(n), n).unwrap();
-        f.commit(n);
+    for how in ["squash", "rebase"] {
+        let f = four_wait("import a, b, c, d");
+        f.ships();
+        f.checks(json!([{"name":"Linux"}]));
+        assert_eq!(f.pass()["delivery"]["stage"], "checking");
+        // One that builds on them lands here before anybody hears of the merge.
+        let twice = "def value():\n    return 1 or 2\n";
+        fs::write(f.root().join(".spool/improve/main/tree/a.py"), twice).unwrap();
+        f.lands("later.py");
+        f.merges_without_its_commits(how);
+        // And a branch of theirs lands by a rebase, as other commits than those it had.
+        f.git(&["checkout", "-q", "-b", "theirs", "main^"]);
+        for n in ["one", "two"] {
+            fs::write(f.root().join("app").join(n), n).unwrap();
+            f.commit(n);
+        }
+        f.git(&["push", "-q", "origin", "theirs"]);
+        f.git(&["rebase", "-q", "main"]);
+        f.git(&["push", "-q", "origin", "theirs:main"]);
+        f.git(&["checkout", "-q", "main"]);
+        f.recall("at", json!(1));
+        let done = f.until("merged", json!(1));
+        assert_eq!(done["delivery"]["held"], Value::Null);
+        // What they have there is there, so only the new one goes out.
+        assert_eq!((&done["landed"], &done["overtaken"]), (&json!(4), &json!(0)), "{how}");
+        assert_eq!(f.request()["title"], "Add later.py", "{how}");
+        assert_eq!(f.request()["body"].to_string().matches("### ").count(), 1);
+        f.checks(json!([{"name":"Linux","conclusion":"SUCCESS"}]));
+        f.until("merged", json!(2));
+        let there = f.ever("main");
+        assert!(there.contains("later.py") && there.contains("two"), "{there}");
+        assert_eq!(f.git(&["show", "origin/main:a.py"]), twice.trim());
     }
-    f.git(&["push", "-q", "origin", "theirs"]);
-    f.git(&["rebase", "-q", "main"]);
-    f.git(&["push", "-q", "origin", "theirs:main"]);
-    f.git(&["checkout", "-q", "main"]);
-    f.lands("later.py");
-    f.recall("at", json!(1));
-    // First goes out once more what somebody squashed.
-    let done = f.until("merged", json!(3));
-    assert_eq!(done["delivery"]["held"], Value::Null);
-    let there = f.ever("main");
-    assert!(there.contains("later.py") && there.contains("two"), "{there}");
+}
+
+/// What comes of it is the same as after a merge: nobody does it twice, and it is released only
+/// once a judge has read it.
+#[cfg(unix)]
+#[test]
+fn what_is_merged_without_its_commits_has_arrived() {
+    for how in ["squash", "rebase"] {
+        let f = on_github();
+        let then = "echo $SPOOL_COMMIT >> ../../../../released";
+        f.program(json!({"ship":{"every_minutes":0,"then":["sh","-c",then]}}));
+        f.lands_first();
+        f.ci("");
+        f.turns(1);
+        assert_eq!(f.pass()["delivery"]["stage"], "checking");
+        f.merges_without_its_commits(how);
+        let merged = f.git(&["rev-parse", "main"]);
+        for _ in 0..2 {
+            let done = f.pass();
+            assert_eq!((&done["landed"], &done["overtaken"]), (&json!(1), &json!(0)), "{how}");
+            let delivery = &done["delivery"];
+            assert_eq!((&delivery["merged"], &delivery["stage"]), (&json!(1), &json!("idle")));
+            assert_eq!(delivery["due"], json!([merged]), "{how}");
+            assert!(!f.root().join("released").exists());
+        }
+        let arrived = fs::read_to_string(f.root().join(".spool/queue/arrived.jsonl")).unwrap();
+        assert!(arrived.contains("/pull/7") && arrived.lines().count() == 1, "{arrived}");
+        f.mumbles();
+        f.json(&["queue", "work", "--live"]);
+        f.until("released", json!(merged));
+    }
+}
+
+#[cfg(unix)]
+fn only(f: &Factory, parts: &[&str]) {
+    edit(&f.root().join("improve.json"), |program| {
+        let areas = program["areas"].as_array_mut().unwrap();
+        areas.retain(|area| parts.contains(&area["id"].as_str().unwrap()));
+    });
+}
+
+/// The same project with a loop of somebody else, who has `login` on GitHub and these parts.
+#[cfg(unix)]
+fn colleague(of: &Factory, login: &str, parts: &[&str]) -> Factory {
+    let f = four_parts("import a, b, c, d");
+    only(&f, parts);
+    let (app, hub) = (f.root().join("app"), of.root().join("hub.git"));
+    fs::remove_dir_all(&app).unwrap();
+    of.git(&["clone", "-q", hub.to_str().unwrap(), app.to_str().unwrap()]);
+    edit(&f.root().join("improve.json"), |program| {
+        program["ship"] = json!({"every_minutes":0});
+    });
+    fs::create_dir(f.root().join("bin")).unwrap();
+    fs::write(f.root().join("bin/gh"), "").unwrap();
+    of.before("gh", "LOGIN=ann; export LOGIN");
+    let gh = of.root().join("bin/real-gh");
+    f.before("gh", &format!("LOGIN={login} exec {gh:?} \"$@\""));
+    f
+}
+
+#[cfg(unix)]
+impl Factory {
+    fn branch_there(&self) -> String {
+        let status = self.json(&["improve", "status"]);
+        let branch = status["delivery"]["branch"].as_str();
+        branch.unwrap_or("spool/improve").to_owned()
+    }
+    /// What GitHub has on a branch, if it has that.
+    fn on_hub(&self, what: &str) -> String {
+        let hub = self.root().join("hub.git");
+        self.git(&["-C", hub.to_str().unwrap(), "show", what])
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn two_people_with_one_branch_hold_each_other_up_no_more() {
+    // An app has no login of its own. Then nobody knows at first whose the request is.
+    for login in ["ben", ""] {
+        let ann = four_parts("import a, b, c, d");
+        only(&ann, &["a", "b", "d"]);
+        ann.turns(2);
+        // One check fails with a change of Ann, and its log names nobody.
+        ann.waits_for_github("a.py", "return 1", "");
+        let ben = colleague(&ann, login, &["a", "c"]);
+        assert_eq!(ann.pass()["delivery"]["stage"], "checking");
+        let first = ann.request();
+        // A part that the request changes comes last, also if that branch has our own name.
+        let open = ben.pass()["open"].as_array().unwrap().clone();
+        let open: Vec<_> = open.iter().map(|row| row["area"].as_str().unwrap()).collect();
+        assert_eq!(open, ["c", "a"]);
+        ben.round();
+        if login == "ben" {
+            assert_ne!(ben.branch_there(), "spool/improve");
+            assert_eq!(ann.request()["body"], first["body"]);
+        }
+        let there = |file: &str| ann.on_hub(&format!("main:{file}")).ends_with("return 1");
+        for _ in 0..12 {
+            if there("b.py") && there("c.py") && there("d.py") {
+                break;
+            }
+            ann.pass();
+            ben.pass();
+        }
+        assert!(there("b.py") && there("c.py") && there("d.py"), "{login:?}");
+        assert!(!there("a.py"));
+        assert_ne!(ann.branch_there(), ben.branch_there());
+        // Nothing in its name says whose it is.
+        for branch in [ann.branch_there(), ben.branch_there()] {
+            let rest = branch.strip_prefix("spool/improve").unwrap();
+            let id = rest.strip_prefix('-').unwrap_or_default();
+            assert!(rest.is_empty() || id.len() == 6 && id.bytes().all(|b| b.is_ascii_hexdigit()));
+        }
+    }
+}
+
+/// Whoever merges it, a change closes the issue that it is for.
+#[cfg(unix)]
+#[test]
+fn a_request_that_another_spool_rewrites_still_closes_its_issue() {
+    let ann = four_are_ready("a.py", "never there", "");
+    let ben = colleague(&ann, "ann", &["c"]);
+    edit(&ben.root().join("improve.json"), |program| program["issues"] = json!("agent ready"));
+    let set = json!({"createdAt":"2026-01-01T12:00:00Z","label":{"name":"agent ready"},"actor":{"login":"ann"}});
+    ann.issues(&[json!({"number":12,"title":"Return one","bodyText":"In c.","lastEditedAt":null,
+        "authorAssociation":"OWNER","author":{"login":"ann"},"comments":{"nodes":[]},
+        "labels":{"nodes":[{"name":"agent ready"},{"name":"c"}]},"timelineItems":{"nodes":[set]}})]);
+    ann.checks(json!([{"name":"Linux"}]));
+    ben.round();
+    assert!(ann.request()["body"].as_str().unwrap().contains("\n\nCloses #12\n\n"));
+    ann.lands("later.py");
+    for _ in 0..2 {
+        // Sent with what both made, and once more with the next change.
+        ann.pass();
+        ann.recall("at", json!(1));
+        let request = ann.request();
+        let body = request["body"].as_str().unwrap();
+        assert!(body.contains("Add later.py"), "{body}");
+        assert_eq!(body.matches("Closes #12\n").count(), 1, "{body}");
+    }
+    ann.checks(json!([{"name":"Linux","conclusion":"SUCCESS"}]));
+    ann.until("merged", json!(1));
+    assert_eq!(ann.still_open(), Vec::<u64>::new());
+}
+
+/// The record of a loop can get lost, or it goes on somewhere else. Its request goes on with it.
+#[cfg(unix)]
+#[test]
+fn a_loop_without_its_record_finds_its_own_branch_and_request() {
+    let ann = four_are_ready("a.py", "never there", "");
+    ann.checks(json!([{"name":"Linux"}]));
+    let ben = colleague(&ann, "ben", &["c"]);
+    ann.pass();
+    ben.round();
+    let own = ben.branch_there();
+    assert_ne!(own, "spool/improve");
+    let record = |f: &Factory| f.root().join(".spool/improve/main/progress.json");
+    for f in [&ann, &ben] {
+        fs::remove_file(record(f)).unwrap();
+        f.json(&["improve", "pause"]);
+        f.lands("later.py");
+        f.pass();
+        assert_eq!(ann.on_hub(&format!("{}:later.py", f.branch_there())), "# More.");
+    }
+    assert_eq!((ann.branch_there(), ben.branch_there()), ("spool/improve".into(), own));
+
+    // On another computer, with a new clone and a record from before the last change.
+    let before = fs::read_to_string(record(&ann)).unwrap();
+    ann.lands("last.py");
+    fs::remove_file(record(&ann)).unwrap();
+    ann.pass();
+    ann.on_hub("spool/improve:last.py");
+    fs::remove_dir_all(ann.root().join(".spool/improve/main/tree")).unwrap();
+    ann.git(&["worktree", "prune"]);
+    ann.git(&["branch", "-qD", "spool/improve"]);
+    ann.git(&["update-ref", "-d", "refs/remotes/origin/spool/improve"]);
+    fs::write(record(&ann), before).unwrap();
+    ann.pass();
+    ann.checks(json!([{"name":"Linux","conclusion":"SUCCESS"}]));
+    ann.until("merged", json!(1));
+    ann.on_hub("main:last.py");
+    assert_eq!(ann.branch_there(), "spool/improve");
+    assert_eq!(ann.called("\"create\""), 2);
 }
 
 /// The four are out, and one of them fails there.
@@ -334,25 +556,104 @@ fn a_line_to_github_that_hangs_holds_up_no_change() {
     assert_eq!(done["delivery"]["why"], "GitHub gives no answer.");
 }
 
-/// In a fork `gh` takes the project that it came from, unless somebody names one.
+/// In a fork `gh` takes the project that it came from, unless somebody names one. `gh api` takes
+/// github.com, unless somebody names the host.
 #[cfg(unix)]
 #[test]
 fn only_the_branch_goes_out_and_all_is_asked_in_the_project_that_it_goes_to() {
+    for (there, place) in [
+        ("https://github.com/ann/app.git", "github.com ann/app"),
+        ("https://ghe.corp.example/ann/app.git", "ghe.corp.example ann/app"),
+        // The settings of ssh say what such a name stands for.
+        ("git@work:ann/app.git", "ghe.corp.example ann/app"),
+    ] {
+        let f = four_wait("import a, b, c, d");
+        f.ships();
+        let (hub, asked) = (f.root().join("hub.git"), f.root().join("projects"));
+        f.sets(&format!(
+            "[push]\nfollowTags = true\n[url {hub:?}]\ninsteadOf = {there}\n"
+        ));
+        f.git(&["remote", "set-url", "origin", there]);
+        // Nobody else knows of it yet.
+        f.git(&["tag", "-a", "v2", "-m", "Not before Monday"]);
+        f.before("ssh", "[ \"$1 $2\" = '-G work' ] && echo hostname ghe.corp.example; exit");
+        f.before("gh", &format!("echo \"$GH_HOST $GH_REPO\" >> {asked:?}"));
+        f.until("merged", json!(1));
+        assert_eq!(f.git(&["-C", hub.to_str().unwrap(), "tag"]), "");
+        let asked = fs::read_to_string(asked).unwrap();
+        assert!(asked.lines().all(|name| name == place), "{asked}");
+    }
+}
+
+/// `spool as` takes the variables away with which a tool would sign in as somebody else.
+#[cfg(unix)]
+#[test]
+fn the_account_is_the_one_of_the_owner_that_ship_goes_to() {
     let f = four_wait("import a, b, c, d");
     f.ships();
-    let (hub, asked) = (f.root().join("hub.git"), f.root().join("projects"));
-    let there = "https://github.com/ann/app.git";
-    f.sets(&format!(
-        "[push]\nfollowTags = true\n[url {hub:?}]\ninsteadOf = {there}\n"
-    ));
-    f.git(&["remote", "set-url", "origin", there]);
-    // Nobody else knows of it yet.
-    f.git(&["tag", "-a", "v2", "-m", "Not before Monday"]);
-    f.before("gh", &format!("echo \"$GH_REPO\" >> {asked:?}"));
-    f.until("merged", json!(1));
-    assert_eq!(f.git(&["-C", hub.to_str().unwrap(), "tag"]), "");
+    let (hub, asked) = (f.root().join("hub.git"), f.root().join("accounts"));
+    let [own, theirs] = ["ann", "acme"].map(|owner| format!("https://github.com/{owner}/app.git"));
+    f.sets(&format!("[url {hub:?}]\ninsteadOf = {own}\ninsteadOf = {theirs}\n"));
+    f.git(&["remote", "set-url", "origin", &own]);
+    f.git(&["remote", "add", "client", &theirs]);
+    edit(&f.root().join("improve.json"), |program| {
+        program["ship"]["remote"] = json!("client");
+    });
+    let spool = |args: &[&str]| {
+        let out = f.spool(args).env("HOME", f.root()).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    for (name, owner) in [("private", "ann"), ("work", "acme")] {
+        spool(&["account", "add", name, "--owner", owner]);
+    }
+    f.before(
+        "gh",
+        &format!("echo \"$SPOOL_ACCOUNT $GH_HOST $GH_REPO $GH_TOKEN\" >> {asked:?}"),
+    );
+    for _ in 0..3 {
+        spool(&["improve", "run", "improve.json"]);
+    }
+    assert_eq!(f.request()["state"], "MERGED");
     let asked = fs::read_to_string(asked).unwrap();
-    assert!(asked.lines().all(|name| name == "ann/app"), "{asked}");
+    let right = |line: &str| line == "work github.com acme/app ";
+    assert!(asked.lines().all(right), "{asked}");
+}
+
+/// What `gh` says in a clone from a server that it does not know.
+const NO_GITHUB: &str = "none of the git remotes configured for this repository point to a known GitHub host. \
+    To tell gh about a new GitHub host, please use `gh auth login`";
+
+#[cfg(unix)]
+#[test]
+fn what_cannot_go_to_github_is_refused_or_checked_here() {
+    let f = four_are_ready("a.py", "never there", "");
+    f.slow("import c\nassert c.value() == 0\n");
+    f.before("gh", &format!("echo '{NO_GITHUB}' >&2; exit 1"));
+    // It can be a GitHub of a company, so it is tried. Until a request is open there, nobody
+    // else runs the checks.
+    f.turns(1);
+    let done = f.pass();
+    assert_eq!((&done["landed"], &done["broke"]), (&json!(3), &json!(1)), "{done}");
+    assert!(f.counted("slow") > 0);
+    let why = done["delivery"]["why"].as_str().unwrap();
+    assert!(
+        why.contains("If origin is something else, take `ship` out of improve.json"),
+        "{why}"
+    );
+
+    // Once it answers, the checks there count.
+    f.before("gh", "");
+    f.checks(json!([{"name":"Linux"}]));
+    assert_eq!(f.pass()["delivery"]["stage"], "checking");
+    f.counted("slow");
+
+    f.git(&["remote", "set-url", "origin", "https://gitlab.com/acme/app.git"]);
+    for more in [&["--plan"][..], &[]] {
+        let out = f.run(&[&["improve", "run", "improve.json"][..], more].concat());
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(!out.status.success());
+        assert!(said.contains("`ship` delivers to GitHub, and origin is on gitlab.com"), "{said}");
+    }
 }
 
 /// Git itself would ask for what is not here without the settings of the person, and so for
@@ -424,6 +725,11 @@ fn what_does_not_go_out_says_why_and_since_when() {
     let there = "https://op:hunter2@github.com/acme/app/";
     let none = format!("fatal: unable to access '{there}': Could not resolve host: github.com");
     let denied = "Warning: Permanently added a host.\nremote: Permission to acme/app.git denied.";
+    // The first line names no rule.
+    let rules = "remote: error: GH013: Repository rule violations found for refs/heads/spool/improve.\n\
+                 remote: Review all repository rules at https://github.com/acme/app/rules\nremote: \n\
+                 remote: - Commits must have verified signatures.\nremote:   Found 1 violation:\n\
+                 error: failed to push some refs to 'origin'";
     let slow = "error: RPC failed; curl 28 Operation too slow. Less than 1 bytes/sec transferred the last \
                 120 seconds";
     for (tool, script, says) in [
@@ -437,6 +743,12 @@ fn what_does_not_go_out_says_why_and_since_when() {
             "git",
             refused("push", denied),
             "`git push` failed: Permission to acme/app.git denied.",
+        ),
+        (
+            "git",
+            refused("push", rules),
+            "`git push` failed: error: GH013: Repository rule violations found for \
+             refs/heads/spool/improve. Commits must have verified signatures.",
         ),
         (
             "git",
@@ -1970,6 +2282,46 @@ fn what_a_merge_queue_gives_back_is_checked_with_what_landed_before_it() {
     assert_eq!(done["delivery"]["queued"], Value::Null);
     assert_eq!((f.tried(), f.called("\"merge\"")), (2, 2));
     f.git(&["show", "spool/improve:more.py"]);
+}
+
+/// A usual rule for `main`. One push of somebody else would hold up each request for good.
+#[cfg(unix)]
+#[test]
+fn a_request_that_needs_the_newest_commit_first_takes_it_in() {
+    for says in [
+        "X Pull request acme/app#7 is not mergeable: the head branch is not up to date with the base branch.",
+        // Right after that push, GitHub has not worked it out.
+        "GraphQL: Repository rule violations found (mergePullRequest)",
+    ] {
+        let f = on_github();
+        f.program(json!({"ship":{"every_minutes":0}}));
+        fs::write(f.root().join("strict"), says).unwrap();
+        f.ci("");
+        assert_eq!(f.round()["delivery"]["stage"], "checking");
+        fs::write(f.root().join("app/notes.txt"), "By somebody else.\n").unwrap();
+        f.commit("Notes");
+        f.git(&["push", "-q", "origin", "main"]);
+        f.ci("SUCCESS");
+        let done = f.pass();
+        assert_eq!(done["delivery"]["merged"], 0);
+        assert_eq!(done["delivery"]["why"], Value::Null, "{done}");
+        assert_eq!(f.git(&["show", "spool/improve:notes.txt"]), "By somebody else.");
+        // The checks ran once more, on both together.
+        f.until("merged", json!(1));
+        assert_eq!((f.tried(), f.called("\"merge\"")), (2, 2));
+    }
+    // Where something else keeps it from being merged, what somebody pushes starts no new checks.
+    let f = on_github();
+    f.program(json!({"ship":{"every_minutes":0}}));
+    f.ci("SUCCESS");
+    f.before("gh", "[ \"$2\" = merge ] && { echo 'At least 1 approving review is required.' >&2; exit 1; }");
+    f.round();
+    fs::write(f.root().join("app/notes.txt"), "By somebody else.\n").unwrap();
+    f.commit("Notes");
+    f.git(&["push", "-q", "origin", "main"]);
+    let why = f.pass()["delivery"]["why"].to_string();
+    assert!(why.contains("approving review"), "{why}");
+    assert_eq!(f.tried(), 1);
 }
 
 #[cfg(unix)]
