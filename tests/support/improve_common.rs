@@ -30,7 +30,9 @@ if kind == "verdict" and (root / "reject-verdict").exists():
     (root / "reject-verdict").unlink()
     print(json.dumps(dict(version=1, status="proposal_rejected")))
     sys.exit(66)
-answer = json.loads((root / kind).read_text())
+# A part of an issue can have an answer of its own.
+part = kind == "change" and "split into" in request["goal"] and (root / "part").exists()
+answer = json.loads((root / ("part" if part else kind)).read_text())
 if kind == "change" and (root / "then").exists():
     (root / "then").rename(root / "change")
 away = root / "away"

@@ -176,6 +176,25 @@ test('the account page shows who is signed in', async () => {
   assert.deepEqual(page.$('account-factories').kids.map(kid => kid.textContent), ['fac_1'])
 })
 
+test('the first account request distinguishes a failed read from signing out', async () => {
+  for (const [answer, message] of [
+    [() => Promise.reject(new TypeError('no network')), 'Could not read your account. Reload this page to try again.'],
+    [() => Response.json({ error: 'Sign-in is unavailable' }, { status: 503 }), 'Sign-in is unavailable'],
+    [() => Response.json({ error: 'signed_out' }, { status: 401 }), ''],
+  ]) {
+    const calls = []
+    const page = await open('/account', (path, options) => {
+      calls.push([path, options.method ?? 'GET'])
+      return answer()
+    })
+    assert.equal(page.$('account-status').textContent, message)
+    assert.equal(page.$('account-user').hidden, true)
+    assert.equal(page.$('account-guest').hidden, false)
+    assert.equal(page.at(), null)
+    assert.deepEqual(calls, [['/api/account', 'GET']])
+  }
+})
+
 test('whoever is signed in ends a link, a connection and every sign-in from the account page', async () => {
   const { store, call } = await world()
   await store.addFactory({ user_id: 'u1', factory_id: 'fac_1', pool_sha256: 'abc' })

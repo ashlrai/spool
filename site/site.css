@@ -167,9 +167,9 @@ td:nth-child(n + 2){min-width:130px;color:var(--soft)}
   .key{gap:4px 16px;font-size:13px}
 }
 @media (max-width:900px) and (orientation:portrait) and (prefers-reduced-motion:no-preference) and (scripting:enabled){
-  .story .step .hole{height:54svh;max-height:none}
+  .story .words .hole{height:70svh;max-height:none}
   .pin .step{position:relative;top:auto}
-  .pin::after{display:none}
+  .pin::after{height:36svh}
 }
 @media (max-width:900px) and (orientation: landscape){
   h1{font-size:60px}

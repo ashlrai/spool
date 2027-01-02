@@ -1414,6 +1414,29 @@ print(json.dumps(dict(version=1, state=said, id="session-13")))
     assert_eq!(hosted_asks(&f), ["stop"]);
     assert!(!why().contains("session-12"));
     assert_eq!(hosted_asks(&f), ["start"]);
+
+    // A person saw it end, and nobody else can know.
+    fs::write(root.join("look"), "unknown").unwrap();
+    begin(json!({}));
+    assert_eq!(hosted_asks(&f), ["stop"]);
+    let asks = || {
+        let inbox = f.json(&["inbox"]);
+        let mut all = inbox["entries"].as_array().unwrap().iter();
+        all.find(|e| e["kind"] == "session").cloned()
+    };
+    let id = asks().unwrap()["id"].take();
+    f.json(&["inbox", "answer", id.as_str().unwrap(), "ended"]);
+    assert_eq!(asks(), None, "it is heard only with the next look");
+    assert_eq!(hosted_asks(&f), ["start"]);
+    assert!(!why().contains("session-12"));
+
+    // So it is for one that has a job still, and came to nothing.
+    f.issues(&[12, 13].map(|n| issue(n, "Hosted work", &[])));
+    begin(json!({}));
+    assert_eq!(hosted_asks(&f), [""; 0]);
+    assert!(!f.run(&["improve", "ended", "14"]).status.success());
+    f.json(&["improve", "ended", "12"]);
+    assert_eq!(hosted_asks(&f), ["start"]);
 }
 
 #[cfg(unix)]
@@ -1763,6 +1786,169 @@ fn an_issue_without_a_usable_answer_is_asked_about_once_more() {
     assert_eq!(f.asked_for("An empty list fails"), 2);
     let left = "No change for it landed. Edit it, then set the label again.";
     assert_eq!(f.waits(12), left);
+}
+
+/// A project of four areas with this issue, and how a worker splits it. What the loop asks for
+/// by itself comes to nothing.
+#[cfg(unix)]
+fn split(asked: &Value, parts: Value) -> Factory {
+    let f = four_parts("");
+    f.connect();
+    let program = fs::read(f.root().join("improve.json")).unwrap();
+    let areas = serde_json::from_slice::<Value>(&program).unwrap()["areas"].take();
+    f.program(
+        json!({"areas":areas,"backlog":4,"issues":"agent ready","attempts":1,
+        "ship":{"every_minutes":0}}),
+    );
+    f.ci("SUCCESS");
+    f.issues(std::slice::from_ref(asked));
+    let said = json!({"parts":parts}).to_string();
+    let answer = json!({"brief":"Split.","edits":{"area.json":said}});
+    fs::write(f.root().join("area"), answer.to_string()).unwrap();
+    fs::rename(f.root().join("change"), f.root().join("part")).unwrap();
+    f.fails("Nothing here helps.");
+    f
+}
+
+/// Goes on until changes for this issue are under way in these areas, and no others.
+#[cfg(unix)]
+fn until_out(f: &Factory, number: u64, areas: &[&str]) {
+    let mut out = vec![];
+    for _ in 0..6 {
+        let done = f.pass();
+        let rows = done["open"].as_array().unwrap().iter();
+        let rows = rows.filter(|row| row["issue"] == number);
+        out = rows
+            .map(|r| r["area"].as_str().unwrap().to_owned())
+            .collect();
+        out.sort_unstable();
+        if out == areas {
+            return;
+        }
+        f.json(&["queue", "work", "--live"]);
+    }
+    panic!("{out:?} and not {areas:?}: {}", f.waits(number));
+}
+
+/// What agents were asked for a part in this file.
+#[cfg(unix)]
+fn parts_asked(f: &Factory, file: &str) -> Vec<String> {
+    let asked = f
+        .asked(false)
+        .into_iter()
+        .filter(|r| r["files"].get(file).is_some());
+    let goals = asked.map(|r| r["goal"].as_str().unwrap().to_owned());
+    goals.filter(|goal| goal.contains("split into")).collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn an_issue_for_several_areas_becomes_one_change_after_the_other() {
+    let mut asked = issue(12, "Count from one", &[]);
+    asked["bodyText"] = json!("Let `value` and ownName say one. See 2026.");
+    let f = split(
+        &asked,
+        json!([
+            {"area":"a","what":"Let value return one in a.py."},
+            {"area":"b","what":"Let value return one in b.py.","after":[1]},
+            {"area":"c","what":"Let value return one in c.py.","after":[1]}
+        ]),
+    );
+    until_out(&f, 12, &["a"]);
+    let sorted = f.requests("area").remove(0);
+    // Whoever splits it hears where its names are. All four have that one, and none the other.
+    let names = sorted["files"]["names.json"].as_str().unwrap();
+    let names: Value = serde_json::from_str(names).unwrap();
+    assert_eq!(names, json!({"value":["a","b","c","d"]}));
+
+    // Only the first one can begin. Its agent hears what the others do.
+    assert_eq!(f.waits(12), "It is being worked on. 0 of 3 parts landed.");
+    f.json(&["queue", "work", "--live"]);
+    let goal = parts_asked(&f, "a.py").remove(0);
+    let own = "Yours is part 1: \"Let value return one in a.py.\"";
+    assert!(goal.contains(own), "{goal}");
+    assert!(goal.contains("Part 3 is still to come, in c"), "{goal}");
+    assert!(parts_asked(&f, "b.py").is_empty());
+
+    // The judge does not refuse it for what the others do.
+    f.pass();
+    f.json(&["queue", "work", "--live"]);
+    let judged = f.asked(true);
+    let judged = judged
+        .iter()
+        .find(|r| r["files"]["request.txt"] == goal)
+        .unwrap();
+    let rule = judged["goal"].as_str().unwrap();
+    assert!(
+        rule.contains("not for what belongs to another one"),
+        "{rule}"
+    );
+
+    // Once it has landed, both others begin, beside each other.
+    until_out(&f, 12, &["b", "c"]);
+    assert_eq!(f.waits(12), "It is being worked on. 1 of 3 parts landed.");
+    let first = f.request()["body"].as_str().unwrap().to_owned();
+    assert!(first.contains("\n\nPart of #12\n\n### "), "{first}");
+    assert!(!first.contains("Closes"), "{first}");
+    assert_eq!(f.still_open(), [12]);
+
+    // The request with the last of them closes the issue.
+    f.json(&["improve", "pause"]);
+    for _ in 0..8 {
+        if f.still_open().is_empty() {
+            break;
+        }
+        f.turns(1);
+    }
+    assert_eq!(f.still_open(), [0; 0], "{}", f.request()["body"]);
+    let last = f.request()["body"].as_str().unwrap().to_owned();
+    assert_eq!(last.matches("Closes #12").count(), 1, "{last}");
+    assert_eq!(f.requests("area").len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_part_that_came_to_nothing_holds_back_only_what_needs_it() {
+    let f = split(
+        &issue(12, "Count from one", &[]),
+        json!([
+            {"area":"a","what":"Let value return one in a.py."},
+            {"area":"b","what":"Let value return one in b.py.","after":[1]},
+            {"area":"c","what":"Let value return one in c.py."}
+        ]),
+    );
+    // Nobody can do the first one.
+    let file = f.root().join("part");
+    let mut part: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    part["edits"].as_object_mut().unwrap().remove("check_a.py");
+    fs::write(&file, part.to_string()).unwrap();
+    f.turns(5);
+    f.pass();
+    let said = f.waits(12);
+    assert_eq!(
+        said,
+        "No change landed for part 1 of 3, in a. 1 of 3 parts landed. Edit it, then set the label again."
+    );
+    let parts = |file| parts_asked(&f, file).len();
+    assert_eq!((parts("a.py"), parts("b.py"), parts("c.py")), (1, 0, 1));
+    assert_eq!(f.still_open(), [12]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_split_that_makes_no_sense_is_asked_for_again() {
+    for parts in [
+        json!([{"area":"a","what":"Let value return one."}, {"area":"x","what":"Let value return one."}]),
+        json!([{"area":"a","what":"Let value return one.","after":[2]}, {"area":"b","what":"Let value return one.","after":[1]}]),
+        json!([{"area":"a","what":"Let value return one."}]),
+    ] {
+        let f = split(&issue(12, "Count from one", &[]), parts);
+        f.turns(1);
+        f.pass();
+        // It was told so, and could try once more.
+        assert_eq!(f.requests("area").len(), 2);
+        assert_eq!(f.waits(12), "A worker has to find its area first.");
+    }
 }
 
 #[cfg(unix)]

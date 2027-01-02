@@ -452,8 +452,9 @@ fn left(pool: &Pool, ledger: &Ledger, account: &str) -> Option<(f64, u64)> {
 
 /// The share of a job that begins now.
 pub(super) fn share(pool: &Pool, state: &Path, account: &str) -> Option<Share> {
-    let (before, _) = left(pool, &Ledger::load(state).ok()?, account)?;
-    let since = now();
+    let (before, read) = left(pool, &Ledger::load(state).ok()?, account)?;
+    // This reading is not one from after the job, however short that is.
+    let since = now().max(read.saturating_add(1).min(now() + 1));
     Some(Share { before, since })
 }
 
@@ -485,7 +486,7 @@ pub(super) fn settle(pool: &Pool, state: &Path) -> Result<()> {
         };
         let end = after.insert(account.clone(), before).unwrap_or(left);
         // One from a clock that was ahead ended before now.
-        if read >= since || since > now() {
+        if read >= since || since > now() + 1 {
             *percent = Some((before - end).max(0.0));
             *share = None;
         }

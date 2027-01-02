@@ -221,9 +221,15 @@ impl Request {
     /// meanwhile, so then it is over.
     fn waited(&mut self) -> bool {
         let since = *self.waits_since.get_or_insert_with(store::now);
+<<<<<<< HEAD
         let over = store::now() >= since + WAITS_FOR;
         if over {
             self.give_up();
+=======
+        self.done = store::went_by(since, WAITS_FOR, store::now());
+        if self.done {
+            self.why = Some("Delivery repair did not land: nobody could begin it for a day".into());
+>>>>>>> origin/main
         }
         over
     }
@@ -740,7 +746,7 @@ fn advance(p: &mut Round<'_>, held: bool, theirs: bool) -> Result<bool> {
             }
             Some(Err(error)) => {
                 let since = *request.waits_since.get_or_insert_with(store::now);
-                request.done = error.is::<Over>() || store::now() >= since + WAITS_FOR;
+                request.done = error.is::<Over>() || store::went_by(since, WAITS_FOR, store::now());
                 let what = match request.done {
                     true => "Delivery repair did not land",
                     false => "A repair is ready, and Spool tries every five minutes to send it",
