@@ -267,6 +267,8 @@ pub(crate) struct Worked {
     at: u64,
     /// When the shift that works now is over. Zero if none does.
     until: u64,
+    /// Whether one is over and did not say that it ended.
+    over: bool,
     /// How much of each hour of the day the computer is awake while a shift is on.
     awake: [f64; 24],
     /// In how much of each hour of the week a shift runs, once that one is over. None if
@@ -285,7 +287,10 @@ impl Worked {
         let part = |hour, what| looked(hour, what).unwrap_or(0) as f64 / HOUR_MS as f64;
         // A shift that died does not take it back. Nobody wrote it again since then.
         let until = (this.saturating_sub(1)..=this).filter_map(|hour| looked(hour, UNTIL));
-        let until = until.max().filter(|until| *until > at).unwrap_or(0);
+        let until = until.max().unwrap_or(0);
+        // It takes that back once its last calls are done.
+        let over = (1..=at).contains(&until);
+        let until = if over { 0 } else { until };
         let awake = |day: u64| {
             let before = this.saturating_sub(1 + (this + 23 - day) % 24);
             (1.0 - part(before, SLEPT)).max(0.0)
@@ -324,6 +329,7 @@ impl Worked {
             hours,
             at,
             until,
+            over,
             awake,
             week,
         }
@@ -503,6 +509,8 @@ pub(crate) fn now_do(look: Look) -> Vec<(String, &'static str, u64)> {
                     }
                 }
                 (None, _, _) => "no_fitting_job",
+                // Once the shift is over nobody reads any more.
+                (_, Some("unreadable"), Some(why)) => why,
                 (_, Some(held), _) => held,
                 _ if look.silent.contains(id) => "unreachable",
                 _ if look.full => "too_many_jobs",
@@ -587,7 +595,9 @@ pub(crate) fn told(
         paused: queue.paused().unwrap_or(false),
         over: if queue.hold().ok().flatten().is_some() {
             Some(NEW_VERSION)
-        } else if queue.stopping().unwrap_or(false) {
+        } else if queue.stopping().unwrap_or(false)
+            || queue.consumer_active().unwrap_or(false) && Worked::load(state, at).over
+        {
             Some(SHIFT_ENDS)
         } else {
             None
@@ -827,6 +837,13 @@ mod tests {
         drop(shift);
         near(hours(day), 20.0);
 
+        // Its time is up, and its last calls still run.
+        let over = || Worked::load(dir.path(), now() + 1).over;
+        let shift = Places::new(dir.path(), Some(Instant::now()));
+        assert!(over());
+        drop(shift);
+        assert!(!over());
+
         // It was asleep for three hours, so it will be tomorrow.
         let mut shift = Places::new(dir.path(), None);
         near(hours(day), 20.0);
@@ -998,7 +1015,12 @@ mod tests {
 
     #[test]
     fn a_place_says_when_nothing_begins_because_the_shift_is_about_to_end() {
-        let pool = pool();
+        let mut pool = pool();
+        // Nobody reads the limit of this one any more, now that no call begins.
+        let week = json!({"kind":"observed","limit":100,"max_age_seconds":300});
+        let week = serde_json::from_value(week).unwrap();
+        pool.windows.insert("week".into(), week);
+        pool.groups.get_mut("b").unwrap().windows = vec!["week".into()];
         let mut ledger = Ledger::default();
         // What keeps an account from work in any case says more.
         ledger.off.insert("c".into());
