@@ -7,7 +7,7 @@ use crate::{
     spec::source_path,
     transport,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -30,8 +30,9 @@ const ASIDE: &str = "doc docs example examples bench benches benchmark benchmark
 const SETUP: &str = "__init__ __main__ build setup conftest noxfile";
 const UNTESTED: &str = "No test has the name of this source, so no change there could prove itself";
 const UNPAIRED: &str = "No source has the name of this test";
+const INSIDE: &str = "#[cfg(test)]";
 const UNRUN: &str = "No check in checks.json runs its tests";
-const TOO_MANY: &str = "A program has at most 256 areas";
+const TOO_MANY: &str = "A program has at most 256 areas, and these were changed longest ago";
 
 #[derive(clap::Args)]
 pub struct Options {
@@ -163,7 +164,12 @@ fn name(path: &str, used: &mut BTreeSet<String>) -> String {
 type Left = BTreeMap<&'static str, BTreeSet<String>>;
 
 /// Put each test with the source that it is named after. The rest comes back with a reason.
-fn pair(every: &BTreeSet<String>, project: &str) -> (Vec<Area>, Left) {
+/// `inside` says whether a source holds its own tests.
+fn pair(
+    every: &BTreeSet<String>,
+    project: &str,
+    inside: impl Fn(&str) -> bool,
+) -> (Vec<Area>, Left) {
     let own = |path: &&String| {
         source_path(path) && language(path).is_some() && !begins(path) && !aside(path)
     };
@@ -207,6 +213,18 @@ fn pair(every: &BTreeSet<String>, project: &str) -> (Vec<Area>, Left) {
             test: vec![],
         });
     }
+    let own: BTreeSet<_> = left.iter().filter(|path| inside(path)).cloned().collect();
+    for source in own {
+        left.remove(&source);
+        let id = name(&source, &mut used);
+        let files = BTreeSet::from([source]);
+        areas.push(Area {
+            id,
+            tests: files.clone(),
+            files,
+            test: vec![],
+        });
+    }
     if areas.is_empty() && !alone.is_empty() && (1..=SMALL).contains(&left.len()) {
         areas.push(Area {
             id: name(project, &mut used),
@@ -218,24 +236,16 @@ fn pair(every: &BTreeSet<String>, project: &str) -> (Vec<Area>, Left) {
     (areas, BTreeMap::from([(UNTESTED, left), (UNPAIRED, alone)]))
 }
 
-/// The files of its newest commit. Only these count for the loop.
-fn committed(repo: &Path) -> Result<BTreeSet<String>> {
-    ensure!(
-        repo.join(".git").exists(),
-        "{} must be the top folder of a Git repository",
-        repo.display()
-    );
-    let list = ["ls-tree", "-r", "-z", "--name-only", "HEAD"];
-    let list = transport::run(
-        transport::project_command(repo, &list)?,
-        &[],
-        60_000,
-        64 << 20,
-    )?;
-    ensure!(list.success, "the project has no commit yet");
+/// What Git lists, each name once and in its order.
+fn names(repo: &Path, args: &[&str]) -> Result<Option<Vec<String>>> {
+    let list = transport::project_command(repo, args)?;
+    let list = transport::run(list, &[], 60_000, 64 << 20)?;
     let text = String::from_utf8_lossy(&list.stdout);
-    let names = text.split('\0').filter(|name| !name.is_empty());
-    Ok(names.map(str::to_owned).collect())
+    let mut seen = BTreeSet::new();
+    let names = text.split('\0').map(|name| name.trim_start_matches('\n'));
+    let names = names.filter(|name| !name.is_empty() && seen.insert(name.to_owned()));
+    let names = names.map(str::to_owned).collect();
+    Ok(list.success.then_some(names))
 }
 
 /// One command that runs all of these, one after the other.
@@ -253,7 +263,13 @@ pub(crate) fn write(opts: &Options) -> Result<Value> {
         fs::symlink_metadata(file).is_err(),
         "{FILE} is already here, and stays as it is"
     );
-    let every = committed(&opts.repo)?;
+    ensure!(
+        opts.repo.join(".git").exists(),
+        "{} must be the top folder of a Git repository",
+        opts.repo.display()
+    );
+    let every = names(&opts.repo, &["ls-tree", "-r", "-z", "--name-only", "HEAD"])?;
+    let every = BTreeSet::from_iter(every.context("the project has no commit yet")?);
     ensure!(
         every.contains(checks::FILE),
         "the loop needs the checks of the project. In it, run `spool check --write` and commit {}",
@@ -262,7 +278,32 @@ pub(crate) fn write(opts: &Options) -> Result<Value> {
     let plan = fs::read(opts.repo.join(checks::FILE))?;
     let repo = opts.repo.canonicalize()?;
     let project = repo.file_name().unwrap_or_default().to_string_lossy();
-    let (found, mut left) = pair(&every, &project);
+    let inside = |path: &str| {
+        let text = || fs::read_to_string(repo.join(path)).unwrap_or_default();
+        path.ends_with(".rs") && text().contains(INSIDE)
+    };
+    let (mut found, mut left) = pair(&every, &project, inside);
+    if found.len() > MOST {
+        let log = [
+            "log",
+            "-n",
+            "5000",
+            "-z",
+            "--name-only",
+            "--format=",
+            "HEAD",
+        ];
+        let log = names(&repo, &log)?.unwrap_or_default();
+        let last: BTreeMap<_, _> = log.iter().zip(0..).collect();
+        let last = |path: &String| last.get(path).copied();
+        found.sort_by_key(|area| {
+            area.files
+                .iter()
+                .filter_map(last)
+                .min()
+                .unwrap_or(usize::MAX)
+        });
+    }
     let mut areas = vec![];
     for mut area in found {
         let tests: Vec<_> = area.tests.iter().map(String::as_str).collect();

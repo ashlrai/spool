@@ -40,10 +40,14 @@ impl Factory {
                         for (key, value) in more.as_object().unwrap() {
                             group[key] = match key.as_str() {
                                 "run" | "first" => json!(words(value)),
+                                "shell" => continue,
                                 _ => value.clone(),
                             };
                         }
                     }
+                }
+                if let Some(shell) = check["shell"].as_str() {
+                    group["run"] = json!(["sh", "-c", shell]);
                 }
                 group
             });
@@ -135,6 +139,26 @@ fn each_source_with_a_test_of_its_own_becomes_an_area() {
             ],
         ),
         (
+            &[
+                "Cargo.toml",
+                "src/lib.rs=#[cfg(test)]",
+                "src/a/mod.rs=#[cfg(test)]",
+                "src/a/b.rs=#[cfg(test)]",
+                "src/a/c.rs",
+                "src/bin/go.rs=#[cfg(test)]",
+                "tool/Cargo.toml",
+                "tool/src/row.rs=#[cfg(test)]",
+            ],
+            "cargo test --locked",
+            &[
+                "b: src/a/b.rs | src/a/b.rs | cargo test a::b:: --locked",
+                "a: src/a/mod.rs | src/a/mod.rs | cargo test a:: --locked",
+                "go: src/bin/go.rs | src/bin/go.rs | cargo test --bin go --locked",
+                "lib: src/lib.rs | src/lib.rs | cargo test --locked",
+                "row: tool/src/row.rs | tool/src/row.rs | cargo test --manifest-path tool/Cargo.toml row:: --locked",
+            ],
+        ),
+        (
             &["go.mod", "sums/mean.go", "sums/mean_test.go"],
             "go test -race ./...",
             &["mean: sums/mean.go | sums/mean_test.go | go test -race ./sums"],
@@ -215,6 +239,47 @@ fn what_a_check_says_about_one_test_and_about_its_packages_goes_along() {
     assert_eq!(
         said["left_out"],
         json!([{"files":["ui/rows.ts"],"why":"No check in checks.json runs its tests"}])
+    );
+}
+
+#[test]
+fn a_check_of_other_tests_or_of_another_folder_is_passed_over() {
+    let f = Factory::with(
+        &[
+            "Cargo.toml",
+            "src/row.rs=#[cfg(test)]",
+            "app/Cargo.toml",
+            "app/src/view.rs=#[cfg(test)]",
+            "site/mean.mjs",
+            "site/mean.test.mjs",
+            "site/rows.mjs",
+            "site/rows.test.mjs",
+        ],
+        json!([
+            "python3 tests/build.py run all",
+            "node --test site/rows.test.mjs",
+            "node --test site/page.test.mjs site/mean.test.mjs",
+            {"shell":"cd app && cargo clippy && cargo test"},
+        ]),
+    );
+    let (said, _) = f.drafted();
+    let areas: Vec<_> = said["areas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["test"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        areas,
+        [
+            "node --test site/mean.test.mjs",
+            "node --test site/rows.test.mjs",
+            "sh -c 'cd app && cargo clippy && cargo test'"
+        ]
+    );
+    assert_eq!(
+        said["left_out"],
+        json!([{"files":["src/row.rs"],"why":"No check in checks.json runs its tests"}])
     );
 }
 

@@ -76,10 +76,11 @@ spool improve draft ../my-project --aim "A small library for exact sums. Correct
 ```
 
 Each source with a test of its own name becomes an area, such as `src/mean.py` with
-`tests/test_mean.py`, or `mean.ts` with `mean.test.ts`. What runs just that test comes from
-`checks.json`. The answer also names the sources without such a test, because no change there
-could prove itself. No agent starts, no test runs, and a file that is there stays as it is.
-Correct by hand what the names cannot say:
+`tests/test_mean.py`, or `mean.ts` with `mean.test.ts`. So does a source in Rust that holds
+its own tests. What runs just these tests comes from `checks.json`. The answer also names the
+sources without any, because no change there could prove itself. In a project with more than
+256 such sources, those that changed last are taken. No agent starts, no test runs, and a
+file that is there stays as it is. Correct by hand what the names cannot say:
 
 ```json
 {
