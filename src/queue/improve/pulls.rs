@@ -68,7 +68,10 @@ pub struct Pull {
     /// The tests from before that fail with it, once it is proven.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     old_tests_that_fail: Vec<String>,
-    /// GitHub's merge queue had this commit and let go of it.
+    /// GitHub's merge queue let go of this commit, and has or had it a second time.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    again: bool,
+    /// It let go of it that time, too.
     #[serde(default)]
     back: bool,
     /// The checks that failed on the branch it goes to as well when somebody looked.
@@ -689,11 +692,14 @@ impl Desk<'_, '_> {
         if self.hub.queued(&id)? {
             return Ok(Merges);
         }
-        pull.back |= pull.status == MERGES;
+        if pull.status == MERGES {
+            // Once that can be for what stood before it, or for a check that was slow that day.
+            (pull.back, pull.again) = (pull.again, true);
+        }
         if pull.back {
             let into = code(self.hub.target());
             return Ok(missing(&[format!(
-                "GitHub took it out of its merge queue again. Most likely a check fails together with what landed before it. Merge {into} into it and look."
+                "GitHub took it out of its merge queue twice. Most likely a check fails together with what landed before it. Merge {into} into it and look."
             )]));
         }
         let argv = ["gh", "pr", "merge", &id, "--merge"];
