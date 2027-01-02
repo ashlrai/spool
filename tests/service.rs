@@ -1023,7 +1023,7 @@ fn a_schedule_is_kept_going_beside_the_shift() {
     place.until("the mission done by the shift", || {
         let all = place.json(&["queue", "status", "--all"]);
         let done = |job: &Value| {
-            job["id"].as_str().unwrap().starts_with("recurring-") && job["status"] == "verified"
+            job["id"].as_str().unwrap().starts_with("tidy-") && job["status"] == "verified"
         };
         all["jobs"].as_array().unwrap().iter().any(done)
     });

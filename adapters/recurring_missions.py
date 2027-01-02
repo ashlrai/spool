@@ -344,6 +344,31 @@ def job_status(app, job):
     return data["status"] if type(data.get("status")) is str else None
 
 
+def names(app, item, due):
+    """What the job of this time is called, and what else it can have been called."""
+    due_at = datetime.fromtimestamp(due, timezone(timedelta(seconds=item.offset)))
+    short = re.sub(r"[^a-z0-9_-]+", "-", item.name.lower())
+    name = f"{short}-{due_at:%Y-%m-%d-%H%M}"
+    mark = hashlib.sha256(
+        json.dumps([str(app.schedules), item.name, due], separators=(",", ":")).encode()
+    ).hexdigest()
+    longer = f"{name}-{mark[:6]}"
+    # An older version called it by the hash alone.
+    other = "recurring-" + mark
+    return (longer, name, other) if short != item.name or shared(app, item) else (name, longer, other)
+
+
+def shared(app, item):
+    """Two files can have schedules of one name. What is remembered of them lies side by side."""
+    for path in app.state.parent.glob("*.json"):
+        try:
+            if path != app.state and item.name in decode(path.read_bytes())["schedules"]:
+                return True
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return False
+
+
 def submit(app, item, job):
     """The receipt, the exit code and why there is none. Without a reason, the mission is
     no longer the approved one."""
@@ -444,18 +469,15 @@ def process(app, item, entry, now):
     if entry.get("day") == local_day(item, due) and entry.get("runs", 0) >= item.limit:
         say(app, item, "daily_limit")
         return False
-    # Two files can have schedules of one name.
-    job = "recurring-" + hashlib.sha256(
-        json.dumps([str(app.schedules), item.name, due], separators=(",", ":")).encode()
-    ).hexdigest()
+    job, *others = names(app, item, due)
     if entry.get("job"):
         status = job_status(app, entry["job"])
         if status is None:
             say(app, item, "uncertain")
             return False
-        if status != GONE and entry["job"] == job:
+        if status != GONE and entry["job"] in (job, *others):
             # The queue took it after all. Only its answer came too late.
-            return added(app, item, entry, due, job, "queued")
+            return added(app, item, entry, due, entry["job"], "queued")
         if status != GONE and status not in FINISHED:
             say(app, item, "in_flight")
             return False

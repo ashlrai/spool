@@ -289,6 +289,8 @@ inbox](inbox.md) and `spool service status` say why until it can again.
   day. If the computer slept at that time or the queue did not answer, the job is added
   late, but no later than an hour, or as long as `grace_seconds` says. After midnight it
   still counts for the day before.
+- **The name of a job** is that of the schedule with the day and the time at which it was due there,
+  as in `tidy-2027-01-02-0230`. If two files have a schedule of one name, a few letters follow.
 
 `spool queue stop` ends this for good too, like every kept `queue`.
 

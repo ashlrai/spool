@@ -147,7 +147,7 @@ class RecurringTests(unittest.TestCase):
         self.write_schedules()
         (event,) = self.tick(epoch(hour=9, minute=20))
         self.assertEqual(event["event"], "queued")
-        self.assertRegex(event["id"], r"^recurring-[a-f0-9]{64}$")
+        self.assertEqual(event["id"], "tidy-2026-12-30-0915")
         self.assertEqual(self.adds(), 1)
         self.assertEqual(self.prechecks(), 1)
 
@@ -332,6 +332,23 @@ class RecurringTests(unittest.TestCase):
             self.assertEqual(event["event"], "queued")
             ids.add(event["id"])
         self.assertEqual(len(ids), 2)
+
+    def test_a_job_is_called_by_its_schedule_and_the_time_there(self):
+        self.write_schedules(name="Tidy.Up", schedule=dict(kind="daily", at="01:00", offset="+02:00"))
+        (event,) = self.tick(epoch(day=29, hour=23, minute=5))
+        # Another schedule can be called tidy-up.
+        self.assertRegex(event["id"], r"^tidy-up-2026-12-30-0100-[0-9a-f]{6}$")
+
+    def test_a_job_from_before_an_update_is_not_added_again(self):
+        self.write_schedules()
+        old = "recurring-" + hashlib.sha256(
+            json.dumps([str(self.schedules), "tidy", int(epoch(hour=9, minute=15))], separators=(",", ":")).encode()
+        ).hexdigest()
+        (self.root / "jobs" / old).write_text(json.dumps({"status": "running"}))
+        self.state.write_text(json.dumps(dict(version=1, schedules=dict(tidy=dict(job=old)))))
+        (event,) = self.tick(epoch(hour=9, minute=20))
+        self.assertEqual((event["event"], event["id"]), ("queued", old))
+        self.assertEqual(self.adds(), 0)
 
     def test_the_minute_of_an_hour_is_on_the_clock_of_the_offset(self):
         self.write_schedules(schedule=dict(kind="hourly", minute=0, offset="+05:30"), grace_seconds=60)
