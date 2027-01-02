@@ -2208,7 +2208,27 @@ fn try_all(
     Ok(())
 }
 
+/// What runs the tests of a project, if something there says so. Nothing runs for that.
+pub(crate) fn tests(repo: &Path) -> Result<Option<Vec<String>>> {
+    let memory = tempfile::tempdir()?;
+    let (_, found) = draft(repo, memory.path(), 1, true)?;
+    const WORDS: &str = "test tests unittest pytest vitest jest mocha phpunit pest rspec prove";
+    let tests = |group: &Group| {
+        let mut words = group
+            .run
+            .iter()
+            .flat_map(|arg| arg.split([' ', ':', '/', '-']));
+        words.any(|word| one_of(word, WORDS))
+    };
+    Ok(found.into_iter().find(tests).map(|group| group.run))
+}
+
 pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Result<Value> {
+    Ok(draft(repo, memory, jobs, list)?.0)
+}
+
+/// What to say, and for a list also the checks that there can be.
+fn draft(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Result<(Value, Vec<Group>)> {
     let began = Instant::now();
     let at = repo.join(FILE);
     let free = fs::symlink_metadata(&at).is_err();
@@ -2272,7 +2292,13 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
         project.unread(&found, false);
         let left = &project.left;
         let out = json!({"version":1,"file":FILE,"status":"listed","checks":rows,"left_out":left});
-        return Ok(if rows.is_empty() { nothing(out) } else { out });
+        let out = if rows.is_empty() { nothing(out) } else { out };
+        // These pass without a test.
+        let none = project.not_yet().into_iter().flatten();
+        let none: Vec<_> = none.filter_map(|(line, _)| usually(&line).ok()).collect();
+        let found = found.into_iter().map(|draft| draft.group);
+        let found = found.filter(|group| none.iter().all(|other| other.run != group.run));
+        return Ok((out, found.collect()));
     }
 
     let (mut works, mut drafts, mut tried) = (vec![], vec![], vec![]);
@@ -2377,7 +2403,7 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
     out["left_out"] = json!(project.left);
     out["seconds"] = json!(began.elapsed().as_secs());
     if drafts.is_empty() {
-        return Ok(nothing(out));
+        return Ok((nothing(out), vec![]));
     }
     // All of it at once, and never over a file that came up meanwhile.
     let mut file = tempfile::NamedTempFile::new_in(repo)?;
@@ -2400,7 +2426,7 @@ pub(super) fn write(repo: &Path, memory: &Path, jobs: usize, list: bool) -> Resu
         out
     };
     out["checks"] = rows.iter().map(row).collect();
-    Ok(out)
+    Ok((out, vec![]))
 }
 
 /// The answer when no check was found, or none that works.
