@@ -38,6 +38,14 @@ names another test, the loop uses the one that the command names, or the usual t
 beside the remaining source.
 An area left with no files is left out, and `missing` names the first that it lacks.
 
+An area whose tests are not there yet, and never were, gets them first. That job brings only
+tests. They have to pass on the code as it is, and then Spool puts small faults into the code,
+one at a time, such as a comparison turned round or a number that is one off. Tests that miss
+more than half of them are refused. So is any change to the code. Once they have landed, the
+area goes on like any other. Until the first such job has landed, no second one starts, and
+after three in a row that came to nothing there is none for a day. Where the code has nothing
+that a fault could be put into, the area waits. What you ask for there brings the first test.
+
 Before a writer is asked, the area's test command runs on the base. If it fails, no change
 can prove itself there, so the area waits and `failing` in `spool improve status` says so,
 with the last line that it printed. It runs in a copy of the project without the packages in

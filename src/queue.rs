@@ -679,6 +679,17 @@ fn validate_id(id: &str) -> Result<()> {
     Ok(())
 }
 
+/// What the tests of a change have to show.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Shows {
+    /// A new one fails without it.
+    New,
+    /// They failed before already.
+    Failing,
+    /// They are the first ones, and find faults that are put into the code.
+    Faults,
+}
+
 pub(crate) struct Snapshot {
     pub(crate) mission: Mission,
     pub(crate) files: Map<String>,
@@ -691,6 +702,27 @@ pub(crate) struct Snapshot {
 fn origin(mission: &Mission, root: &Path) -> Option<(PathBuf, String)> {
     let named = || mission.source.at.clone().or_else(|| Source::of(root).at);
     mission.public.then(named).flatten()
+}
+
+/// A job makes a new file out of an empty one. So where it may write one that is not there yet,
+/// it gets its files from a folder of its own, for as long as this is kept.
+fn room_for_new(mission: &mut Mission) -> Result<Option<tempfile::TempDir>> {
+    let new = |name: &String| !mission.root.join(name).exists();
+    if !mission.writable.iter().any(new) {
+        return Ok(None);
+    }
+    let text = |name: &String| {
+        let text = match new(name) {
+            true => String::new(),
+            false => fs::read_to_string(mission.root.join(name))?,
+        };
+        Ok::<_, anyhow::Error>((name.clone(), text))
+    };
+    let files = mission.files.iter().map(text).collect::<Result<_>>()?;
+    let room = tempfile::tempdir()?;
+    crate::spec::materialize(room.path(), &files)?;
+    mission.root = room.path().into();
+    Ok(Some(room))
 }
 
 impl Snapshot {
@@ -1438,7 +1470,7 @@ impl Queue<'_> {
         id: &str,
         pool: &Pool,
         mission: &Path,
-        (tests, failing): (&[String], bool),
+        (tests, shows): (&[String], Shows),
         note: &str,
         project: Option<([&Path; 3], Option<improve::Lot>, Option<u64>)>,
     ) -> Result<Value> {
@@ -1479,11 +1511,15 @@ impl Queue<'_> {
         }
         if tests.is_empty() {
             verify.push("--shorter".into());
-        } else if let Some(seconds) = project.as_ref().and_then(|(_, _, seconds)| *seconds) {
+        } else if let Some(seconds) = project.as_ref().and_then(|(_, _, seconds)| *seconds)
+            && shows != Shows::Faults
+        {
             verify.extend(["--parallel".into(), "--seconds".into(), seconds.to_string()]);
         }
-        if failing {
-            verify.push("--failing".into());
+        match shows {
+            Shows::New => {}
+            Shows::Failing => verify.push("--failing".into()),
+            Shows::Faults => verify.push("--planted".into()),
         }
         verify.push("--".into());
         verify.append(&mut mission.verify);
@@ -1501,9 +1537,9 @@ impl Queue<'_> {
         // Only the loop supplies optional history. A news job needs its whole note.
         mission.goal.push_str(note);
         // On the original files, prove always returns this hint before the first call.
-        let hint = match (tests.is_empty(), failing) {
+        let hint = match (tests.is_empty(), shows) {
             (true, _) => "not-shorter",
-            (_, true) => "tests-fail",
+            (_, Shows::Failing) => "tests-fail",
             _ => "no-new-test",
         };
         let history = (project.is_some() && !note.is_empty()).then_some((note, hint));
@@ -1511,7 +1547,16 @@ impl Queue<'_> {
         // The off switch is only a packing hint before this newly generated job
         // is frozen. Unknown or unreadable state keeps the static sizing rule.
         let off = history.and_then(|_| Ledger::off_snapshot(self.state));
+        let root = mission.root.clone();
+        let room = match project.is_some() {
+            true => room_for_new(&mut mission)?,
+            false => None,
+        };
         let mut snapshot = Snapshot::with_history(mission, parent, pool, history, off.as_ref())?;
+        if room.is_some() {
+            snapshot.identity.origin = origin(&snapshot.mission, &root);
+            snapshot.root = root;
+        }
         snapshot.identity.trial = project.and_then(|(_, lot, _)| lot);
         self.publish(id.into(), 0, snapshot)
     }
