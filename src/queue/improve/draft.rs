@@ -279,11 +279,12 @@ pub(super) fn known(at: &Path, pool: &Pool) -> Option<Value> {
     let file = at.join(FILE);
     let program: super::Program = read(&file).ok()?;
     let repo = at.join(&program.repo);
-    let why = super::Program::load(&file, pool).err();
-    Some(
-        json!({"file":file, "repo":repo.canonicalize().unwrap_or(repo), "aim":program.aim,
-        "areas":program.areas.len(), "budget":program.budget, "why":why.map(|e| format!("{e:#}"))}),
-    )
+    let mut said = json!({"file":file, "repo":repo.canonicalize().unwrap_or(repo),
+        "aim":program.aim, "areas":program.areas.len(), "budget":program.budget});
+    if let Err(why) = super::Program::load(&file, pool) {
+        said["why"] = json!(format!("{why:#}"));
+    }
+    Some(said)
 }
 
 /// Write it beside this pool.
