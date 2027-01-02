@@ -516,7 +516,8 @@ owner. If it is not clear which one that is, it does nothing on GitHub and
 that uses its own tools [can read what you can](providers.md#let-an-agent-use-its-own-tools).
 
 If nothing can go out, changes go on landing here, and Spool tries again every five
-minutes. The [inbox](inbox.md) says since when that is so. `spool improve status` has the
+minutes. While only the connection is missing, `spool improve run` goes on with that until
+its `--for-seconds` are over, also with nothing else to do. The [inbox](inbox.md) says since when that is so. `spool improve status` has the
 first line that `git` or `gh` said about it, without keys. After a call that gets no
 answer at all, for example because a VPN is down, nothing here asks GitHub for five
 minutes. On a slow line Git may load or send for an hour, as long as something arrives

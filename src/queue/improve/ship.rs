@@ -550,7 +550,11 @@ impl Delivery {
         // One whose repair is over waits for somebody else.
         let theirs = self.theirs.as_ref();
         let theirs = theirs.is_some_and(|red| red.repair.is_none() || red.repairing());
-        matches!(self.stage, Stage::Checking | Stage::Failing) || self.then.is_some() || theirs
+        // What is ready here goes out once there is a connection again.
+        let failed = self.failed.as_ref().filter(|_| self.stuck);
+        let again = failed.is_some_and(|(_, said)| unreached(said));
+        let waits = matches!(self.stage, Stage::Checking | Stage::Failing) || again;
+        waits || self.then.is_some() || theirs
     }
 
     /// Whether nothing goes out until a person says what happens to our branch.
@@ -887,6 +891,34 @@ impl<'a> Seen<'a> {
 const NO_GH: &str =
     "`gh` is missing. Get it from https://cli.github.com, then run `gh auth login`.";
 const NO_LOGIN: &str = "Nobody is signed in to GitHub here. Run `gh auth login`.";
+
+/// Whether `git` or `gh` said that they reached nobody, which can end by itself. A missing
+/// sign-in or a remote that does not exist stays until a person does something.
+fn unreached(said: &str) -> bool {
+    let said = said.to_ascii_lowercase();
+    let words = [
+        "gives no answer",
+        "could not resolve host",
+        "couldn't connect",
+        "failed to connect",
+        "error connecting to",
+        "connect to host",
+        "connection refused",
+        "connection reset",
+        "connection closed",
+        "connection was",
+        "timed out",
+        "i/o timeout",
+        "handshake timeout",
+        "no such host",
+        "is unreachable",
+        "no route to host",
+        ": eof",
+        "http 5",
+        "returned error: 5",
+    ];
+    words.iter().any(|words| said.contains(words))
+}
 
 fn missing(error: &anyhow::Error) -> bool {
     let cause = error.root_cause().downcast_ref::<std::io::Error>();
@@ -3563,6 +3595,44 @@ mod tests {
             watch.then = Some(("commit".into(), run));
             ended(&mut d, Path::new("."), &mut watch);
             assert_eq!(d.why.is_some(), stuck);
+        }
+    }
+
+    #[test]
+    fn a_delivery_that_reaches_nobody_is_tried_again_and_one_that_never_can_is_not() {
+        let open = |said: &str| {
+            let mut d = Delivery::default();
+            d.failed(&anyhow::anyhow!("{said}"));
+            let before = d.open();
+            d.stuck = true;
+            assert!(!before);
+            d.open()
+        };
+        let git =
+            "`git ls-remote` failed: fatal: unable to access 'https://github.com/acme/app/': ";
+        for said in [
+            NO_ANSWER,
+            &format!("{git}Could not resolve host: github.com"),
+            &format!("{git}Failed to connect to 127.0.0.1 port 1: Couldn't connect to server"),
+            &format!("{git}The requested URL returned error: 502"),
+            "`git push` failed: ssh: connect to host github.com port 22: Network is unreachable",
+            "`git fetch` failed: kex_exchange_identification: Connection closed by remote host",
+            "`gh pr` failed: error connecting to api.github.com",
+            "`gh pr` failed: Post \"https://api.github.com/graphql\": EOF",
+            "`gh pr` failed: HTTP 503: Service Unavailable",
+        ] {
+            assert!(open(said), "{said}");
+        }
+        let timed = "`git push` failed: fatal: unable to access 'https://github.com/acme/connection-timeout/': ";
+        for said in [
+            NO_GH,
+            NO_LOGIN,
+            &format!("{timed}The requested URL returned error: 403"),
+            "`git ls-remote` failed: fatal: 'origin' does not appear to be a git repository",
+            "`git push` failed: Permission to acme/app.git denied.",
+            "`gh pr` failed: HTTP 401: Bad credentials",
+        ] {
+            assert!(!open(said), "{said}");
         }
     }
 

@@ -400,6 +400,9 @@ fn what_does_not_go_out_says_why_and_since_when() {
         f.before(tool, &script);
         let done = f.pass();
         assert_eq!(done["delivery"]["why"], says);
+        // It goes on without a person only where a connection is all that is missing.
+        let waits = says.contains("resolve host") || says.contains("no answer");
+        assert_eq!(done["status"] == "working", waits, "{done}");
         let inbox = f.json(&["inbox"]);
         let mut all = inbox["entries"].as_array().unwrap().iter();
         let entry = all.find(|e| e["ask"] == "Look at why nothing goes out to GitHub.");
