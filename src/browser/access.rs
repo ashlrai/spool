@@ -77,7 +77,7 @@ pub(crate) fn behind() -> bool {
     let ask = |args: &[&str]| {
         let argv = [&["/usr/bin/lsappinfo"], args].concat();
         let argv: Vec<_> = argv.into_iter().map(String::from).collect();
-        let said = transport::invoke(&argv, &std::env::temp_dir(), &[], 2_000, 4096, &[]);
+        let said = transport::invoke(&argv, &crate::storage::temp(), &[], 2_000, 4096, &[]);
         said.map_or_else(
             |_| String::new(),
             |out| String::from_utf8_lossy(&out.stdout).into(),

@@ -544,6 +544,20 @@ fn ignored(repo: &Path) -> Result<Option<PathBuf>> {
     Ok(config.map(|at| at.join("git").join("ignore")))
 }
 
+/// This one folder, where Git reads a list of them. In its name can stand what parts such a list,
+/// as in `Shop:2026`, which the Finder shows as `Shop/2026`.
+fn in_list(folder: &Path) -> std::ffi::OsString {
+    let folder = transport::for_git(folder);
+    let parts = if cfg!(windows) { ';' } else { ':' };
+    match folder.to_str() {
+        Some(name) if name.contains(parts) || name.starts_with('"') => {
+            let name = name.replace('\\', r"\\").replace('"', r#"\""#);
+            format!("\"{name}\"").into()
+        }
+        _ => folder.into(),
+    }
+}
+
 /// What Git says when this fails, to put behind a sentence.
 fn complaint(command: std::process::Command) -> Option<String> {
     let mut log = tempfile::tempfile().ok()?;
@@ -553,7 +567,11 @@ fn complaint(command: std::process::Command) -> Option<String> {
     let mut said = vec![];
     log.rewind().ok()?;
     log.take(1 << 16).read_to_end(&mut said).ok()?;
-    let said = String::from_utf8_lossy(&said).into_owned();
+    gist(&String::from_utf8_lossy(&said))
+}
+
+/// What matters in that, or nothing if it gives no reason.
+pub(crate) fn gist(said: &str) -> Option<String> {
     // With an error of a file, the last word only says that it stopped.
     let lines = |begin: &str| {
         let lines = said.lines().filter_map(|line| line.strip_prefix(begin));
@@ -584,10 +602,7 @@ impl Source<'_> {
                 "GIT_OBJECT_DIRECTORY",
                 transport::for_git(&self.memory.join("objects")),
             );
-            cmd.env(
-                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-                transport::for_git(&self.objects),
-            );
+            cmd.env("GIT_ALTERNATE_OBJECT_DIRECTORIES", in_list(&self.objects));
             Ok::<_, anyhow::Error>(cmd)
         };
         let out = transport::run(command()?, input, 300_000, limit)?;
@@ -2163,6 +2178,24 @@ impl Kept {
         Ok(())
     }
 
+    /// The same for one more run of the same tests. What the one before left here would decide
+    /// how this one ends: Python keeps what it made of a file, and `mkdir` fails the second time.
+    /// What a build tool marked as its cache stays, because it knows when that is too old.
+    pub(crate) fn lay_again(&mut self, source: &Source, files: &Files) -> Result<()> {
+        let (dir, laid) = (&self.dir, &self.laid);
+        self.was.retain(|path, _| {
+            let at = stamp(&dir.join(path));
+            at.is_some() && laid.get(path) == Some(&at)
+        });
+        let mut keep = self.keep.clone();
+        caches(dir, Path::new(""), &mut keep)?;
+        let was = &self.was;
+        Self::clear(dir, Path::new(""), &keep, &mut |name| {
+            was.contains_key(name)
+        })?;
+        self.lay(source, files)
+    }
+
     /// Take note of all that `first` made here, so that it can stay.
     fn note(&mut self) -> Result<()> {
         let mut made = Map::new();
@@ -2246,6 +2279,30 @@ impl Kept {
         }
         Ok(())
     }
+}
+
+/// Whether a tool such as Cargo marked this folder as its own.
+pub(crate) fn built(at: &Path) -> bool {
+    const TAG: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
+    fs::read(at.join("CACHEDIR.TAG")).is_ok_and(|text| text.starts_with(TAG))
+}
+
+/// The folders below this one that a build tool filled, beside those that are known already.
+fn caches(top: &Path, at: &Path, known: &mut Vec<String>) -> Result<()> {
+    for item in fs::read_dir(top.join(at))? {
+        let item = item?;
+        let path = at.join(item.file_name());
+        let name = path.to_string_lossy().replace('\\', "/");
+        if !item.file_type()?.is_dir() || known.contains(&name) {
+            continue;
+        }
+        if built(&item.path()) {
+            known.push(name);
+        } else {
+            caches(top, &path, known)?;
+        }
+    }
+    Ok(())
 }
 
 /// A folder in which `first` ran once for several checks.
@@ -3436,6 +3493,28 @@ pub(crate) fn committed_plan(source: &Source, files: &Files) -> Result<Option<Pl
         return Ok(None);
     };
     Plan::parse(&source.plan(id)?).map(Some)
+}
+
+/// The variables that the checks of this project get, as far as they read one of these files.
+pub(crate) fn variables<'a>(
+    repo: &Path,
+    files: impl IntoIterator<Item = &'a String>,
+) -> Vec<String> {
+    // Without readable checks nothing is promised, and whoever runs them says what is wrong.
+    let plan = std::fs::read(repo.join(FILE)).ok();
+    let Some(plan) = plan.and_then(|raw| Plan::parse(&raw).ok()) else {
+        return vec![];
+    };
+    let files = files.into_iter().map(|name| (name.clone(), <_>::default()));
+    let files: Files = files.collect();
+    let reads = |group: &&Group| !select(&files, &group.needs).is_empty();
+    let names: BTreeSet<_> = plan
+        .groups
+        .iter()
+        .filter(reads)
+        .flat_map(|g| &g.env)
+        .collect();
+    names.into_iter().cloned().collect()
 }
 
 /// One memory per repository, shared by all of its worktrees.

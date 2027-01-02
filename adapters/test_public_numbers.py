@@ -21,8 +21,8 @@ NOW = numbers.seconds("2026-01-05T12:00:00Z")
 PASSED = "2026-01-02T10:00:00Z"
 
 
-def run(name, conclusion="SUCCESS", at=PASSED, workflow=True):
-    return {"name": name, "conclusion": conclusion, "completedAt": at, "checkSuite": {"workflowRun": {"databaseId": 1} if workflow else None}}
+def run(name, conclusion="SUCCESS", at=PASSED, workflow=True, began=PASSED):
+    return {"name": name, "conclusion": conclusion, "startedAt": began, "completedAt": at, "checkSuite": {"workflowRun": {"databaseId": 1} if workflow else None}}
 
 
 def request(number, merge, merged, checks, body="", login="ann"):
@@ -558,6 +558,9 @@ class Parts(unittest.TestCase):
                 ([run("A", "SKIPPED")], (), []), ([run("A", at="2026-01-02T12:00:01Z")], (), []), ([], (), []), (None, (), []),
                 ([old], (), []), ([old], ("ci/other",), ["ci/other"]), ([run("A", workflow=False)], (), []),
                 ([run("A"), run("B", "FAILURE")], ("A",), ["A"]), ([run("A"), run("B")], ("B", "C"), ["B"]),
+                # The merge began this one, such as to clear a cache. Required, it had not passed yet.
+                ([run("A"), run("B", at="2026-01-02T12:01:00Z", began="2026-01-02T12:00:09Z")], (), ["A"]),
+                ([run("A"), run("B", at="2026-01-02T12:01:00Z", began="2026-01-02T12:00:09Z")], ("B",), []),
                 # GitHub shows a hundred of them. One that nobody read can have failed.
                 ([run("A")] * 99 + [run("B")], ("B",), ["B"]), ([run("A")] * 99 + [run("B"), run("B", "FAILURE")], ("B",), []),
                 ([run("A")] * 100 + [run("B", "FAILURE")], ("B",), [])):
