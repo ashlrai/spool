@@ -432,6 +432,8 @@ impl Queue<'_> {
             ..snapshot.identity
         };
         snapshot.mission.revision = Some(revision);
+        // Others compare it with their own, also while it is not on this computer.
+        snapshot.root = after::folder(self, job).unwrap_or(snapshot.root);
         let made = self.publish(id.clone(), entry.priority, snapshot)?;
         advance::inbox::instead(self, &self.get(&id)?)?;
         Ok(made)

@@ -639,6 +639,7 @@ spool hands close Demo --worker maker --in .
 spool hands stop
 spool hands resume
 spool hands serve --worker maker --in .
+spool improve draft ../my-project --aim "Small, exact sums"
 spool improve run improve.json --plan
 spool improve repairs improve.json
 spool improve status

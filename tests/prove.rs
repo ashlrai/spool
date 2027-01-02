@@ -1219,3 +1219,41 @@ fn a_job_whose_tests_need_more_than_its_files_waits_before_an_agent_is_asked() {
     );
     assert_eq!(job["status"], "verified", "{job}");
 }
+
+/// A job that waited for others begins with what they made, and the original does not have that.
+#[test]
+fn what_a_job_began_with_is_no_part_of_its_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git_repo(&root.join("app"));
+    let earlier = [("code", "old\nearlier\n"), ("check", "grep earlier code\n")];
+    put(&root.join("original"), &[("code", "old\n"), ("check", "")]);
+    put(&root.join("began"), &earlier);
+    let changed = root.join("changed");
+    let says = |change: &[(&str, &str)], args: &str| {
+        let _ = fs::remove_dir_all(&changed);
+        put(&changed, &earlier);
+        put(&changed, change);
+        let args = format!("prove --original ../original --began ../began {args}");
+        let mut prove = spool();
+        prove
+            .current_dir(&changed)
+            .env("XDG_CACHE_HOME", root.join("cache"));
+        said(&prove.args(args.split(' ')).output().unwrap())
+    };
+    let why = |why| json!({"version":1,"failed":[why]});
+    for more in ["--part", "--project ../app --at main --memory ../memory"] {
+        let args = format!("--test-file check {more} -- sh check");
+        let code = [("code", "old\nearlier\nnew\n")];
+        assert_eq!(says(&code, &args), why("no-new-test"), "{more}");
+        let test = [("check", "grep old code\n")];
+        assert_eq!(says(&test, &args), why("nothing-to-prove"), "{more}");
+        let both = [("code", "earlier\n"), ("check", "! grep old code\n")];
+        assert_eq!(says(&both, &args)["status"], "proven", "{more}");
+    }
+    // Less code than it began with, though still no less than in the project.
+    let less = [("code", "earlier\n")];
+    assert_eq!(says(&less, "--shorter -- true")["status"], "proven");
+    let original = fs::read_to_string(root.join("original/check")).unwrap();
+    assert_eq!(original, "", "nobody writes into the folders of a person");
+}

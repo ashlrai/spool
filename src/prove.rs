@@ -4,7 +4,7 @@
 use crate::{
     checks::{self, Files, Source},
     cores,
-    spec::{Map, hash},
+    spec::{Map, hash, starts},
     storage::Folder,
     transport,
 };
@@ -66,7 +66,7 @@ fn stage(err: &anyhow::Error) -> &'static str {
 /// Seconds that a build from nothing on a busy computer can add to a test run.
 const SPARE: u64 = if cfg!(test) { 1 } else { 300 };
 
-#[derive(clap::Args)]
+#[derive(clap::Args, Clone)]
 pub struct Options {
     /// The source before the change.
     #[arg(long)]
@@ -102,6 +102,9 @@ pub struct Options {
     /// All of it has to end within this many seconds, so its last run may have only what is left.
     #[arg(long, hide = true)]
     within: Option<u64>,
+    /// The files that a job began with, where the original lacks what an earlier job made.
+    #[arg(long, hide = true)]
+    began: Option<PathBuf>,
     /// The test command, run on the change and without it.
     #[arg(last = true, required = true)]
     command: Vec<String>,
@@ -970,8 +973,9 @@ fn only_tests(opts: &Options, here: &Path) -> Result<bool> {
     let like = |name: &String| {
         let [was, is] = [&*opts.original, here].map(|top| {
             let path = top.join(name);
-            let mode = fs::metadata(&path).map(|m| m.permissions());
-            (mode.ok(), fs::read_link(path).ok())
+            // What Spool writes only its owner can read, whoever can read that in the project.
+            let program = fs::metadata(&path).is_ok_and(|meta| starts(&meta));
+            (program, fs::read_link(path).ok())
         });
         was == is
     };
@@ -993,14 +997,41 @@ fn only_tests(opts: &Options, here: &Path) -> Result<bool> {
     Ok(same && was.files.keys().chain(&was.links).all(like) && !opts.test_file.iter().any(code))
 }
 
+/// The original with the files that the job began with in place of its own. Of a whole project only
+/// what the job has is looked at, so no more of it is copied.
+fn as_it_began(opts: &Options, began: &Path, here: &Path) -> Result<Folder> {
+    let folder = Folder::new()?;
+    if opts.part {
+        for name in gather(here)?.files.keys() {
+            if opts.original.join(name).is_file() {
+                lay(&opts.original, name, folder.path())?;
+            }
+        }
+    } else {
+        copy(&opts.original, folder.path())?;
+    }
+    for name in gather(began)?.files.keys() {
+        lay(began, name, folder.path())?;
+    }
+    Ok(folder)
+}
+
 /// What refuses a change, or nothing. Then `old` names the tests from before that fail with it.
 fn refusal(opts: &Options, old: &mut Vec<String>) -> Result<Option<&'static str>> {
     let until = end(opts.within);
     let here = tagged("setup", std::env::current_dir())?;
+    let project = &opts.original;
+    let began = opts.began.as_ref().map(|dir| as_it_began(opts, dir, &here));
+    let began = tagged("prerequisites", began.transpose())?;
+    let mut opts = opts.clone();
+    if let Some(folder) = &began {
+        opts.original = folder.path().to_path_buf();
+    }
+    let opts = &opts;
     if let Some(why) = refused(opts, &here)? {
         // One whose tests are known to fail is no news.
         if opts.part && !opts.failing {
-            runs_here(opts, &here)?;
+            runs_here(opts, project, &here)?;
         }
         return Ok(Some(why));
     }
@@ -1139,7 +1170,7 @@ fn before(opts: &Options, here: &Path, most: Option<u64>) -> Vec<String> {
 
 /// Before the first answer, a job has its files as they were. If the tests do not pass on them, and
 /// do in the whole project, no answer can pass either.
-fn runs_here(opts: &Options, here: &Path) -> Result<()> {
+fn runs_here(opts: &Options, project: &Path, here: &Path) -> Result<()> {
     let own = tagged("prerequisites", gather(here))?;
     let same = |(name, text): (&String, &Vec<u8>)| {
         fs::read(opts.original.join(name)).is_ok_and(|was| was == *text)
@@ -1153,7 +1184,10 @@ fn runs_here(opts: &Options, here: &Path) -> Result<()> {
         return Ok(());
     }
     let whole = tagged("setup", Folder::new())?;
-    tagged("prerequisites", copy(&opts.original, whole.path()))?;
+    tagged("prerequisites", copy(project, whole.path()))?;
+    for name in own.files.keys() {
+        tagged("prerequisites", lay(here, name, whole.path()))?;
+    }
     if passes(whole.path())? != Some(true) {
         return Ok(());
     }
@@ -1346,6 +1380,7 @@ mod tests {
             memory: None,
             seconds: None,
             within: None,
+            began: None,
             parallel: false,
             command: vec!["true".into()],
         };
@@ -1384,6 +1419,7 @@ mod tests {
             memory: Some(memory.clone()),
             seconds: None,
             within: None,
+            began: None,
             parallel: false,
             command: ["sh", "check"].map(str::to_owned).into(),
         };

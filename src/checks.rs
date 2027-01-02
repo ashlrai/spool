@@ -24,9 +24,12 @@ use std::{
     time::{Instant, SystemTime},
 };
 
+mod alone;
 mod away;
 mod draft;
+pub(crate) use alone::alone;
 pub(crate) use away::{Said, There, elsewhere, serve, there};
+pub(crate) use draft::{aside, begins, language, one_of, page};
 
 pub(crate) const FILE: &str = "checks.json";
 const DAY: u64 = 86_400;

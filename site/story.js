@@ -443,12 +443,20 @@ function story(canvas) {
       const position = continuous ? phoneWhere() : where()
       if (position === null) return
       const s = calm ? max(1, Math.round(position)) : position
-      if (continuous) {
-        const [heading,body]=words[Math.round(s)]
+      if (continuous && films[0].at!==s) {
+        const chapter=Math.round(s), [heading,body]=words[chapter], offset=s-chapter
         caption.hidden=false
         if (title.textContent!==heading.textContent) {
           title.textContent=heading.textContent
           copy.textContent=body.textContent
+        }
+        // One readable caption: its outgoing words soften and rise, the new
+        // words settle in from below. Scrubbing backwards follows the same
+        // curve; there is no timer, blank frame, or second text layer.
+        const settled=ease(clamp((.5-Math.abs(offset))/.28))
+        for (const line of [title,copy]) {
+          line.style.opacity=.68+.32*settled
+          line.style.transform=`translateY(${-Math.sign(offset)*(1-settled)*6}px)`
         }
       }
       const film=films[0]
@@ -815,7 +823,7 @@ function revealSections() {
         { id: 'tool-in', duration: 360, delay: order++ % 4 * 40, easing, fill: 'backwards' })
     }
   })
-  for (const heading of all('main h2')) entering.observe(heading)
+  for (const heading of all('main h2')) if (!heading.closest('.stage-caption')) entering.observe(heading)
   entering.observe(tools)
   still.addEventListener('change', () => {
     entering.disconnect()

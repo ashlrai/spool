@@ -166,22 +166,13 @@ Say what to improve, in `spool-home`. A budget of 4 pays for one change.
 
 ```sh
 cd ../spool-home
-cat > improve.json <<'JSON'
-{
-  "version": 1,
-  "repo": "../my-project",
-  "aim": "Small, exact sums.",
-  "areas": [
-    {"id": "mean", "files": ["mean.py"], "tests": ["test_mean.py"],
-     "test": ["python3", "-m", "unittest", "test_mean"]}
-  ],
-  "budget": 4
-}
-JSON
+spool improve draft ../my-project --aim "Small, exact sums." --budget 4
 spool improve run improve.json --plan
 ```
 
-The plan shows the first request and starts nothing. Each worker has its own
+The first command writes `improve.json`. Each source with a test of the same name becomes an
+area that agents may change, here `mean.py` with `test_mean.py`. The plan shows the first
+request and starts nothing. Each worker has its own
 `context_bytes` limit on the complete [serialized request](protocol.md#write-a-worker),
 including the goal, files and feedback. If every considered route rejects the
 request for size, the queue reports the required bytes and largest rejected limit.

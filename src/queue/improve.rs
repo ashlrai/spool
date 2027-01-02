@@ -11,6 +11,7 @@
 //! looks up on GitHub what people ask for.
 mod areas;
 mod cloud;
+pub(crate) mod draft;
 mod issues;
 mod longest;
 mod look;
@@ -138,6 +139,8 @@ const RETRY: Duration = Duration::from_secs(300);
 
 #[derive(clap::Subcommand)]
 pub enum Action {
+    /// Write a first improve.json here, from the files and the checks.json of a project.
+    Draft(draft::Options),
     /// Queue, land and review improvements until the time is up or nothing is left to do.
     Run(Run),
     /// Prepare independent branches for opt-in tested dependency repairs.
@@ -723,6 +726,9 @@ struct Track {
     /// And the one they last passed on, with the command that they had.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     passed_on: Option<(String, Vec<String>)>,
+    /// Their time was up the last time, so nobody knows yet whether they are broken.
+    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
+    unfinished: bool,
     /// What it could edit when the program last had it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     files: Vec<String>,
@@ -733,12 +739,13 @@ struct Track {
 
 impl Track {
     /// Put what repairs broken tests before all else. One job is enough for the loop's own look
-    /// at them and an issue that says the same.
+    /// at them and an issue that says the same. Anything else that is urgent stays in line.
     fn mend(&mut self, mut idea: Idea) {
+        let same = |a: &Idea, b: &Idea| a.broke && !b.broke && b.issue.is_some();
         let other = self
             .ideas
             .iter()
-            .position(|i| i.heals() && !i.judge && i.broke != idea.broke);
+            .position(|i| i.heals() && !i.judge && (same(i, &idea) || same(&idea, i)));
         if let Some(at) = other {
             let mut other = self.ideas.remove(at);
             // The loop knows what came in since.
@@ -1245,7 +1252,7 @@ impl Round<'_> {
         // Whoever repaired it, nobody has to any more.
         track.ideas.retain(|idea| !(ok && idea.broke));
         // What they print can differ from one time to the next.
-        if !ok && track.failing.is_none() {
+        if !ok && (track.failing.is_none() || track.unfinished && base.passed.is_some()) {
             let id = &area.id;
             // One try for each time they break. After that they wait for a person or an issue.
             // Another command never passed, and a computer that was slow for once broke nothing.
@@ -1268,6 +1275,7 @@ impl Round<'_> {
             }
         }
         track.failing = (!ok).then(|| format!("The test command fails without a change: {said}"));
+        track.unfinished = base.passed.is_none();
         track.checked = own;
         track.failed_on = if ok { String::new() } else { head.clone() };
         if ok {
@@ -1966,6 +1974,7 @@ impl Round<'_> {
             allow_resources: vec![],
             public: self.public(),
             piece_of: None,
+            began: None,
             last_time: String::new(),
             limits: Map::new(),
             revision: None,
@@ -2300,6 +2309,7 @@ impl Round<'_> {
             allow_resources: workers,
             public: self.public(),
             piece_of: None,
+            began: None,
             last_time: String::new(),
             limits: Map::new(),
             revision: None,
@@ -2876,12 +2886,16 @@ fn ended(q: &Queue, job: &str, held: Option<String>) -> (Option<String>, Option<
         .iter()
         .filter_map(|id| known.get(id).cloned())
         .collect();
+    // Who looked last and says why nothing needs a change had the last word.
+    let left = entry.reason.is_none() && rec.as_ref().and_then(unchanged).is_some();
     let why = if let Some(reason) = held {
         // What its last answer lacked did not end it.
         match reason.as_str() {
             "requires_original_mode" => OPTIONS.into(),
             _ => STOPPED.into(),
         }
+    } else if left {
+        UNCHANGED.into()
     } else if !told.is_empty() {
         told.join(" ")
     } else if let Some(reason) = entry.reason.as_deref() {
@@ -2893,8 +2907,6 @@ fn ended(q: &Queue, job: &str, held: Option<String>) -> (Option<String>, Option<
             "requires_original_mode" => OPTIONS.into(),
             other => other.into(),
         }
-    } else if rec.as_ref().and_then(unchanged).is_some() {
-        UNCHANGED.into()
     } else {
         match entry.status {
             Status::Abandoned => "Its agent stopped.".into(),
@@ -3600,6 +3612,7 @@ pub(crate) fn closed(state: &Path) -> Vec<(bool, Vec<String>)> {
 
 pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let id = match &action {
+        Action::Draft(opts) => return draft::write(opts),
         Action::Repairs { program } => return repairs::run(program),
         Action::Run(Run { id, .. })
         | Action::Status { id, .. }
@@ -3614,7 +3627,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let dir = state.join("improve").join(id);
     let name = format!("improve-{id}");
     let opts = match action {
-        Action::Repairs { .. } => unreachable!(),
+        Action::Draft(_) | Action::Repairs { .. } => unreachable!(),
         Action::Status { all, .. } => {
             let mut progress = load(&dir)?;
             keep_reasons(&mut progress, &Queue::new(state));
@@ -3744,7 +3757,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     tree.elsewhere = ship::checked(&program, &progress);
     tree.hosts = crate::fleet::checkers(pool);
     tree.follow(&repo)?;
-    look::missing(&tree, &mut progress.log)?;
+    look::missing(&tree, &mut progress.log, program.ship.is_none())?;
     let listed = program.areas.clone();
     if !opts.plan {
         // From here on it hears an idea for any of them, also while it is paused.
@@ -4192,6 +4205,42 @@ fn continuation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_broken_test_takes_only_the_place_of_the_issue_that_says_the_same() {
+        let urgent = |text: &str| Idea {
+            text: text.into(),
+            urgent: true,
+            ..Idea::default()
+        };
+        let broke = || Idea {
+            broke: true,
+            ..urgent("What came in since.")
+        };
+        let issue = || Idea {
+            issue: Some(14),
+            ..urgent("Repair main")
+        };
+        let found = urgent("A rehearsal found this.");
+        let texts = |track: &Track| {
+            let ideas = track.ideas.iter();
+            ideas.map(|i| (i.text.clone(), i.issue)).collect::<Vec<_>>()
+        };
+        for both in [[broke(), issue()], [issue(), broke()]] {
+            let mut track = Track::default();
+            track.ideas.push(found.clone());
+            for idea in both {
+                track.mend(idea);
+            }
+            assert_eq!(
+                texts(&track),
+                [
+                    ("What came in since.".to_owned(), Some(14)),
+                    (found.text.clone(), None)
+                ]
+            );
+        }
+    }
 
     #[test]
     fn what_a_repair_was_for_and_all_its_repairs_stay_or_go_together() {
