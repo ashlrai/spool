@@ -7,7 +7,8 @@ are closed before that shows in the list. With `queue` it holds there what it
 shall merge, until a test does it. With `down` it opens no issue, and `beside`
 has what another factory opens just before or after the next one. In `among` is what others
 write on an issue just before and after the next comment, and what else changes there. With
-`number` the issues count on from there."""
+`number` the issues count on from there, and with `squash` it makes one commit of each request
+and refuses another way."""
 import json, re, subprocess, sys, time
 from pathlib import Path
 root = Path(sys.argv[0]).parent.parent
@@ -140,8 +141,11 @@ elif verb == "merge":
     if (root / "queue").exists() and "--from-queue" not in argv:
         save("queue", load("queue", []) + [pull["number"]])
         sys.exit()
+    squash = (root / "squash").exists()
+    if squash and not {"--squash", "--from-queue"} & set(argv):
+        sys.exit("GraphQL: Merge commits are not allowed on this repository. (mergePullRequest)")
     files = git("merge-tree", "--write-tree", "main", pull["headRefOid"])
-    made = git("commit-tree", files, "-p", "main", "-p", pull["headRefOid"], "-m", "Merge")
+    made = git("commit-tree", files, "-p", "main", *([] if squash else ["-p", pull["headRefOid"]]), "-m", "Merge")
     git("update-ref", "refs/heads/main", made)
     pull.update(state="MERGED", mergeCommit=dict(oid=made))
     save("pulls", pulls)
