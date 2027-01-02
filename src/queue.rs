@@ -1270,7 +1270,7 @@ impl Queue<'_> {
             view["why"] = json!(PASSED);
         }
         // The last shift left it, and without one nobody is busy.
-        if !active && e.why.as_deref() == Some(work::BUSY) {
+        if !active && e.why.as_ref().is_some_and(|why| why.ends_with(work::BUSY)) {
             view.as_object_mut().map(|row| row.remove("why"));
         }
         view.as_object_mut().map(|row| row.remove("used"));

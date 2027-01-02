@@ -761,7 +761,9 @@ fn prepare(
         };
         let mut choose =
             |ledger: &Ledger| engine.choose_on(None, None, false, ledger, &mut cache.live, at);
-        let Ok(mut choice) = choose(ledger) else {
+        let choice = choose(ledger);
+        let busy = choice.as_ref().err().map(ToString::to_string);
+        let Ok(mut choice) = choice else {
             let mut roomy = ledger.clone();
             roomy.pending.clear();
             roomy.sessions.clear();
@@ -825,7 +827,17 @@ fn prepare(
                 // Nothing is wrong. It takes the next place that gets free.
                 let mut next = e.clone();
                 next.set(Status::Queued, None);
-                next.why = Some(BUSY.into());
+                // One that has a place and a plan that gives nothing now is not busy.
+                let may = |id: &String| !ledger.off.contains(id) && engine.allowed(id).is_ok();
+                let rows = busy.iter().flat_map(|busy| busy.lines());
+                let rows = rows.filter(|row| used_up(row, &engine, ledger, may, at).is_some());
+                let rows: String = rows.map(|row| format!("{}. ", row.trim())).collect();
+                let everyone = if rows.is_empty() {
+                    "Everyone"
+                } else {
+                    "Everyone else"
+                };
+                next.why = Some(format!("{rows}{everyone} {BUSY}"));
                 queue.replace(e, &next, None, None)?;
             }
             let mut blocked = Blocked::new(&engine, ledger, at, at + 30);
@@ -1563,7 +1575,8 @@ impl PoolStamp {
     }
 }
 
-pub(super) const BUSY: &str = "Everyone who may do it is busy.";
+/// What is true of the agents only as long as a shift works.
+pub(super) const BUSY: &str = "who may do it is busy.";
 
 /// How many agents could take a job now and have none.
 fn idle(pool: &Pool, ledger: &Ledger) -> u32 {

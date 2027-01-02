@@ -47,6 +47,12 @@ elif sys.argv[1] == "pair":
     while len(list(here.glob("at-work-*"))) < 2 and time.monotonic() < end: time.sleep(0.02)
     with (here / "beside").open("a") as log: print(len(list(here.glob("at-work-*"))), file=log)
     print(json.dumps({"brief": "fixed", "edits": {"code": "fixed"}}))
+elif sys.argv[1] == "held":
+    json.load(sys.stdin)
+    (here / "working").touch()
+    end = time.monotonic() + 8
+    while (here / "hold").exists() and time.monotonic() < end: time.sleep(0.02)
+    print(json.dumps({"brief": "fixed", "edits": {"code": "fixed"}}))
 elif sys.argv[1] == "slow-check":
     (here / "checking").touch()
     end = time.monotonic() + 20
@@ -842,6 +848,52 @@ fn the_last_tenth_of_a_plan_that_runs_out_is_for_judges_and_what_a_person_puts_f
     plan.cli(&["queue", "add", "mission.json", "--id", "other"]);
     plan.cli(&["queue", "work", "--all-in"]);
     assert_eq!(job("other")["writer"], "local");
+}
+
+#[test]
+fn what_a_person_keeps_is_the_reason_why_a_place_stands_idle() {
+    for (way, why) in [
+        ("80%", "opus: 20% of Claude's week stays for you."),
+        (
+            "leftover",
+            "opus: claude gives only what would be lost, and now nothing would.",
+        ),
+    ] {
+        let plan = Plan::new();
+        let end = now() + DAY;
+        plan.day(200, 2000, end);
+        plan.read(2000, end, true);
+        let path = plan.0.path().join("pool.json");
+        let mut pool: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        pool["resources"]["local"]["command"][4] = json!("held");
+        plan.write("pool.json", &pool.to_string());
+        plan.cli(&["pool", "--use", &format!("claude={way}")]);
+        for id in ["one", "two"] {
+            plan.cli(&["queue", "add", "mission.json", "--id", id]);
+        }
+        plan.write("hold", "");
+        let shift = Command::new(env!("CARGO_BIN_EXE_spool"))
+            .current_dir(plan.0.path())
+            .args(["queue", "work", "--all-in"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The model of one's own works, and the plan has a place and nothing to give.
+        let until = Instant::now() + Duration::from_secs(8);
+        let mut two = Value::Null;
+        let works = plan.0.path().join("working");
+        while (two["why"].is_null() || !works.exists()) && Instant::now() < until {
+            thread::sleep(Duration::from_millis(50));
+            two = plan.cli(&["queue", "status", "two"]);
+        }
+        let busy = format!("{why} Everyone else who may do it is busy.");
+        assert_eq!(two["why"], busy, "{two}");
+        let status = plan.cli(&["status", "--all-in"]);
+        assert_eq!(status["idle_why"]["opus"], "yours", "{status}");
+        fs::remove_file(plan.0.path().join("hold")).unwrap();
+        let out = shift.wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
 }
 
 /// Who works in the evening loses what is left at night.

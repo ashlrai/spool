@@ -46,8 +46,10 @@ pub(crate) const SHIFT_ENDS: &str = "shift_ends";
 /// Why a job that could start leaves a free place empty.
 pub(crate) const WAITS_FOR_QUICKER: &str = "waits_for_quicker";
 pub(crate) const STANDS_BACK: &str = "stands_back";
+/// Why nobody may take what is left of a plan.
+const YOURS: &str = "yours";
 /// What a place does, by the word in the file.
-const DOES: [(&str, &str); 20] = [
+const DOES: [(&str, &str); 21] = [
     (WORKS, "at work"),
     ("starts", "held for a job that runs its first check"),
     ("lost", "held by a call that nobody heard from again"),
@@ -79,6 +81,7 @@ const DOES: [(&str, &str); 20] = [
         "kept",
         "the last tenth of the plan is kept for judges and urgent jobs",
     ),
+    (YOURS, "what is left of its allowance stays for you"),
     (
         NEW_VERSION,
         "the shift let its calls end for a new version of Spool",
@@ -89,7 +92,7 @@ const DOES: [(&str, &str); 20] = [
 ];
 
 /// What a place does that no code can shorten, why jobs wait then, and what helps.
-const BEYOND: [(&str, &str, &str); 7] = [
+const BEYOND: [(&str, &str, &str); 8] = [
     (
         WORKS,
         "every agent had its hands full",
@@ -99,6 +102,11 @@ const BEYOND: [(&str, &str, &str); 7] = [
         "limit",
         "the plans with a free place were used up",
         "Another plan or a model of your own would help, or a higher limit in the pool",
+    ),
+    (
+        YOURS,
+        "what is left of the plans with a free place stays for you",
+        "Let Spool use more of it with `spool pool --use`",
     ),
     (
         "off",
@@ -395,7 +403,14 @@ fn held(pool: &Pool, ledger: &Ledger, group: &str, at: u64) -> Option<&'static s
         } else if pool.limits(worker).any(|id| unread(&id)) {
             Some("unreadable")
         } else {
-            pool.limits(worker).find_map(left)
+            // The same that is asked before a call begins.
+            let yours = || {
+                let may = ledger.may_use(pool, id, at, None).is_ok();
+                let fits = || ledger.clone().charge(pool, id, at).is_ok();
+                let all = ledger.uses.is_empty() || may && fits();
+                (!all).then_some(YOURS)
+            };
+            pool.limits(worker).find_map(left).or_else(yours)
         };
         // One of them can still work. What another lacks says more than a switch.
         match one {
