@@ -115,7 +115,7 @@
     {
       "id": "bench",
       "run": ["python3", "-B", "-m", "unittest", "discover", "-s", "bench"],
-      "needs": ["bench/**"]
+      "needs": ["bench/**", "tests/support/github.py"]
     },
     {
       "id": "exam",
