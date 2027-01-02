@@ -580,7 +580,7 @@ command for each.
 | [Cline](https://docs.cline.bot/usage/cli-overview) | `cline` |  |
 | [Kilo Code](https://kilo.ai/docs/code-with-ai/platforms/cli) | `kilo` | Yes, 7.11.2 |
 | [Kiro](https://kiro.dev/docs/cli) | `kiro` |  |
-| [Kimi Code](https://moonshotai.github.io/kimi-code/) | `kimi` |  |
+| [Kimi Code](https://moonshotai.github.io/kimi-code/) | `kimi` | Yes, 2.12.0 |
 | [Qwen Code](https://qwenlm.github.io/qwen-code-docs/) | `qwen-code` | Yes, 0.31.0 |
 | [Mistral Vibe](https://docs.mistral.ai/vibe/code/overview) | `vibe` | Yes, 3.2.10 |
 | [Droid](https://docs.factory.ai/cli/getting-started/quickstart) | `droid` |  |
@@ -592,7 +592,7 @@ command for each.
 | [GitLab Duo](https://docs.gitlab.com/user/gitlab_duo_cli/) | `duo` |  |
 | [Continue](https://docs.continue.dev/cli/headless-mode) | `continue` | Yes, 1.5.47 |
 | [Warp](https://docs.warp.dev/reference/cli/) | `warp` |  |
-| [OpenClaw](https://docs.openclaw.ai/cli/agent) | `openclaw` |  |
+| [OpenClaw](https://docs.openclaw.ai/cli/agent) | `openclaw` | Yes, 2026.12.27 |
 | [Crush](https://github.com/charmbracelet/crush) | `crush` | Yes, 1.2.1 |
 | [Qoder](https://docs.qoder.com/cli/acp) | `qoder` |  |
 | [CodeBuddy](https://www.workbuddy.ai/docs/cli/acp) | `codebuddy` |  |
@@ -677,11 +677,12 @@ itself, write `subscription`. The `limit` allows 20 calls in all, and you can le
 An agent without the protocol works too, if it takes a task and does it in the current
 folder. Write `command` in place of `acp`. It gets the task on standard input, or where one
 of its arguments says `{prompt}`. The worker's `--model` and `--effort` go where they say
-`{model}` and `{effort}`. Without them, the argument before goes too. Spool reads the answer, the model and the tokens from the
-events of Claude Code, Codex, OpenCode, Pi and Muse Code. From any other it takes the last
-lines as its answer. An agent with the protocol tells its tokens while it works or when it is
-done, as Gemini CLI and Qwen Code do. Not each of them does. A line among the events or messages that is none, such as a notice,
-changes nothing.
+`{model}` and `{effort}`. Without them, the argument before goes too. Spool reads the answer,
+the model and the tokens from the events of Claude Code, Codex, OpenCode, Pi and Muse Code, and
+from what OpenClaw prints with `--json`. From any other it takes the last lines as its answer.
+An agent with the protocol tells its tokens while it works or when it is done, as Gemini CLI and
+Qwen Code do. Not each of them does. A line among the events or messages that is none, such as
+a notice, changes nothing.
 
 If the trace of its first job says that it stopped before it was done, start what follows `--`
 yourself in the project. Spool does not keep what the agent wrote about its error, because
@@ -715,15 +716,18 @@ Spool puts [a fence](../adapters/fence.py) of its own around them:
 `spool init` writes `worker.py` and `fence.py`, and `spool peer` does so on another
 computer. An update [renews them](releases.md#what-an-update-brings-to-your-pool).
 
-Copilot CLI 1.0.129, Gemini CLI 0.74.1, Crush 1.2.1, Mistral Vibe 3.2.10 and Qwen Code 0.36.0 did
-a small job here with a stand-in for their models. Each of them tells Spool when its plan is used
-up, when nobody is signed in and when there is no such model. Nobody has tried them here with an
-account of their makers yet. Two things to know:
+Copilot CLI 1.0.129, Gemini CLI 0.74.1, Crush 1.2.1, Mistral Vibe 3.2.10, Qwen Code 0.36.0,
+Kimi Code 2.12.0 and OpenClaw 2026.12.27 did a small job here with a stand-in for their models.
+Each of them tells Spool when its plan is used up, when nobody is signed in and when there is no
+such model. Nobody has tried them here with an account of their makers yet. Three things to know:
 
 - Gemini CLI reads a key in `~/.gemini/.env` only in a folder that you trust, and Spool works in a
   new copy each time. A key in `~/.env` works, and so does its own sign-in.
 - Cline works this way only with an account of Cline or ChatGPT. It says that nobody is signed in
   if you gave it a key of another provider.
+- Kimi Code and OpenClaw need Node 24. If v0.1.62 or an older Spool wrote your OpenClaw worker,
+  add `--json` after `exec` in `pool.json`. Without it, Spool sees neither its model and tokens nor
+  that its plan is used up.
 
 ### Tools outside the catalog
 

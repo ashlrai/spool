@@ -655,6 +655,12 @@ for result in (dict(protocolVersion=1), dict(sessionId="s"), None):
             (error(-31001, "Rate limit exceeded for mistral (model: x).", provider="mistral"), [], paused),
             (error(-32603, "Client error '404 Not Found' for url 'https://api.example.com'"), [], other),
             (error(-32000, "Authentication required"), [], out),
+            # Kimi Code 2.12.0 has one number for most, and the one of a missing sign-in for a used-up plan too.
+            (error(-32603, "You've reached your usage limit for this billing cycle. Your quota will be refreshed in the next cycle.", kind="provider.api_error"), [], paused),
+            (error(-32000, "Authentication required: You have reached your 5-hour usage limit."), [], paused),
+            (error(-32603, "You exceeded your current quota, please check your plan and billing details.", kind="provider.api_error"), [], paused),
+            (error(-32000, "Authentication required: Incorrect API key provided."), [], out),
+            (error(-32603, "Too long", kind="provider.api_error"), [], broke),
             # Copilot CLI 1.0.129 ends the turn as if all was well, and says it in place of an answer.
             (done, ["I begin. ", "Error: 402 You have no credits."], paused),
             (done, ["Error: You've reached your weekly rate limit. Please wait for your limit to reset."], paused),
@@ -674,23 +680,26 @@ for result in (dict(protocolVersion=1), dict(sessionId="s"), None):
                 self.assertEqual((made.returncode, json.loads(made.stdout).get("stage")), expected, made.stderr)
 
     def test_an_agent_that_would_wait_for_hours_gives_its_place_back(self):
-        # As Qwen Code 0.36.0 says it.
-        def turn(seconds):
+        def turn(seconds, kimi=False):
             at = int(time.time()) + seconds
             told = dict(v=1, sessionId="s", active=True, attempt=1, maxRetries=7, delayMs=seconds * 1000, retryAt=at * 1000,
                         statusCode=429, phase="http", errorMessage="HTTP 429: Slow down.")
             chunk = dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text="Done."))
-            lines = [dict(id=0, result=dict(protocolVersion=1)), dict(id=1, result=dict(sessionId="s")),
-                     dict(method="qwen/notify/session/retry-status", params=told),
+            # As Qwen Code 0.36.0 says it, and Kimi Code 2.12.0 between the words of its model.
+            words = f"\n\nModel request failed; retrying (attempt 2) \u00b7 in {seconds}s \u00b7 rate_limit \u00b7 429 \u00b7 Slow down.\n\n"
+            waits = dict(method="session/update", params=dict(update=dict(chunk, content=dict(type="text", text=words)))) if kimi else \
+                dict(method="qwen/notify/session/retry-status", params=told)
+            lines = [dict(id=0, result=dict(protocolVersion=1)), dict(id=1, result=dict(sessionId="s")), waits,
                      dict(method="session/update", params=dict(update=chunk)), dict(id=2, result=dict(stopReason="end_turn"))]
             lines = iter([json.dumps(dict(jsonrpc="2.0", **line)).encode() + b"\n" for line in lines])
             return at, lambda: acp_reply(io.BytesIO(), lines, "", self.repo, self.repo)
 
-        self.assertEqual(turn(30)[1](), ("Done.", False))
-        at, go = turn(3600)
-        with self.assertRaises(QuotaPaused) as paused:
-            go()
-        self.assertEqual(paused.exception.until, at)
+        for kimi in False, True:
+            self.assertEqual(turn(30, kimi)[1](), ("Done.", False))
+            at, go = turn(3600, kimi)
+            with self.assertRaises(QuotaPaused) as paused:
+                go()
+            self.assertIn(paused.exception.until - at, (0, 1))
 
     def test_what_an_acp_agent_says_about_another_try_is_no_part_of_the_answer(self):
         chunk = dict(sessionUpdate="agent_message_chunk")
@@ -699,13 +708,20 @@ for result in (dict(protocolVersion=1), dict(sessionId="s"), None):
         gemini = [dict(chunk, content=dict(type="text", text="Fixed th")),
                   dict(chunk, content=dict(type="text", text="Fixed "), _meta=dict(retry=True, reset=True)),
                   dict(chunk, content=dict(type="text", text="the sum."))]
-        for updates in copilot, gemini:
+        again = "\n\nModel request failed; retrying (attempt 2) \u00b7 immediately \u00b7 APIConnectionError \u00b7 No route.\n\n"
+        kimi = [dict(chunk, content=dict(type="text", text=again)), *(dict(each, messageId="msg_0_1") for each in copilot[1:])]
+        for updates in copilot, gemini, kimi:
             lines = [dict(id=0, result=dict(protocolVersion=1)), dict(id=1, result=dict(sessionId="s")),
                      *(dict(method="session/update", params=dict(update=update)) for update in updates),
                      dict(id=2, result=dict(stopReason="end_turn"))]
             lines = iter([json.dumps(dict(jsonrpc="2.0", **line)).encode() + b"\n" for line in lines])
             with self.subTest(updates=updates):
                 self.assertEqual(acp_reply(io.BytesIO(), lines, "", self.repo, self.repo), ("Fixed the sum.", False))
+        # What its model says has the number of a message, and is its answer.
+        lines = [dict(id=0, result=dict(protocolVersion=1)), dict(id=1, result=dict(sessionId="s")),
+                 dict(method="session/update", params=dict(update=dict(kimi[0], messageId="msg_0_1"))), dict(id=2, result=dict(stopReason="end_turn"))]
+        lines = iter([json.dumps(dict(jsonrpc="2.0", **line)).encode() + b"\n" for line in lines])
+        self.assertEqual(acp_reply(io.BytesIO(), lines, "", self.repo, self.repo), (again, False))
 
     def test_no_token_of_an_acp_agent_counts_twice(self):
         def used(result=None, update=None):
