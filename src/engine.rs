@@ -616,7 +616,11 @@ fn nobody(
         on = excluded;
     }
     let mut text = "Nobody can take this job now.".to_owned();
-    if let Some(note) = size_note(&on, sizes) {
+    // A worker that is not among those that the job names says nothing about its size.
+    let named = |key: &String| m.allow_resources.is_empty() || m.allow_resources.contains(key);
+    let mut asked = on.clone();
+    asked.retain(|id, _| workers(&pool.actions[id]).all(named));
+    if let Some(note) = size_note(&asked, sizes) {
         text.push('\n');
         text.push_str(&note);
         if let Ok(Some(reason)) = InputSizes::too_large(pool, m, files) {
@@ -751,12 +755,18 @@ impl Engine<'_> {
         }
         let told = request(&self.mission.last_time)?;
         // Good to know, but never worth an agent that has no room for it.
-        let fits = |r: &Resource| r.input_limit() < plain.len() || told.len() <= r.input_limit();
+        let text = InputSizes::text(&self.files);
+        let fits = |r: &Resource| r.room(text) < plain.len() || told.len() <= r.room(text);
         Ok(if self.pool.resources.values().all(fits) {
             told
         } else {
             plain
         })
+    }
+
+    /// How large a request may be that this worker gets.
+    fn takes(&self, id: &str) -> usize {
+        self.pool.resources[id].room(InputSizes::text(&self.files))
     }
 
     fn writer_request(
@@ -766,7 +776,7 @@ impl Engine<'_> {
         feedback: &feedback::Feedback,
         extra: Extra,
     ) -> Result<Vec<u8>> {
-        let limit = self.pool.resources[writer].input_limit();
+        let limit = self.takes(writer);
         let most = self.most(&[writer]);
         let mut request = self.request("writer", briefs, &feedback.writer, most, extra)?;
         // A retry can drop previous edits while retaining every approved hint.
@@ -795,12 +805,13 @@ impl Engine<'_> {
             for key in keys {
                 let r = &self.pool.resources[key];
                 self.allowed(key)?;
-                if r.input_limit() < bytes {
+                let (bytes, limit) = sizes.told(r, bytes);
+                if limit < bytes {
                     return Err(InputTooLarge {
                         worker: key.clone(),
                         role,
                         bytes,
-                        limit: r.input_limit(),
+                        limit,
                     }
                     .into());
                 }
@@ -1724,7 +1735,7 @@ impl Engine<'_> {
             self.may_get(key)?;
             let r = &self.pool.resources[key];
             ensure!(
-                input.len() <= r.input_limit(),
+                input.len() <= self.takes(key),
                 "handoff exceeds {key} context"
             );
             units += u64::from(r.units);
@@ -2236,10 +2247,31 @@ impl Engine<'_> {
         Ok(verdict)
     }
 
+    /// What the check says before anybody is asked. What the last piece of a split job begins with
+    /// was written by agents, so that can be why its check says nothing. `came` is what was there
+    /// before they wrote it.
+    pub(crate) fn look(
+        &self,
+        files: &Map<String>,
+        came: impl FnOnce() -> Option<Map<String>>,
+    ) -> Result<Verdict> {
+        let said = self.assess(files);
+        let Err(why) = &said else { return said };
+        match came() {
+            Some(came) => self.judge(files, Some(&format!("{why:#}")), &came),
+            None => said,
+        }
+    }
+
     /// What the check says about an answer, also when the answer is why it says nothing.
     /// Otherwise the same answer would be checked again each time somebody tries again.
     /// `broke` is what broke this check before that. The computer can be the reason once.
-    fn judge(&self, files: &Map<String>, broke: Option<&str>) -> Result<Verdict> {
+    fn judge(
+        &self,
+        files: &Map<String>,
+        broke: Option<&str>,
+        came: &Map<String>,
+    ) -> Result<Verdict> {
         // Nobody has to repair anything before these are tried again.
         let endless = |said: &Result<Verdict>| {
             let why = said.as_ref().err()?.root_cause().to_string();
@@ -2263,9 +2295,9 @@ impl Engine<'_> {
         };
         // It is not the answer if a check does not work without it either. No guard has
         // run before there was an answer.
-        self.assess(&self.files)?;
+        self.assess(came)?;
         for guard in &self.mission.guards {
-            self.test_command(&self.files, &guard.verify, guard.timeout_ms, &|| Ok(()))?;
+            self.test_command(came, &guard.verify, guard.timeout_ms, &|| Ok(()))?;
         }
         Ok(Verdict::new(false, Some(how)))
     }
@@ -2695,7 +2727,7 @@ impl Engine<'_> {
                 hints,
                 crash,
                 ..
-            } = self.assess(&self.files)?;
+            } = self.look(&self.files, || queue?.came(&rec.id))?;
             let mut detail = json!({"passed":passed,"snapshot_sha256":hash(&self.files)?,
                 "hint_count":hints.len(),"sandboxed":sandboxed});
             if let Some(how) = crash {
@@ -2762,7 +2794,10 @@ impl Engine<'_> {
                 .rev()
                 .find(|e| e["event"] == "check_broke" && e["detail"]["step"] == step);
             let broke = broke.and_then(|e| e["detail"]["why"].as_str());
-            let check = || self.judge(&files, broke);
+            let check = || {
+                let came = queue.and_then(|queue| queue.came(&rec.id));
+                self.judge(&files, broke, came.as_ref().unwrap_or(&self.files))
+            };
             // While a disk is full, a check that fails says nothing about the answer. That
             // stays, and is judged once there is room. After three such waits a failure counts,
             // since the check may fill the disk by itself.
