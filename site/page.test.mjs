@@ -969,8 +969,25 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(page.locator('.stage canvas')).toHaveCount(1)
     await expect(page.locator('.words .hole canvas')).toHaveCount(0)
     await expect(page.locator('.hole canvas')).toHaveCount(1)
-    await expect(page.locator('.step').nth(1).locator('h2')).toHaveCSS('opacity','1')
-    await expect(page.locator('.step:has(.night) p a')).toHaveCSS('opacity','1')
+    await expect(page.getByRole('heading',{name:'Story details'})).toBeVisible()
+    // The original semantic headings and lead paragraphs remain accessible,
+    // but don't repeat the promotional chapters visually after the animation.
+    assert.ok(await page.locator('.words .step').evaluateAll(steps=>steps.every(step=>
+      ['h2','p'].every(sel=>{
+        const el=step.querySelector(sel), r=el.getBoundingClientRect(), s=getComputedStyle(el)
+        return r.width<=1&&r.height<=1&&s.position==='absolute'&&s.clipPath!=='none'&&!el.closest('[aria-hidden=true]')&&s.display!=='none'
+      }))))
+    await expect(page.locator('.step:has(.night) p a')).toBeHidden()
+    await expect(page.locator('.step:has(.night) .key')).toBeHidden()
+    for (const name of ['Room for all of them','A good night’s work','Then round the loop again'])
+      await expect(page.getByRole('heading',{name,exact:true})).toHaveCount(1)
+    assert.ok(await page.locator('.words .step').evaluateAll(steps=>{
+      const a=steps[0].querySelector('h3').getBoundingClientRect(), b=steps[1].querySelector('summary').getBoundingClientRect()
+      return b.bottom-a.top<210&&[...steps.slice(0,2)].every(step=>{
+        const r=step.querySelector('summary').getBoundingClientRect()
+        return r.height>=44&&r.left>=0&&r.right<=innerWidth+1
+      })
+    }), 'only the compact evidence controls remain visually after the rail')
     const hero=page.locator('.story > .step .hole canvas')
     await expect(hero).toBeVisible()
     await expect(page.locator('.story canvas')).toHaveCount(2)
@@ -1062,12 +1079,27 @@ describe('site pages', { concurrency: 6 }, () => {
       return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))&&
         r.top>=document.querySelector('.top').getBoundingClientRect().bottom-1
     }), 'focused disclosure is unobscured after the story')
-    await page.keyboard.press(browser.browserType().name()==='webkit'?'Alt+Tab':'Tab')
-    await expect(page.locator('.step:has(.night) p a')).toBeFocused()
+    const tab=browser.browserType().name()==='webkit'?'Alt+Tab':'Tab'
+    await page.keyboard.press(tab)
+    const night=page.locator('details[aria-label="Spool graph"]'),nightSummary=night.locator('summary')
+    await expect(nightSummary).toBeFocused()
+    await nightSummary.press('Enter')
+    await expect(night).toHaveAttribute('open','')
+    await expect(night.locator('.key')).toBeVisible()
+    const link=night.locator('p a')
+    await expect(link).toBeVisible()
+    await page.keyboard.press(tab);await expect(link).toBeFocused()
+    await expect(night.locator('tbody tr')).toHaveCount(35)
+    await nightSummary.focus();await nightSummary.press('Enter')
+    await expect(night).not.toHaveAttribute('open','')
+    await page.keyboard.press(tab)
+    await expect(page.locator('.pool a[href="/docs/all-in#who-gets-the-next-job"]')).toBeFocused()
     await page.emulateMedia({reducedMotion:'reduce'});await expect(page.locator('.hole.live')).toHaveCount(4)
     await expect(page.locator('.stage canvas')).not.toBeVisible()
     await expect(page.locator('.top')).toHaveCSS('position','absolute')
-    await expect(page.locator('.step').nth(1).locator('h2')).toHaveCSS('opacity','1')
+    await expect(page.locator('.step').nth(1).locator('h2')).toHaveCSS('position','static')
+    await expect(page.locator('.step:has(.night) > p a')).toBeVisible()
+    await expect(page.getByRole('heading',{name:'Story details'})).toBeHidden()
   },providerFrames))
 
   for (const [width,height] of [[320,568],[390,844],[430,932]]) test(`Chapter captions soften and settle with reversible scroll at ${width}px`,()=>withPage({
@@ -1076,6 +1108,7 @@ describe('site pages', { concurrency: 6 }, () => {
     const caption=page.locator('.stage-caption'),heading=caption.locator('h2')
     await expect(page.locator('.story > .step .hole canvas')).toBeVisible()
     const headings=await page.locator('.step').evaluateAll(steps=>steps.map(step=>step.querySelector('h1,h2').textContent))
+    const copies=await page.locator('.step').evaluateAll(steps=>steps.map(step=>step.querySelector('p').textContent))
     const rail=await page.locator('.track').evaluate(el=>{
       const head=document.querySelector('.top').getBoundingClientRect().bottom
       return {start:el.getBoundingClientRect().top+scrollY-head,travel:el.clientHeight-el.querySelector('.stage').clientHeight}
@@ -1083,12 +1116,12 @@ describe('site pages', { concurrency: 6 }, () => {
     const reading=()=>caption.evaluate(el=>{
       const style=child=>{const s=getComputedStyle(child);return [Number(s.opacity),s.transform==='none'?0:new DOMMatrixReadOnly(s.transform).m42]}
       const r=el.getBoundingClientRect(),v=el.previousElementSibling.getBoundingClientRect()
-      return {title:style(el.querySelector('h2')),copy:style(el.querySelector('p')),top:r.top,bottom:r.bottom,visual:v.top}
+      return {title:style(el.querySelector('h2')),copy:style(el.querySelector('p')),phrases:[...el.querySelectorAll('p span')].map(s=>Number(getComputedStyle(s).opacity)),text:el.querySelector('p').textContent,top:r.top,bottom:r.bottom,visual:v.top}
     })
     const go=async phase=>{
       await page.evaluate(y=>scrollTo({top:y,behavior:'instant'}),rail.start+rail.travel*phase/3)
       await expect(heading).toHaveText(headings[Math.round(phase)])
-      const offset=phase-Math.round(phase), v=Math.min(1,Math.max(0,(.5-Math.abs(offset))/.28)), settled=v*v*(3-2*v)
+      const offset=phase-Math.round(phase), v=Math.min(1,Math.max(0,(.5-Math.abs(offset))/.30)), settled=v*v*(3-2*v)
       // Wait for the actual scroll sample, not the previous crossing's
       // similar-but-different opacity while the next frame is pending.
       await expect.poll(async()=>{
@@ -1096,7 +1129,8 @@ describe('site pages', { concurrency: 6 }, () => {
         return Math.abs(opacity-(.68+.32*settled))<.004&&Math.abs(y+Math.sign(offset)*(1-settled)*6)<.1
       }).toBe(true)
       const r=await reading()
-      assert.deepEqual(r.title,r.copy,'heading and support animate together')
+      assert.ok(r.phrases.length>=2&&r.phrases.every((v,i)=>v>=.68&&v<=1&&(!i||v<=r.phrases[i-1]+.001)))
+      assert.equal(r.text,copies[Math.round(phase)])
       assert.ok(r.title[0]>=.68&&r.bottom<=height+1)
       assert.ok(await caption.evaluate(el=>el.querySelectorAll('h2,p').length===2&&el.closest('.track').getAttribute('aria-hidden')==='true'))
       return r
@@ -1108,16 +1142,19 @@ describe('site pages', { concurrency: 6 }, () => {
       await expect.poll(async()=> (await reading()).title[0]).toBeLessThan(.69)
       const crossing=await reading()
       assert.ok(crossing.title[0]>=.68&&[headings[chapter],headings[chapter+1]].includes(await heading.textContent()))
-      assert.deepEqual(crossing.title,crossing.copy)
+      assert.ok(crossing.phrases.every(v=>v>=.68&&v<.70))
       const incoming=await go(chapter+.54)
       assert.ok(out.title[0]<.9&&out.title[1]<-3&&incoming.title[0]<.9&&incoming.title[1]>3)
       for (const value of [out,incoming]) {
         assert.ok(Math.abs(value.top-first.top)<2&&Math.abs(value.bottom-first.bottom)<2&&Math.abs(value.visual-first.visual)<2)
       }
+      const gradual=await go(chapter+.75)
+      assert.ok(gradual.title[0]>gradual.phrases[0]&&gradual.phrases[0]>gradual.phrases.at(-1),'headline leads progressively staggered supporting phrases')
       const settled=await go(chapter+1)
-      assert.ok(settled.title[0]>.99&&Math.abs(settled.title[1])<.1)
-      assert.deepEqual((await go(chapter+.54)).title,incoming.title)
-      assert.deepEqual((await go(chapter+.46)).title,out.title)
+      assert.ok(settled.title[0]>.99&&Math.abs(settled.title[1])<.1&&settled.phrases.every(v=>v===1))
+      const incomingAgain=await go(chapter+.54),outAgain=await go(chapter+.46)
+      assert.deepEqual([incomingAgain.title,incomingAgain.copy,incomingAgain.phrases],[incoming.title,incoming.copy,incoming.phrases])
+      assert.deepEqual([outAgain.title,outAgain.copy,outAgain.phrases],[out.title,out.copy,out.phrases])
     }
     // A fast jump directly to the last chapter has no pending transition.
     await go(0);const last=await go(3);assert.equal(last.title[0],1)

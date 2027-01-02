@@ -5,7 +5,7 @@ import type { Page } from '@playwright/test'
 import { expect, test } from './app'
 import { calm, demo, talked } from './demo'
 import { glance, helpFor } from '../src/accounts'
-import { speaker, stays, talks, went } from '../src/talkWords'
+import { pendingReply, speaker, stays, talks, went } from '../src/talkWords'
 import type { Account, Operation, TalkLine } from '../src/types'
 
 const now=1_790_000_000,minute=60,hour=3600,{accounts}=calm.snapshot
@@ -24,6 +24,22 @@ test('each line says who wrote it and whether it went out, and a note is no mess
   // Without the note this looked like a message that got lost.
   expect(says(line('spool','Issue #12 is closed.',{issue:12,note:true,sent:null}))).toEqual(['Spool','Only a note here. Nothing was sent.',false])
   expect(says(line('dot','On it.',{sent:null}))).toEqual(['OpenAI Dot',undefined,false])
+})
+
+test('a confirmed send newer than a recorded reply stays separate from other signs of work',()=>{
+  const incoming=line('dot','Earlier reply',{at:now-200,sent:null})
+  const outgoing=line('you','Hello',{at:now-100,sent:true})
+  expect(pendingReply([incoming,outgoing],'dot',now)).toEqual({sent:now-100,reply:now-200})
+  expect(pendingReply([outgoing],'dot',now)).toEqual({sent:now-100,reply:null})
+  for(const ignored of [
+    line('you','Refused',{at:now,sent:false}),line('you','Unknown',{at:now,sent:null}),
+    line('spool','Note',{at:now,sent:true,note:true}),line('you','Future',{at:now+1,sent:true}),
+    line('you','Invalid',{at:NaN,sent:true}),line('different','Not this teammate',{at:now})
+  ])expect(pendingReply([incoming,outgoing,ignored],'dot',now)).toEqual({sent:now-100,reply:now-200})
+  // Replies can be recorded out of time order; equal timestamps do not settle the order.
+  for(const at of [now-100,now-50])
+    expect(pendingReply([line('dot','Later',{at}),outgoing,incoming],'dot',now)).toBeUndefined()
+  expect(pendingReply([incoming,line('you','Not sent',{at:now,sent:false})],'dot',now)).toBeUndefined()
 })
 
 test('words stay in the field while they never left, and no longer once nobody knows',()=>{
@@ -52,10 +68,10 @@ test('a press on a row opens the talk where the pool has an address, also before
 })
 
 /** Opens the app where OpenAI Dot has an address, and Claude Duet too. The answers to `write` are what the engine does with the words. */
-async function open(page:Page,lines:TalkLine[],write:(text:string,lines:TalkLine[])=>Promise<string|void>|string|void=()=>'nobody may write here'){
+async function open(page:Page,lines:TalkLine[],write:(text:string,lines:TalkLine[])=>Promise<string|void>|string|void=()=>'nobody may write here',blocked=false){
   const errors:string[]=[],calls:Operation[]=[]
   page.on('pageerror',e=>errors.push(e.message))
-  const all=talked.snapshot.accounts.map(a=>a.id==='claude-duet'?{...a,teammate:{kind:'claude-duet',state:'idle' as const,open:[],checked_at:now-minute,talk:'duet'}}:a)
+  const all=talked.snapshot.accounts.map(a=>a.id==='claude-duet'?{...a,teammate:{kind:'claude-duet',state:'idle' as const,open:[],checked_at:now-minute,talk:'duet'}}:blocked&&a.id==='chatgpt-dot'?{...a,teammate:{...a.teammate!,closed:true}}:a)
   await demo(page,{snapshot:{...talked.snapshot,accounts:all}})
   await page.exposeFunction('talkEngine',async(r:Operation)=>{
     calls.push(r)
@@ -100,6 +116,19 @@ test('beside an agent a person reads what was said, the oldest first, and why a 
   await expect(dialog.getByLabel('Copied')).toBeVisible()
   expect(await page.evaluate(()=>navigator.clipboard.readText())).toBe('https://github.com/example/workshop/pull/12')
   expect(errors).toEqual([])
+})
+
+test('the talk distinguishes a newer confirmed send from the old recorded reply',async({page})=>{
+  const {dialog,written}=await open(page,[
+    line('dot','Old reply',{at:now-2*hour}),
+    line('you','New question',{at:now-hour,sent:true}),
+  ],undefined,true)
+  const status=dialog.getByRole('status',{name:'Recorded talk status'})
+  await expect(status).toContainText('Last confirmed send')
+  await expect(status).toContainText('Last recorded reply')
+  await expect(status).toContainText('No later reply is shown in this talk.')
+  await expect(status).toContainText('The last Messages read was blocked. Current reply status is unknown.')
+  await expect(written()).toHaveLength(0)
 })
 
 test('a long talk opens at its newest line',async({page})=>{

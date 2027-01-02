@@ -416,7 +416,7 @@ impl Plan {
             tools: self.tools.clone(),
         })
     }
-    fn parse(raw: &[u8]) -> Result<Self> {
+    pub(crate) fn parse(raw: &[u8]) -> Result<Self> {
         let raw = crate::spec::unmarked(raw).context("invalid checks.json")?;
         let plan: Self = serde_json::from_slice(raw).context("invalid checks.json")?;
         let ids: BTreeSet<_> = plan.groups.iter().map(|g| &g.id).collect();
