@@ -2545,3 +2545,23 @@ fn what_fails_with_the_newest_commits_is_found_without_making_a_long_branch_agai
     assert!(objects() - before < 10);
     assert_eq!(f.git(&["rev-parse", "spool/improve"]), head);
 }
+
+/// So nothing stays for good when the loop is killed while they run.
+#[cfg(unix)]
+#[test]
+fn what_tests_print_without_a_change_lies_only_where_a_sweep_finds_it() {
+    let f = Factory::new();
+    let (temp, seen) = (f.root().join("temp"), f.root().join("seen"));
+    fs::create_dir(&temp).unwrap();
+    let look = format!("ls -A {temp:?} >> {seen:?}; {PYTHON} -B check.py");
+    edit(&f.root().join("improve.json"), |program| {
+        program["areas"][0]["test"] = json!(["sh", "-c", look]);
+    });
+    let mut run = f.spool(&["improve", "run", "improve.json"]);
+    assert!(run.env("TMPDIR", &temp).output().unwrap().status.success());
+    let seen = fs::read_to_string(&seen).unwrap();
+    assert!(
+        !seen.is_empty() && seen.lines().all(|name| name.starts_with("spool-")),
+        "{seen}"
+    );
+}

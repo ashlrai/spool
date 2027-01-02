@@ -1777,26 +1777,6 @@ fn an_older_backup_beside_newer_jobs_stops_no_loop() {
     assert!(f.asked(false).len() > asked);
 }
 
-/// So nothing stays for good when the loop is killed while they run.
-#[cfg(unix)]
-#[test]
-fn what_tests_print_without_a_change_lies_only_where_a_sweep_finds_it() {
-    let f = Factory::new();
-    let (temp, seen) = (f.root().join("temp"), f.root().join("seen"));
-    fs::create_dir(&temp).unwrap();
-    let look = format!("ls -A {temp:?} >> {seen:?}; {PYTHON} -B check.py");
-    edit(&f.root().join("improve.json"), |program| {
-        program["areas"][0]["test"] = json!(["sh", "-c", look]);
-    });
-    let mut run = f.spool(&["improve", "run", "improve.json"]);
-    assert!(run.env("TMPDIR", &temp).output().unwrap().status.success());
-    let seen = fs::read_to_string(&seen).unwrap();
-    assert!(
-        !seen.is_empty() && seen.lines().all(|name| name.starts_with("spool-")),
-        "{seen}"
-    );
-}
-
 #[test]
 fn a_red_base_asks_no_writer() {
     let f = Factory::new();
