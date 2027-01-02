@@ -375,18 +375,28 @@ fn noted(note: &Path) -> Option<(i32, Option<bool>)> {
 /// Whether the group that was noted there has ended. Its number can belong to
 /// another program by now.
 pub(crate) fn ended(note: &Path) -> bool {
+    ended_by(note, |group| only_ended(group).unwrap_or(false))
+}
+
+fn ended_by(note: &Path, mut only_ended: impl FnMut(i32) -> bool) -> bool {
     let Some((id, own)) = noted(note) else {
         return false;
     };
-    // SAFETY: signal 0 only asks whether the group is there.
-    if unsafe { libc::killpg(id, 0) } < 0 {
-        return io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+    // None while the group is there.
+    let gone = || {
+        // SAFETY: signal 0 only asks whether the group is there.
+        let there = unsafe { libc::killpg(id, 0) } == 0;
+        (!there).then(|| io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH))
+    };
+    if let Some(gone) = gone() {
+        return gone;
     }
     if own == Some(false) {
         return true;
     }
-    // Whoever started another one and ended during the first look is seen in the second.
-    cfg!(target_os = "linux") && (0..2).all(|_| only_ended(id).unwrap_or(false))
+    // Whoever started another one and ended during the first look is seen in the second. If
+    // somebody took note of the last one right before a look, nothing is seen in it.
+    cfg!(target_os = "linux") && ((0..2).all(|_| only_ended(id)) || gone() == Some(true))
 }
 
 /// When a program began, in a number that stays the same when somebody sets the clock.
@@ -662,4 +672,37 @@ pub(super) fn run(
         signal: std::os::unix::process::ExitStatusExt::signal(&status),
         stdout: output,
     })
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    /// Spool asks for the group first and looks for its programs after that.
+    #[test]
+    fn a_group_whose_end_is_noted_in_between_has_ended() {
+        let mut child = Command::new("true").process_group(0).spawn().unwrap();
+        let group = child.id() as i32;
+        let end = Instant::now() + Duration::from_secs(20);
+        while !only_ended(group).unwrap() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let note = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(note.path(), mark(child.id())).unwrap();
+        assert!(ended_by(note.path(), |group| {
+            child.wait().unwrap();
+            only_ended(group).unwrap()
+        }));
+        // One that works has not.
+        let mut child = Command::new("sleep")
+            .arg("60")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        std::fs::write(note.path(), mark(child.id())).unwrap();
+        let works = !ended(note.path());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(works && ended(note.path()));
+    }
 }
