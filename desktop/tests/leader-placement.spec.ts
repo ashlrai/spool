@@ -230,3 +230,62 @@ test('the avatar hears the arrow keys after a drag, but not those of the system'
   for(const other of ['Control','Alt','Meta'])await page.keyboard.press(other+'+ArrowLeft')
   expect(await box()).toEqual({...dragged,x:dragged.x-16})
 })
+
+for(const [name,small,key,wanted] of [
+  ['width',{width:585,height:700},'ArrowUp',[400,584]],
+  ['height',{width:1000,height:480},'ArrowLeft',[384,600]],
+] as const)test('floating Leader keeps its saved '+name+' during one-axis keyboard resizing',async({page})=>{
+  await page.route(/^https?:\/\//,route=>new URL(route.request().url()).origin==='http://127.0.0.1:1421'?route.fallback():route.abort())
+  const {grip:handle,message}=await opened(page,{version:2,side:'float',orb:false,leader:400,tall:600,spot:[10,10]},small)
+  const saved=()=>page.evaluate(()=>{const {leader,tall}=JSON.parse(localStorage.getItem('spool.layout')!);return [leader,tall]})
+  await expect(handle).toBeVisible()
+  await page.evaluate(()=>{
+    const api=(window as unknown as {__TAURI_INTERNALS__:{invoke:(command:string,frame:{request:{op:string;id:string;message:string}})=>Promise<unknown>},sent:string[]})
+    const invoke=api.__TAURI_INTERNALS__.invoke
+    api.sent=[]
+    api.__TAURI_INTERNALS__.invoke=(command,frame)=>{
+      if(frame.request.op!=='lead')return invoke(command,frame)
+      api.sent.push(frame.request.message)
+      return Promise.resolve({id:frame.request.id,message:frame.request.message,status:'verified'})
+    }
+  })
+  const sent=()=>page.evaluate(()=>(window as unknown as {sent:string[]}).sent)
+  await message.fill('Keep this draft')
+  await message.evaluate((el:HTMLTextAreaElement)=>el.setSelectionRange(10,15))
+  await handle.focus()
+  await handle.press(key)
+  await expect.poll(saved).toEqual(wanted)
+  await page.setViewportSize({width:1440,height:930})
+  await expect.poll(async()=>{
+    const b=(await page.getByRole('complementary',{name:'Leader'}).boundingBox())!
+    return [Math.round(b.width),Math.round(b.height)]
+  }).toEqual(wanted)
+  await page.keyboard.press('ControlOrMeta+l')
+  await expect(message).toBeFocused()
+  await expect(message).toHaveValue('Keep this draft')
+  expect(await message.evaluate((el:HTMLTextAreaElement)=>[el.selectionStart,el.selectionEnd])).toEqual([10,15])
+  expect(await sent()).toEqual([])
+  await page.getByRole('button',{name:'Send message'}).click()
+  await expect.poll(sent).toEqual(['Keep this draft'])
+})
+
+test('floating Leader pointer resize restores the untouched default axis at zero delta',async({page})=>{
+  await page.route(/^https?:\/\//,route=>new URL(route.request().url()).origin==='http://127.0.0.1:1421'?route.fallback():route.abort())
+  const {grip:handle}=await opened(page,{version:2,side:'float',orb:false,leader:null,tall:600,spot:[10,10]},{width:1000,height:700})
+  const shell=page.locator('.shell')
+  await expect(handle).toBeVisible()
+  const b=(await handle.boundingBox())!, x=b.x+b.width/2,y=b.y+b.height/2
+  await page.mouse.move(x,y);await page.mouse.down()
+  await page.mouse.move(x+24,y-16)
+  await expect.poll(()=>shell.evaluate(el=>el.style.getPropertyValue('--leader'))).not.toBe('')
+  await page.mouse.move(x,y-16)
+  await page.mouse.up()
+  await expect.poll(()=>page.evaluate(()=>{const {leader,tall}=JSON.parse(localStorage.getItem('spool.layout')!);return [leader,tall]})).toEqual([null,584])
+  await expect.poll(()=>shell.evaluate(el=>el.style.getPropertyValue('--leader'))).toBe('')
+  // Returning to the starting point must not turn an unset width into a saved pixel value.
+  const next=(await handle.boundingBox())!,nx=next.x+next.width/2,ny=next.y+next.height/2
+  await page.mouse.move(nx,ny);await page.mouse.down()
+  await page.mouse.move(nx+16,ny-16);await page.mouse.move(nx,ny);await page.mouse.up()
+  await expect.poll(()=>page.evaluate(()=>{const {leader,tall}=JSON.parse(localStorage.getItem('spool.layout')!);return [leader,tall]})).toEqual([null,584])
+  await expect.poll(()=>shell.evaluate(el=>el.style.getPropertyValue('--leader'))).toBe('')
+})
