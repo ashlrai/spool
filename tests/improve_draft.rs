@@ -104,6 +104,14 @@ fn each_source_with_a_test_of_its_own_becomes_an_area() {
                 "b-mean: b/mean.py | b/test_mean.py | python3 -m unittest discover -s . -p test_mean.py",
             ],
         ),
+        // That one looks only below its own folder.
+        (
+            &["a/mean.py", "a/test_mean.py", "b/rows.py", "b/test_rows.py"],
+            "python3 -m unittest discover -s a",
+            &[
+                "mean: a/mean.py | a/test_mean.py | python3 -m unittest discover -s a -p test_mean.py",
+            ],
+        ),
         (
             &["src/mean.py", "tests/unit/test_mean.py"],
             "python3 -m pytest -q tests",
@@ -524,4 +532,110 @@ fn a_program_lies_beside_its_pool_and_status_says_what_it_is_for() {
     fs::write(home.join("pool.json"), one.to_string()).unwrap();
     let why = spool(&["improve", "status"])["program"]["why"].clone();
     assert!(why.as_str().unwrap().contains("at least two"), "{why}");
+}
+
+/// `=X` stands for code that a fault can be put into.
+#[test]
+fn a_source_without_a_test_is_an_area_too_where_the_place_of_its_first_one_is_known() {
+    let rows: &[(&[&str], &str, &[&str])] = &[
+        (
+            &[
+                "sums/mean.py",
+                "tests/test_mean.py",
+                "sums/rows.py=X",
+                "sums/names.py",
+                "sums/in/cell.py=X",
+            ],
+            "pytest -q",
+            &[
+                "mean: sums/mean.py | tests/test_mean.py | pytest -q tests/test_mean.py",
+                "cell: sums/in/cell.py | tests/in/test_cell.py | pytest -q tests/in/test_cell.py",
+                "rows: sums/rows.py | tests/test_rows.py | pytest -q tests/test_rows.py",
+            ],
+        ),
+        // Most of the others decide.
+        (
+            &[
+                "a/one.py",
+                "a/b/two.py",
+                "a/b/three.py",
+                "tests/test_one.py",
+                "tests/test_two.py",
+                "tests/b/test_three.py",
+                "tests/test_four.py",
+                "a/b/four.py",
+                "a/b/rows.py=X",
+            ],
+            "pytest",
+            &[
+                "four: a/b/four.py | tests/test_four.py | pytest tests/test_four.py",
+                "three: a/b/three.py | tests/b/test_three.py | pytest tests/b/test_three.py",
+                "two: a/b/two.py | tests/test_two.py | pytest tests/test_two.py",
+                "one: a/one.py | tests/test_one.py | pytest tests/test_one.py",
+                "rows: a/b/rows.py | tests/test_rows.py | pytest tests/test_rows.py",
+            ],
+        ),
+        (
+            &[
+                "package.json",
+                "src/mean.ts",
+                "src/mean.test.ts",
+                "src/view/row.tsx=X",
+                "src/index.ts",
+            ],
+            "npx --no-install vitest run",
+            &[
+                "mean: src/mean.ts | src/mean.test.ts | npx --no-install vitest run src/mean.test.ts",
+                "row: src/view/row.tsx | src/view/row.test.ts | npx --no-install vitest run src/view/row.test.ts",
+            ],
+        ),
+        (
+            &[
+                "go.mod",
+                "mean/mean.go",
+                "mean/mean_test.go",
+                "rows/rows.go=X",
+            ],
+            "go test ./...",
+            &[
+                "mean: mean/mean.go | mean/mean_test.go | go test ./mean",
+                "rows: rows/rows.go | rows/rows_test.go | go test ./rows",
+            ],
+        ),
+        // In these a file is no test before somebody says so, and here no test shows where.
+        (
+            &[
+                "CMakeLists.txt",
+                "src/mean.cpp",
+                "tests/mean_test.cpp",
+                "src/rows.cpp=X",
+                "tool/run.py=X",
+            ],
+            "make test",
+            &["mean: src/mean.cpp | tests/mean_test.cpp | make test"],
+        ),
+    ];
+    for (files, check, wanted) in rows {
+        let text = |name: &&str| name.replace("=X", "=ok = a < 1 or b > 2\n");
+        let files: Vec<_> = files.iter().map(text).collect();
+        let files: Vec<_> = files.iter().map(String::as_str).collect();
+        let f = Factory::with(&files, json!([check]));
+        assert_eq!(f.areas(), *wanted, "{files:?}");
+    }
+    let f = Factory::with(
+        &[
+            "sums/mean.py",
+            "tests/test_mean.py",
+            "sums/rows.py=ok = a < 1 or b > 2\n",
+            "sums/names.py",
+        ],
+        json!(["pytest -q"]),
+    );
+    let (said, program) = f.drafted();
+    assert_eq!(program["areas"][1]["read"], json!(["tests/test_mean.py"]));
+    let left = said["left_out"].to_string();
+    assert!(
+        left.contains("sums/names.py") && !left.contains("sums/rows.py"),
+        "{said}"
+    );
 }
