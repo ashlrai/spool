@@ -96,23 +96,14 @@ struct Issue {
     /// Whether one job already ended without a usable answer to that.
     #[serde(default, skip_serializing_if = "crate::spec::is_false")]
     unsure: bool,
-<<<<<<< HEAD
-    /// The job of its change, and how far that got.
-    change: Option<String>,
-    state: Option<State>,
-    /// The job that was under way for the text before this one. It may not close the issue.
+    /// The repair that was under way for the text before this one. It may not close the issue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     before: Option<String>,
-    /// Whether one job for it already ended without a usable answer.
-    #[serde(default, skip_serializing_if = "crate::spec::is_false")]
-    unheard: bool,
-=======
     #[serde(flatten)]
     made: Made,
     /// What it was split into, if it needs more than one area. Then each of these is a change.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     parts: Vec<Part>,
->>>>>>> origin/main
     /// When somebody was first seen to take it, and who. Zero is the loop itself.
     #[serde(default)]
     taken: Option<(u64, Option<String>)>,
@@ -746,16 +737,20 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
         let text = digest(found.text.as_bytes());
         if issue.text != text {
             // A change for the old text must not close the issue with the new one.
+            let mut before = issue.before.take();
             for made in issue.all() {
                 if let Some(old) = log.iter_mut().find(|c| made.is(&c.job)) {
                     old.issue = None;
+                    if old.broke {
+                        before = Some(old.job.clone());
+                    }
                 }
             }
             *issue = Issue {
                 text,
                 sorted: std::mem::take(&mut issue.sorted),
                 taken: issue.taken.take(),
-                before: issue.change.take().or(issue.before.take()),
+                before,
                 ..Issue::default()
             };
         }

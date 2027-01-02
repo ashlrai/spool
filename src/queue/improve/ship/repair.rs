@@ -221,15 +221,9 @@ impl Request {
     /// meanwhile, so then it is over.
     fn waited(&mut self) -> bool {
         let since = *self.waits_since.get_or_insert_with(store::now);
-<<<<<<< HEAD
-        let over = store::now() >= since + WAITS_FOR;
+        let over = store::went_by(since, WAITS_FOR, store::now());
         if over {
             self.give_up();
-=======
-        self.done = store::went_by(since, WAITS_FOR, store::now());
-        if self.done {
-            self.why = Some("Delivery repair did not land: nobody could begin it for a day".into());
->>>>>>> origin/main
         }
         over
     }
@@ -930,7 +924,7 @@ fn in_line(
         None => Some(store::now()),
         since => since,
     };
-    let late = |since| store::now() >= since + WAITS_FOR;
+    let late = |since| store::went_by(since, WAITS_FOR, store::now());
     let over = request.in_line_since.is_some_and(late) && p.q.take_back(job)?;
     if over {
         let budget = p.q.stored_snapshot(&entry)?.mission.budget;
