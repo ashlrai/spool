@@ -918,6 +918,50 @@ fn without_a_list_of_checks_each_job_has_to_pass_its_own() {
 }
 
 #[test]
+fn a_job_that_takes_a_file_away_lands_without_it() {
+    let p = Project::new();
+    let edits = [
+        ("docs/names.py", "MEAN", "AVERAGE"),
+        ("docs/notes.txt", "Sums.", "Sums, without names."),
+    ];
+    let claim = "import os; assert not os.path.exists('docs/names.py')";
+    p.job("gone", "app", &edits, claim);
+    p.job(
+        "other",
+        "app",
+        &edits[..1],
+        "assert 'AVERAGE' in open('docs/names.py').read()",
+    );
+    let reply = p.0.root().join("gone.reply");
+    let mut answer: Value = serde_json::from_slice(&fs::read(&reply).unwrap()).unwrap();
+    answer["edits"]["docs/names.py"] = Value::Null;
+    fs::write(&reply, answer.to_string()).unwrap();
+    p.0.json(&["work"]);
+    p.0.status("gone", "verified", 1);
+    let told = p.0.json(&["patch", "gone", "--json"]);
+    assert_eq!(told["edits"], answer["edits"]);
+
+    let plan =
+        |args: &[&str]| p.land(&[&["gone", "--plan"], args].concat())["base_check"][0].take();
+    assert_eq!(plan(&[]), json!({"id":"gone","status":"matches_base"}));
+    let done = p.land(&["gone", "other"]);
+    assert_eq!(p.on("spool/ready"), ["gone"], "{done}");
+    let conflict = json!([{"id":"other","files":["docs/names.py"],"with":"gone"}]);
+    assert_eq!(done["left_out_by_conflict"], conflict, "{done}");
+    let files = p.git(&["ls-tree", "-r", "--name-only", "spool/ready", "docs"]);
+    assert_eq!(files, "docs/notes.txt");
+    let onto = plan(&["--onto", "spool/ready"]);
+    assert_eq!(onto, json!({"id":"gone","status":"already_present"}));
+
+    // It was sent back, and its next version leaves the file alone.
+    answer["edits"] = json!({"docs/notes.txt":"Sums and names.\n"});
+    fs::write(&reply, answer.to_string()).unwrap();
+    p.0.invoke(&["revise", "gone", "--id", "stays", "Keep the names."], 0);
+    p.0.json(&["work"]);
+    p.0.status("stays", "failed", 1);
+}
+
+#[test]
 fn two_jobs_that_add_lines_at_the_same_place_both_land() {
     for listed in [true, false] {
         let p = Project::new();
@@ -4261,6 +4305,9 @@ if (root / "hold").exists():
         pass
 text = (root / "text").read_text() if (root / "text").exists() else "ok\n"
 edits = {} if (root / "idle").exists() else {name: text for name in req["writable"]}
+if (root / "gone").exists():
+    edits |= dict.fromkeys((root / "gone").read_text().split())
+    edits = {name: text for name, text in edits.items() if name in req["writable"]}
 if (root / "only").exists():
     edits = {name: text for name, text in edits.items() if name == (root / "only").read_text()}
 print(json.dumps(dict(brief="done", edits=edits)))
@@ -4527,6 +4574,30 @@ fn an_agent_that_opens_the_files_itself_takes_a_job_with_large_ones() {
     q.json(&["add", "wide/m.json", "--id", "long"]);
     shift_ends(&q);
     assert_eq!(q.json(&["status", "long"])["reason"], "no_eligible_route");
+}
+
+#[test]
+fn a_smaller_job_can_take_a_file_of_the_whole_away() {
+    let q = oversized_queue(393_216);
+    fs::write(q.root().join("gone"), "a").unwrap();
+    let check = "from pathlib import Path; \
+                 raise SystemExit(Path('a').exists() or Path('b').read_text()!='ok\\n')";
+    add_checked_job(&q, "wide", [220_000, 220_000], check);
+    shift_ends(&q);
+    q.status("wide", "verified", 2);
+    let last = q.json(&["describe", "wide-join"]);
+    assert_eq!(last["files"], json!(["b"]));
+    let told = q.json(&["patch", "wide", "--json"]);
+    assert_eq!(told["edits"], json!({"a":null,"b":"ok\n"}));
+
+    // Nothing is left that the last one could work on.
+    fs::write(q.root().join("gone"), "a b").unwrap();
+    let check = "from pathlib import Path; raise SystemExit(Path('a').exists())";
+    add_checked_job(&q, "none", [220_000, 220_000], check);
+    shift_ends(&q);
+    q.status("none", "failed", 2);
+    let why = &q.json(&["status", "none"])["why"];
+    assert_eq!(why, "the smaller jobs deleted all of its files");
 }
 
 #[test]

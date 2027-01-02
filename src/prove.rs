@@ -105,6 +105,9 @@ pub struct Options {
     /// The files that a job began with, where the original lacks what an earlier job made.
     #[arg(long, hide = true)]
     began: Option<PathBuf>,
+    /// A file that the change takes out of the project, which the folder alone cannot say.
+    #[arg(long, hide = true)]
+    gone: Vec<String>,
     /// The test command, run on the change and without it.
     #[arg(last = true, required = true)]
     command: Vec<String>,
@@ -674,10 +677,12 @@ impl Proof {
         let plan = tagged("source", checks::committed_plan(source, &files))?;
         let own = tagged("prerequisites", few(here))?;
         let at = |top: &Path, name: &String| (name.clone(), top.join(name));
+        let mut left = files.clone();
+        left.retain(|name, _| !opts.gone.contains(name));
         let mut proof = Self {
             with: tagged(
                 "source",
-                source.with(&files, &own.keys().map(|name| at(here, name)).collect()),
+                source.with(&left, &own.keys().map(|name| at(here, name)).collect()),
             )?,
             command: opts.command.clone(),
             keep: plan
@@ -707,8 +712,8 @@ impl Proof {
             proof.alone = alone(&opts.command, &was, &own, &opts.test_file);
             let back = old::back(&was, &own, &opts.test_file);
             if !back.is_empty() {
-                let left = own.keys().filter(|name| !back.contains_key(*name));
-                let mut paths: BTreeMap<_, _> = left.map(|name| at(here, name)).collect();
+                let own = own.keys().filter(|name| !back.contains_key(*name));
+                let mut paths: BTreeMap<_, _> = own.map(|name| at(here, name)).collect();
                 for (i, (name, text)) in back.iter().enumerate() {
                     if let Some(text) = text {
                         let from = mixed.path().join(format!("old-{i}"));
@@ -716,7 +721,7 @@ impl Proof {
                         paths.insert(name.clone(), from);
                     }
                 }
-                let files = tagged("source", source.with(&files, &paths))?;
+                let files = tagged("source", source.with(&left, &paths))?;
                 let names = old::Names::of(&back, &was, &opts.test_file);
                 proof.old = Some((files, names));
             }
@@ -926,6 +931,9 @@ fn refused(opts: &Options, here: &Path) -> Result<Option<&'static str>> {
                 Err(anyhow::anyhow!("name test files relative to the source")),
             );
         }
+        if opts.gone.contains(name) {
+            return Ok(Some("no-new-test"));
+        }
         let new = tagged(
             "prerequisites",
             fs::read(here.join(path)).context("missing test file"),
@@ -970,7 +978,8 @@ fn only_tests(opts: &Options, here: &Path) -> Result<bool> {
     });
     if let (true, Ok(was), Ok(is)) = (opts.part, &mut was, &is) {
         // It has the whole project, of which only these few are looked at.
-        was.files.retain(|name, _| is.files.contains_key(name));
+        was.files
+            .retain(|name, _| is.files.contains_key(name) || opts.gone.contains(name));
         was.links.retain(|name| is.links.contains(name));
     }
     let (was, is) = (was?, is?);
@@ -1007,7 +1016,7 @@ fn only_tests(opts: &Options, here: &Path) -> Result<bool> {
 fn as_it_began(opts: &Options, began: &Path, here: &Path) -> Result<Folder> {
     let folder = Folder::new()?;
     if opts.part {
-        for name in gather(here)?.files.keys() {
+        for name in gather(here)?.files.keys().chain(&opts.gone) {
             if opts.original.join(name).is_file() {
                 lay(&opts.original, name, folder.path())?;
             }
@@ -1079,7 +1088,8 @@ fn refusal(opts: &Options, old: &mut Vec<String>) -> Result<Option<&'static str>
     let original = &opts.original;
     if opts.part {
         // Another test of the project may fail for reasons of its own.
-        for name in tagged("prerequisites", gather(&here))?.files.keys() {
+        let own = tagged("prerequisites", gather(&here))?.files;
+        for name in own.keys().chain(&opts.gone) {
             if original.join(name).is_file() {
                 tagged("prerequisites", lay(original, name, without.path()))?;
             }
@@ -1151,7 +1161,7 @@ fn before(opts: &Options, here: &Path, most: Option<u64>) -> Vec<String> {
     let tried = || {
         let (mut was, own) = (gather(&opts.original)?.files, gather(here)?.files);
         // Then it has the whole project, and what is not here was not taken out.
-        was.retain(|name, _| !opts.part || own.contains_key(name));
+        was.retain(|name, _| !opts.part || own.contains_key(name) || opts.gone.contains(name));
         let back = old::back(&was, &own, &opts.test_file);
         if back.is_empty() {
             return Ok(vec![]);
@@ -1176,6 +1186,9 @@ fn before(opts: &Options, here: &Path, most: Option<u64>) -> Vec<String> {
 /// Before the first answer, a job has its files as they were. If the tests do not pass on them, and
 /// do in the whole project, no answer can pass either.
 fn runs_here(opts: &Options, project: &Path, here: &Path) -> Result<()> {
+    if !opts.gone.is_empty() {
+        return Ok(());
+    }
     let own = tagged("prerequisites", gather(here))?;
     let same = |(name, text): (&String, &Vec<u8>)| {
         fs::read(opts.original.join(name)).is_ok_and(|was| was == *text)
@@ -1394,6 +1407,7 @@ mod tests {
             seconds: None,
             within: None,
             began: None,
+            gone: vec![],
             parallel: false,
             command: vec!["true".into()],
         };
@@ -1433,6 +1447,7 @@ mod tests {
             seconds: None,
             within: None,
             began: None,
+            gone: vec![],
             parallel: false,
             command: ["sh", "check"].map(str::to_owned).into(),
         };

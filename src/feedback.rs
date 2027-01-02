@@ -2,7 +2,7 @@
 //! gets an arbitrary text channel to a worker, even across a resume.
 use crate::{
     patch,
-    spec::{Map, Mission, Reply},
+    spec::{Map, Mission, Reply, with_edits},
     store::Record,
 };
 use anyhow::{Context, Result, ensure};
@@ -45,7 +45,7 @@ fn with_earlier(
     rec: &Record,
     prior: u8,
     files: &Map<String>,
-    edits: &Map<String>,
+    edits: &Map<Option<String>>,
     mut writer: String,
     mut tell: impl FnMut(&[Value]) -> String,
 ) -> String {
@@ -80,7 +80,7 @@ fn with_earlier(
         let names: Vec<_> = reply
             .edits
             .iter()
-            .filter(|(path, text)| files.get(*path) != Some(*text))
+            .filter(|(path, text)| files.get(*path) != text.as_ref())
             .map(|(path, _)| path)
             .collect();
         if !names.is_empty() {
@@ -91,10 +91,8 @@ fn with_earlier(
 }
 
 /// What a proposal changed. An answer is mostly whole files, too long to repeat.
-fn changed(files: &Map<String>, edits: &Map<String>) -> Option<String> {
-    let mut after = files.clone();
-    after.extend(edits.clone());
-    String::from_utf8(patch::diff(files, &after).ok()?).ok()
+fn changed(files: &Map<String>, edits: &Map<Option<String>>) -> Option<String> {
+    String::from_utf8(patch::diff(files, &with_edits(files, edits)).ok()?).ok()
 }
 
 #[derive(Default)]
