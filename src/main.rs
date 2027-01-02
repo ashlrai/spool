@@ -1031,6 +1031,7 @@ fn app(mut cli: Cli) -> Result<Value> {
             }
             if moved {
                 inbox::by_a_person("write where a factory is")?;
+                let _one = agents::one_edit(state)?;
                 return kit::settle(&path);
             }
             if let Some(id) = disconnect {
@@ -1063,6 +1064,7 @@ fn app(mut cli: Cli) -> Result<Value> {
                     agents::described(&connect).is_empty(),
                     "--connect needs --project REPOSITORY"
                 );
+                let _one = agents::one_edit(state)?;
                 return init::join(&path, &connect, &track);
             }
             let chose = !uses.is_empty();
