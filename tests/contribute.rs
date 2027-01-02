@@ -1019,6 +1019,27 @@ fn what_else_names_the_tests_of_a_project_is_its_check() {
             &[("code.py", "\n"), ("tests/test_code.py", unittest)],
             "python3 -m unittest discover -s tests",
         ),
+        // What only reads the tests does not run them.
+        (
+            &[
+                (
+                    ".github/workflows/ci.yml",
+                    "jobs:\n  a:\n    steps:\n      - run: ruff check tests\n      - run: rake test\n",
+                ),
+                ("tests/code.txt", "\n"),
+            ],
+            "rake test",
+        ),
+        (
+            &[
+                (
+                    ".github/workflows/ci.yml",
+                    "jobs:\n  a:\n    steps:\n      - run: ruff check tests\n",
+                ),
+                ("tests/code.txt", "\n"),
+            ],
+            "",
+        ),
         // That these pass says nothing.
         (&[("code.py", "\n")], ""),
         (&[("lib/code.py", "\n"), ("lib/__init__.py", "\n")], ""),
@@ -1037,7 +1058,8 @@ fn what_else_names_the_tests_of_a_project_is_its_check() {
             fs::write(&stub, RECORDS).unwrap();
             fs::set_permissions(stub, fs::Permissions::from_mode(0o700)).unwrap();
         }
-        let names: Vec<_> = files.iter().map(|(name, _)| *name).collect();
+        let names = files.iter().map(|(name, _)| *name);
+        let names: Vec<_> = names.filter(|name| !name.starts_with('.')).collect();
         let scenario = json!({"issues":[1],"manifests":names});
         let out = lab.invoke(scenario, &["owner/project"], &["--yes"], "", false);
         if label.is_empty() {
