@@ -1,5 +1,6 @@
 // The website in a browser: each visitor gets the right file, and nothing is cut off.
 // It needs desktop/node_modules. Run node --test site/page.test.mjs
+// With SPOOL_PART=2/3 it runs the second of three shares, for computers that deal them out.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -7,7 +8,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { after, describe, test } from 'node:test'
+import { after, describe, test as always } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
 import { persistentReceipts } from './persistent-receipts.mjs'
@@ -20,6 +21,11 @@ import './auth.test.mjs'
 import './cloud/schema.test.mjs'
 import './api/cloud.test.mjs'
 import './api/cloud/grants.test.mjs'
+
+const [part, parts] = (process.env.SPOOL_PART ?? '1/1').split('/').map(Number)
+assert.ok(part >= 1 && part <= parts, `SPOOL_PART is no share: ${process.env.SPOOL_PART}`)
+let named = 0
+const test = (...of) => { if (named++ % parts === part - 1) always(...of) }
 
 const { expect, ...engines } = createRequire(new URL('../desktop/', import.meta.url))('@playwright/test')
 const at = name => fileURLToPath(new URL(name, import.meta.url))
