@@ -682,4 +682,9 @@ what that did to them. So no good change is lost to its format. A `fix` of a che
 `keep`, such as a linter that has to build the project, waits until that check fails on
 GitHub.
 
+The tests of an area have no variables but `PATH` and those that
+[`env`](checks.md#what-the-file-says) names for the checks that read its files, in a job and when Spool
+tries them on the project before it. Go, for example, needs `HOME`. If one is missing, the
+area waits and says what its tests say, and no agent starts.
+
 `spool schema checks` and `spool schema improvement` describe every field.

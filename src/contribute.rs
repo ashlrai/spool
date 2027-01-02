@@ -1247,7 +1247,7 @@ fn passes(
         git(copy.path(), &["add", "--force", "--all"], failed)?;
     }
     let _turn = (!storage::trial(state)).then(|| cores::take(None));
-    let run = || sandbox::run(pool, &check.argv, copy.path(), CHECK_MS);
+    let run = || sandbox::run(pool, &check.argv, copy.path(), CHECK_MS, &[]);
     let out = transport::ends_with_spool(run);
     Ok(out.is_ok_and(|out| out.success))
 }

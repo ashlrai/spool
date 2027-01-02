@@ -20,7 +20,7 @@ mod keeper;
 mod kept;
 mod models;
 mod space;
-pub(crate) use folder::{Folder, reopen, wipe};
+pub(crate) use folder::{Folder, reopen, temp, wipe};
 use keeper::MANY;
 pub(crate) use keeper::{Keeper, trial};
 pub(crate) use models::Shelves;
@@ -304,7 +304,7 @@ fn pass(pool: &Pool, state: &Path, host: &str, free: Option<&str>, seconds: u64)
         json!(ollama)
     );
     if host == LOCAL {
-        for (name, path) in [("WORK", folder::base()), ("TEMP", std::env::temp_dir())] {
+        for (name, path) in [("WORK", folder::base()), ("TEMP", crate::storage::temp())] {
             writeln!(script, "{name} = {}", json!(path.to_string_lossy()))?;
         }
     }

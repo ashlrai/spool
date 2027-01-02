@@ -382,12 +382,14 @@ spool prove --original ../before --test-file test_app.py -- python3 -m unittest
 In Rust, tests often stand in the source file. Name that file. Of what is in it, only the
 items under `#[cfg(test)]` stay, and its code is put back as it was.
 
-The folder before the change needs its packages too. If it lacks some that the changed one
-has, and the tests fail there even with the change in it, Spool says so and calls nothing
-proven. `--failing` is for tests that fail before the change already: it needs no new one
-then. `--shorter` in place of the test files asks for less code. It counts neither what a
-tool put into the folder nor what a link names, and it refuses a change to a test, also to
-one that stands beside the code.
+The tests run without the change in a copy, so they can also fail for want of packages, of a
+submodule or of something beside the folder. Spool puts the change into that copy as well. If
+they fail even then, it says so and calls nothing proven.
+
+`--failing` is for tests that fail before the change already: it needs no new one then.
+`--shorter` in place of the test files asks for less code. It counts neither what a tool put
+into the folder, nor what Git leaves out, nor what a link names. It refuses a change to a
+test, also to one that stands beside the code, and a file of the tests that lost a line.
 
 If the folder holds only a few files of a larger project, `--part` runs the tests without the
 change on the same few, because another test of the project can fail for reasons of its own. A job

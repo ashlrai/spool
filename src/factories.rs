@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     cmp::Reverse,
-    env, fs,
+    fs,
     path::{Path, PathBuf},
     thread,
 };
@@ -130,7 +130,7 @@ fn ask(host: &str) -> Result<Vec<Value>, &'static str> {
     let mut argv = transport::ssh(host);
     argv.push(ASK.into());
     let env = transport::SSH_ENV.map(String::from);
-    let out = transport::invoke(&argv, &env::temp_dir(), &[], 30_000, 1 << 20, &env);
+    let out = transport::invoke(&argv, &crate::storage::temp(), &[], 30_000, 1 << 20, &env);
     let out = out.ok().filter(|out| out.success).ok_or(SILENT)?;
     let said = transport::after_greeting(out.stdout);
     let said: Value = serde_json::from_slice(&said).map_err(|_| SILENT)?;
@@ -193,7 +193,7 @@ fn record(path: &Path, pool: &Pool) -> Result<PathBuf> {
 
 /// Tests keep Spool's own folder in a temporary one as well. There these count.
 fn temporary(pool: &Path, home: &Path) -> bool {
-    let places = [env::temp_dir(), "/tmp".into()];
+    let places = [crate::storage::temp(), "/tmp".into()];
     let within = |path: &Path| {
         places.iter().any(|dir| {
             path.starts_with(dir) || dir.canonicalize().is_ok_and(|dir| path.starts_with(dir))
@@ -443,7 +443,7 @@ mod tests {
 
     #[test]
     fn what_lives_in_a_temporary_folder_is_no_factory_unless_all_of_spool_does() {
-        let temp = env::temp_dir();
+        let temp = std::env::temp_dir();
         let home = Path::new("/home/someone");
         let real = temp.canonicalize().unwrap();
         for dir in [&temp, &real, &PathBuf::from("/tmp")] {

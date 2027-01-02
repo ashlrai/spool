@@ -195,7 +195,7 @@ mod keychain {
         let env = ["HOME".to_owned()];
         transport::invoke(
             &argv,
-            &std::env::temp_dir(),
+            &crate::storage::temp(),
             input.as_bytes(),
             20_000,
             1 << 16,
@@ -982,7 +982,7 @@ fn send(name: &str, to: &str) -> Result<Value> {
     ));
     let env = transport::SSH_ENV.map(String::from);
     let value = json!(vault.value(&name)?).to_string();
-    let here = std::env::temp_dir();
+    let here = crate::storage::temp();
     let out = transport::invoke(&argv, &here, value.as_bytes(), 60_000, 1 << 16, &env)?;
     if !out.success {
         bail!(

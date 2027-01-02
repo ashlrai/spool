@@ -239,7 +239,7 @@ fn needed(rec: &Record) -> Vec<(&str, u64, bool, Option<u64>)> {
                 calls = true;
             }
             "quota_paused" | "dispatch_declined" | "unknown" | "asked" => calls = false,
-            _ if crate::sign_ins::refused(e) => calls = false,
+            "worker_stopped" if crate::credit::unasked(d["stage"].as_str()) => calls = false,
             "joined" if std::mem::take(&mut calls) => {
                 let (ms, at) = (d["elapsed_ms"].as_u64().unwrap_or(0), e["at"].as_u64());
                 match found.iter_mut().find(|(id, ..)| *id == action) {
@@ -968,6 +968,19 @@ mod tests {
             "status":"running","units":1,"events":events,"candidate_sha256":null,"replies":{}
         }))
         .unwrap()
+    }
+
+    /// Its maker refused the model, or the sign-in was over. No agent worked.
+    #[test]
+    fn a_call_that_nobody_took_is_no_job_of_its_agent() {
+        for (stage, counts) in [("no_model", 0), ("signed_out", 0), ("invalid_json", 1)] {
+            let events = json!([
+                event("dispatch", 1, json!({"step":1})),
+                event("worker_stopped", 1, json!({"worker":"fast","stage":stage})),
+                event("joined", 1, json!({"elapsed_ms":40})),
+            ]);
+            assert_eq!(needed(&run("fast", events)).len(), counts, "{stage}");
+        }
     }
 
     #[test]
