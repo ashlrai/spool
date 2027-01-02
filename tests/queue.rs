@@ -4322,6 +4322,8 @@ fn an_oversized_job_splits_and_keeps_the_original_checks() {
     let one = json!({"verified":1});
     let status = factory(&q, &["status"])["queue"].take();
     assert_eq!((&status["counts"], &status["all_counts"]), (&one, &one));
+    // A list of all jobs has the smaller ones too.
+    assert_eq!(status["pieces"], 3);
     assert_eq!(q.json(&["status"])["counts"], one);
     assert_eq!(q.json(&["status", "--all"])["counts"], one);
     let runs = factory(&q, &["activity", "--all"])["runs"].take();
