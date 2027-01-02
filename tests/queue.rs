@@ -758,7 +758,7 @@ fn jobs_land_in_order_and_what_does_not_go_with_the_others_is_left_out() {
     assert_eq!(
         p.git(&["log", "-1", "--format=%an%n%B", "spool/ready"]),
         format!(
-            "Spool\nThe top change is made here\n\nThe top change is made here. It fixes # 3.\n\n\
+            "Spool\nThe top change is made here\n\nIt fixes # 3.\n\n\
              Spool-Job: top\nSpool-Change: {mark}\nWritten-By: a"
         )
     );
