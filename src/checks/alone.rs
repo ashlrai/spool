@@ -1,7 +1,7 @@
 //! The command of a check, for some of its tests alone. What works on one part of a project
 //! needs the answer for that part, and soon.
 use super::{
-    draft::{argv, for_pytest, in_folder, inside, language, one_of},
+    draft::{NOT_YET, argv, for_pytest, in_folder, inside, language, one_of},
     *,
 };
 
@@ -138,11 +138,16 @@ fn narrow(group: &Group, tests: &[&str], repo: &Path) -> Option<Vec<Vec<String>>
         };
         return tests.iter().map(one).collect();
     }
-    let run = &group.run;
+    // Once there is a test, it has to run.
+    let run = match &*group.run {
+        [_, flag, script] if flag == "-c" => script.strip_suffix(NOT_YET).map(argv),
+        _ => None,
+    };
+    let run = &run.unwrap_or_else(|| group.run.clone());
     // A tool sees the names from the folder that it works in. Pytest takes only its settings
     // from there.
-    let settings = after(run, "pytest").is_some_and(|at| run[at..].iter().any(|arg| arg == "-c"));
-    let folder = inside(run).filter(|_| !settings);
+    let settings = after(run, "pytest").filter(|at| run[*at..].iter().any(|arg| arg == "-c"));
+    let folder = inside(run).filter(|_| settings.is_none());
     let folder = folder.map(|folder| format!("{folder}/"));
     let local = |test: &&str| {
         test.strip_prefix(folder.as_deref().unwrap_or(""))
@@ -164,7 +169,10 @@ fn narrow(group: &Group, tests: &[&str], repo: &Path) -> Option<Vec<Vec<String>>
     let (head, tail) = run.split_at(at + 1);
     let at_work = repo.join(folder.as_deref().unwrap_or(""));
     let (mut head, mut tail) = (head.to_vec(), tail.to_vec());
-    if settings && let Some(at) = tail.iter().position(|arg| arg == "-c") {
+    if let Some(at) = tail
+        .iter()
+        .position(|arg| arg == "-c" && settings.is_some())
+    {
         head.extend(tail.drain(at..(at + 2).min(tail.len())));
     }
     let head = &head[..];
@@ -298,7 +306,10 @@ fn script(
     if !one_of(program, "npm pnpm yarn bun") {
         return None;
     }
-    let name = run.last().filter(|name| !name.starts_with('-'))?;
+    // Behind it can stand what the tool is to leave out.
+    let own = run.iter().rposition(|arg| !arg.starts_with('-'))?;
+    let (run, rest) = run.split_at(own + 1);
+    let name = &run[own];
     let says = |at: &str| {
         let at = repo.join(folder.unwrap_or("")).join(at);
         let text = fs::read_to_string(at.join("package.json")).ok()?;
@@ -311,10 +322,17 @@ fn script(
         !script.contains(['&', '|', ';', '$', '`', '"', '\'']) && is_tool(&argv(script))
     };
     // The others hand on all that follows.
-    let more = Vec::from_iter((program == "npm").then(|| "--".to_owned()));
+    let more = (program == "npm" && rest.is_empty()).then(|| "--".to_owned());
+    let more = more.into_iter().chain(rest.iter().cloned());
     let top = says("")?;
     if plain(&top) {
-        return Some([run.to_vec(), more, tests.to_vec()].concat());
+        return Some(
+            run.iter()
+                .cloned()
+                .chain(more)
+                .chain(tests.to_vec())
+                .collect(),
+        );
     }
     if folder.is_some() || !argv(&top).iter().any(|word| one_of(word, EACH)) {
         return None;
@@ -325,8 +343,9 @@ fn script(
     let own = |test: &String| Some(test.strip_prefix(package)?.strip_prefix('/')?.to_owned());
     let own: Vec<_> = tests.iter().map(own).collect::<Option<_>>()?;
     plain(&says(package)?).then_some(())?;
-    let start = [program, in_folder(program), package, "run", name].map(str::to_owned);
-    Some([start.to_vec(), more, own].concat())
+    let start = [program, in_folder(program), package, "run", name];
+    let start = start.into_iter().map(str::to_owned);
+    Some(start.chain(more).chain(own).collect())
 }
 
 /// The commands that run these test files of the project, as few others with them as the tool
@@ -334,10 +353,12 @@ fn script(
 pub(crate) fn alone(plan: &Plan, tests: &[&str], repo: &Path) -> Option<Vec<Vec<String>>> {
     let named = |test: &&str| ((*test).to_owned(), (String::new(), String::new()));
     let files: Files = tests.iter().map(named).collect();
-    let groups = plan
-        .groups
+    // Of the checks for each package only that of the package with these tests.
+    let own = |g: &Group| g.of(tests[0]).unwrap_or_else(|| g.clone());
+    let groups: Vec<_> = plan.groups.iter().filter(|g| g.here()).map(own).collect();
+    let groups = groups
         .iter()
-        .filter(|g| g.here() && select(&files, &g.needs).len() == files.len());
+        .filter(|g| select(&files, &g.needs).len() == files.len());
     let groups: Vec<_> = groups.collect();
     let found = groups
         .iter()

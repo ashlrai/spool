@@ -425,6 +425,57 @@ fn began(_: i32) -> Option<u64> {
     None
 }
 
+/// How often to look at how much memory a command takes. In this time it can take another gigabyte.
+const WEIGH: Duration = Duration::from_millis(200);
+
+/// Whether this group takes more memory than it may: than `most`, or than `half` of all there is
+/// once that is `short`.
+pub(super) fn greedy(group: i32, most: Option<u64>, short: impl Fn() -> bool, half: u64) -> bool {
+    let most = most.or_else(|| short().then_some(half));
+    most.is_some_and(|most| memory(group) > most)
+}
+
+/// How many bytes of memory the programs in this group take.
+#[cfg(target_os = "linux")]
+fn memory(group: i32) -> u64 {
+    let group = group.to_string();
+    // SAFETY: it only reads a number.
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
+    let of = |entry: io::Result<std::fs::DirEntry>| {
+        let stat = std::fs::read(entry.ok()?.path().join("stat")).ok()?;
+        let stat = String::from_utf8_lossy(&stat);
+        let fields = fields(&stat);
+        let own = fields.get(3) == Some(&group.as_str());
+        fields.get(22)?.parse::<u64>().ok().filter(|_| own)
+    };
+    let all = std::fs::read_dir("/proc").into_iter().flatten();
+    all.filter_map(of).sum::<u64>() * page
+}
+
+#[cfg(target_os = "macos")]
+fn memory(group: i32) -> u64 {
+    let mut ids = [0i32; 1024];
+    let size = size_of_val(&ids) as i32;
+    // SAFETY: fills at most the given size with numbers.
+    let count = unsafe { libc::proc_listpgrppids(group, ids.as_mut_ptr().cast(), size) };
+    let of = |id: &i32| {
+        // SAFETY: a plain record of numbers, for which zeros are fine.
+        let mut info: libc::rusage_info_v0 = unsafe { std::mem::zeroed() };
+        let to = (&raw mut info).cast();
+        // SAFETY: fills the record that this version of it names.
+        let told = unsafe { libc::proc_pid_rusage(*id, libc::RUSAGE_INFO_V0, to) };
+        // Also what the system has compressed, and so soon has no place any more.
+        (told == 0).then_some(info.ri_phys_footprint)
+    };
+    let ids = &ids[..(count.max(0) as usize).min(ids.len())];
+    ids.iter().filter_map(of).sum()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn memory(_: i32) -> u64 {
+    0
+}
+
 /// What Linux says of a program after its name, which stands in brackets and can hold
 /// anything: its state, who started it, its group and so on.
 fn fields(stat: &str) -> Vec<&str> {
@@ -557,7 +608,7 @@ pub(super) fn run(
     let mut output = Vec::new();
     let mut buffer = [0; 16384];
     let mut idle = 1;
-    let (mut looked, mut asked) = (start, None);
+    let (mut looked, mut asked, mut weighed) = (start, None, start);
     loop {
         let exited = match group.exited() {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -582,6 +633,16 @@ pub(super) fn run(
             );
         }
         ensure!(!super::stopped(), "stopped");
+        if !exited && end.is_none() && weighed.elapsed() >= WEIGH {
+            let most = match look {
+                Some(Look::Memory(most)) => Some(most),
+                _ => None,
+            };
+            let half = crate::cores::total().map_or(u64::MAX, |all| all / 2);
+            let id = group.child.id() as i32;
+            ensure!(!greedy(id, most, crate::cores::short, half), super::HUGE);
+            weighed = Instant::now();
+        }
         if !exited && let Some(look) = &look {
             look.check(start.elapsed(), end.as_ref())?;
         }

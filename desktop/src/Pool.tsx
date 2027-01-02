@@ -7,7 +7,7 @@ import { shareNow, value as computeValue } from './Compute'
 import { PoolSettings, useSort } from './Customize'
 import type { LayoutState } from './layout'
 import { count, duration, elapsed, formatNum, jobName, jobsOf, readingValid, staleQueue, workerName, workerState, workName, workOf } from './model'
-import { hostIn, hostName, loginOf } from './names'
+import { hostIn, hostName, loginOf, ownLogin } from './names'
 import { outsideOf } from './Outside'
 import { useReportedFacts } from './ReportedFacts'
 import { amount } from './Share'
@@ -248,7 +248,7 @@ const takes=({disk,memory}:Pick<LocalModel,'disk'|'memory'>)=>[memory!=null?byte
 
 /** All there is to know about an account. There is nothing in it to click. */
 export function AccountTip({s,a,now,used,queueCurrent,outside,facts=[]}:{s:Snapshot;a:Account;now:number;used:boolean;queueCurrent:boolean;outside?:ReactNode;facts?:string[]}){
-  const first=s.workers[a.workers[0]],login=first&&loginOf(first.provider,first.peer)
+  const first=s.workers[a.workers[0]],own=first&&ownLogin(first),login=own??(first&&loginOf(first.provider,first.peer))
   // What holds for all limits is said once.
   const same=<K extends 'read_at'|'help'>(key:K)=>a.limits.every(l=>l[key]===a.limits[0][key])?a.limits[0]?.[key]:undefined
   const read=(at:number)=>'Read '+(now-at<60?'just now':roughly(now-at)+' ago')+'. ',at=same('read_at'),help=same('help')
@@ -265,7 +265,7 @@ export function AccountTip({s,a,now,used,queueCurrent,outside,facts=[]}:{s:Snaps
   return <div className="accountTip" data-thread={a.mark??''}>
     <header><AccountMark a={a} size={20}/><span><b>{a.name}</b>
       <small>{a.kind}{a.maker&&a.maker!==a.name&&' from '+a.maker}{a.tool&&a.tool!==a.name&&', through '+a.tool}</small></span></header>
-    {a.state==='signed_out'&&<p className="warn">It needs a sign-in.{login&&' Run '+login+' on '+hostIn(hostName(first.peer))+'.'}</p>}
+    {a.state==='signed_out'&&<p className="warn">It needs a sign-in.{login&&' Run '+login+' on '+hostIn(hostName(own?null:first.peer))+'.'}</p>}
     {a.paused_until&&<p className="warn">A call was refused. Spool uses it again {clock(a.paused_until,now)}, in {duration(a.paused_until-now)}.</p>}
     {a.may_use?.says&&<p>{tidy(a.may_use.says)}</p>}
     {outside}

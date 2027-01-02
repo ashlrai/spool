@@ -681,11 +681,11 @@ fn validate_id(id: &str) -> Result<()> {
 
 /// What the tests of a change have to show.
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Shows {
+pub(crate) enum Shows<'a> {
     /// A new one fails without it.
     New,
-    /// They failed before already.
-    Failing,
+    /// They failed before already. They passed last on this commit, if that is known.
+    Failing(Option<&'a str>),
     /// They are the first ones, and find faults that are put into the code.
     Faults,
 }
@@ -1326,7 +1326,7 @@ impl Queue<'_> {
         Ok(view)
     }
     /// Every job with every field, or what somebody needs for the next step.
-    fn summary(&self, all: bool) -> Result<Value> {
+    fn summary(&self, all: bool, pool_path: &Path) -> Result<Value> {
         let edit = if !all && self.dir.is_dir() {
             self.edit().ok()
         } else {
@@ -1364,7 +1364,8 @@ impl Queue<'_> {
             "units":units,"unreadable":unreadable});
         self.tell_hold(&mut report)?;
         report["jobs"] = Value::Array(jobs);
-        advance::inbox::summarize(self, &mut report, |id| {
+        let pool = read::<Pool>(pool_path).and_then(|pool| hash(&pool)).ok();
+        advance::inbox::summarize(self, pool.as_deref(), &mut report, |id| {
             (!all)
                 .then(|| self.get_at(id, Some(&ledger)).ok())
                 .flatten()
@@ -1499,7 +1500,7 @@ impl Queue<'_> {
         id: &str,
         pool: &Pool,
         mission: &Path,
-        (tests, shows): (&[String], Shows),
+        (tests, shows): (&[String], Shows<'_>),
         note: &str,
         project: Option<([&Path; 3], Option<improve::Lot>, Option<u64>)>,
     ) -> Result<Value> {
@@ -1547,7 +1548,11 @@ impl Queue<'_> {
         }
         match shows {
             Shows::New => {}
-            Shows::Failing => verify.push("--failing".into()),
+            Shows::Failing(passed) => {
+                verify.push("--failing".into());
+                let passed = passed.into_iter();
+                verify.extend(passed.flat_map(|at| ["--passed".into(), at.into()]));
+            }
             Shows::Faults => verify.push("--planted".into()),
         }
         verify.push("--".into());
@@ -1568,7 +1573,7 @@ impl Queue<'_> {
         // On the original files, prove always returns this hint before the first call.
         let hint = match (tests.is_empty(), shows) {
             (true, _) => "not-shorter",
-            (_, Shows::Failing) => "tests-fail",
+            (_, Shows::Failing(_)) => "tests-fail",
             _ => "no-new-test",
         };
         let history = (project.is_some() && !note.is_empty()).then_some((note, hint));
@@ -2232,8 +2237,8 @@ pub(crate) fn busy_files(state: &Path) -> BTreeSet<String> {
 }
 
 /// What the inbox says of plans. One that cannot be read says nothing there.
-pub(crate) fn stopped_plans(state: &Path) -> Map<Value> {
-    advance::inbox::stopped(&Queue::new(state)).unwrap_or_default()
+pub(crate) fn stopped_plans(state: &Path, pool: Option<&str>) -> Map<Value> {
+    advance::inbox::stopped(&Queue::new(state), pool).unwrap_or_default()
 }
 
 pub(crate) fn activity(
@@ -2490,7 +2495,7 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
             }
             Ok(json!({"version":1,"paused":pause}))
         }
-        Command::Status { id: None, all } => queue.summary(all),
+        Command::Status { id: None, all } => queue.summary(all, pool_path),
         Command::Status { id: Some(id), .. } => {
             let active = queue.consumer_active()?;
             let mut view = queue.view(&queue.get(&id)?, &Ledger::load(state)?, active)?;
