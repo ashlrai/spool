@@ -14,6 +14,7 @@ mod schedule;
 mod split;
 mod tree;
 pub(crate) use forecast::forecast;
+mod graph;
 mod group;
 pub(crate) mod notes;
 pub(crate) mod revise;
@@ -55,8 +56,13 @@ pub(crate) const ELSEWHERE: &str = "elsewhere.json";
 
 #[derive(clap::Subcommand)]
 pub enum Command {
-    /// Print the fingerprints of a mission. Runs nothing.
-    Inspect { mission: PathBuf },
+    /// Print the fingerprints of a mission, or what a plan would add. Runs nothing.
+    Inspect {
+        mission: PathBuf,
+        /// What a plan may use. Then the file is such a plan of jobs that wait for each other.
+        #[arg(long, value_name = "LIMITS")]
+        limits: Option<PathBuf>,
+    },
     /// Add a mission with its files as they are now. Safe to repeat.
     Add(Submission),
     /// Fix problems that build on each other, one after another.
@@ -158,6 +164,9 @@ pub struct Submission {
     /// Jobs that have to pass first. It starts from your files with their changes.
     #[arg(long, value_name = "JOB", value_delimiter = ',')]
     after: Vec<String>,
+    /// Add a whole plan of jobs that wait for each other. This file says what it may use.
+    #[arg(long, value_name = "LIMITS", conflicts_with_all = ["group", "workspace", "expect_input", "expect_pool", "expect_definition"])]
+    limits: Option<PathBuf>,
     /// Add it only with this input_sha256, which inspect prints.
     #[arg(long)]
     expect_input: Option<String>,
@@ -1342,13 +1351,33 @@ impl Queue<'_> {
         Ok(v)
     }
 
-    fn add(&self, submission: Submission, pool: &Pool) -> Result<Value> {
-        let id = submission.id.as_deref().context("missing ID")?;
+    /// Whether a person may give a job this name.
+    fn free_name(&self, id: &str) -> Result<()> {
         validate_id(id)?;
         ensure!(!discover::reserved(id), "reserved discovery ID");
         if let Some(job) = split::owner(self, id) {
             bail!("a part of {job} has this name. Use a new ID");
         }
+        Ok(())
+    }
+
+    /// What happens next to jobs that were just added.
+    fn next(&self) -> Result<&'static str> {
+        Ok(if self.paused()? {
+            "The queue is paused. `spool queue resume` allows new jobs again."
+        } else if self.consumer_active()? {
+            "The shift that runs takes it."
+        } else {
+            "`spool queue work --all-in --live` starts a shift."
+        })
+    }
+
+    fn add(&self, submission: Submission, pool: &Pool) -> Result<Value> {
+        if let Some(limits) = &submission.limits {
+            return graph::add(self, &submission, limits, pool);
+        }
+        let id = submission.id.as_deref().context("missing ID")?;
+        self.free_name(id)?;
         let mission = submission.mission.as_ref().context("missing mission")?;
         let mut snapshot = Snapshot::capture(mission, pool)?;
         let identity = &snapshot.identity;
@@ -1380,13 +1409,7 @@ impl Queue<'_> {
         }
         let mut job = self.publish(id.to_owned(), submission.priority, snapshot)?;
         if job["duplicate"] != true {
-            let next = if self.paused()? {
-                "The queue is paused. `spool queue resume` allows new jobs again."
-            } else if self.consumer_active()? {
-                "The shift that runs takes it."
-            } else {
-                "`spool queue work --all-in --live` starts a shift."
-            };
+            let next = self.next()?;
             let next = job["why"].as_str().unwrap_or(next);
             let mut said = format!("{id} is in the queue. {next}");
             if let Some(made) = &workspace {
@@ -2463,9 +2486,13 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                     let text = text.map_or_else(|| queue.said(&job), heard)?;
                     queue.revise(&job, id, &text, &pool)
                 }
-                Command::Inspect { mission } => Ok(serde_json::to_value(
-                    Snapshot::capture(&mission, &pool)?.identity,
-                )?),
+                Command::Inspect { mission, limits } => match limits {
+                    Some(limits) => graph::inspect(&mission, &limits, &pool),
+                    None => {
+                        let identity = Snapshot::capture(&mission, &pool)?.identity;
+                        Ok(serde_json::to_value(identity)?)
+                    }
+                },
                 Command::Work(opts) => work::run(&queue, &pool, pool_path, &opts),
                 Command::Land(options) => land::run(&queue, &pool, options),
                 Command::Schedule(options) => schedule::run(&queue, pool_path, &options),

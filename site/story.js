@@ -31,7 +31,7 @@ function story(canvas) {
   const type = (size, weight = 500) => { ctx.font = `${weight} ${size}px system-ui, sans-serif` }
 
   /* Paint a few beads at a time. Keep the last picture on screen until all marks are ready. */
-  let round = 0, painted = 0
+  let round = 0, painted = 0, marksReady = false
   async function paint() {
     const style = getComputedStyle(document.documentElement), turn = ++round
     color = Object.fromEntries(['paper', 'ink', 'soft', 'line', 'dye', 'behind', 'bead'].map(n => [n, style.getPropertyValue('--' + n).trim()]))
@@ -69,6 +69,7 @@ function story(canvas) {
       await new Promise(requestAnimationFrame)
       if (turn !== round) return
     }
+    marksReady = loaded
     painted = turn
     measure()
   }
@@ -96,6 +97,13 @@ function story(canvas) {
       const box = {x:16,y:8,w:W-32,h:H-16}
       tell(box)
       films = [{el:canvas,W,H,tools,shapes:[tangle(box),map(box),night(box),loop(box)]}]
+      if (marksReady) {
+        const hole=holes[0]
+        size(hole)
+        const box={x:16,y:8,w:W-32,h:H-16}
+        tell(box)
+        films.push({el:one('canvas',hole)??document.createElement('canvas'),hole,W,H,tools,shapes:[tangle(box),loop(box)]})
+      }
     } else if (wide) {
       size(canvas)
       const left = max(...steps.slice(1).map(s => s.getBoundingClientRect().left + 480)) + 46, box = {x: left, y: 96, w: W - left - 48, h: H - 140}
@@ -117,7 +125,7 @@ function story(canvas) {
 
   function placePictures() {
     for (const film of films) if (film.hole) {
-      if (film === films[1] && !calm) {
+      if (film.hole === holes[1] && !calm) {
         const step = steps[1], track = step.parentElement.getBoundingClientRect()
         film.top = track.top + scrollY - parseFloat(getComputedStyle(step).top)
         film.travel = track.height - step.getBoundingClientRect().height
@@ -125,7 +133,7 @@ function story(canvas) {
     }
   }
   const mapAt = film => film.travel > 0 ? clamp((scrollY - film.top) / film.travel) : 1
-  const progressAt = film => film === films[0] ? 1 : film === films[1] ? mapAt(film) :
+  const progressAt = film => film.hole === holes[0] ? 1 : film.hole === holes[1] ? mapAt(film) :
     clamp((scrollY + innerHeight - film.top) / (innerHeight * .75))
 
   function fit(film) {
@@ -415,6 +423,11 @@ function story(canvas) {
     if (painted !== round) return
     if (fresh.length) fit(fresh.shift()) // One for each frame, because a phone is slow.
     let alive = fresh.length > 0
+    const hero = continuous && films[1]
+    if (hero && !fresh.includes(hero) && seen.has(hero.el)) {
+      show(hero,1,now/1000,1)
+      alive=true
+    }
     if (wide || continuous) {
       const position = continuous ? phoneWhere() : where()
       if (position === null) return
@@ -427,7 +440,11 @@ function story(canvas) {
           copy.textContent=body.textContent
         }
       }
-      alive = show(films[0], s, calm ? 0 : now / 1000, clamp((s - 1.55) / .42)) && !calm && seen.has(canvas)
+      const film=films[0]
+      if (!continuous || film.at!==s || seen.has(canvas)) {
+        alive = show(film, s, calm ? 0 : now / 1000, clamp((s - 1.55) / .42)) && !calm && seen.has(canvas) || alive
+        film.at=s
+      }
       if (!root.classList.contains('ready')) root.classList.add('ready')
     } else if (!calm) {
       for (const film of films) {
@@ -672,6 +689,7 @@ function story(canvas) {
   // Whoever asked for less motion can still see it move.
   const play = document.createElement('button')
   play.className = 'button play'
+  Object.assign(play.style,{alignSelf:'start',border:'1.5px solid var(--line)',background:'var(--paper)',color:'var(--dye)'})
   play.textContent = 'Show it moving'
   play.onclick = () => {
     calm = false

@@ -332,9 +332,8 @@ patch alone would not fit. If one of those is left out, `old` lands only if its 
 without it. A shift of an older Spool leaves a job that waits alone, so let the queue run with this
 one.
 
-An agent can split a big task for you, and a list of such jobs can have checks over all of them.
-Read [a big task as jobs that depend on each
-other](advance.md#a-big-task-as-jobs-that-depend-on-each-other).
+To add many such jobs at once, or let an agent write them, put them into one file. Read [a big
+task as jobs that depend on each other](advance.md#a-big-task-as-jobs-that-depend-on-each-other).
 
 ## Send a patch back
 

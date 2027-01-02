@@ -115,6 +115,18 @@ fn list(names: &[&str]) -> String {
     }
 }
 
+/// Whether the check of a job that waits can tell its change from those that it began with.
+pub(super) fn tells_apart(id: &str, snapshot: &Snapshot, pool: &Pool) -> Result<()> {
+    let verify = &snapshot.mission.verify;
+    let proves = crate::upkeep::ours(&verify[0]) && verify.get(1).is_some_and(|w| w == "prove");
+    ensure!(
+        !proves || pool.check_inside.is_none(),
+        "in a sandbox `spool prove` cannot tell the change of {id} from the ones it waits for. \
+         Write a check that fails until {id} is done, or use a pool without `check_inside`"
+    );
+    Ok(())
+}
+
 /// Lets a new job wait for these.
 pub(super) fn wait_for(
     q: &Queue,
@@ -126,13 +138,7 @@ pub(super) fn wait_for(
     if named.is_empty() {
         return Ok(());
     }
-    let verify = &snapshot.mission.verify;
-    let proves = crate::upkeep::ours(&verify[0]) && verify.get(1).is_some_and(|w| w == "prove");
-    ensure!(
-        !proves || pool.check_inside.is_none(),
-        "in a sandbox `spool prove` cannot tell the change of {id} from the ones it waits for. \
-         Write a check that fails until {id} is done, or use a pool without `check_inside`"
-    );
+    tells_apart(id, snapshot, pool)?;
     ensure!(
         named.len() <= MOST,
         "a job can wait for up to {MOST} others"
