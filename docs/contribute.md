@@ -150,11 +150,12 @@ it is [`spool check`](checks.md). Elsewhere it is `cargo test --locked`, `go tes
 project has first, or what you write after `--`. It has
 no network and 30 minutes.
 
-What Cargo, Go and npm need for it is loaded before, into a folder of its own that goes away again
-afterwards. It comes only from crates.io, the registry of npm or through the usual proxy of Go.
-That happens away from the settings of the project, and starts nothing of it or of a package. A
-project that takes something straight from a repository, or a project in Node without the lock
-file of npm, gets none of this. Whoever said yes to `--weekly` before
+What Cargo, Go, npm and Python need for it is loaded before, into a folder of its own that goes
+away again afterwards. It comes only from crates.io, PyPI, the registry of npm or through the usual
+proxy of Go. That happens away from the settings of the project, and starts nothing of it or of a
+package. A project that takes something straight from a repository, or a project in Node without the
+lock file of npm, gets none of this. For Python, Spool reads `pyproject.toml`, `setup.cfg` and the
+files with requirements, and takes only packages that nobody has to build first. Whoever said yes to `--weekly` before
 Spool could do it says so again to allow it.
 
 A check says less if the change also changed what it runs. So the pull request names each file

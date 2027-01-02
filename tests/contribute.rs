@@ -844,14 +844,14 @@ fn detected_checks_run_in_manifest_order_unless_overridden() {
         ]);
     for (project, override_check) in cases {
         let lab = Lab::new();
-        let names = project.iter().map(|(name, ..)| *name);
-        let names: Vec<_> = names.chain(["Cargo.lock"]).collect();
+        let names: Vec<_> = project.iter().map(|(name, ..)| *name).collect();
         let source = lab.dir().join("source");
         for (name, content, ..) in project {
             fs::write(source.join(name), content).unwrap();
         }
-        // Without packages there is nothing to load.
-        fs::write(source.join("Cargo.lock"), "version = 4\n").unwrap();
+        // A project with such a folder of its own gets no packages.
+        fs::create_dir(source.join(".spool-packages")).unwrap();
+        fs::write(source.join(".spool-packages/own"), "").unwrap();
         git(&source, &["add", "--all"]);
         lab.rules("Run the detected check.\n");
         for (_, _, _, command) in manifests {
@@ -899,19 +899,22 @@ with (root / "detected").open("a") as log:
     }
 }
 
-/// A stand-in for Cargo, Go and npm. Each loads one package, outside of the project, and no test passes
-/// without it. A test takes it away afterwards, and the next one has to get its own.
+/// A stand-in for Cargo, Go, npm and Python. Each loads one package, outside of the project, and no
+/// test passes without it. A test takes it away afterwards, and the next one has to get its own.
 const PACKAGES: &str = r#"#!/usr/bin/env python3
 import json, os, sys
 from pathlib import Path
 
 root, tool, args = Path(__file__).parent, Path(sys.argv[0]).name, sys.argv[1:]
 with (root / "detected").open("a") as log:
-    print(tool, *[arg for arg in args if "/" not in arg or arg == "./..."], file=log)
+    words = [arg for arg in args if "/" not in arg and "\n" not in arg or arg == "./..."]
+    print(tool, *words, file=log)
 assert "GH_TOKEN" not in os.environ and "PRIVATE_ENV" not in os.environ
 home = {"cargo": "CARGO_HOME", "go": "GOMODCACHE"}.get(tool)
 kept = Path(os.environ[home]) if home else Path.cwd() / "node_modules"
-if args[0] in ("fetch", "mod", "ci"):
+if tool == "python":
+    kept = Path(args[3] if args[1] == "-c" else ".spool-packages/python").absolute()
+if args[0] in ("fetch", "mod", "ci", "-I"):
     # Settings of the project can name programs, so they are not in reach.
     assert not any(Path(name).exists() for name in (".cargo", ".npmrc", "code"))
     if tool == "cargo":
@@ -920,8 +923,11 @@ if args[0] in ("fetch", "mod", "ci"):
         (project / "Cargo.lock").write_text("version = 4\n")
     elif tool == "go":
         assert Path("go.mod").is_file() and os.environ["GOVCS"] == "*:off"
-    else:
+    elif tool == "npm":
         assert json.loads(Path("libs/a/package.json").read_text())
+    else:
+        assert sorted(os.listdir()) == ["pyproject.toml", "requirements"]
+        assert os.environ["PIP_CONFIG_FILE"] == "/dev/null"
     kept.mkdir(parents=True)
     (kept / "left").write_text("1")
     (kept / "own").symlink_to("../libs/a")
@@ -930,6 +936,7 @@ else:
     assert tool != "cargo" or Path("Cargo.lock").is_file()
     # A member of a workspace is the one of this copy, with what changed in it.
     assert tool != "npm" or (kept / "own/package.json").resolve().is_relative_to(Path.cwd())
+    assert tool != "python" or os.environ["PYTHONPATH"].split(":")[-1] == str(kept)
     (kept / "left").unlink()
 "#;
 
@@ -978,6 +985,22 @@ fn the_packages_of_a_project_are_there_before_its_check() {
             ],
             &[ci, "npm test", "npm test"],
         ),
+        (
+            &[
+                ("conftest.py", "raise SystemExit\n"),
+                (
+                    "pyproject.toml",
+                    "[project]\nname = \"a\"\ndependencies = [\"left\"]\n",
+                ),
+                ("requirements/test.txt", "left\n"),
+                ("setup.py", "raise SystemExit\n"),
+            ],
+            &[
+                "python -I -c pytest",
+                "python -m pytest",
+                "python -m pytest",
+            ],
+        ),
         // Only a registry is asked. Without the package the check fails, as it did before.
         (
             &[("Cargo.toml", "[package]\n"), ("Cargo.lock", &other)],
@@ -1003,7 +1026,7 @@ fn the_packages_of_a_project_are_there_before_its_check() {
         }
         git(&lab.dir().join("source"), &["add", "--all"]);
         lab.rules("Run the tests.\n");
-        for tool in ["cargo", "go", "npm"] {
+        for tool in ["cargo", "go", "npm", "python"] {
             let at = lab.dir().join(tool);
             fs::write(&at, PACKAGES).unwrap();
             fs::set_permissions(at, fs::Permissions::from_mode(0o700)).unwrap();
@@ -1012,7 +1035,13 @@ fn the_packages_of_a_project_are_there_before_its_check() {
         let names: Vec<_> = names.filter(|name| !name.starts_with('.')).collect();
         let scenario = |issue| json!({"issues":[issue],"manifests":names});
         let project = &["owner/project"];
-        let result = report(&lab.invoke(scenario(1), project, &["--yes"], "", false));
+        // `python3` runs these stand-ins themselves, so this one is a command of their own.
+        let own = match runs[0].starts_with("python") {
+            true => &["--", "python", "-m", "pytest"][..],
+            false => &[],
+        };
+        let options = [&["--yes"], own].concat();
+        let result = report(&lab.invoke(scenario(1), project, &options, "", false));
         assert_eq!(lab.records("detected"), runs, "{result}");
         let passes = runs.len() > 1;
         assert_eq!(
@@ -1028,7 +1057,7 @@ fn the_packages_of_a_project_are_there_before_its_check() {
         lab.yes(project);
         let yes = lab.dir().join(".spool/leftovers.json");
         let mut said: Value = serde_json::from_slice(&fs::read(&yes).unwrap()).unwrap();
-        said["check"] = json!([]);
+        said["check"] = json!(own.get(1..).unwrap_or_default());
         fs::write(yes, said.to_string()).unwrap();
         fs::remove_file(lab.dir().join("detected")).unwrap();
         let round = lab.round(scenario(2));
