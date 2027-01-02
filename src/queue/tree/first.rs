@@ -18,6 +18,19 @@ pub(in crate::queue) struct Line {
     steps: Vec<(usize, String)>,
     /// Where the branch began.
     start: (usize, String),
+    base: String,
+    /// Whether one of the states was not plain to make.
+    clash: bool,
+    /// `base` with the first change, with the first two and so on, all made once more. None if
+    /// they lead to something else than the branch.
+    again: Option<Option<Vec<String>>>,
+}
+
+/// A search can run beside the loop, and both look in the same folder.
+fn turn() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    TURN.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl Line {
@@ -40,6 +53,9 @@ impl Line {
             anchors: vec![first],
             steps: vec![],
             start: (0, end.into()),
+            base: base.into(),
+            clash: false,
+            again: None,
         };
         line.walk(tree, 0, &known, &own)?;
         // What a merge left out makes no difference to any of the states.
@@ -91,16 +107,32 @@ impl Line {
         }
         let (up, to) = self.anchors[at].up.clone().context("a state")?;
         let whole = self.anchor(tree, up)?;
-        let made = tree.undo(&whole, &self.anchors[up].end, &to)?;
+        let made = tree.undo(&whole, &self.anchors[up].end, &to, &mut self.clash)?;
         self.anchors[at].made = Some(made.clone());
         Ok(made)
     }
 
     /// The branch without so many of its newest changes.
     fn without(&mut self, tree: &Tree, newest: usize) -> Result<String> {
+        if let Some(Some(all)) = &self.again {
+            let at = (all.len() - newest).checked_sub(1);
+            return Ok(at.map_or(&self.base, |at| &all[at]).clone());
+        }
         let (at, to) = self.steps.get(newest).unwrap_or(&self.start).clone();
         let whole = self.anchor(tree, at)?;
-        tree.undo(&whole, &self.anchors[at].end, &to)
+        let made = tree.undo(&whole, &self.anchors[at].end, &to, &mut self.clash)?;
+        if !self.clash || self.again.is_some() {
+            return Ok(made);
+        }
+        // Whatever settles what clashes, nobody ever had these files. All changes one after the
+        // other do lead there, and take longer.
+        let whole = self.anchors[0].made.clone().context("the whole branch")?;
+        let changes: Vec<_> = self.steps.iter().rev().map(|(_, id)| id.clone()).collect();
+        let turn = turn();
+        let beside = tree.beside("searching", &self.base)?;
+        self.again = Some(beside.once_more(&self.base, &changes, &whole)?);
+        drop(turn);
+        self.without(tree, newest)
     }
 
     pub(in crate::queue) fn len(&self) -> usize {
@@ -224,15 +256,12 @@ impl Tree {
     /// `whole` without what the branch did between two commits. The rest stays, such as the
     /// project's newest commits. Where both changed the same lines, only what is plain to find
     /// goes, and the rest stays there, too: what the branch did was left out already.
-    fn undo(&self, whole: &str, from: &str, to: &str) -> Result<String> {
+    /// Then it is a `clash`.
+    fn undo(&self, whole: &str, from: &str, to: &str, clash: &mut bool) -> Result<String> {
         if from == to {
             return Ok(whole.to_owned());
         }
-        // A search can run beside the loop.
-        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _turn = TURN
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _turn = turn();
         // To Git, both came out of `from`. One of them only takes back what is in between.
         let commit = |files: &str, on: &str| {
             self.text(&["commit-tree", files, "-p", on, "-m", "Look for the cause"])
@@ -246,6 +275,7 @@ impl Tree {
         };
         if !merge(&[])? {
             let found = settled(&beside.dir, None, land::back)?;
+            *clash |= found.iter().any(Option::is_none);
             beside.clear(&ours)?;
             if !merge(&["-X", "ours"])? {
                 // Only one of them still has the file.

@@ -2330,6 +2330,44 @@ pub(super) mod tests {
         Ok(())
     }
 
+    /// The same words stand above each of them, so nobody can tell which ones to take back.
+    #[test]
+    fn the_change_that_breaks_something_is_found_between_the_same_words() -> Result<()> {
+        let long = Long::new()?;
+        let file = |names: &[&str]| {
+            let all = names.iter().map(|name| {
+                format!("\n    # As the others do.\n    def {name}(self):\n        return 1\n")
+            });
+            format!("class Sums:\n    pass\n{}", all.collect::<String>())
+        };
+        let land = |title, names: &[&str]| long.change(title, &[("sums.py", &file(names))]);
+        let base = long.upstream(&[("sums.py", &file(&[]))])?;
+        long.tree.take(&base)?;
+        let first = land("First", &["one"])?;
+        let wrong = land("Wrong", &["one", "wrong"])?;
+        land("Next", &["one", "wrong", "two"])?;
+        land("Last", &["one", "wrong", "two", "three"])?;
+        assert_eq!(
+            long.tree.leave_out(&base, std::slice::from_ref(&first))?,
+            [first]
+        );
+        let (head, left) = (long.tree.head()?, ["wrong", "two", "three"]);
+        assert_eq!(long.read("sums.py"), file(&left));
+
+        let found = long.tree.first(&base, &head, &|commit| {
+            let text = long.tree.text(&["show", &format!("{commit}:sums.py")])?;
+            // The branch had just these files, one after the other.
+            assert!(
+                (0..=3).any(|n| file(&left[..n]).trim_end() == text),
+                "{text}"
+            );
+            Ok(text.contains("wrong"))
+        })?;
+        assert_eq!(found, Some(wrong));
+        assert_eq!(long.tree.head()?, head);
+        Ok(())
+    }
+
     #[test]
     fn the_change_that_breaks_something_is_found_from_a_few_states() -> Result<()> {
         let long = Long::new()?;
