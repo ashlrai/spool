@@ -4,7 +4,7 @@
 mod repair;
 
 use super::{Change, Idea, Program, Queue, State, Tree, code, line, look, unlinked};
-use crate::queue::tree::{Landing, Line, ORDER, mentions};
+use crate::queue::tree::{Landing, Line, ORDER, jobs, mentions};
 use crate::{
     accounts::{self, Whose},
     checks,
@@ -494,6 +494,9 @@ struct Held {
     /// The project's own folder has it too, and the loop begins with what is there.
     here: bool,
 }
+
+/// Why a change of ours counts as refused once a person took it out by force.
+const TAKEN_OUT: &str = "Somebody took it out of the project by force.";
 
 /// In the folder of the loop, once a person said that its branch may begin anew.
 pub(super) const ANEW: &str = "anew";
@@ -1578,36 +1581,11 @@ impl<'a> Hub<'a> {
     }
 
     /// What this commit would bring back that somebody took out of the branch there by
-    /// force, by its titles. Our own changes may go out again.
+    /// force, by its titles.
     fn brings_back(&self, d: &Delivery, commit: &str) -> Result<BTreeSet<String>> {
-        let there = self.there();
-        let mut back = BTreeSet::new();
-        if d.rewritten.is_empty() || commit.is_empty() {
-            return Ok(back);
-        }
-        let with = self.tree.made(&format!("{there}..{commit}"))?;
-        let with: BTreeSet<_> = with.into_iter().map(|(change, _)| change).collect();
-        for was in &d.rewritten {
-            let gone = self.tree.made(&format!("{there}..{was}"))?.into_iter();
-            let gone = gone
-                .filter(|(change, text)| with.contains(change) && !text.contains("\nSpool-Job: "));
-            let mut gone: Vec<_> = gone.collect();
-            // Most of it can be there with other commits. A person looks for the rest.
-            let args = ["rev-list", "--cherry-pick", "--right-only", "--no-merges"];
-            let only = self
-                .tree
-                .text(&[&args[..], &[&format!("{there}...{was}")]].concat())?;
-            let only: BTreeSet<_> = only.lines().collect();
-            if gone
-                .iter()
-                .any(|(change, _)| only.contains(change.as_str()))
-            {
-                gone.retain(|(change, _)| only.contains(change.as_str()));
-            }
-            let title = |text: &str| line(text.lines().next().unwrap_or_default(), 100);
-            back.extend(gone.iter().map(|(_, text)| title(text)));
-        }
-        Ok(back)
+        let back = taken_out(self.tree, &self.there(), &d.rewritten, commit)?;
+        let title = |text: &str| line(text.lines().next().unwrap_or_default(), 100);
+        Ok(back.iter().map(|text| title(text)).collect())
     }
 
     /// Look at where the branch there is, and whether nothing may go out because ours still
@@ -3217,6 +3195,31 @@ pub fn finish(dir: &Path, progress: &mut super::Progress, watch: &mut Watch) {
     }
 }
 
+/// What this commit has that was in one of the `rewritten` ends of the branch `there`, and that
+/// somebody took out of it by force: what each of these changes says about itself.
+fn taken_out(tree: &Tree, there: &str, rewritten: &[String], commit: &str) -> Result<Vec<String>> {
+    let mut back = vec![];
+    if rewritten.is_empty() || commit.is_empty() {
+        return Ok(back);
+    }
+    let with = tree.made(&format!("{there}..{commit}"))?;
+    let with: BTreeSet<_> = with.into_iter().map(|(change, _)| change).collect();
+    for was in rewritten {
+        // Most of it can be there with other commits. A person looks for the rest.
+        let args = ["rev-list", "--cherry-pick", "--right-only", "--no-merges"];
+        let only = tree.text(&[&args[..], &[&format!("{there}...{was}")]].concat())?;
+        let only: BTreeSet<_> = only.lines().collect();
+        let only = |(change, _): &(String, String)| only.contains(change.as_str());
+        let mut gone = tree.made(&format!("{there}..{was}"))?;
+        gone.retain(|one| with.contains(&one.0));
+        // Our own change that is there with another commit may go out again.
+        let all = !gone.iter().any(only);
+        gone.retain(|one| only(one) || all && jobs(&one.1).next().is_none());
+        back.extend(gone.into_iter().map(|(_, text)| text));
+    }
+    Ok(back)
+}
+
 /// Begin our branch anew, if a person said so because of what somebody took out of the
 /// one that it goes to. Nothing else may be on its way to it now.
 pub fn anew(
@@ -3231,12 +3234,20 @@ pub fn anew(
     }
     let d = &mut progress.delivery;
     if d.held.is_some() {
-        match tree.anew(&d.there) {
-            Ok(moved) => {
+        let out = taken_out(tree, &d.there, &d.rewritten, "HEAD").map(|gone| {
+            let jobs = gone.iter().flat_map(|text| jobs(text));
+            jobs.map(str::to_owned).collect::<BTreeSet<_>>()
+        });
+        match out.and_then(|out| Ok((tree.anew(&d.there, &out)?, out))) {
+            Ok((moved, out)) => {
                 for (old, new) in moved {
                     let mut log = progress.log.iter_mut();
                     if let Some(change) = log.find(|c| c.commit.as_ref() == Some(&old)) {
-                        if new.is_none() {
+                        if out.contains(&change.job) {
+                            // So no agent is asked for the same again.
+                            change.turn(State::Refused);
+                            change.why = Some(TAKEN_OUT.into());
+                        } else if new.is_none() {
                             change.state = State::Overtaken;
                         }
                         change.commit = new;
