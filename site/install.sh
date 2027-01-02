@@ -133,6 +133,7 @@ main() {
   trap 'rm -rf "$room" ${new:+"$new"}' EXIT
   # At Ctrl-C, the sh of Debian and Ubuntu does the line above only if it ends by itself.
   trap 'exit 1' HUP INT TERM
+  here=$PWD
   cd "$room"
   curl -fsSL --retry 3 -o SHA256SUMS "$from/latest/download/SHA256SUMS" ||
     stop "Cannot read the newest release. Try again later, or see $from"
@@ -220,7 +221,14 @@ main() {
     fi
   fi
   if python; then
-    echo "See it work, without an account: spool up spool-demo"
+    # The demo will run where the person started, outside the download folder.
+    demo=spool-demo
+    n=1
+    while [ -L "$here/$demo" ] || [ -e "$here/$demo" ]; do
+      n=$((n + 1))
+      demo=spool-demo-$n
+    done
+    echo "See it work, without an account: spool up $demo"
   else
     echo "Spool is installed. Install Python 3.9 or newer before running the demo or the adapters."
   fi
