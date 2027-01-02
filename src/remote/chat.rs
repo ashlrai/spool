@@ -3,8 +3,8 @@
 //! way to remove it. The adapter only moves text. Everything a message can do
 //! is decided here.
 use super::{
-    Device, LISTED, Pairing, Server, begins, digest, edit, invite, load, now, picture, secret,
-    short, spaced, stills, tidy,
+    Coming, Device, LISTED, Pairing, SOON, Server, begins, digest, edit, invite, load, now,
+    picture, secret, short, spaced, stills, tidy,
 };
 use crate::{
     inbox::{Said, tell},
@@ -1035,7 +1035,7 @@ impl Server {
             *self.cache.lock().expect("remote cache") = None;
             let said = self.obey(what, &device);
             *self.cache.lock().expect("remote cache") = None;
-            self.reply(line, &message, &device, said);
+            self.reply(line, message, device, said);
             return;
         }
         // An answer can take minutes. "Stop" must still work meanwhile.
@@ -1051,21 +1051,67 @@ impl Server {
             });
             let said = server.consult(message.text.clone(), &device);
             done.store(true, Ordering::Release);
-            // It may have been unlinked meanwhile. Then the answer is not for it.
-            let still = server.linked(line.service, &message.sender);
-            if still.is_some_and(|d| d.id == device.id) {
-                server.reply(&line, &message, &device, said);
-            }
+            server.reply_late(&line, message, device, said);
         });
     }
 
-    fn reply(&self, line: &Line, message: &Message, device: &Device, said: Result<Words>) {
+    fn reply(
+        self: &Arc<Self>,
+        line: &Arc<Line>,
+        message: Message,
+        device: Device,
+        said: Result<Words>,
+    ) {
         let said = said.unwrap_or_else(|err| short(&err).into());
         let mut row = json!({"chat":message.chat, "text":said.text, "reply":message.id});
         if let Some(answers) = said.list {
             self.lists(&device.id, "list", answers, &mut row);
         }
         line.write(&row);
+        if let Some(later) = said.later {
+            let (server, line) = (self.clone(), line.clone());
+            thread::spawn(move || {
+                let said = later(&server);
+                *server.cache.lock().expect("remote cache") = None;
+                server.reply_late(&line, message, device, said);
+            });
+        }
+    }
+
+    /// It may have been unlinked meanwhile. Then the answer is not for it.
+    fn reply_late(
+        self: &Arc<Self>,
+        line: &Arc<Line>,
+        message: Message,
+        device: Device,
+        said: Result<Words>,
+    ) {
+        let still = self.linked(line.service, &message.sender);
+        if still.is_some_and(|d| d.id == device.id) {
+            self.reply(line, message, device, said);
+        }
+    }
+
+    /// What to say once this has ended. Until then, if it takes longer, that it has begun.
+    fn in_time(
+        &self,
+        coming: Coming,
+        end: impl FnOnce(&Self) -> Result<Words> + Send + 'static,
+    ) -> Result<Words> {
+        match coming.recv_timeout(SOON) {
+            Ok(done) => done.and_then(|_| {
+                *self.cache.lock().expect("remote cache") = None;
+                end(self)
+            }),
+            Err(_) => Ok(Words {
+                text: "It has begun. You hear here what comes of it.".into(),
+                list: None,
+                later: Some(Box::new(move |server| {
+                    coming.recv()??;
+                    end(server)
+                })),
+            }),
+        }
     }
 
     /// A linked chat can be sent a new code. It uses the code up and stays linked.
@@ -1172,14 +1218,16 @@ impl Server {
             Order::Jobs => jobs_text(&self.state_now()?),
             Order::Inbox => return Ok(asks(&tell::all(&self.inbox()?))),
             Order::Answer(ids, answer) => {
-                self.settle(&ids, Said::Answer(answer), device)?;
-                *self.cache.lock().expect("remote cache") = None;
-                return Ok(asks(&tell::all(&self.inbox()?)).after("Done\n\n"));
+                let coming = self.settling(&ids, Said::Answer(answer), device)?;
+                return self.in_time(coming, |server| {
+                    Ok(asks(&tell::all(&server.inbox()?)).after("Done\n\n"))
+                });
             }
             Order::Step(turn, n) => {
-                let on = self.step(&turn, n, false, device)?["goes_on"] == true;
-                let left = self.offers(&self.turn(&turn)?);
-                return Ok(left.after(if on { "It has begun" } else { "Done" }));
+                let coming = self.stepping(&turn, n, false, device)?;
+                return self.in_time(coming, move |server| {
+                    Ok(server.offers(&server.turn(&turn)?).after("Done"))
+                });
             }
             Order::Unclear(turn) => {
                 let why = "It is not clear which list that is from, so nothing was done. This is \
@@ -1295,7 +1343,10 @@ impl Server {
             true => String::new(),
             false => format!("\n\n{}\n\nSend a number to do that", rows.join("\n")),
         };
-        Words { text, list }
+        Words {
+            list,
+            ..text.into()
+        }
     }
 
     fn consult(&self, text: String, device: &Device) -> Result<Words> {
@@ -1437,11 +1488,18 @@ fn herald(server: &Weak<Server>) {
 struct Words {
     text: String,
     list: Option<Vec<Value>>,
+    /// What to wait for, and to say after that.
+    later: Option<Later>,
 }
+type Later = Box<dyn FnOnce(&Server) -> Result<Words> + Send>;
 
 impl From<String> for Words {
     fn from(text: String) -> Self {
-        Self { text, list: None }
+        Self {
+            text,
+            list: None,
+            later: None,
+        }
     }
 }
 
@@ -1526,8 +1584,8 @@ fn asked(notice: &Value) -> String {
 /// What waits, with the answers that have a number in it.
 fn asks(notice: &Value) -> Words {
     Words {
-        text: asked(notice),
         list: Some(answers(notice)),
+        ..asked(notice).into()
     }
 }
 

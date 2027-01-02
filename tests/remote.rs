@@ -2457,6 +2457,31 @@ fn a_number_after_an_answer_that_got_lost_does_nothing_else() {
 }
 
 #[test]
+fn a_chat_hears_what_came_of_an_answer_that_took_long() {
+    let mut factory = linked();
+    factory.serve(&["--chat-adapter", "chat.py"]);
+    let chat = Chat(&factory);
+    factory.json(&["ask", "Is it Monday?", "--from", "claude"]);
+    assert!(chat.ask("inbox").contains("1: You decide"));
+    // What the answer does stands still for longer than a chat waits.
+    let turn = fs::File::create(factory.root().join(".spool/turns.lock")).unwrap();
+    turn.lock().unwrap();
+    let said = chat.pick("1");
+    assert!(said.starts_with("It has begun."), "{said}");
+    // Somebody else settled it, so this one fails in the end.
+    let file = factory.root().join(".spool/inbox.json");
+    let mut book: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    for question in book["questions"].as_object_mut().unwrap().values_mut() {
+        question["answer"] = json!([Chat::now(), "no"]);
+    }
+    fs::write(&file, book.to_string()).unwrap();
+    let before = chat.replies().len();
+    drop(turn);
+    factory.until("the end", || chat.replies().len() > before);
+    assert_eq!(chat.replies()[before].1, "this is settled already");
+}
+
+#[test]
 fn a_chat_hears_how_much_waits_but_never_what_and_a_number_answers_it() {
     let mut factory = Factory::new(&[]);
     let mut server = factory.server.take().unwrap();
