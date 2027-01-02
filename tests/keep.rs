@@ -2,6 +2,8 @@
 //! release that is made here. GitHub, `gh`, `open` and `ssh` are stand-ins that
 //! are found first. No network, no account and no home folder of a person.
 #![cfg(unix)]
+mod support;
+
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -869,6 +871,34 @@ fn a_link_that_stops_the_update_is_named_and_not_looked_at_every_quarter_of_an_h
 }
 
 #[test]
+fn a_factory_that_nobody_can_open_is_named() {
+    let computer = Computer::new();
+    let tool = computer.tool("home");
+    computer.factory(None);
+    computer.json(&tool, &["--pool", "pool.json", "queue", "work"]);
+    computer.release();
+    let state = computer.path(".spool");
+    let allow = |mode| fs::set_permissions(&state, fs::Permissions::from_mode(mode)).unwrap();
+    let ask = |args: &[&str]| {
+        let mut command = computer.command(&tool, args);
+        support::like_anyone(&mut command);
+        let out = command.current_dir(computer.path("home")).output().unwrap();
+        let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+        said["spool"]["answer"].as_str().unwrap().to_owned()
+    };
+    allow(0);
+    for args in [&["upkeep", "self", "update"][..], &["upkeep", "status"]] {
+        let said = ask(args);
+        let says = format!("{} cannot be opened", state.display());
+        assert!(said.contains(&says), "{said}");
+    }
+    assert_eq!(version(&tool), OLD);
+    allow(0o700);
+    ask(&["upkeep", "self", "update"]);
+    assert_eq!(version(&tool), newer());
+}
+
+#[test]
 fn what_sudo_left_to_root_is_named() {
     let computer = Computer::new();
     let tool = computer.tool("home");
@@ -917,6 +947,49 @@ fn a_rollback_stays_until_the_next_version() {
     let status = computer.json(&tool, &["--pool", "pool.json", "upkeep", "status"]);
     let answer = status["spool"]["answer"].as_str().unwrap();
     assert!(answer.contains("You went back"), "{answer}");
+}
+
+#[test]
+fn going_back_while_agents_work_says_what_to_end_first() {
+    let computer = Computer::new();
+    let tool = computer.tool("home");
+    computer.factory(None);
+    computer.json(&tool, &["--pool", "pool.json", "queue", "work"]);
+    computer.release();
+    computer.update(&tool);
+    let shift = fs::File::open(computer.path(".spool/queue/worker.lock")).unwrap();
+    shift.lock().unwrap();
+    let back = ["--pool", "pool.json", "upkeep", "self", "rollback"];
+    let out = computer.run(&tool, &back);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let why = said["why"].as_str().unwrap();
+    assert!(
+        why.contains("end that first with spool queue stop"),
+        "{said}"
+    );
+    assert_eq!(version(&tool), newer());
+    drop(shift);
+    assert_eq!(computer.json(&tool, &back)["status"], "rolled_back");
+    assert_eq!(version(&tool), OLD);
+}
+
+#[test]
+fn the_line_for_the_app_on_linux_can_be_pasted_whatever_the_folder_is_called() {
+    let computer = Computer::new();
+    let tool = computer.tool("home");
+    let at = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let record = json!({"version":1,"checked_at":at,"next_at":at + 3600,"latest":newer(),
+        "places":{tool.to_str().unwrap():{"kind":"desktop","version":OLD,"state":"manual",
+            "reason":"package","to":newer(),"package":"/home/my files/Spool.deb"}}});
+    fs::create_dir_all(computer.record().parent().unwrap()).unwrap();
+    fs::write(computer.record(), record.to_string()).unwrap();
+    let said = computer.json(&tool, &["upkeep", "status"])["spool"].take();
+    let answer = said["answer"].as_str().unwrap();
+    assert!(
+        answer.contains("sudo apt install '/home/my files/Spool.deb'"),
+        "{said}"
+    );
 }
 
 #[test]

@@ -558,8 +558,9 @@ class KeepTests(unittest.TestCase):
             with patch.object(updater, "exclusive", side_effect=closed):
                 report = self.keep()
             row = self.row(report, tool)
-            self.assertEqual((row["state"], row["reason"], row["tries"]), ("ready", "at_work", 0), fault)
-            self.assertEqual(report["next_at"], self.now + 300)
+            self.assertEqual((row["state"], row["reason"], row["tries"]), ("waiting", "factory_closed", 0), fault)
+            # No pause of the agents opens it, so there is no hurry.
+            self.assertEqual(report["next_at"], self.now + 6 * 3600)
             self.assertEqual(tool.read_bytes(), old)
             self.now += 300
         # lstat must not mistake an inaccessible path for an absent lock.
@@ -572,11 +573,27 @@ class KeepTests(unittest.TestCase):
         with patch.object(Path, "lstat", unreadable):
             report = self.keep()
         row = self.row(report, tool)
-        self.assertEqual((row["state"], row["reason"], row["tries"]), ("ready", "at_work", 0))
+        self.assertEqual((row["state"], row["reason"], row["tries"]), ("waiting", "factory_closed", 0))
         self.assertEqual(tool.read_bytes(), old)
         self.now += 300
         # Once the same locks are known idle, no new approval or stage is required.
         self.assertEqual(self.row(self.keep(), tool)["version"], "1.1.0")
+
+    @unittest.skipIf(os.name == "nt", "a link needs a right there")
+    def test_a_factory_with_its_work_on_another_disk_waits_only_while_somebody_works(self):
+        tool, state = self.tool(), self.factory("here")
+        disk = state.rename(self.home.parent / "disk")
+        state.symlink_to(disk)
+        self.github.publish("v1.1.0")
+        with updater.exclusive(disk / "queue/worker.lock"):
+            row = self.row(self.keep(), tool)
+        self.assertEqual((row["state"], row["reason"]), ("ready", "at_work"))
+        # Whoever asks can name the same folder by its link.
+        self.assertEqual(self.row(self.keep(state=state), tool)["version"], "1.1.0")
+        # While that disk is away, nobody works there.
+        disk.rename(disk.with_name("away"))
+        self.github.publish("v1.2.0")
+        self.assertEqual(self.row(self.keep(), tool)["version"], "1.2.0")
 
     def test_an_absent_factory_registration_holds_nothing_up(self):
         tool = self.tool()
@@ -791,6 +808,15 @@ class KeepTests(unittest.TestCase):
         self.now += 86401
         self.assertEqual(self.row(self.keep("due"), tool)["version"], "1.1.0")
         self.assertEqual(updater.here("desktop", app, self.target), "1.0.0")
+        # A look while the clock is ahead makes it no longer than that.
+        self.github.publish("v1.2.0")
+        right = self.now
+        self.now += 30 * 86400
+        self.assertEqual(self.row(self.keep("due"), tool)["reason"], "with_app")
+        self.now = right + 7 * 3600
+        self.assertEqual(self.row(self.keep("due"), tool)["reason"], "with_app")
+        self.now += 86401
+        self.assertEqual(self.row(self.keep("due"), tool)["version"], "1.2.0")
 
     def test_the_app_that_ends_is_exchanged_together_with_the_command_line(self):
         tool, app = self.tool(), self.bundle()
@@ -994,6 +1020,53 @@ class KeepTests(unittest.TestCase):
         self.github.publish("v1.2.0")
         self.now += 7 * 3600
         self.assertEqual(self.row(self.keep("due"), tool)["version"], "1.2.0")
+
+    def test_a_way_back_waits_for_no_agent_but_says_to_end_the_shift(self):
+        tool, app = self.tool(), self.bundle()
+        self.factory("here")
+        new = self.home / "new/.spool"
+        (new / "queue").mkdir(parents=True)
+        self.github.publish("v1.1.0")
+        self.keep()
+        said = (self.home / ".local/share/spool/updates/auto.json").read_bytes()
+        ask = ("rollback", "--kind", "cli", "--running-cli", tool, "--state", new)
+        # One of the list, wherever this was typed, and the one beside the pool that was named.
+        for state in (self.home / "here/.spool", new):
+            with updater.exclusive(state / "queue/worker.lock"):
+                done = self.main(*ask)
+                self.assertEqual((done["status"], done["reason"]), ("error", "end_work"))
+                self.assertEqual(updater.here("cli", tool, self.target), "1.1.0")
+                self.assertEqual((self.home / ".local/share/spool/updates/auto.json").read_bytes(), said)
+        # An app that did not open is taken back all the same, as nobody has one until then.
+        with updater.exclusive(self.home / "here/.spool/queue/worker.lock"):
+            back = self.main("rollback", "--kind", "desktop", "--running-cli", app / "Contents/MacOS/spool", "--failed")
+        self.assertEqual(back["status"], "rolled_back")
+        self.assertEqual(self.main(*ask)["status"], "rolled_back")
+
+    def test_a_way_back_that_was_cut_off_is_finished_and_one_that_failed_is_undone(self):
+        paths = {"cli": self.tool(), "desktop": self.bundle()}
+        self.github.publish("v1.1.0")
+        real = updater.probe
+        for error, version, state in ((PowerLoss(), "1.0.0", "held"), (updater.Stop("version_mismatch"), "1.1.0", "current")):
+            for kind, path in paths.items():
+                self.keep()
+                place = updater.Installer(self.home, kind, self.target, "1.1.0", path)
+
+                def fault(tried, *args, **options):
+                    if tried == path:
+                        raise error
+                    return real(tried, *args, **options)
+
+                with patch.object(updater, "probe", side_effect=fault), self.assertRaises(type(error)):
+                    place.run("rollback", None)
+                self.assertEqual(updater.here(kind, path, self.target), version)
+                # The next pass keeps to what the person chose, and nothing is left beside it.
+                row = self.row(self.keep("due"), path)
+                self.assertEqual((row["version"], row["state"]), (version, state), kind)
+                self.assertEqual(updater.here(kind, path, self.target), version)
+                place.load()
+                self.assertEqual((place.managed, place.state["pending"]), (True, None))
+                self.assertFalse(list(path.parent.glob(".spool-update-*")))
 
     def test_an_app_that_did_not_open_is_tried_again_when_somebody_asks(self):
         app = self.bundle()
@@ -1266,6 +1339,16 @@ class KeepTests(unittest.TestCase):
             os.utime(folder, (self.now - 90000 if folder != new else self.now,) * 2)
         self.keep()
         self.assertEqual([p.exists() for p in (old, new, other)], [False, True, True])
+        # So does what the install line left when it was ended by force.
+        file, folder, own = (tool.with_name(name) for name in (".spool-new-123", ".spool-new-AbC123", ".spool-notes"))
+        for path in (file, own):
+            path.write_text("half")
+        (folder / "old").mkdir(parents=True)
+        for when, there in ((self.now, True), (self.now - 90000, False)):
+            for path in (file, folder, own):
+                os.utime(path, (when, when))
+            self.keep()
+            self.assertEqual([p.exists() for p in (file, folder, own)], [there, there, True])
         # The way back stays.
         self.assertTrue(list(self.home.rglob("spool-v1.0.0-*")))
 

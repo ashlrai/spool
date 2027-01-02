@@ -450,7 +450,11 @@ fn configure(pool: &Pool, state: &Path, c: Configure) -> Result<Value> {
 
 fn admin(state: &Path) -> Result<File> {
     fs::create_dir_all(state)?;
-    lock(&state.join("upkeep.lock")).context("another maintenance operation is running")
+    let lock =
+        lock(&state.join("upkeep.lock")).context("another maintenance operation is running")?;
+    // Whoever asked for one is gone. With this lock it would count again.
+    clear_hold(state)?;
+    Ok(lock)
 }
 
 // Workers and collectors take a shared lease, so that nobody replaces their
@@ -552,7 +556,8 @@ fn at_rest(state: &Path) -> Result<bool> {
 
 /// A pass waits this long at most for running calls to end.
 pub(crate) const UPDATE_WAIT: u64 = 15 * 60;
-/// Each request ends this soon, unless the pass is still there to renew it.
+/// Each request ends this soon, unless the pass is still there to renew it. A shift of an older
+/// Spool goes by this alone.
 const HOLD_AHEAD: u64 = 20;
 
 fn hold_path(state: &Path) -> PathBuf {
@@ -811,14 +816,15 @@ pub fn standalone(action: Action, path: &Path) -> Result<Value> {
         Action::SelfUpdate(opts) => {
             // A step by hand uses the same idle barrier as tools in the selected
             // coordinator. Whoever has only the command line has nothing to wait for.
-            let _rest = match opts.activates() && !none_yet(path) {
-                true => {
-                    let (_, state) = factory?;
-                    Some((admin(&state)?, idle(&state)?))
-                }
+            let state = match opts.activates() && !none_yet(path) {
+                true => Some(factory?.1),
                 false => None,
             };
-            return self_update::run(opts);
+            let _rest = match &state {
+                Some(state) if !opts.returns() => Some((admin(state)?, idle(state)?)),
+                _ => None,
+            };
+            return self_update::run(opts, state.as_deref());
         }
         _ => unreachable!(),
     };
@@ -1050,9 +1056,11 @@ mod tests {
             refusal(),
             "updates wait until the queue has stopped or holds new work"
         );
+        let pass = admin(state)?;
         ask_hold(state, now() + 60)?;
         assert!(idle(state).is_ok());
         clear_hold(state)?;
+        drop(pass);
         drop(worker);
         assert!(idle(state).is_ok());
         let folder = state.join("queue/finishing");
@@ -1136,24 +1144,23 @@ mod tests {
     }
 
     #[test]
-    fn a_hold_that_has_ended_is_not_read() {
-        let dir = tempfile::tempdir().unwrap();
+    fn a_hold_ends_with_its_time_and_with_its_pass() -> Result<()> {
+        let dir = tempfile::tempdir()?;
         let state = dir.path();
-        fs::create_dir_all(state.join("queue")).unwrap();
-        save(
-            &state.join("queue/hold.json"),
-            &json!({"reason":"update","until":1}),
-        )
-        .unwrap();
-        assert!(Queue::new(state).hold().unwrap().is_none());
-        save(
-            &state.join("queue/hold.json"),
-            &json!({"reason":"update","until":now() + 30}),
-        )
-        .unwrap();
-        assert_eq!(
-            Queue::new(state).hold().unwrap().unwrap()["reason"],
-            "update"
-        );
+        let pass = admin(state)?;
+        ask_hold(state, 1)?;
+        assert!(Queue::new(state).hold()?.is_none());
+        // The clock was days ahead when this was written.
+        ask_hold(state, now() + 3 * 86400)?;
+        assert_eq!(Queue::new(state).hold()?.unwrap()["reason"], "update");
+        drop(pass);
+        assert!(crate::store::soon(|| Queue::new(state)
+            .hold()
+            .unwrap()
+            .is_none()));
+        // The next pass does not take it for its own.
+        let _next = admin(state)?;
+        assert!(Queue::new(state).hold()?.is_none());
+        Ok(())
     }
 }

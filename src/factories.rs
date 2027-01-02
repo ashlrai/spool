@@ -169,6 +169,20 @@ pub(crate) fn remember(path: &Path, pool: &Pool) {
     }
 }
 
+/// A factory was moved. Its name comes along, unless it has one here already.
+pub(crate) fn follow(old: &Path, path: &Path, pool: &Pool) -> Result<()> {
+    let (Ok(from), Ok(file)) = (record(old, pool), record(path, pool)) else {
+        return Ok(());
+    };
+    let Ok(was) = read::<Factory>(&from) else {
+        return Ok(());
+    };
+    let own = read::<Factory>(&file).ok().and_then(|one| one.name);
+    write(&file, path, own.or(was.name))?;
+    fs::remove_file(from)?;
+    Ok(())
+}
+
 fn write(file: &Path, pool: &Path, name: Option<String>) -> Result<()> {
     fs::create_dir_all(file.parent().unwrap())?;
     let pool = pool.to_owned();

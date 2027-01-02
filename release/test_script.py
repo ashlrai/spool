@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 from threading import Thread
+import time
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -436,6 +437,30 @@ function Move-Item {
                 self.assertNotEqual(self.install().returncode, 0)
                 self.assertFalse((self.root / "room").exists())
                 (self.root / "began").unlink()
+
+    @unittest.skipIf(WINDOWS, "uses Unix shell stubs")
+    def test_what_a_line_that_was_ended_by_force_left_is_put_in_order(self):
+        self.target = "aarch64-apple-darwin"
+        self.tool("uname", "[ $1 = -s ] && echo Darwin || echo arm64")
+        self.tool("ditto", 'python3 -m zipfile -e "$3" "$4" && chmod +x "$4/Spool.app/Contents/MacOS/spool"')
+        self.release("v9.8.7")
+        self.assertEqual(self.install(app="--app").returncode, 0)
+        # It ended after the old app went aside and before the new one came.
+        aside, half = self.apps / ".spool-new-AbC123", self.to / ".spool-new-123"
+        aside.mkdir()
+        (self.apps / "Spool.app").rename(aside / "old")
+        half.write_text("half")
+        done = self.install(app="--app")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("The app 9.8.7 is already here", done.stdout)
+        self.assertEqual(self.app(), "9.8.7")
+        # Another line can be at work there, so only what is a day old goes.
+        self.assertTrue(aside.exists() and half.exists())
+        for path in (aside, half):
+            os.utime(path, (time.time() - 2 * 86400,) * 2)
+        self.assertEqual(self.install(app="--app").returncode, 0)
+        self.assertEqual([p.name for p in self.apps.iterdir()], ["Spool.app"])
+        self.assertEqual([p.name for p in self.to.iterdir()], ["spool"])
 
     @unittest.skipIf(WINDOWS, "a folder has another name there")
     def test_a_folder_where_the_program_goes_is_named(self):

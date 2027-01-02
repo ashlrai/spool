@@ -165,8 +165,9 @@ fn commands(file: &mut Value) -> Vec<&mut Value> {
 }
 
 /// Write the new place of a factory that was moved into its file, and into the mission that
-/// came with it. Nothing else in them changes.
-pub(crate) fn settle(path: &Path) -> Result<Value> {
+/// came with it. Nothing else in them changes. Its name comes along, and the system starts
+/// nothing at the old place any more.
+pub(crate) fn settle(path: &Path, state: &Path, pool: &Pool) -> Result<Value> {
     let here = path.parent().context("no folder")?;
     let (mut from, mut files) = (BTreeSet::new(), vec![]);
     for file in [path.to_owned(), here.join("mission.json")] {
@@ -178,12 +179,20 @@ pub(crate) fn settle(path: &Path) -> Result<Value> {
             for word in words.as_array_mut().into_iter().flatten() {
                 if let Some((old, new)) = word.as_str().and_then(|word| moved(here, word)) {
                     *word = json!(new.to_str().context("expected a UTF-8 path")?);
-                    from.insert(old.display().to_string());
+                    from.insert(old);
                 }
             }
         }
         if new != old {
             files.push((file, new));
+        }
+    }
+    // First, because once the files are written nobody knows the old place.
+    for old in &from {
+        let old = old.join(path.file_name().context("no name")?);
+        if !old.try_exists()? {
+            crate::factories::follow(&old, path, pool)?;
+            crate::service::forget(&old.with_file_name(".spool"), state)?;
         }
     }
     for (file, new) in &files {

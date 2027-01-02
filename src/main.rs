@@ -540,7 +540,7 @@ fn stale_reading(pool: &Pool, state: &std::path::Path) -> Result<bool> {
     }))
 }
 
-fn app(cli: Cli) -> Result<Value> {
+fn app(mut cli: Cli) -> Result<Value> {
     awake::allow_sleep(cli.allow_sleep);
     let Some(cmd) = cli.command else {
         return help::hello(&cli.pool);
@@ -680,8 +680,11 @@ fn app(cli: Cli) -> Result<Value> {
             action: service::Action::Run { .. }
         }
     );
-    if wakes && !service::await_pool(&cli.pool) {
-        return Ok(Value::Null);
+    if wakes {
+        let Some(pool) = service::await_pool(&cli.pool) else {
+            return Ok(Value::Null);
+        };
+        cli.pool = pool;
     }
     let path = cli.pool.canonicalize().with_context(|| {
         format!(
@@ -1028,7 +1031,8 @@ fn app(cli: Cli) -> Result<Value> {
             }
             if moved {
                 inbox::by_a_person("write where a factory is")?;
-                return kit::settle(&path);
+                let _one = agents::one_edit(state)?;
+                return kit::settle(&path, state, &pool);
             }
             if let Some(id) = disconnect {
                 return hosted::remove(&path, state, &id);
@@ -1060,6 +1064,7 @@ fn app(cli: Cli) -> Result<Value> {
                     agents::described(&connect).is_empty(),
                     "--connect needs --project REPOSITORY"
                 );
+                let _one = agents::one_edit(state)?;
                 return init::join(&path, &connect, &track);
             }
             let chose = !uses.is_empty();

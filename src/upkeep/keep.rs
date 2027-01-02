@@ -619,12 +619,24 @@ fn linked(folders: impl IntoIterator<Item = PathBuf>) -> Option<String> {
     Some(home.unwrap_or_else(|| found.display().to_string()))
 }
 
+/// Whether the locks that say who works in this factory cannot be looked at.
+fn closed(state: &Path) -> bool {
+    let shut = |name| match crate::store::lock_file(&state.join(name)) {
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+        Ok(_) => false,
+    };
+    ["software.lock", "queue/worker.lock"].into_iter().any(shut)
+}
+
 /// What a person can do about it, or what it waits for.
 pub(super) fn why(reason: &str) -> String {
     const INSTEAD: &str = "Put a folder there, or run the install line for each new version";
     match reason {
         "in_use" => "It starts once nobody uses the old one",
         "at_work" => "It starts once the agents make a pause",
+        "end_work" => {
+            "Agents work. In the folder of their factory, end that first with spool queue stop, or with spool service stop if it is kept going"
+        }
         "with_app" => "It comes together with the app",
         "homebrew" => "Homebrew brought it, so run brew upgrade spool",
         "asks_again" => {
@@ -662,6 +674,16 @@ pub(super) fn why(reason: &str) -> String {
             let link = linked(settings.unwrap_or_default());
             let link = link.unwrap_or_else(|| "The folder with its settings".into());
             return format!("{link} is a link, so Spool cannot see whether agents work. {INSTEAD}");
+        }
+        "factory_closed" => {
+            let mut all = factories::registered().into_iter().map(|one| one.state());
+            let folder = all.find(|state| closed(state));
+            let folder = folder.map(|folder| folder.display().to_string());
+            let it = folder.as_deref().unwrap_or("The folder of a factory");
+            let give = folder.as_deref().map_or("FOLDER".into(), crate::service::quote);
+            return format!(
+                "{it} cannot be opened, so Spool cannot see whether agents work there. If it belongs to somebody else, sudo chown -R $USER {give} gives it back"
+            );
         }
         "factory_registry_unreadable" => {
             "The list of factories cannot be read, so nobody knows whether agents work"
@@ -784,7 +806,8 @@ pub(super) fn told(place: &Place) -> Option<String> {
         "manual" => match (&place.package, reason) {
             (Some(package), _) => {
                 format!(
-                    "The app needs your password for {to}. Install it with: sudo apt install {package}"
+                    "The app needs your password for {to}. Install it with: sudo apt install {}",
+                    crate::service::quote(package)
                 )
             }
             (_, reason) => format!("The {name} needs you for {to}{}", because(reason)),
