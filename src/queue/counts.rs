@@ -602,7 +602,15 @@ mod tests {
             fs::write(path, file.to_string()).unwrap();
         };
         let asks = || {
-            let known = q.known(&ledger, Some(u64::MAX), false).unwrap();
+            // What another test starts at this moment holds the lock until it is that program.
+            let known = (0..1_000).find_map(|_| {
+                let known = q.known(&ledger, Some(u64::MAX), false);
+                if known.is_none() {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                known
+            });
+            let known = known.unwrap();
             let mut ids: Vec<_> = known.entries.into_iter().map(|e| e.id).collect();
             ids.sort();
             ids

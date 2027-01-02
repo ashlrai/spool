@@ -2355,8 +2355,9 @@ fn go_on_reaches_duet_on_the_web_when_the_desktop_app_is_not_there() {
 #[test]
 fn the_same_words_go_out_through_the_app_again_on_another_day() {
     let app = "Apps/Chat.app";
+    // The entry names no worker. The one that may use the app is found.
     let mut place = Place::new(json!({"duet":{"kind":"claude-duet","project":"acme/app",
-        "app":"Chat","chat":"Spool","worker":"one"}}));
+        "app":"Chat","chat":"Spool"}}));
     let root = place.root().canonicalize().unwrap();
     fs::create_dir_all(root.join(app)).unwrap();
     place.pool["resources"]["one"]["apps"] = json!([root.join(app)]);
@@ -2486,9 +2487,12 @@ fn a_teammate_is_heard_in_its_app_however_much_stands_there() {
     app.says(&["The check fails in line 12.".into()]);
     assert_eq!(app.heard().0, "The check fails in line 12.");
 
-    // What Spool or a person writes there is no answer.
+    // What Spool or a person writes there is no answer. Nobody sits behind an app that is a
+    // file, so nobody waits 45 seconds for one.
+    let began = std::time::Instant::now();
     let (good, said) = app.spool("pool.json", &["teammates", "--write", "duet"]);
     assert!(good, "{said}");
+    assert!(began.elapsed() < Duration::from_secs(30));
     let mut now = app.app();
     now["texts"].as_array_mut().unwrap().retain(|t| t != "");
     now["field"] = json!("Waiting for your confirmation");

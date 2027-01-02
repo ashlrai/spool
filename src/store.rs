@@ -489,6 +489,10 @@ pub struct Ledger {
     pub first: bool,
     pub spent: Map<u64>,
     pub pending: Map<Reservation>,
+    /// What another computer had used in all when that was added here. Only until the queue that
+    /// comes with it notes that too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counted: Option<(Map<u64>, crate::quota::Usage)>,
     /// Places that accounts have beside `slots`, as something of them would be lost.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub extra: Map<crate::extra::Extra>,
@@ -648,7 +652,9 @@ fn workers(call: &Value) -> impl Iterator<Item = &str> {
 
 /// A call on another computer whose shift is gone, and whose workers end once
 /// the connection does. The `ssh` here can live on after a SIGKILL, so whoever
-/// first sees the call ends that group, then gives the worker a minute.
+/// first sees the call ends that group, then gives the worker a minute. One that
+/// is gone already says nothing: after a power cut nobody told the worker, and
+/// it goes on. Then the call keeps its time.
 fn left(state: &Path, ledger: &mut Ledger) {
     let runs: Vec<String> = ledger.pending.keys().cloned().collect();
     for run in runs {
@@ -680,9 +686,11 @@ fn left(state: &Path, ledger: &mut Ledger) {
         {
             continue;
         }
-        // While one may still be open, the worker behind it goes on.
-        let open = |steps: &&PathBuf| !crate::transport::end(&steps.with_extension("link"));
-        if there.iter().filter(open).count() > 0 {
+        let goes_on = |steps: &&PathBuf| {
+            let link = steps.with_extension("link");
+            crate::transport::ended(&link) || !crate::transport::end(&link)
+        };
+        if there.iter().filter(goes_on).count() > 0 {
             continue;
         }
         if let Some(pending) = ledger.pending.get_mut(&run) {
@@ -715,6 +723,19 @@ impl Ledger {
             }
         }
         back
+    }
+
+    /// Nobody was asked after all, so a call takes nothing of what its account may do.
+    pub(crate) fn give_back(&mut self, group: &str, debit: crate::quota::Debit) -> bool {
+        let Some(spent) = self.spent.get_mut(group) else {
+            return false;
+        };
+        let Some(left) = spent.checked_sub(debit.units) else {
+            return false;
+        };
+        *spent = left;
+        self.usage.refund(debit, &self.unavailable, now());
+        true
     }
 
     /// The model of this worker has reached a limit of its own.
@@ -1403,6 +1424,7 @@ pub fn valid_stage(stage: &str) -> bool {
             | "transport"
             | "signed_out"
             | "no_model"
+            | "no_connection"
             | "no_answer"
             | "stream_decode"
             | "session"
@@ -1461,8 +1483,15 @@ impl Record {
         open.then_some(last)
     }
 
+    /// Whether it has an open call with a worker on another computer than the one that asked.
+    pub(crate) fn elsewhere(&self, pool: &Pool) -> bool {
+        let far = |id: &str| pool.resources.get(id).is_none_or(|r| r.host.is_some());
+        self.open_end()
+            .is_some_and(|call| workers(&self.events[call]).any(far))
+    }
+
     /// The units of the calls that a provider refused at once because a limit was used up, and of
-    /// those whose program did not start.
+    /// those that never came to it.
     /// Nobody worked on them. An agent that came to the limit in the middle of its work used
     /// that much of the plan, and each further try from the start would do so again.
     pub(crate) fn refused(&self) -> u64 {
@@ -1601,8 +1630,8 @@ impl Record {
         self.worker_answers(ledger) || self.again_at().is_some_and(|at| at <= now())
     }
 
-    /// When it stopped last because a program did not start, and for which worker that was.
-    pub(crate) fn not_started(&self) -> Option<(u64, &str)> {
+    /// When it stopped last, if it was for this reason, and which worker that was.
+    pub(crate) fn stopped_for(&self, stage: &str) -> Option<(u64, &str)> {
         let over = |e: &&Value| {
             let what = e["event"].as_str();
             what.is_some_and(|what| ["held", "joined", "pool_changed"].contains(&what))
@@ -1611,7 +1640,7 @@ impl Record {
         let detail = (last["event"] == "worker_stopped").then_some(&last["detail"])?;
         let worker = detail["worker"]
             .as_str()
-            .filter(|_| detail["stage"] == "not_started")?;
+            .filter(|_| detail["stage"] == stage)?;
         Some((last["at"].as_u64()?, worker))
     }
 

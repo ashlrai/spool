@@ -113,6 +113,10 @@ fn init_shows_a_pack_and_installs_it_only_with_the_hash_it_printed() {
         "{refused}"
     );
     assert!(!root.join("other").exists());
+    fs::create_dir(root.join("bare")).unwrap();
+    let bare = invoke(root, &["init", "other", "--pack", "bare"], 2);
+    let page = "manifest_missing. `spool docs scripts#projects-and-computers` shows";
+    assert!(bare.as_str().unwrap().contains(page), "{bare}");
 
     let installed = invoke(
         root,

@@ -1706,7 +1706,12 @@ fn pack_report(pack: &Path, install: Option<(&Path, &str)>) -> Result<Value> {
     let said: Value = transport::object(&out.stdout).context("the pack could not be read")?;
     if said["status"] == "error" {
         let reason = said["reason"].as_str().unwrap_or("pack_unreadable");
-        anyhow::bail!("the pack was refused: {reason}");
+        let shown = if reason.starts_with("manifest") {
+            ". `spool docs scripts#projects-and-computers` shows a `pack.json`"
+        } else {
+            ""
+        };
+        anyhow::bail!("the pack was refused: {reason}{shown}");
     }
     ensure!(out.success, "the pack could not be read");
     Ok(said)

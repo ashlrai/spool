@@ -140,11 +140,19 @@ gets one more call after a minute, and then one each hour.
 
 Where a computer reaches the internet only through a proxy, or with certificates of a
 company, your terminal says so in variables. Spool passes these on to the agents on this
-computer, to what reads their usage, and to `git` and `gh`: `HTTPS_PROXY`, `ALL_PROXY`,
-`NO_PROXY`, `SSL_CERT_FILE`, `SSL_CERT_DIR` and `NODE_EXTRA_CA_CERTS`. `HTTP_PROXY` is not
+computer, to what reads their usage, to `git` and `gh`, and to checks that run in no
+[sandbox](sandbox.md): `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`,
+`SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, and the names that package installers have for a
+certificate: `PIP_CERT`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO`,
+`CARGO_HTTP_CAINFO` and `NPM_CONFIG_CAFILE`. Their own settings files, such as `.npmrc`, do
+not count in a check, because it has no home folder. `HTTP_PROXY` is not
 among them, because a model on this computer would be asked through it too. An agent that
-needs it gets it when `env` of its worker in `pool.json` names it. What Spool asks by itself,
-such as OpenAI's and Anthropic's APIs or a page of news, does not go through a proxy.
+needs it gets it when `env` of its worker in `pool.json` names it. Spool's own reader of a
+Z.ai plan uses only a proxy whose address begins with `http://`. What else Spool asks by
+itself, such as OpenAI's and Anthropic's APIs or a page of news, does not go through a proxy.
+`SSL_CERT_FILE` and `SSL_CERT_DIR` count there too, and for [the vault](vault.md).
+`git` does not read those two. It takes the proxy and the certificate from your
+`git config --global`, as in your terminal.
 
 ## When a tool updates itself
 
