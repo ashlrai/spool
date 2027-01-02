@@ -492,8 +492,8 @@ impl Plan {
                 g.id
             );
             ensure!(
-                !g.apart() || g.each.is_some() && (g.first.is_empty() || !g.first_needs.is_empty()),
-                "group {} has {NAME} in `needs`, so it needs `each`, and `first_needs` with a build",
+                !g.apart() || g.each.is_some(),
+                "group {} has {NAME} in `needs`, so it needs `each`",
                 g.id
             );
             ensure!(
