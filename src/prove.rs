@@ -630,6 +630,24 @@ fn alone(
     Some(short.into_iter().map(str::to_owned).chain(names).collect())
 }
 
+/// The same command for a build without a run, where a tool has one.
+fn builds(command: &[String]) -> Option<Vec<String>> {
+    let tool = Path::new(command.first()?).file_stem()?.to_str()?;
+    let words: Vec<_> = command.iter().skip(1).take(2).map(String::as_str).collect();
+    let (at, more) = match (tool, &words[..]) {
+        ("cargo", ["test", ..]) => (2, "--no-run"),
+        ("cargo", ["nextest", "run"]) => (3, "--no-run"),
+        // It takes the last one that says which tests run.
+        ("go", ["test", ..]) if !command.iter().any(|arg| arg.starts_with("-run")) => {
+            (2, "-run=^$")
+        }
+        _ => return None,
+    };
+    let mut build = command.to_vec();
+    build.insert(at, more.into());
+    Some(build)
+}
+
 /// Whether the tests pass at the first or a second try, how many seconds the longer one
 /// took, and whether they said both. An unsteady test can fail once, so that says nothing
 /// about the change.
@@ -967,10 +985,11 @@ impl Proof {
         dir: &Path,
         mut lay: impl FnMut(&'a Files) -> Result<()>,
     ) -> Result<Found> {
-        let need = self.faults.len().div_ceil(2);
-        let (mut found, mut missed) = (0, 0);
+        let builds = builds(command);
+        let (mut all, mut found, mut missed) = (self.faults.len(), 0, 0);
+        let need = |all: usize| all.div_ceil(2);
         for files in &self.faults {
-            if found == need || missed > self.faults.len() - need {
+            if found >= need(all) || missed > all - need(all) {
                 break;
             }
             let until = self.until.unwrap_or_else(|| end(None));
@@ -978,13 +997,21 @@ impl Proof {
                 break;
             };
             tagged("source", lay(files))?;
+            // What the compiler finds says nothing about the tests. What this builds the next
+            // run has already.
+            if let Some(build) = &builds
+                && passes(Some(most), build, dir, None, None)? != Some(true)
+            {
+                all -= 1;
+                continue;
+            }
             // One that makes a loop go on for ever is found, too.
             match passes(Some(most), command, dir, None, None)? {
                 Some(true) => missed += 1,
                 _ => found += 1,
             }
         }
-        Ok(match need > 0 && found == need {
+        Ok(match all > 0 && found >= need(all) {
             true => Ok(vec![]),
             false => Err("misses-faults"),
         })

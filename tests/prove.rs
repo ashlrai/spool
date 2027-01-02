@@ -181,6 +181,43 @@ fn first_tests_can_stand_in_the_source_where_rust_has_them() {
 }
 
 #[test]
+fn a_fault_that_the_compiler_finds_says_nothing_about_the_first_tests() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git_repo(&root.join("app"));
+    // Only the comparison can be another one and still build.
+    let code = "use std::time::{Duration, Instant};\n\
+        pub fn since(a: Instant, b: Instant) -> Duration {\n    a - b\n}\n\
+        pub fn until(a: Instant, b: Instant) -> Duration {\n    b - a\n}\n\
+        pub fn word(open: bool) -> u8 {\n    match open {\n        true => 7,\n        false => 8,\n    }\n}\n\
+        pub fn low(n: u8) -> bool {\n    n < 5\n}\n";
+    let cargo = "#!/bin/sh\nrustc -A warnings --edition 2021 --test src/lib.rs -o program || exit 1\n\
+        test \"$2\" = --no-run || ./program -q\n";
+    put(root, &[("bin/cargo", cargo)]);
+    let cargo = root.join("bin/cargo");
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    for side in ["original", "changed"] {
+        put(&root.join(side), &[("src/lib.rs", code)]);
+    }
+    let says = |test: &str| {
+        let test = format!(
+            "{code}#[cfg(test)]\nmod tests {{\n    #[test]\n    fn one() {{\n        {test}\n    }}\n}}\n"
+        );
+        put(&root.join("changed"), &[("src/lib.rs", &test)]);
+        let ways = ["--test-file", "src/lib.rs", "--planted", "--"];
+        in_project(
+            root,
+            &[&ways[..], &[cargo.to_str().unwrap(), "test"]].concat(),
+        )
+    };
+    let blind = says("super::low(1);");
+    assert_eq!(blind["failed"], json!(["misses-faults"]), "{blind}");
+    let good = says("assert!(super::low(4) && !super::low(5));");
+    assert_eq!(good["status"], "proven", "{good}");
+}
+
+#[test]
 fn a_change_that_holds_only_a_test_proves_nothing_whatever_that_test_says() {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let dir = tempfile::tempdir().unwrap();
