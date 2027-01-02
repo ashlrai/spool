@@ -196,6 +196,23 @@ test('the top bar opens the right sidebar from the avatar or its chat and keeps 
   }
 })
 
+for(const side of ['left','bottom','float'] as const)
+test('a leader that was '+(side==='float'?'floating docks at the right':'at the '+side+' comes back there')+' after it was an avatar',async({page})=>{
+  await page.addInitScript(side=>{if(!localStorage.getItem('spool.layout'))localStorage.setItem('spool.layout',JSON.stringify({side}))},side)
+  await demo(page,calm)
+  const shell=page.locator('.shell'),message=page.getByRole('textbox',{name:'Message the leader'})
+  await expect(message).toBeEditable()
+  await page.getByRole('button',{name:'Collapse leader to avatar',exact:true}).click()
+  await expect(shell).toHaveClass(/leaderUndocked/)
+  await page.locator('.topbar').getByRole('button',{name:/Show leader/}).click()
+  await expect(message).toBeFocused()
+  await expect(shell).toHaveClass({left:/leaderLeft/,bottom:/leaderBottom/,float:/^shell showLeader$/}[side])
+  // The place is kept for the next start too.
+  await page.reload()
+  await expect(message).toBeEditable()
+  await expect(shell).toHaveClass({left:/leaderLeft/,bottom:/leaderBottom/,float:/^shell showLeader$/}[side])
+})
+
 test('the floating avatar keeps its chosen size and stays inside a smaller window',async({page})=>{
   await demo(page,calm)
   const button=(name:string)=>page.getByRole('button',{name,exact:true}),orb=button('Open leader')
