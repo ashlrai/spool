@@ -1,7 +1,7 @@
 //! A big task as jobs that wait for each other, added with one command. Whoever writes the plan,
 //! mostly an agent, can only name what the limits allow, and those are written by a person.
 use super::*;
-use crate::spec::unique_map;
+use crate::spec::{self, unique_map};
 use serde_json::from_value;
 
 const MOST: usize = 32;
@@ -135,12 +135,6 @@ fn together(parts: &[Part], behind: &Map<BTreeSet<String>>, last: &str, l: &Limi
     }
     let part = parts.iter().find(|part| part.id == last);
     let part = part.context("a plan has at least one job")?;
-    ensure!(
-        part.check == l.full_check,
-        "the last job has to run your full check, {}, and {last} runs {}",
-        l.full_check,
-        part.check
-    );
     let files = part.files.as_ref().unwrap_or(&l.files);
     if let Some(file) = l.files.iter().find(|file| !files.contains(file)) {
         bail!("the full check judges every file, and {last} does not get {file}");
@@ -154,7 +148,7 @@ fn together(parts: &[Part], behind: &Map<BTreeSet<String>>, last: &str, l: &Limi
     Ok(())
 }
 
-fn mission(part: &Part, limits: &Limits) -> Result<Mission> {
+fn mission(part: &Part, limits: &Limits, last: bool) -> Result<Mission> {
     let mut mission = json!({
         "version": 1,
         "family": part.family,
@@ -178,6 +172,13 @@ fn mission(part: &Part, limits: &Limits) -> Result<Mission> {
         if let Some(value) = value {
             mission[name] = value.clone();
         }
+    }
+    // A job that only takes something away has nothing that fails in the full check before. So it
+    // can have a check of its own, and the full one has to pass beside that.
+    if last && part.check != limits.full_check {
+        let most = mission.get("timeout_ms").cloned();
+        mission["guards"] = json!([{"verify":limits.checks[&limits.full_check],
+            "timeout_ms":most.unwrap_or(json!(spec::ten_minutes()))}]);
     }
     from_value(mission).with_context(|| format!("{} is no job that Spool knows", part.id))
 }
@@ -221,7 +222,7 @@ fn load(plan: &Path, limits: &Path, pool: &Pool) -> Result<(Vec<Ready>, String, 
     let mut seen = Map::<String>::new();
     let mut ready = vec![];
     for part in order {
-        let mission = mission(&part, &limits)?;
+        let mission = mission(&part, &limits, part.id == last)?;
         mission.check_public(parent)?;
         let of = || format!("{} cannot be added", part.id);
         let snapshot = Snapshot::frozen(mission, parent, pool).with_context(of)?;
@@ -302,10 +303,14 @@ pub(super) fn add(q: &Queue, s: &Submission, limits: &Path, pool: &Pool) -> Resu
     }
     let jobs = crate::trace::many(added.len() as u64, "job");
     let land = format!("spool queue land {}", own(&last));
-    said["summary"] = json!(match added.is_empty() {
-        true => format!("All of {name} is in the queue already. Once it has passed: `{land}`"),
-        false => format!("Added {jobs}. {} Once all have passed: `{land}`", q.next()?),
-    });
+    let over = known.iter().filter_map(|id| after::over(q, id));
+    let over: String = over.map(|ended| format!(" {ended}")).collect();
+    let says = match (added.is_empty(), over.is_empty()) {
+        (false, _) => format!("Added {jobs}. {}", q.next()?),
+        (true, true) => format!("All of {name} is in the queue already."),
+        (true, false) => format!("{name} was added already."),
+    };
+    said["summary"] = json!(format!("{says}{over} Once all have passed: `{land}`"));
     (said["id"], said["added"], said["land"]) = (json!(name), json!(added), json!(land));
     Ok(said)
 }

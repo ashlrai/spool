@@ -1601,6 +1601,56 @@ fn a_job_whose_tests_need_more_than_its_files_waits_before_an_agent_is_asked() {
     assert_eq!(job["status"], "verified", "{job}");
 }
 
+/// Nothing is missing there but the test itself, which the change has to bring.
+#[test]
+fn a_new_test_can_go_into_an_empty_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let [original, changed] = ["original", "changed"].map(|name| dir.path().join(name));
+    let other = ("test_other.py", "def test_other(): pass\n");
+    put(
+        &original,
+        &[("export.py", "old\n"), other, ("settings", "")],
+    );
+    // As unittest and pytest, it says 5 if it finds no test.
+    let check = "cat test_*.py | grep -q 'def test' || exit 5; ! grep -q new test_export.py \
+                 || grep -q new export.py";
+    let says = |was: &str, [code, test]: [&str; 2], check: &str| {
+        let _ = fs::remove_dir_all(&changed);
+        put(&original, &[("test_export.py", was)]);
+        put(&changed, &[("export.py", code), ("test_export.py", test)]);
+        let args = ["--original", "../original", "--part"];
+        let args = [&args[..], &["--test-file", "test_export.py"]].concat();
+        prove(&changed, &[&args[..], &["--", "sh", "-c", check]].concat())
+    };
+    let why = |out| said(&out)["failed"][0].as_str().map(str::to_owned);
+    for was in ["", "import unittest\n"] {
+        assert_eq!(
+            why(says(was, ["old\n", was], check)).as_deref(),
+            Some("no-new-test")
+        );
+    }
+    // The empty file is no proof, and neither is one that only looks like more.
+    assert_eq!(
+        why(says("", ["new\n", ""], check)).as_deref(),
+        Some("no-new-test")
+    );
+    assert_eq!(
+        why(says("", ["new\n", "# Later.\n"], check)).as_deref(),
+        Some("tests-fail")
+    );
+    let done = says("", ["new\n", "def test_new(): pass\n"], check);
+    assert_eq!(said(&done)["status"], "proven");
+
+    // Where a test is there and only the settings say how to find it, those are missing.
+    let test = "def test_last(): pass\n";
+    let settings = "test -e settings || exit 5";
+    held(
+        &says(test, ["old\n", test], settings),
+        "files",
+        "test_export",
+    );
+}
+
 /// A job that waited for others begins with what they made, and the original does not have that.
 #[test]
 fn what_a_job_began_with_is_no_part_of_its_change() {

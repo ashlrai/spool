@@ -387,6 +387,29 @@ fn what_would_be_lost_goes_before_what_is_used_up_early_anyway() {
     assert_eq!(first(GONE, Some((3000, 200, 4))).0, "opus");
 }
 
+/// Spool says after the first look which plan runs out and which one keeps something.
+#[test]
+fn the_first_look_decides_already_who_goes_first() {
+    let plan = two_plans((900, 0, 3), Some((6900, 0, 4)));
+    let path = plan.0.path().join(".spool/usage.jsonl");
+    let kept = fs::read_to_string(&path).unwrap();
+    let new = |line: &&str| {
+        let line: Value = serde_json::from_str(line).unwrap();
+        line["at"].as_u64().unwrap() + HOUR / 2 > now()
+    };
+    let kept: Vec<_> = kept.lines().filter(new).collect();
+    assert_eq!(kept.len(), 2);
+    fs::write(&path, kept.join("\n") + "\n").unwrap();
+    let usage = plan.cli(&["usage"]);
+    let says = usage["windows"]["claude-week"]["summary"].as_str().unwrap();
+    assert!(says.contains("is used up"), "{says}");
+    let choice = plan.cli(&["plan", "mission.json", "--all-in"]);
+    assert_eq!(choice["action"], "grok", "{}", choice["why"]);
+    plan.cli(&["queue", "add", "mission.json", "--id", "one"]);
+    let work = plan.cli(&["queue", "work", "--all-in"]);
+    assert_eq!(work["jobs"][0]["writer"], "grok", "{work}");
+}
+
 #[test]
 fn a_week_that_has_not_begun_does_not_go_first_because_somebody_looked_twice() {
     let plan = two_plans(LASTS, Some(UNTOUCHED));
