@@ -501,6 +501,7 @@ pub(super) const WORDS: &[Words] = &[
         ask: "", why: "",
         answers: &[
             way("open", "Open it", "The page of its maker, where you can stop it.", ""),
+            way("ended", "It has ended", "Its place is free for the next one.", "Spool gives its place to the next one."),
             way("go", "Leave it", "It can go on until it ends by itself.", "You left it as it is."),
         ],
         best: "",

@@ -17,12 +17,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    path::Path,
     time::{Duration, Instant, SystemTime},
 };
 
 const MOST: usize = 32;
 const LOOK: Duration = Duration::from_secs(60);
 const RETRY: Duration = Duration::from_secs(300);
+/// The folder for what a person says of sessions: a file named like the issue for each that ended.
+pub const ENDED: &str = "ended";
 /// Such a comment keeps a job for whoever wrote it, for a day. This is Spool's.
 pub const TAKING: &str = "Taking this. Spool";
 pub const TAKEN: &str = "It is taken.";
@@ -225,9 +228,21 @@ impl Offers {
         jobs.filter_map(|(number, offer)| cloud::Away::of(*number, offer))
     }
 
-    /// The sessions that only a person can answer or stop, for the inbox.
-    pub fn need_someone(&self) -> Vec<Value> {
+    /// The issues with a session that may still run.
+    pub fn with_session(&self) -> BTreeSet<u64> {
         let jobs = self.jobs.iter();
+        let runs = |offer: &Offer| offer.hosted() || offer.stuck().is_some();
+        jobs.filter(|(_, offer)| runs(offer))
+            .map(|(number, _)| *number)
+            .collect()
+    }
+
+    /// The sessions that only a person can answer or stop, for the inbox.
+    pub fn need_someone(&self, dir: &Path) -> Vec<Value> {
+        let jobs = self.jobs.iter();
+        // The loop hears that within a minute.
+        let heard = |number: &u64| dir.join(ENDED).join(number.to_string()).exists();
+        let jobs = jobs.filter(|(number, _)| !heard(number));
         let asks = |(number, offer): (&u64, &Offer)| offer.session.as_ref()?.asks(*number);
         jobs.filter_map(asks).collect()
     }
@@ -675,8 +690,9 @@ fn leave(p: &mut Round, watch: &mut issues::Watch) -> Result<bool> {
 /// open next and who starts on it. What GitHub or a maker says never stops the
 /// loop. Returns true when something moved.
 pub fn step(p: &mut Round, watch: &mut issues::Watch, held: bool) -> Result<bool> {
+    let ended = cloud::ended(p, &watch.offers.errands);
     let Some(ship) = p.program.ship.clone() else {
-        return leave(p, watch);
+        return ended.and(leave(p, watch));
     };
     let offers = &mut p.progress.tracker.offers;
     let idle = p.program.offer == 0 && offers.jobs.is_empty();
@@ -700,7 +716,7 @@ pub fn step(p: &mut Round, watch: &mut issues::Watch, held: bool) -> Result<bool
     let (tree, dir) = (p.tree.clone(), p.dir.clone());
     let hub = Hub::new(&ship, &tree, &dir);
     // What goes wrong with one of these does not keep the others from going on.
-    let mut done = cloud::hear(p, &mut watch.offers.errands, false, &hub);
+    let mut done = ended.and(cloud::hear(p, &mut watch.offers.errands, false, &hub));
     done = done.and(pulls::hear(p, &mut watch.offers.proof, false));
     if watch.offers.next.is_none_or(|t| Instant::now() >= t) {
         watch.offers.next = Some(Instant::now() + LOOK);

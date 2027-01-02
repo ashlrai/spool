@@ -3,7 +3,7 @@
 //! told to stop it. What it did is looked for on GitHub, as from anybody else.
 use super::{
     Round, issues, line,
-    offer::{DAY, LISTED, Offer, TAKING},
+    offer::{DAY, ENDED, LISTED, Offer, TAKING},
     ship::Hub,
 };
 use crate::{
@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BinaryHeap},
+    fs,
     iter::once,
     path::Path,
     thread::{JoinHandle, spawn},
@@ -354,6 +355,34 @@ pub fn step(p: &mut Round, watch: &mut issues::Watch, hub: &Hub, held: bool) -> 
     }
     while !held && start(p, watch, hub)? {}
     said
+}
+
+/// Give the places of sessions back that a person saw end. Not every maker says so itself.
+pub fn ended(p: &mut Round, errands: &Errands) -> Result<()> {
+    let files = fs::read_dir(p.dir.join(ENDED)).into_iter().flatten();
+    for file in files.flatten() {
+        let number = file.file_name().to_str().and_then(|name| name.parse().ok());
+        // What its maker is asked just now would be taken for newer.
+        if number.is_some_and(|number| errands.contains(number)) {
+            continue;
+        }
+        let jobs = &mut p.progress.tracker.offers.jobs;
+        let offer = number.and_then(|number| jobs.get_mut(&number));
+        if let Some(offer) = offer
+            && let Some(session) = &mut offer.session
+        {
+            (session.over, session.stops) = (true, 0);
+            (session.by_hand, session.waits) = (false, false);
+            let job = offer.job.clone();
+            change(p.q.state, |ledger| {
+                ledger.sessions.remove(&job);
+                Ok(())
+            })?;
+            p.save()?;
+        }
+        fs::remove_file(file.path())?;
+    }
+    Ok(())
 }
 
 /// Say that a session has this job, so that nobody else begins with it.

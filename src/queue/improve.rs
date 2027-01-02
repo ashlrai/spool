@@ -175,6 +175,13 @@ pub enum Action {
         #[arg(long, default_value = "main")]
         id: String,
     },
+    /// Say that the cloud session for an issue has ended, so its place is free at once.
+    Ended {
+        #[arg(long, default_value = "main")]
+        id: String,
+        /// The number of the issue it works on.
+        issue: u64,
+    },
 }
 
 #[derive(clap::Args)]
@@ -3283,7 +3290,7 @@ pub(crate) fn loops(state: &Path) -> Vec<Value> {
             "id":name.to_str()?, "trouble":p.trouble, "delivery":p.delivery,
             "repeats":p.delivery.repeats(&dir.join("tree")),
             "works":running(&dir) && !dir.join("paused").exists(), "longest":p.longest.needs(),
-            "sessions":p.tracker.offers.need_someone(),
+            "sessions":p.tracker.offers.need_someone(&dir),
         }))
     };
     let folders = folders.into_iter().flatten().flatten();
@@ -3516,7 +3523,8 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         | Action::Idea { id, .. }
         | Action::Pause { id }
         | Action::Continue { id }
-        | Action::Anew { id } => id,
+        | Action::Anew { id }
+        | Action::Ended { id, .. } => id,
     };
     validate_id(id)?;
     ensure!(id.len() <= 24, "choose a shorter ID");
@@ -3562,6 +3570,18 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             // The runner owns the branch, so it does this between two landings.
             save(&dir.join(ship::ANEW), &true)?;
             return Ok(json!({"version":1, "anew":true, "running":running(&dir)}));
+        }
+        Action::Ended { issue, .. } => {
+            let open = load(&dir)?.tracker.offers.with_session();
+            ensure!(
+                open.contains(&issue),
+                "no cloud session works on issue {issue}. `spool improve status` names those that do"
+            );
+            // The runner owns the progress file, so this lies beside it.
+            let ended = dir.join(offer::ENDED);
+            fs::create_dir_all(&ended)?;
+            save(&ended.join(issue.to_string()), &true)?;
+            return Ok(json!({"version":1, "ended":issue, "running":running(&dir)}));
         }
         Action::Idea { area, text, .. } => {
             fs::create_dir_all(&dir)?;
