@@ -126,11 +126,15 @@ fn moved(here: &Path, word: &str) -> Option<(PathBuf, PathBuf)> {
     (whole && new.exists()).then(|| (old.into(), new))
 }
 
+/// The folder where this command looks for a script of this factory that is only here now.
+fn left(command: &[String]) -> Option<PathBuf> {
+    let here = crate::hands::pool()?.parent()?;
+    command.iter().find_map(|word| Some(moved(here, word)?.0))
+}
+
 /// Refuses a command that names a script where it was before somebody moved the factory.
 pub(crate) fn stays(command: &[String]) -> Result<()> {
-    let here = crate::hands::pool().and_then(Path::parent);
-    let old = here.and_then(|here| command.iter().find_map(|word| moved(here, word)));
-    if let Some((old, _)) = old {
+    if let Some(old) = left(command) {
         bail!(
             "This factory was moved from {}. `spool pool --moved` writes its new place into its pool file.",
             old.display()
@@ -139,12 +143,29 @@ pub(crate) fn stays(command: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// The same for all that the pool starts on this computer.
-pub(crate) fn all_stay(pool: &Pool) -> Result<()> {
+/// What the pool starts on this computer.
+fn started(pool: &Pool) -> impl Iterator<Item = &Vec<String>> {
     let own = pool.resources.values().filter(|r| r.host.is_none());
     own.map(|r| &r.command)
         .chain(pool.collectors.values().map(|c| &c.command))
-        .try_for_each(|command| stays(command))
+}
+
+/// The same for all of that.
+pub(crate) fn all_stay(pool: &Pool) -> Result<()> {
+    started(pool).try_for_each(|command| stays(command))
+}
+
+/// The same for the check of a mission, as long as the pool names that folder too. Many a
+/// project has a `check.py` of its own, and can be moved or lie in a container.
+pub(crate) fn check_stays(check: &[String]) -> Result<()> {
+    let Some(old) = left(check) else {
+        return Ok(());
+    };
+    let pool = crate::hands::pool().and_then(|path| read::<Pool>(path).ok());
+    match pool {
+        Some(pool) if started(&pool).any(|c| left(c).as_ref() == Some(&old)) => stays(check),
+        _ => Ok(()),
+    }
 }
 
 /// The commands of a pool or a mission that start something on this computer.
@@ -165,20 +186,23 @@ fn commands(file: &mut Value) -> Vec<&mut Value> {
 }
 
 /// Write the new place of a factory that was moved into its file, and into the mission that
-/// came with it. Nothing else in them changes.
+/// came with it. Nothing else in them changes, also not where that mission has the check of
+/// another project that was moved.
 pub(crate) fn settle(path: &Path) -> Result<Value> {
     let here = path.parent().context("no folder")?;
     let (mut from, mut files) = (BTreeSet::new(), vec![]);
-    for file in [path.to_owned(), here.join("mission.json")] {
+    for (file, pool) in [(path.to_owned(), true), (here.join("mission.json"), false)] {
         let Ok(old) = read::<Value>(&file) else {
             continue;
         };
         let mut new = old.clone();
         for words in commands(&mut new) {
             for word in words.as_array_mut().into_iter().flatten() {
-                if let Some((old, new)) = word.as_str().and_then(|word| moved(here, word)) {
+                if let Some((old, new)) = word.as_str().and_then(|word| moved(here, word))
+                    && (pool || from.contains(&old))
+                {
                     *word = json!(new.to_str().context("expected a UTF-8 path")?);
-                    from.insert(old.display().to_string());
+                    from.insert(old);
                 }
             }
         }
