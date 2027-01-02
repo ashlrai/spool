@@ -1759,11 +1759,11 @@ impl<'a> Hub<'a> {
                 }
             }
             if d.out.len() == n {
-                // One wrong change hides the next one that fails the same check, and here no log
-                // points at it.
+                // No log points at it. One wrong change can hide the next one that fails the same
+                // check, and a request that no longer fits comes here before anything was found.
                 let mut hidden = None;
                 let state = state(&head)?;
-                let new = n > 0 && known.as_ref() != Some(&state);
+                let new = known.as_ref() != Some(&state);
                 d.unsent = Some((store::now(), state));
                 for (id, said) in failing.iter().filter(|_| new) {
                     if let Some(change) = self.culprit(&base, &head, id)? {

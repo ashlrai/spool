@@ -325,3 +325,25 @@ fn a_loop_that_repairs_dependencies_says_so_meanwhile() {
     let status = f.json(&["improve", "status"]);
     assert_eq!(status["dependency_repairs"], Value::Null, "{status}");
 }
+
+/// A change fails a check there, and before anything was done about it, what somebody else merged
+/// clashes with another one of ours.
+#[cfg(unix)]
+#[test]
+fn what_fails_there_is_found_although_another_change_no_longer_fits() {
+    let f = four_wait("import a, b, c, d");
+    f.ships();
+    f.slow("import d\nif d.value():\n    raise SystemExit('It took too long.')\n");
+    assert_eq!(f.pass()["landed"], 4);
+    conflict_in_the_delivered_pair(&f);
+    let link = "https://github.com/acme/app/actions/runs/1/job/22";
+    f.checks(json!([{"name":"Linux","with":["d.py","return 1"],"detailsUrl":link}]));
+    let said = "✗ slow 0.1 s\nIt took too long.";
+    fs::write(f.root().join("said22"), said).unwrap();
+    f.until("merged", json!(1));
+    f.git(&["fetch", "-q", "origin", "main"]);
+    for (file, value) in [("a", "int(False)"), ("b", "1"), ("c", "1"), ("d", "0")] {
+        let there = f.git(&["show", &format!("origin/main:{file}.py")]);
+        assert!(there.contains(&format!("return {value}")), "{file}");
+    }
+}
