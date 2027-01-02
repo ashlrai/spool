@@ -1,7 +1,7 @@
 //! The command of a check, for some of its tests alone. What works on one part of a project
 //! needs the answer for that part, and soon.
 use super::{
-    draft::{argv, for_pytest, inside, language, one_of},
+    draft::{NOT_YET, argv, for_pytest, inside, language, one_of},
     *,
 };
 
@@ -136,7 +136,12 @@ fn narrow(group: &Group, tests: &[&str], repo: &Path) -> Option<Vec<Vec<String>>
         };
         return tests.iter().map(one).collect();
     }
-    let run = &group.run;
+    // Once there is a test, it has to run.
+    let run = match &*group.run {
+        [_, flag, script] if flag == "-c" => script.strip_suffix(NOT_YET).map(argv),
+        _ => None,
+    };
+    let run = &run.unwrap_or_else(|| group.run.clone());
     // A tool sees the names from the folder that it works in.
     let folder = inside(run).map(|folder| format!("{folder}/"));
     let local = |test: &&str| {

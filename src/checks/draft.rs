@@ -66,6 +66,9 @@ const LANGUAGES: &[&str] = &[
 ];
 /// How a usual command begins that only a shell can run.
 const SH: &str = "sh -c ";
+/// What comes behind `unittest` where there is no test yet. Python 3.12 ends with 5 then, and an
+/// older one with 0.
+pub(crate) const NOT_YET: &str = " || test $? -eq 5";
 /// What can stand before it.
 const THROUGH: &str = "python3 -m |npx --no-install |pnpm exec |bunx |yarn |uv run |poetry run ";
 /// Tools that change files, unless one of `LOOK` tells them not to.
@@ -98,7 +101,8 @@ const SHELL: &str = "It needs a shell or values of the workflow. A script of you
 const UNSEEN: &str = "None of the commands here finds this test";
 const PLAIN: &str = "Only pytest finds this test";
 const UNREAD: &str = "No check here reads its code. Add a command that tests it";
-const EMPTY: &str = "It ran no test here, so it only shows that the code compiles";
+const EMPTY: &str =
+    "It ran no test here yet. The improvement loop can write the first ones: spool improve draft";
 const WIDE: &str = "It gets every file, because it fails without one that it does not open";
 const BLIND: &str = "It gets every file, because this disk does not note what is read";
 
@@ -402,8 +406,21 @@ fn usually(line: &str) -> Result<Group, String> {
     let Some(script) = line.strip_prefix(SH) else {
         return tool(argv(line));
     };
-    let name = format!("{} test", script.split(' ').next().unwrap_or_default());
+    let name = match script.ends_with(NOT_YET) {
+        true => "unittest".into(),
+        false => format!("{} test", script.split(' ').next().unwrap_or_default()),
+    };
     Ok(group(&name, arguments(["sh", "-c", script]), vec![]))
+}
+
+/// The program that a command starts, also in a shell.
+fn starter(run: &[String]) -> &str {
+    match run {
+        [sh, flag, script, ..] if sh == "sh" && flag == "-c" => {
+            script.split(' ').next().unwrap_or_default()
+        }
+        _ => &run[0],
+    }
 }
 
 /// The manifest of what a program works on.
@@ -424,8 +441,7 @@ fn manifest(program: &str) -> &'static str {
         "bundle" | "rake" => "Rakefile",
         "deno" => "deno.json",
         "dart" | "flutter" => "pubspec.yaml",
-        // Only a usual command starts one.
-        "sh" => "CMakeLists.txt",
+        "cmake" | "meson" => "CMakeLists.txt",
         _ => "pyproject.toml",
     }
 }
@@ -785,9 +801,10 @@ impl<'a> Project<'a> {
         // What is usual, where nothing of its own runs the tests.
         for mut lines in self.usual() {
             lines.retain(|(line, _)| {
+                let line = line.strip_prefix(SH).unwrap_or(line);
                 let kind = manifest(line.split(' ').next().unwrap_or_default());
                 let tests = |d: &Draft| {
-                    let of = manifest(&d.group.run[0]);
+                    let of = manifest(starter(&d.group.run));
                     d.group.id.contains("test") && (of == kind || of == "Makefile")
                 };
                 !self.found.iter().any(tests)
@@ -799,7 +816,7 @@ impl<'a> Project<'a> {
         self.below();
         // Commands of its own can find tests in another way, and so can settings.
         let python = |d: &Draft| {
-            let kind = manifest(&d.group.run[0]);
+            let kind = manifest(starter(&d.group.run));
             d.group.id.contains("test") && one_of(kind, "pyproject.toml Makefile")
         };
         let (own, new) = self.found.split_at(before);
@@ -838,7 +855,49 @@ impl<'a> Project<'a> {
             .iter_mut()
             .for_each(|lines| lines.retain(|(_, from)| self.has(from)));
         usual.extend(self.usual_elsewhere());
+        usual.extend(self.not_yet());
         usual
+    }
+
+    /// The same for a language without any test. These two find a first one by its name.
+    fn not_yet(&self) -> Vec<Vec<(String, &'a str)>> {
+        let all = |ends: &'static str| {
+            let of = move |path: &&&String| {
+                let end = path.rsplit_once('.').map_or("", |(_, end)| end);
+                one_of(end, ends) && !aside(path)
+            };
+            self.files
+                .keys()
+                .filter(move |path| of(&path))
+                .map(String::as_str)
+        };
+        let test = |path: &str| {
+            let mut words = path.split(|c: char| !c.is_ascii_alphanumeric());
+            words.any(|word| one_of(word, "test tests spec specs"))
+        };
+        let mut lines = vec![];
+        // It goes into a folder only if that is a package.
+        let found = |path: &&str| {
+            let mut ends = path.match_indices('/').map(|(end, _)| &path[..end]);
+            code(path) && ends.all(|folder| self.has(&format!("{folder}/__init__.py")))
+        };
+        if let Some(from) = all("py").find(found).filter(|_| !all("py").any(test)) {
+            lines.push((format!("{SH}python3 -m unittest{NOT_YET}"), from));
+        }
+        let own = ["dependencies", "devDependencies"].iter().any(|key| {
+            let all = self.package[*key].as_object().into_iter().flatten();
+            all.into_iter()
+                .any(|(name, _)| one_of(name, "vitest jest mocha ava tap jasmine"))
+        });
+        // It reads no other kind of script by itself.
+        if let Some(from) = all("js mjs cjs").find(|path| !path.contains(".config."))
+            && !own
+            && !all("js mjs cjs jsx ts mts cts tsx").any(test)
+            && all("ts mts cts tsx").next().is_none()
+        {
+            lines.push(("node --test".into(), from));
+        }
+        lines.into_iter().map(|line| vec![line]).collect()
     }
 
     /// The same for languages whose tools Spool knows by their usual command alone.
@@ -1022,7 +1081,7 @@ impl<'a> Project<'a> {
         for (name, run, from) in runs {
             let folder = inside(&run).map(str::to_owned);
             if !self.found.iter().any(|d| {
-                manifest(&d.group.run[0]) == manifest(&run[0])
+                manifest(starter(&d.group.run)) == manifest(starter(&run))
                     && inside(&d.group.run) == folder.as_deref()
             }) {
                 let line = run.join(" ");
@@ -1062,7 +1121,7 @@ impl<'a> Project<'a> {
                 Some(script) => arguments(["sh", "-c", script]),
                 None => argv(&line),
             };
-            let of = language(manifest(&run[0]));
+            let of = language(manifest(starter(&run)));
             let read = |d: &Draft| d.seen.iter().any(|p| language(p) == of && !begins(p));
             let own = |p: &&String| {
                 language(p) == of && !begins(p) && (of != language("a.py") || code(p))
@@ -1092,7 +1151,7 @@ impl<'a> Project<'a> {
                         .iter()
                         .any(|p| at(p) && language(p) == of && !begins(p)),
                     false => {
-                        let kind = manifest(&d.group.run[0]);
+                        let kind = manifest(starter(&d.group.run));
                         kind == "Makefile" || language(kind) == of
                     }
                 });
@@ -1121,8 +1180,9 @@ impl<'a> Project<'a> {
 
     /// The tests of the packages below the top, where nothing at the top runs any of them.
     fn packages(&mut self) {
-        let node =
-            |d: &Draft| manifest(&d.group.run[0]) == "package.json" && d.group.id.contains("test");
+        let node = |d: &Draft| {
+            manifest(starter(&d.group.run)) == "package.json" && d.group.id.contains("test")
+        };
         if self.found.iter().any(node) {
             return;
         }
@@ -1225,7 +1285,7 @@ impl<'a> Project<'a> {
     /// What it takes to run at all.
     fn prepare(&self, group: &mut Group) {
         // Nobody can tell what a target of a Makefile calls.
-        let (line, kind) = (group.run.join(" "), manifest(&group.run[0]));
+        let (line, kind) = (group.run.join(" "), manifest(starter(&group.run)));
         let folder = inside(&group.run).map(|folder| format!("{folder}/"));
         let folder = folder.unwrap_or_default();
         let uses =
@@ -1500,7 +1560,7 @@ impl<'a> Project<'a> {
         // As an empty target does, or a test of an installed copy.
         let line = group.run.join(" ");
         let python = starts(&line, "python3 -m pytest") || starts(&line, "python3 -m unittest");
-        let start = |p: &String| makes(p) || p == manifest(&group.run[0]);
+        let start = |p: &String| makes(p) || p == manifest(starter(&group.run));
         // The tests of a Python project, started by something else, open its code or that of
         // another language that they are about.
         let tests = seen.iter().any(|p| python_file(p)) && files.keys().any(|p| code(p));
@@ -1510,12 +1570,16 @@ impl<'a> Project<'a> {
             false if tests => code(p) || language(p).is_some() && other(p),
             false => !p.starts_with('.') && !start(p),
         };
+        let name = format!("{}: with every file", group.id);
+        let none = passed && ran_none(&read_log(&room.log(&name))?);
+        // It is there for the first test, which has nothing to open yet.
+        let from = &draft.from;
+        let waits = none && language(from).is_some() && !begins(from) && !python_file(from);
         let drop = if !passed {
-            let name = format!("{}: with every file", group.id);
             Some(rejection(room, &name, || {
                 "It fails here, even with every file".into()
             })?)
-        } else if probe.reads && files.keys().any(own) && !seen.iter().any(own) {
+        } else if probe.reads && !waits && files.keys().any(own) && !seen.iter().any(own) {
             Some((
                 "It passes without opening any of the code here".into(),
                 String::new(),
@@ -1523,11 +1587,8 @@ impl<'a> Project<'a> {
         } else {
             None
         };
-        if passed && draft.note.is_empty() {
-            let name = format!("{}: with every file", group.id);
-            if ran_none(&read_log(&room.log(&name))?) {
-                draft.note = EMPTY;
-            }
+        if none && draft.note.is_empty() {
+            draft.note = EMPTY;
         }
         // With room for a slower computer.
         group.seconds = ((draft.seconds * 5.0) as u64).clamp(seconds(), 7200);
@@ -1553,9 +1614,19 @@ fn ran_none(said: &str) -> bool {
     let nothing = "No tests were found!!!|No tests defined.|No tests to run.|:test NO-SOURCE|\
         No test is available in|There are no tests to run";
     let nothing = |line: &str| nothing.split('|').any(|said| line.contains(said));
+    // `unittest` and Node say how many they ran.
+    let count = |line: &str| {
+        let python = line
+            .strip_prefix("Ran ")
+            .and_then(|rest| rest.split(' ').next());
+        let node = ["# tests ", "\u{2139} tests "].iter();
+        let of = node.filter_map(|begins| line.strip_prefix(begins)).next();
+        python.or(of).map(str::to_owned)
+    };
     let other = |line: &&str| {
         let gradle = line.starts_with("> Task :") && line.ends_with(":test");
         gradle
+            || count(line).is_some()
             || line.contains(" tests passed, ")
             || line.contains("Tests run:")
             || line.contains("Passed!")
@@ -1563,7 +1634,10 @@ fn ran_none(said: &str) -> bool {
     };
     let other: Vec<_> = said.lines().map(str::trim).filter(other).collect();
     let none = |line: &&str| {
-        line.contains("[no test files]") || *line == "running 0 tests" || nothing(line)
+        line.contains("[no test files]")
+            || *line == "running 0 tests"
+            || count(line).is_some_and(|count| count == "0")
+            || nothing(line)
     };
     let mut all = go.iter().chain(&cargo).chain(&other).peekable();
     all.peek().is_some() && all.all(none)

@@ -2863,6 +2863,69 @@ fn drafted(repo: &Repo) -> Option<Value> {
 /// Here are stand-ins for the tools. Each wants `HOME`, as the real ones do for their packages, and
 /// reads the code.
 #[test]
+fn a_project_without_a_test_gets_the_command_that_will_run_its_first_one() {
+    let code = "def level(n):\n    return n > 10\n";
+    let script = "export const level = n => n > 10\n";
+    let default = r#"{"scripts":{"test":"echo \"Error: no test specified\" && exit 1"}}"#;
+    let vitest = r#"{"devDependencies":{"vitest":"3"}}"#;
+    let until = "sh -c python3 -m unittest || test $? -eq 5";
+    for (files, run) in [
+        (&[("level.py", code)][..], Some(until)),
+        (&[("a/__init__.py", ""), ("a/level.py", code)], Some(until)),
+        // `unittest` would not find one there.
+        (&[("a/level.py", code)], None),
+        (
+            &[("package.json", default), ("src/level.js", script)],
+            Some("node --test"),
+        ),
+        (&[("package.json", vitest), ("src/level.js", script)], None),
+        (
+            &[
+                ("package.json", "{}"),
+                ("src/level.js", script),
+                ("src/b.ts", ""),
+            ],
+            None,
+        ),
+        (
+            &[("src/level.js", script), ("test/level.js", "throw 1\n")],
+            None,
+        ),
+    ] {
+        let repo = Repo::plain(files);
+        let node = "#!/bin/sh\ntest \"$1\" = --version || { find . -name '*.js' -path '*test*' | grep . && exit 1; echo '# tests 0'; }\n";
+        repo.program("node", node);
+        repo.program("npm", "#!/bin/sh\nexit 1\n");
+        let (_, said) = repo.check(&["--write"]);
+        let Some(run) = run else {
+            assert_eq!(said["status"], "nothing found", "{files:?}: {said}");
+            continue;
+        };
+        let found = &said["checks"][0];
+        assert_eq!(found["runs"], run, "{files:?}: {said}");
+        let note = found["note"].as_str().unwrap();
+        assert!(
+            note.contains("no test here yet") && note.contains("spool improve draft"),
+            "{note}"
+        );
+    }
+
+    // Once there is one, it counts, and a failure does.
+    let repo = Repo::plain(&[("level.py", code)]);
+    assert!(repo.check(&["--write"]).0);
+    assert!(repo.check(&[]).0);
+    let test = |want: &str| {
+        format!(
+            "import unittest\nfrom level import level\nclass T(unittest.TestCase):\n    def test(self):\n        self.assertIs(level(10), {want})\n"
+        )
+    };
+    repo.write("test_level.py", &test("True"));
+    assert!(!repo.check(&[]).0);
+    repo.write("test_level.py", &test("False"));
+    assert!(repo.check(&[]).0);
+}
+
+#[test]
 fn a_first_plan_has_the_usual_tests_of_each_language() {
     let java = [
         ("src/main/java/Mean.java", "\n"),
