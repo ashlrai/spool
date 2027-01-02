@@ -41,10 +41,21 @@ def opened(number, login, at, event_id, action="opened", head_repo=None, fork=Fa
                                                   "repo": {"full_name": head_repo, "fork": fork}}}}}
 
 
+def on_pull(said, number, login, association, body, at, event_id, **more):
+    """A comment on a line of a pull request, or the words of a review."""
+    kind = "PullRequestReviewEvent" if said == "review" else "PullRequestReviewCommentEvent"
+    return {"id": str(event_id), "type": kind, "created_at": at,
+            "payload": {"action": "created", "pull_request": {"number": number},
+                        said: {"id": event_id * 100, "body": body, "author_association": association,
+                               "html_url": f"https://github.com/{REPO}/pull/{number}#{said}{event_id}",
+                               "user": {"login": login, "type": "User"}, **more}}}
+
+
 def listed(event):
     """The event as GitHub's list has it: no rights, and little of a pull request."""
     event = json.loads(json.dumps(event))
-    event["payload"].get("comment", {}).pop("author_association", None)
+    for said in ("comment", "review"):
+        event["payload"].get(said, {}).pop("author_association", None)
     request = event["payload"].get("pull_request")
     if request:
         at = f"https://api.github.com/repos/{REPO}"
@@ -63,9 +74,13 @@ class GitHub:
         self.answers = {f"repos/{REPO}/events?per_page=100": [listed(event) for event in events]}
         for event in events:
             comment, request = event["payload"].get("comment"), event["payload"].get("pull_request")
+            review, kind = event["payload"].get("review"), event["type"]
             if comment:
-                self.answers[f"repos/{REPO}/issues/comments/{comment['id']}"] = comment
-            if request:
+                of = "pulls" if kind == "PullRequestReviewCommentEvent" else "issues"
+                self.answers[f"repos/{REPO}/{of}/comments/{comment['id']}"] = comment
+            if review:
+                self.answers[f"repos/{REPO}/pulls/{request['number']}/reviews/{review['id']}"] = review
+            if request and kind == "PullRequestEvent":
                 self.answers[f"repos/{REPO}/pulls/{request['number']}"] = request
 
     def __call__(self, argv, **options):
@@ -325,6 +340,24 @@ class GitHubRequestsTests(unittest.TestCase):
         del github.asked[:]
         self.assertEqual(self.ask(github)["drafts"], [])
         self.assertEqual(len(github.asked), 1)
+
+    def test_a_mention_on_a_line_or_in_a_review_counts_as_one_below_an_issue(self):
+        line = dict(path="src/a file\n.py", line=7)
+        events = [on_pull("comment", 13, "maintainer", "OWNER", "@spool rename this", AT.format(n=1), 11, **line),
+                  on_pull("review", 13, "teammate", "MEMBER", "Good. @spool add a test", AT.format(n=2), 12),
+                  on_pull("comment", 13, "stranger", "CONTRIBUTOR", "@spool do this", AT.format(n=3), 13, **line),
+                  on_pull("review", 13, "stranger", "NONE", "@spool do this", AT.format(n=4), 14),
+                  on_pull("review", 13, "helper[bot]", "MEMBER", "@spool do this", AT.format(n=5), 15),
+                  # Without words of its own, as where all of them are on lines.
+                  on_pull("review", 13, "maintainer", "OWNER", None, AT.format(n=6), 16)]
+        said = self.ask(GitHub(*events), "--since", "2026-12-30")
+        self.assertEqual(said["drafts"], ["mention-13-11.json", "mention-13-12.json"])
+        # The name of a file is a quotation too, and stays on its line.
+        self.assertIn("\n> src/a file .py, line 7\n> @spool rename this", self.read("mention-13-11.json")["goal"])
+        self.assertTrue(self.read("mention-13-12.json")["goal"].endswith(":\n> Good. @spool add a test"))
+        origin = self.read("from/mention-13-12.json")
+        self.assertEqual((origin["by"], origin["place"]), ("@teammate", "o/r#13"))
+        self.assertEqual(origin["link"], f"https://github.com/{REPO}/pull/13#review12")
 
     def test_what_is_gone_from_github_gives_nothing_and_stops_nothing(self):
         github = GitHub(comment(12, "maintainer", "OWNER", "spool look", AT.format(n=1), 11), opened(13, "teammate", AT.format(n=2), 12),

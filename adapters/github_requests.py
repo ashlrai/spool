@@ -43,6 +43,11 @@ import time
 RIGHTS = {"OWNER", "MEMBER", "COLLABORATOR"}
 # The kinds of event the owner can choose, each mapped to a template.
 KINDS = ("mention", "pull_request")
+# Where somebody can write a mention: below an issue or a pull request, on a line of one, and in a
+# review. With each, what holds the words, what they belong to, and where GitHub has them.
+SAID = {"IssueCommentEvent": ("comment", "issue", "issues/comments/{id}"),
+        "PullRequestReviewCommentEvent": ("comment", "pull_request", "pulls/comments/{id}"),
+        "PullRequestReviewEvent": ("review", "pull_request", "pulls/{number}/reviews/{id}")}
 # How each answer of Spool on GitHub ends, and what it says when it takes an issue. The program
 # that writes them has the same words.
 OWN = "This is an automatic answer from Spool."
@@ -77,6 +82,10 @@ def clock(seconds):
 def plain(text, most=QUOTED):
     """Words a stranger wrote, made safe to quote: printable and bounded."""
     return "".join(c for c in text if c in "\n\t" or c.isprintable())[:most].rstrip()
+
+
+def one_line(text, most=300):
+    return " ".join(plain(text if isinstance(text, str) else "", most).split())
 
 
 def login(user):
@@ -149,9 +158,10 @@ def wants(event, cfg, ask=None):
     """
     payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
     repo = cfg["repo"]
-    if event.get("type") == "IssueCommentEvent" and payload.get("action") == "created":
-        comment = payload.get("comment") if isinstance(payload.get("comment"), dict) else {}
-        issue = payload.get("issue") if isinstance(payload.get("issue"), dict) else {}
+    said, of, where = SAID.get(event.get("type"), ("", "", ""))
+    if said and payload.get("action") == "created":
+        comment = payload.get(said) if isinstance(payload.get(said), dict) else {}
+        issue = payload.get(of) if isinstance(payload.get(of), dict) else {}
         user = comment.get("user") if isinstance(comment.get("user"), dict) else {}
         body, number = comment.get("body"), issue.get("number")
         if user.get("type") == "Bot" or str(user.get("login") or "").endswith("[bot]"):
@@ -162,11 +172,14 @@ def wants(event, cfg, ask=None):
         if comment.get("author_association") is None:
             if ask is None or type(comment.get("id")) is not int:
                 return "unread", dict(kind="mention", number=number, by=login(user))
-            comment = ask(f"repos/{repo}/issues/comments/{comment['id']}") or {}
+            comment = ask(f"repos/{repo}/" + where.format(id=comment["id"], number=number)) or {}
         if comment.get("author_association") not in RIGHTS:
             return None
-        return "mention", dict(number=number, by=login(user), body=body,
-                               url=link(comment.get("html_url"), repo, "issues", number))
+        line = comment.get("line")
+        at = one_line(comment.get("path")) + (f", line {line}" if type(line) is int else "")
+        return "mention", dict(number=number, by=login(user), body=body, at=at,
+                               url=link(comment.get("html_url"), repo,
+                                        "issues" if of == "issue" else "pull", number))
     if event.get("type") == "PullRequestEvent" and payload.get("action") == "opened":
         request = payload.get("pull_request") if isinstance(payload.get("pull_request"), dict) else {}
         number = request.get("number")
@@ -194,7 +207,7 @@ def wants(event, cfg, ask=None):
 def request_text(kind, info, repo, name, at):
     """The part of the goal the event adds: quoted, bounded, never code."""
     if kind == "mention":
-        body = "\n".join("> " + line for line in plain(info["body"]).splitlines())
+        body = "\n".join("> " + line for line in [*filter(None, [info["at"]]), *plain(info["body"]).splitlines()])
         return (f"GitHub: @{info['by']} mentioned {name} in a comment on {repo}#{info['number']}"
                 f" at {clock(at)} ({info['url']}):\n{body}")
     return (f"GitHub: @{info['by']} opened pull request {repo}#{info['number']} at {clock(at)}:"

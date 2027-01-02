@@ -70,8 +70,9 @@ You need [`gh`](https://cli.github.com), signed in with an account that can read
 spool requests github OWNER/REPO --mention fix.json --pull-request review.json
 ```
 
-- `--mention` is for comments that mention Spool, with or without `@`. Only those of owners,
-  members and collaborators count. `--name` changes the name to look for.
+- `--mention` is for comments that mention Spool, with or without `@`: below an issue or a pull
+  request, on a line of one, and in a review. Only those of owners, members and collaborators count.
+  `--name` changes the name to look for.
 - `--pull-request` is for new pull requests from the project itself. One from a fork is never
   taken. [Let good changes from strangers land](strangers.md) is for those.
 
