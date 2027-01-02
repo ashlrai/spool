@@ -1,6 +1,8 @@
 //! Checks on another computer: a second home folder stands in for it, and a
 //! stand-in for SSH starts there what Spool sends. No test uses the network.
 #![cfg(unix)]
+mod support;
+
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -336,6 +338,20 @@ fn a_pass_there_counts_here_and_only_new_files_travel() {
     assert!(sent < 20_000, "{sent} bytes");
     let hour = place.other(&[])["last_hour"].to_string();
     assert!(hour.starts_with("\"2 checks in "), "{hour}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_program_that_was_updated_while_it_works_still_gives_checks_away() {
+    let place = Place::new(&[("one", "there")]);
+    let program = place.at("bin/spool");
+    support::install_cli(&program);
+    let pool = place.at("mine.json");
+    let typed = place.spool(&["--pool", pool.to_str().unwrap(), "check", "--away"]);
+    let mut late = support::replaced(&typed, &program);
+    let out = late.env("SPOOL_CORES", "1").output().unwrap();
+    let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(said["elsewhere"][0]["passed"], 1, "{said}");
 }
 
 #[test]

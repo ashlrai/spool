@@ -97,9 +97,12 @@ def unload(name, how=signal.SIGTERM):
     here = jobs / name
     if not here.exists():
         sys.exit("Boot-out failed: 3: No such process")
-    while not (text := here.read_text()):
+    end = time.monotonic() + 10
+    while not (text := here.read_text()) and time.monotonic() < end:
         time.sleep(0.05)
     here.unlink()
+    if not text:
+        return  # Nothing could start its program.
     keeper, child = json.loads(text)
     os.kill(keeper, how)
     if how == signal.SIGKILL:
@@ -788,6 +791,19 @@ fn what_cannot_start_at_the_next_sign_in_says_so() {
     assert!(says(&status, "summary", &gone), "{status}");
     fs::rename(place.at("new.json"), pool).unwrap();
     place.system("sign-in");
+    place.end();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_update_in_the_moment_of_the_start_leaves_a_program_that_can_start() {
+    let place = Place::new();
+    let args = ["service", "start", "usage", "--watch", "60"];
+    let typed = place.command(&place.program(), &args);
+    let out = place.output(support::replaced(&typed, &place.program()));
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(place.record()["program"], json!(place.program()));
+    place.until_status("usage", "running");
     place.end();
 }
 

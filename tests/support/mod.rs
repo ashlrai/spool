@@ -50,6 +50,24 @@ pub fn executable(path: &Path, text: &str) {
     assert!(writer.wait().unwrap().success());
 }
 
+/// The same command of this program, but an update put another file in its place right after
+/// the start.
+#[cfg(target_os = "linux")]
+pub fn replaced(command: &std::process::Command, program: &Path) -> std::process::Command {
+    let mut late = std::process::Command::new("sh");
+    let line = r#"exec 3<"$0"; cp "$0" "$0.new"; mv "$0.new" "$0"; exec /proc/self/fd/3 "$@""#;
+    late.args(["-c", line])
+        .arg(program)
+        .args(command.get_args());
+    late.envs(
+        command
+            .get_envs()
+            .filter_map(|(name, value)| Some((name, value?))),
+    );
+    late.current_dir(command.get_current_dir().unwrap());
+    late
+}
+
 /// Root reads and writes what is closed to it, and a container often runs as
 /// root. Without that right it is like anyone else.
 #[cfg(unix)]
