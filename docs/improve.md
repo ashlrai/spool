@@ -416,7 +416,9 @@ on this computer is left to GitHub.
    and says why there. A log can also name what is innocent. So before the rest goes out,
    what failed runs here on it. If it fails as before, what the log pointed at comes back,
    and Spool tries the changes in halves until it has the one with which that check begins
-   to fail. Among a thousand changes that takes about eleven runs of that one check.
+   to fail. Among a thousand changes that takes about eleven runs of that one check. If
+   several have to go for one check, each of them comes back once more on its own, and stays
+   if the check passes with it: a later change can have mended what it broke.
 6. If no log points at a change, what failed runs once more, unless it fails on the commit
    that the request began from too. Meanwhile Spool looks for the cause. If the log comes
    from `spool check`, Spool runs the checks that failed on this computer, with only some of
