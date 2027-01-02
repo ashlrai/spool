@@ -6,7 +6,7 @@ use crate::{
     models::name,
     prices,
     prove::beside,
-    queue::improve::{Hub, code, seen, unlinked},
+    queue::improve::{Hub, called_test, code, seen, unlinked},
     sandbox, service,
     spec::{self, Map, Pool, Reply, Request, hash},
     storage,
@@ -1022,6 +1022,20 @@ pub(crate) fn hook(name: &str) -> bool {
             | "__init__.py"
     ) || begins(&lower)
         || tests(name)
+        || program(name)
+}
+
+/// Whether a program or a package begins with this file. So a new one is built and run with the
+/// others, and one that was there is code like any other.
+pub(crate) fn program(name: &str) -> bool {
+    let (folders, file) = name.rsplit_once('/').unwrap_or(("", name));
+    let like = |part: &str, other: &str| part.eq_ignore_ascii_case(other);
+    let first = ["__init__.py", "lib.rs", "main.rs"];
+    let kind = file.rsplit_once('.').map_or("", |(_, kind)| kind);
+    let bin = folders.split('/').any(|folder| like(folder, "bin"));
+    let own = first.iter().any(|name| like(file, name))
+        || bin && CODE.iter().any(|known| like(kind, known));
+    own && !tests(name) && !called_test(name)
 }
 
 /// The settings of test runners in JavaScript, whichever way they are written.
@@ -1081,17 +1095,18 @@ fn shadows(name: &str, names: &[String]) -> bool {
     first && THEIRS.split_whitespace().any(|own| own == module)
 }
 
+/// What ends the name of a file with code, where a folder says what it is for.
+const CODE: &[&str] = &[
+    "bats", "cjs", "cs", "cts", "dart", "exs", "go", "java", "js", "jsx", "kt", "lua", "mjs",
+    "mts", "php", "pl", "rb", "rs", "scala", "swift", "t", "ts", "tsx",
+];
+
 /// Whether a test runner takes this file for one of its own, by its name or its folder. Data
 /// for a test is none.
 fn tests(name: &str) -> bool {
-    const CODE: &[&str] = &[
-        "bats", "cjs", "cs", "cts", "dart", "exs", "go", "java", "js", "jsx", "kt", "lua", "mjs",
-        "mts", "php", "pl", "rb", "rs", "scala", "swift", "t", "ts", "tsx",
-    ];
     const FOLDERS: &[&str] = &[
         "__tests__",
         "benches",
-        "bin",
         "examples",
         "spec",
         "specs",
@@ -1620,7 +1635,7 @@ fn first_look(clone: &Path) -> Result<Vec<String>> {
             continue;
         };
         let less = || gone != "0" || beside::changed(&text("HEAD^", name), &text("HEAD", name));
-        let own = match hook(name) {
+        let own = match hook(name) && !program(name) {
             true => !tests(name) || less(),
             // It can stand beside the code.
             false => beside::changed(&text("HEAD^", name), &text("HEAD", name)),
