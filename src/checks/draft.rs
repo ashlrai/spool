@@ -29,7 +29,7 @@ const TOOLS: &str = "cargo test|cargo nextest run|cargo clippy|cargo check|cargo
     mvn test|mvn -B test|./mvnw test|./mvnw -B test|gradle test|./gradlew test|sbt test|\
     dotnet test|swift test|mix test|php vendor/bin/phpunit|php vendor/bin/pest|\
     bundle exec rspec|bundle exec rake test|rake test|deno test|deno task test|dart test|\
-    flutter test";
+    flutter test|composer test|prove -lr";
 /// Other programs that check, by their own name. Spool cannot tell what they change or load,
 /// so it only says that they were left out.
 const LEFT: &str = "tox nox pre-commit prek rspec minitest rubocop rake phpunit pest phpstan psalm \
@@ -47,6 +47,8 @@ const STARTS: &[(&str, &str)] = &[
     ("manage.py", "python3 manage.py test"),
     ("composer.json", "composer test"),
     ("mix.exs", "mix test"),
+    ("Makefile.PL", "perl Makefile.PL && make test"),
+    ("Build.PL", "perl Build.PL && ./Build test"),
     ("Package.swift", "swift test"),
     ("build.sbt", "sbt test"),
 ];
@@ -67,6 +69,7 @@ const LANGUAGES: &[&str] = &[
     "dart pubspec.yaml",
     "lua",
     "zig",
+    "pl pm t Makefile.PL Build.PL cpanfile",
 ];
 /// How a usual command begins that only a shell can run.
 const SH: &str = "sh -c ";
@@ -102,6 +105,7 @@ const UNKNOWN: &str = "Spool cannot tell that it only checks";
 const CHANGES: &str = "It can change files";
 const APART: &str = "It runs in a folder of its own, and a check starts at the top";
 const SHELL: &str = "It needs a shell or values of the workflow. A script of yours can hold it";
+const MADE: &str = "It makes a file and runs nothing";
 const UNSEEN: &str = "None of the commands here finds this test";
 const PLAIN: &str = "Only pytest finds this test";
 const UNREAD: &str = "No check here reads its code. Add a command that tests it";
@@ -208,6 +212,10 @@ struct Script {
     /// Its commands, and what a target needs first.
     runs: Vec<String>,
     from: String,
+    /// A file that a rule of a Makefile makes, and that nothing runs there.
+    made: bool,
+    /// A target that has no commands.
+    idle: bool,
 }
 
 struct Project<'a> {
@@ -336,7 +344,33 @@ fn parts(script: &str) -> Vec<String> {
 /// Is it a Makefile, or a part of one?
 fn makes(path: &str) -> bool {
     let part = path.ends_with(".mk") || path.ends_with(".inc");
-    part || path.to_lowercase().contains("makefile")
+    // Perl writes one from `Makefile.PL`.
+    part || path.to_lowercase().contains("makefile") && !path.ends_with(".PL")
+}
+
+/// Whether this target of a Makefile is a file that its rule makes, as with a compiler. The
+/// name of a test says then what it is, and not that it runs.
+fn made(name: &str, body: &str, phony: &[String]) -> bool {
+    let (needs, recipe) = body.split_once('\n').unwrap_or((body, ""));
+    let recipe = recipe.replace("$(@)", "$@").replace("${@}", "$@");
+    let words: Vec<_> = recipe.split_whitespace().collect();
+    let own = |word: &str| word == "$@" || word == name;
+    let into = |w: &[&str]| ["-o", ">"].contains(&w[0]) && own(w[1]);
+    let close = |w: &&str| {
+        ["-o", ">"]
+            .iter()
+            .any(|to| w.strip_prefix(to).is_some_and(own))
+    };
+    let writes = words.windows(2).any(into) || words.iter().any(close);
+    // Make knows itself how to get from these to a program.
+    let source = |w: &str| {
+        [".c", ".cc", ".cpp", ".cxx", ".o"]
+            .iter()
+            .any(|end| w.ends_with(end))
+    };
+    let known = words.is_empty() && needs.split_whitespace().any(source);
+    let runs = |w: &&str| w.strip_prefix("./").is_some_and(own);
+    (writes || known) && !words.iter().any(runs) && !phony.iter().any(|other| other == name)
 }
 
 /// The targets of a Makefile, each with what it needs and runs, and what its
@@ -497,7 +531,8 @@ fn manifest(program: &str) -> &'static str {
         "dotnet" => "csproj",
         "swift" => "Package.swift",
         "mix" => "mix.exs",
-        "php" => "composer.json",
+        "php" | "composer" => "composer.json",
+        "prove" => "Makefile.PL",
         "bundle" | "rake" => "Rakefile",
         "deno" => "deno.json",
         "dart" | "flutter" => "pubspec.yaml",
@@ -639,6 +674,7 @@ impl<'a> Project<'a> {
         };
         let mut scripts = vec![];
         for (path, body) in &text {
+            let mut phony = vec![];
             let all = if path.ends_with("package.json") {
                 json(body)["scripts"]
                     .as_object()
@@ -649,7 +685,10 @@ impl<'a> Project<'a> {
                     .filter(|(_, runs)| !runs.contains("no test specified"))
                     .collect()
             } else if makes(path) {
-                targets(body)
+                let all = targets(body);
+                let named = all.iter().filter(|(name, _)| name == ".PHONY");
+                phony = named.flat_map(|(_, names)| argv(names)).collect();
+                all
             } else if path.ends_with(".py") {
                 continue;
             } else if path.ends_with("sh") || body.starts_with("#!") {
@@ -658,6 +697,8 @@ impl<'a> Project<'a> {
                 continue;
             };
             scripts.extend(all.into_iter().map(|(name, runs)| Script {
+                made: makes(path) && made(&name, &runs, &phony),
+                idle: makes(path) && !runs.contains(['\n', ';']),
                 name,
                 runs: parts(&runs),
                 from: (*path).to_owned(),
@@ -769,10 +810,13 @@ impl<'a> Project<'a> {
             _ => s.from.strip_prefix(folder) == Some("/package.json"),
         };
         let own = || self.scripts.iter().filter(here);
+        let file = |name: &str| own().any(|s| s.name == name && s.made);
         if !own().any(|s| s.name == name) {
             return Err("There is none of this name at the top of the project".into());
         } else if !is_named_a_check(name) {
             return Err(UNKNOWN.into());
+        } else if file(name) {
+            return Err(MADE.into());
         }
         let mut all: Vec<_> = own().filter(|s| s.answers(name)).collect();
         let mut at = 0;
@@ -793,7 +837,7 @@ impl<'a> Project<'a> {
             }
         }
         let starter = "npm pnpm yarn bun run run-s run-p npm-run-all make MAKE";
-        let check = |s: &&Script| s.name != name && is_named_a_check(&s.name);
+        let check = |s: &&Script| s.name != name && is_named_a_check(&s.name) && !file(&s.name);
         let other = |w: &str| {
             w.starts_with('-') || one_of(w, starter) || own().filter(check).any(|s| s.answers(w))
         };
@@ -802,6 +846,10 @@ impl<'a> Project<'a> {
             .all(|s| s.words().all(other))
         {
             return Err("It only starts other checks".into());
+        }
+        let only = |s: &Script| s.idle && s.words().all(&file);
+        if make && own().filter(|s| s.name == name).all(only) {
+            return Err(MADE.into());
         }
         let run = match folder {
             _ if make => vec![program, name],
@@ -858,7 +906,7 @@ impl<'a> Project<'a> {
             }
         }
         let own = self.scripts.iter().filter(|s| !s.from.contains('/'));
-        let own = own.filter(|s| is_named_a_check(&s.name));
+        let own = own.filter(|s| is_named_a_check(&s.name) && !s.made);
         let own: Vec<_> = own.map(|s| (s.name.clone(), s.from.clone())).collect();
         for (name, from) in own {
             let node = from == "package.json";
@@ -1006,9 +1054,10 @@ impl<'a> Project<'a> {
             false => program.to_owned(),
         };
         let says = |what: &str| self.says("composer.json", what);
-        let php = match says("pestphp/pest") {
-            true => Some("pest"),
-            false => says("phpunit/phpunit").then_some("phpunit"),
+        let php = match () {
+            () if says("pestphp/pest") => Some("php vendor/bin/pest"),
+            () if says("phpunit/phpunit") => Some("php vendor/bin/phpunit"),
+            () => self.composer().then_some("composer test"),
         };
         let bundle = if self.has("Gemfile") {
             "bundle exec "
@@ -1063,7 +1112,8 @@ impl<'a> Project<'a> {
             named("meson.build").map(|from| (meson, from)),
             deno,
             named("pubspec.yaml").map(|from| (dart.into(), from)),
-            php.and_then(|tool| Some((format!("php vendor/bin/{tool}"), named("composer.json")?))),
+            php.and_then(|run| Some((run.to_owned(), named("composer.json")?))),
+            self.perl().map(|from| ("prove -lr t".to_owned(), from)),
             ruby,
         ];
         // Without any code there is nothing to test.
@@ -1074,6 +1124,49 @@ impl<'a> Project<'a> {
         };
         let usual = usual.map(|one| Vec::from_iter(one.filter(|(_, from)| code(from))));
         usual.into()
+    }
+
+    /// Whether `composer.json` has a script `test` that does nothing but check.
+    fn composer(&self) -> bool {
+        let text = self.text.get("composer.json");
+        let all = text.and_then(|text| serde_json::from_str::<Value>(text).ok());
+        let all = all.unwrap_or_default();
+        let (mut names, mut at) = (vec!["test".to_owned()], 0);
+        while let Some(name) = names.get(at).cloned() {
+            let runs = match &all["scripts"][&name] {
+                Value::String(one) => vec![one.as_str()],
+                Value::Array(all) => all.iter().filter_map(Value::as_str).collect(),
+                // Of Composer itself, as `@php`, or of nobody.
+                _ if at > 0 => vec![],
+                _ => return false,
+            };
+            for run in runs.iter().flat_map(|run| parts(run)) {
+                if more(&run).is_some() || unfit(&run).is_some() {
+                    return false;
+                }
+                let other = run.split(' ').next().and_then(|w| w.strip_prefix('@'));
+                names.extend(
+                    other
+                        .filter(|w| !names.iter().any(|n| n == w))
+                        .map(str::to_owned),
+                );
+            }
+            at += 1;
+        }
+        true
+    }
+
+    /// What begins a project in Perl whose tests need nothing built. One with code in C does.
+    fn perl(&self) -> Option<&'a str> {
+        let mut all = self.files.keys();
+        let tests = all.any(|path| path.starts_with("t/") && path.ends_with(".t"));
+        let built = self.files.keys().any(|path| path.ends_with(".xs"));
+        let begins = |path: &&String| one_of(path, "Makefile.PL Build.PL cpanfile");
+        let from = self.files.keys().find(begins);
+        let test = || self.files.keys().find(|path| path.ends_with(".t"));
+        from.or_else(test)
+            .filter(|_| tests && !built)
+            .map(String::as_str)
     }
 
     /// A folder for what CMake and Meson build, without a file of the project in it.
@@ -1504,9 +1597,11 @@ impl<'a> Project<'a> {
             "composer.json" => {
                 group.first = argv("composer install --no-interaction --no-progress");
                 group.first_needs = argv("composer.json composer.lock");
-                (argv("vendor"), "")
+                // As root it starts nothing without that.
+                (argv("vendor"), "COMPOSER_ALLOW_SUPERUSER COMPOSER_HOME")
             }
             "Rakefile" => (vec![], "GEM_HOME GEM_PATH BUNDLE_PATH"),
+            "Makefile.PL" => (vec![], "PERL5LIB PERL_LOCAL_LIB_ROOT"),
             "CMakeLists.txt" => (
                 argv(self.build()),
                 "CC CXX CMAKE_PREFIX_PATH PKG_CONFIG_PATH",
@@ -1525,7 +1620,7 @@ impl<'a> Project<'a> {
         group
             .env
             .extend(set.filter(|name| std::env::var_os(name).is_some()));
-        if !one_of(kind, "composer.json Rakefile") {
+        if !one_of(kind, "composer.json Rakefile Makefile.PL") {
             group.cores = 4;
         }
     }
@@ -2498,6 +2593,44 @@ mod tests {
         ];
         assert_eq!(found, want);
         assert_eq!(left, "[]");
+    }
+
+    #[test]
+    fn a_rule_that_makes_a_test_is_no_check_and_the_target_that_runs_it_is_one() {
+        // Once `make tests/test_cart` was the check here. It only calls the compiler, so broken
+        // code passed.
+        for text in [
+            "test: tests/test_cart\n\t./tests/test_cart\ntests/test_cart: tests/a.c\n\t$(CC) $^ -o $@\n",
+            "test: test_cart\n\t./test_cart\ntest_cart: a.c b.c\n\t$(CC) $^ -o $(@)\n",
+            "test: test_cart\n\t./test_cart\ntest_cart: a.o b.o\n",
+            "test: test_cart\n\t./test_cart\ntest_cart: a.sh\n\tcat a.sh > $@\n",
+            "test: check_a check_b\n\t./check_a && ./check_b\ncheck_a check_b: a.c\n\tcc -o$@ $@.c\n",
+        ] {
+            let (found, left) = look(&[("Makefile", text)]);
+            assert_eq!(found, ["make-test: make test, "], "{text}: {left}");
+            assert_eq!(left, "[]", "{text}");
+        }
+        // A rule that also runs what it made is one, and so is a name that is no file.
+        for (text, want) in [
+            ("test_cart: a.c\n\tcc -o $@ a.c && ./$@\n", "test_cart"),
+            (
+                "test: unit/test\nunit/test:\n\t./all.sh\n.PHONY: test unit/test\n",
+                "unit/test",
+            ),
+            (
+                "test: test_a\ntest_a: a.py\n\t@echo $@\n\tpython3 a.py\n",
+                "test_a",
+            ),
+        ] {
+            let (found, left) = look(&[("Makefile", text)]);
+            assert_eq!(found.len(), 1, "{found:?} {left}");
+            assert!(found[0].contains(&format!("make {want},")), "{found:?}");
+        }
+        // And this one runs nothing at all.
+        let none = "test: tests/test_cart\ntests/test_cart: a.c\n\tcc -o $@ $^\n";
+        let (found, left) = look(&[("Makefile", none)]);
+        assert!(found.is_empty(), "{found:?}");
+        assert!(left.contains("It makes a file and runs nothing"), "{left}");
     }
 
     #[test]
