@@ -694,8 +694,9 @@ impl Ledger {
         let mut back = self.paused_until(&r.group, at).max(rest);
         for id in self.usage.windows(pool, key).ok()? {
             let (left, end) = self.usage.left_and_end(pool, id, at);
-            if left < u64::from(r.units) {
-                back = back.max(Some(end?));
+            if left < u64::from(r.units) + self.kept(pool, id, at) {
+                let again = !matches!(pool.windows[id], crate::quota::Window::Expires { .. });
+                back = back.max(Some(end.filter(|_| again)?));
             }
         }
         back
@@ -992,6 +993,11 @@ impl Ledger {
             let active = others.busy(&r.group, &pool.groups[&r.group]) + *count;
             let used = self.spent.get(&r.group).copied().unwrap_or(0);
             self.check_stage(pool, key, at, &others, (active, used), None)?;
+            if let Err(kept) = self.check_last(pool, key) {
+                // What is used up says so. Nothing of it is kept for anybody.
+                self.clone().charge(pool, key, at)?;
+                return Err(kept);
+            }
             self.charge(pool, key, at)?;
             *count += 1;
             self.spent
@@ -999,6 +1005,15 @@ impl Ledger {
             groups.push(r.group.clone());
         }
         Ok(groups)
+    }
+
+    fn check_last(&self, pool: &Pool, key: &str) -> Result<()> {
+        let group = &pool.resources[key].group;
+        ensure!(
+            !self.leaves_last || !self.last.contains(group),
+            "the last tenth of the plan of {group} is for judges and second tries"
+        );
+        Ok(())
     }
 
     fn check_stage(
@@ -1041,11 +1056,6 @@ impl Ledger {
         ensure!(
             !self.given.contains(&r.group),
             "the credit of {} gave its share for today",
-            r.group
-        );
-        ensure!(
-            !self.leaves_last || !self.last.contains(&r.group),
-            "the last tenth of the plan of {} is for judges and second tries",
             r.group
         );
         ensure!(
@@ -1130,6 +1140,7 @@ impl Staging {
             ledger.check_stage(pool, key, at, others, (active, *used), Some(&self.usage))?;
             self.usage.charge_from(&ledger.usage, pool, key, at)?;
             ledger.check_kept(&self.usage, pool, key, at)?;
+            ledger.check_last(pool, key)?;
             *count += 1;
             *used += u64::from(r.units);
         }
