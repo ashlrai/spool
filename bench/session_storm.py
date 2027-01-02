@@ -127,6 +127,14 @@ class SessionStorm(storm.Storm):
         (self.home / "pool.json").write_text(json.dumps(pool))
         (self.home / "improve.json").write_text(json.dumps(program))
 
+    def blow(self):
+        # The first session of a short storm shall not be a matter of luck.
+        until = time.time() + 60
+        while not (self.box / "started").exists() and time.time() < until:
+            self.keep_up()
+            time.sleep(.2)
+        super().blow()
+
     def kill(self):
         if self.luck.random() < .5:
             return super().kill()

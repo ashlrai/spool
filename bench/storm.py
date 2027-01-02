@@ -144,7 +144,7 @@ def faults(wrote, log, main, people, still, rest):
 class Storm:
     areas = 12
 
-    def __init__(self, box, spool, seed, seconds):
+    def __init__(self, box, spool, seed, seconds, bad=None):
         self.box, self.luck, self.seconds = box, random.Random(seed), seconds
         self.home, self.app, self.hub, self.other = [box / name for name in ("home", "app", "hub.git", "other")]
         for path in (self.home, box / "bin"):
@@ -158,6 +158,7 @@ class Storm:
         self.count, self.made, self.running = Counter(), 0, {}
         # With an odd seed only GitHub knows what is bad, and the search takes far longer.
         self.here = seed % 2 == 0
+        self.bad = (.03 if self.here else .005) if bad is None else bad
         # How `main` takes requests: as they are, only with its newest commit, or one after the other.
         self.way = self.luck.choice(("plain", "strict", "queue"))
         self.project()
@@ -213,7 +214,7 @@ class Storm:
 
     def factory(self):
         (self.home / "worker.py").write_text(WORKER)
-        command = [sys.executable, "-I", str(self.home / "worker.py"), str(self.box / "wrote"), ".03" if self.here else ".005"]
+        command = [sys.executable, "-I", str(self.home / "worker.py"), str(self.box / "wrote"), str(self.bad)]
         agents = ("ann", "bob")
         pool = {"version": 1, "default": "ann", "actions": {name: {"writer": name} for name in agents},
                 "groups": {name: {"billing": "local", "slots": 3, "limit": 1000000} for name in agents},
@@ -407,9 +408,10 @@ def main(argv=None, kind=Storm, about=__doc__):
     parser.add_argument("--spool", type=Path, default=GITHUB.parents[2] / "target/debug/spool", help="the program to try")
     parser.add_argument("--seconds", type=float, default=600, help="how long the storm lasts")
     parser.add_argument("--seed", type=int, default=random.randrange(10**6), help="picks the weather")
+    parser.add_argument("--bad", type=float, help="the share of changes that only the check of everything finds")
     args = parser.parse_args(argv)
     box = Path(tempfile.mkdtemp(prefix="spool-storm-")).resolve()
-    storm = kind(box, args.spool, args.seed, args.seconds)
+    storm = kind(box, args.spool, args.seed, args.seconds, args.bad)
     try:
         storm.blow()
         rest = storm.calm()

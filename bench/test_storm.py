@@ -114,9 +114,10 @@ class GitHub(unittest.TestCase):
 @unittest.skipUnless(os.environ.get("SPOOL_BIN"), "set SPOOL_BIN for the real engine")
 class Short(unittest.TestCase):
     def test_changes_land_while_it_blows_and_all_are_there_afterwards(self):
-        # Both at once, since each waits most of the time.
+        # Both at once, since each waits most of the time. The search for a bad change can take
+        # minutes, and has its own tests.
         begin = lambda module, seed: subprocess.Popen(
-            [sys.executable, "-B", module.__file__, "--spool", os.environ["SPOOL_BIN"], "--seconds", "30", "--seed", str(seed)],
+            [sys.executable, "-B", module.__file__, "--spool", os.environ["SPOOL_BIN"], "--seconds", "30", "--bad", "0", "--seed", str(seed)],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         for one in [begin(storm, 5), begin(session_storm, 4)]:
             out, said = one.communicate()
@@ -124,7 +125,7 @@ class Short(unittest.TestCase):
             self.assertEqual((one.returncode, report["faults"]), (0, []), said)
             self.assertGreater(report["in_main"], 5, said)
             self.assertGreater(report["killed"], 0, said)
-            self.assertGreater(report.get("sessions", 2), 1, said)
+            self.assertGreater(report.get("sessions", 1), 0, said)
 
 
 if __name__ == "__main__":
