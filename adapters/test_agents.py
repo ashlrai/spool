@@ -263,11 +263,16 @@ class OpenClawTests(Desk):
                 self.assertEqual("resets_at" in said, message == slow)
                 self.assertNotIn("PRIVATE", done.stdout + done.stderr)
 
+    def test_a_run_that_failed_has_no_answer(self):
+        done = self.told(code=1)
+        self.assertEqual((done.returncode, json.loads(done.stdout)["stage"]), (68, "transport"), done.stderr)
+
     def test_an_answer_that_is_an_object_of_its_own_stays_an_answer(self):
-        said = '{\n  "final": 4\n}'
-        self.program("openclaw", f"#!PYTHON\nimport pathlib\n{FIX}\nprint({said!r})\n")
-        code, reply = self.work("", provider="command", program=("openclaw", "{prompt}"))
-        self.assertEqual((code, reply["brief"]), (0, said))
+        for said in '{\n  "final": 4\n}', '{"ok": true, "final": "Done."}', '{"ok": false, "final": "", "error": {"message": "429 Slow down."}}':
+            with self.subTest(said):
+                self.program("openclaw", f"#!PYTHON\nimport pathlib\n{FIX}\nprint({said!r})\n")
+                code, reply = self.work("", provider="command", program=("openclaw", "{prompt}"))
+                self.assertEqual((code, reply.get("brief")), (0, said))
 
 
 class MuseTests(Desk):
