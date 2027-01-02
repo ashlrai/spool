@@ -836,6 +836,10 @@ impl Queue<'_> {
         if until <= now() || hold["reason"].as_str() != Some("update") {
             return Ok(None);
         }
+        // A pass that died cannot take its request back, and the clock may have been ahead then.
+        if !crate::store::held(&self.state.join("upkeep.lock")) {
+            return Ok(None);
+        }
         Ok(Some(json!({"reason":"update","until":until})))
     }
     pub(crate) fn holding(&self) -> Result<bool> {
