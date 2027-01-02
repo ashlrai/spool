@@ -142,18 +142,19 @@ function Holds({row,link,app}:{row:Loop;link:ReactNode;app:App}){
 }
 
 /** Choose a project, and then start. Nothing runs and nothing is spent before the second step. */
-function Begin({row,app,acting,mutate}:{row:Loop;app:App;acting:boolean;mutate:(op:Operation)=>Promise<void>}){
+function Begin({row,app,acting,mutate}:{row:Loop;app:App;acting:boolean;mutate:(op:Operation,done:(row:Loop)=>void)=>Promise<void>}){
   const [aim,setAim]=useDraft(app.session?.file,'improve.aim')
   const [time,setTime]=useState('28800')
-  const {program,drafted}=row, untested=drafted?.left_out.flatMap(item=>item.files).length??0
-  if(!program)return <form className="imForm" aria-label="Choose a project" onSubmit={event=>{event.preventDefault();void mutate({op:'improveDraft',aim:aim.trim()})}}>
+  const [drafted,setDrafted]=useState<Drafted|null>() // The next look at the record no longer says it.
+  const {program}=row, untested=drafted?.left_out.flatMap(item=>item.files).length??0
+  if(!program)return <form className="imForm" aria-label="Choose a project" onSubmit={event=>{event.preventDefault();void mutate({op:'improveDraft',aim:aim.trim()},row=>setDrafted(row.drafted))}}>
     <label className="imField"><span>What matters in the project, in your words</span>
       <textarea value={aim} maxLength={2000} onChange={event=>setAim(()=>event.target.value)}/></label>
     <div><button className="btn primary" disabled={acting}>Choose a project</button></div>
     {drafted?.note&&<p className="caption warnText" role="status">{drafted.note}</p>}
   </form>
   const left=Math.max(0,program.budget-row.granted_units), name=program.repo.split(/[\\/]/).filter(Boolean).pop()
-  return <form className="imForm" aria-label="Start improving" onSubmit={event=>{event.preventDefault();void mutate({op:'improveStart',seconds:time==='keep'?0:Number(time),keep:time==='keep'})}}>
+  return <form className="imForm" aria-label="Start improving" onSubmit={event=>{event.preventDefault();void mutate({op:'improveStart',seconds:time==='keep'?0:Number(time),keep:time==='keep'},()=>setDrafted(null))}}>
     <p className="caption">Agents may change {program.find_areas?'every part with a test of its own':count(program.areas,'part')} of <b title={program.repo}>{name}</b>, as improve.json says, and spend {count(left,'more call')}. What passes waits on a branch of its own.
       {untested>0&&' '+count(untested,'file')+' stayed out, most of them because they have no test of their own.'}</p>
     {program.why?<p className="caption warnText">It cannot start yet: {program.why}</p>:<>
