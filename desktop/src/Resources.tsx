@@ -5,7 +5,7 @@ import { Brand, brandKey } from './brands'
 import { Bus } from './Bus'
 import { move, owners, standard, type LayoutState, type Owner } from './layout'
 import { absolute, formatNum, jobName, jobsOf, pretty, soloWriters, tones, until, views, workerName, workerState, worksWith, type Mode } from './model'
-import { counts, inventory, kinds, matches, moment, tally, type Kind, type Row } from './inventory'
+import { counts, inventory, kinds, matches, moment, tally, timesLeft, type Kind, type Row } from './inventory'
 import { Keys, useVault } from './Keys'
 import { hostName } from './names'
 import { SpoolGauge } from './Spools'
@@ -186,7 +186,7 @@ export function Routes({app}:{app:App}){
     {list.length?<div className="tableWrap routes"><table><thead><tr><th>Route</th><th>Read first</th><th>Writes</th><th>Can start</th></tr></thead>
       <tbody>{list.map(([id,r])=>{const wait=held(r);return <tr key={id}><td title={id}><b>{id}</b></td><td>{r.readers.length?<WorkerNames ids={r.readers}/>:<span className="dim">Nobody</span>}</td>
         <td><button className="rowButton" onClick={()=>app.open({type:'agent',id:r.writer})}><WorkerLabel id={r.writer}/></button></td>
-        <td>{s.eligible_actions[id]?formatNum(s.eligible_actions[id].funded)+' times':wait?<>{r.readers.length>0&&workerName(wait)+': '}<State s={s} id={wait}/></>:'Not enough left'}</td></tr>})}</tbody></table></div>:
+        <td>{s.eligible_actions[id]?timesLeft(s.eligible_actions[id].funded,' times'):wait?<>{r.readers.length>0&&workerName(wait)+': '}<State s={s} id={wait}/></>:'Not enough left'}</td></tr>})}</tbody></table></div>:
       <Empty icon={Workflow} title="Nothing matches" body="Try the name of a route or an agent."/>}
   </div>
 }
