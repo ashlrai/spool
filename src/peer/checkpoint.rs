@@ -414,7 +414,8 @@ pub(crate) fn take(state: &Path, pool: &Path, bytes: &[u8], over: Option<u64>) -
     }
     if let Some(mut spent) = spent {
         if let Some(seconds) = over {
-            let end = store::now() + seconds;
+            // This second has begun already, and the other computer needs all of that time.
+            let end = store::now() + seconds + 1;
             let open = spent.pending.iter_mut();
             for (_, call) in open.filter(|(run, _)| runs.contains(run)) {
                 call.until = Some(call.until.map_or(end, |until| until.min(end)));

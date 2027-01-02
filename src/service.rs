@@ -53,6 +53,9 @@ const ROUND: u64 = 4 * 3600;
 /// Who ends sooner than this did little, so the next try can wait.
 const SOON: u64 = 60;
 const LONGEST_PAUSE: u64 = 600;
+/// How often the supervisor and its commands look around. They also end calls in time before the
+/// other computer makes them again, so a quicker lease needs quicker looks.
+const LOOK: Duration = Duration::from_millis(500);
 
 #[derive(clap::Subcommand)]
 pub enum Action {
@@ -967,7 +970,7 @@ pub fn follow(command: &Typed, state: &Path) {
         look();
         queue::ENDED.fetch_add(1, Ordering::AcqRel);
         loop {
-            thread::sleep(Duration::from_millis(500));
+            thread::sleep(LOOK / crate::lease::pace());
             look();
         }
     });
@@ -1568,7 +1571,7 @@ impl<'a> Keeper<'a> {
             if runs.is_empty() && over {
                 return Ok(true);
             }
-            thread::sleep(Duration::from_millis(500));
+            thread::sleep(LOOK / crate::lease::pace());
         }
     }
 
