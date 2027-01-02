@@ -75,11 +75,9 @@ never given with `--enqueue`, leave that out and alternate with `spool queue wor
 
 ## A big task as jobs that depend on each other
 
-A plan above does one step at a time. If you know the jobs yourself, [add each with
-`--after`](queue.md#let-a-job-wait-for-others). To split a big task into jobs that run at once, use
-`adapters/plan_graph.py` in the [source](https://github.com/ashlrai/spool). It takes up to 32
-jobs, each with `after`, the jobs that it waits for. An agent can write that plan. You write
-which files, checks and budget it may use:
+A plan above does one step at a time. To split a big task into jobs that run at once, write all of
+them into one file, up to 32, each with `after`, the jobs that it waits for. An agent can write that
+plan. You write which files, checks and budget it may use, as `limits.json`. The plan:
 
 ```json
 {"version": 1, "jobs": [
@@ -93,6 +91,8 @@ which files, checks and budget it may use:
    "writable": ["money.py"], "check": "all", "budget": 2, "after": ["stock", "orders"]}]}
 ```
 
+And the limits:
+
 ```json
 {"version": 1, "root": "../my-project", "budget": 12, "full_check": "all",
  "files": ["money.py", "stock.py", "orders.py", "test_all.py"],
@@ -103,23 +103,30 @@ which files, checks and budget it may use:
             "all": ["python3", "-m", "unittest", "test_all"]}}
 ```
 
-While `spool queue work` runs, this adds what is ready, until all of it has passed or nothing
-goes on:
+Look at it first, then add all of it:
 
 ```sh
-G="python3 ../spool-source/adapters/plan_graph.py plan.json --limits limits.json --id big --out runs"
-while $G --step --submit > step.json && grep -qE '"status": "(running|ready)"' step.json; do sleep 5; done
+spool queue inspect plan.json --limits limits.json
+spool queue add plan.json --limits limits.json --id big
 ```
 
-`step.json` says what each job waits for. Two jobs that write one file have to wait for each
-other, and a job starts from the changes of all that it waits for. The last one puts all of it
-together and runs your full check.
+`inspect` says what each job waits for and what all of them may spend. It refuses a plan that
+names a file or a check that the limits do not have, spends more than they allow, or lets two jobs
+write one file without one waiting for the other. The last job puts all of it together. It waits
+for every other one, gets every file and runs your `full_check`. `add` checks the same. If one of
+the jobs cannot be added, none is, and the same command again adds only what is missing.
 
-At the end `land` in `step.json` is the command that makes a commit of each job on a
-[branch](queue.md#land-finished-changes-together). Give it in your project. Or take all of it as
-one change:
+The jobs are in the queue as `big-new`, `big-stock` and so on. Each starts once [those before it
+have passed](queue.md#let-a-job-wait-for-others), from your files with their changes. If one fails,
+[send it back](queue.md#send-a-patch-back), and the others go on once that has passed. Once the last
+one has passed, this makes a commit of each on a [branch](queue.md#land-finished-changes-together).
+Give it in your project:
 
 ```sh
-cd ../my-project
-git -C ../spool-home/runs/big diff --no-index base result | git apply -p2
+spool queue land big-old
 ```
+
+Files in the limits start at the folder in `root`, which starts at the limits file. `verify_files`,
+`timeout_ms`, `allow_resources`, `requires` and `public` can stand there too and mean the same as in
+[a mission](protocol.md). A job without `files` gets all of them. If you know the jobs yourself, you can also
+[add each with `--after`](queue.md#let-a-job-wait-for-others).

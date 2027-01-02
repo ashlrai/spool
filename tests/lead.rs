@@ -888,7 +888,7 @@ fn a_leader_offers_an_idea_only_to_a_loop_that_is_there() {
     assert!(!f.dir.path().join(".spool/improve/main/ideas").exists());
     assert!(!goal().contains("\n- idea"), "{}", goal());
     // It hears what fits instead, also for work that is too large for one job.
-    for way in ["spool queue add mission.json", "adapters/plan_graph.py"] {
+    for way in ["spool queue add mission.json", "spool queue add plan.json"] {
         assert!(goal().contains(way), "{}", goal());
     }
 

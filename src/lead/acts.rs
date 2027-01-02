@@ -35,7 +35,7 @@ pub(super) fn looped(state: &Path) -> bool {
 const WORK: &str = " No step adds a job. When the person wants work done and nothing does it yet, say which way fits, \
      with its command. One job: spool queue add mission.json --id NAME. Steps that build on each other: \
      spool queue advance plan.json --id NAME --enqueue. A big task, such as a new feature or a rename in many files: up to 32 \
-     jobs that depend on each other and run side by side, with adapters/plan_graph.py from Spool's source, see \
+     jobs that depend on each other and run side by side, spool queue add plan.json --limits limits.json --id NAME, see \
      spool docs advance#a-big-task-as-jobs-that-depend-on-each-other.";
 
 struct Can {
