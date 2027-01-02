@@ -1116,6 +1116,8 @@ fn what_an_app_refused_waits_in_the_inbox_with_its_own_reason_until_it_went_out(
     );
     put("state", "open");
     put("says", "-1743");
+    let open = json!({"running":true,"title":"Spool","texts":["Ready."]});
+    put("desk.json", &open.to_string());
     place.run(&["teammates", "--go-on"]).unwrap();
     let asks = |place: &Place| {
         let row = |e: &Value| (e["ask"].as_str().unwrap().to_owned(), e["why"].to_string());
@@ -1146,7 +1148,7 @@ fn what_an_app_refused_waits_in_the_inbox_with_its_own_reason_until_it_went_out(
     let refused = place.run(&["inbox", "answer", &id, "1"]).unwrap_err();
     assert!(refused.contains("which chat in Chat"), "{refused}");
     assert_eq!(asks(&place).len(), 3);
-    place.pool["teammates"]["duet"]["chat"] = json!("Chat");
+    place.pool["teammates"]["duet"]["chat"] = json!("Spool");
     place.run(&["inbox", "answer", &id, "1"]).unwrap();
     let left = asks(&place);
     assert!(
@@ -1190,7 +1192,7 @@ fn nobody_is_asked_about_an_app_on_a_computer_that_has_none() {
     let pool = fs::read(root.join("pool.json")).unwrap();
     let mut pool: Value = serde_json::from_slice(&pool).unwrap();
     pool["teammates"]["duet"] = json!({"kind":"claude-duet","project":"acme/app","app":"Chat",
-        "chat":"Chat","worker":"one","work":"agent ready"});
+        "chat":"Spool","worker":"one","work":"agent ready"});
     fs::write(root.join("pool.json"), pool.to_string()).unwrap();
     let none = json!({"nodes":[]});
     let ready = json!({"issues":{"nodes":[labeled(12, "Yes.")]},"refs":none});
