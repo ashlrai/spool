@@ -2178,6 +2178,24 @@ impl Kept {
         Ok(())
     }
 
+    /// The same for one more run of the same tests. What the one before left here would decide
+    /// how this one ends: Python keeps what it made of a file, and `mkdir` fails the second time.
+    /// What a build tool marked as its cache stays, because it knows when that is too old.
+    pub(crate) fn lay_again(&mut self, source: &Source, files: &Files) -> Result<()> {
+        let (dir, laid) = (&self.dir, &self.laid);
+        self.was.retain(|path, _| {
+            let at = stamp(&dir.join(path));
+            at.is_some() && laid.get(path) == Some(&at)
+        });
+        let mut keep = self.keep.clone();
+        caches(dir, Path::new(""), &mut keep)?;
+        let was = &self.was;
+        Self::clear(dir, Path::new(""), &keep, &mut |name| {
+            was.contains_key(name)
+        })?;
+        self.lay(source, files)
+    }
+
     /// Take note of all that `first` made here, so that it can stay.
     fn note(&mut self) -> Result<()> {
         let mut made = Map::new();
@@ -2261,6 +2279,30 @@ impl Kept {
         }
         Ok(())
     }
+}
+
+/// Whether a tool such as Cargo marked this folder as its own.
+pub(crate) fn built(at: &Path) -> bool {
+    const TAG: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
+    fs::read(at.join("CACHEDIR.TAG")).is_ok_and(|text| text.starts_with(TAG))
+}
+
+/// The folders below this one that a build tool filled, beside those that are known already.
+fn caches(top: &Path, at: &Path, known: &mut Vec<String>) -> Result<()> {
+    for item in fs::read_dir(top.join(at))? {
+        let item = item?;
+        let path = at.join(item.file_name());
+        let name = path.to_string_lossy().replace('\\', "/");
+        if !item.file_type()?.is_dir() || known.contains(&name) {
+            continue;
+        }
+        if built(&item.path()) {
+            known.push(name);
+        } else {
+            caches(top, &path, known)?;
+        }
+    }
+    Ok(())
 }
 
 /// A folder in which `first` ran once for several checks.

@@ -153,6 +153,13 @@ export function drawn(a:Account){
   const first=tightest(a)
   return first?[first,...a.limits.filter(l=>l!==first&&!l.only_for&&l.id!=='own'&&l.percent_left!=null).slice(0,1)]:[]
 }
+/** A provider label is not an account identity. The engine's bot 'uses' comes from the model
+ * catalog, not a binding to the currently signed-in account. Distinct subscription rows count
+ * as candidates even if one has not been read. API credits and organizations are separate. */
+export function multiplePlans(plan:Account,accounts:Account[]|undefined){
+  return plan.kind==='Subscription'&&!!accounts?.some(other=>other.id!==plan.id&&other.kind==='Subscription'&&
+    (Boolean(plan.mark)&&other.mark===plan.mark||Boolean(plan.maker&&plan.tool)&&other.maker===plan.maker&&other.tool===plan.tool))
+}
 type MateAllowance={number?:string;says:string}
 /** An allowance without a thread of its own. */
 export function mateAllowance(a:Account,accounts:Account[]|undefined,used:boolean,now:number):MateAllowance|undefined{
@@ -160,6 +167,7 @@ export function mateAllowance(a:Account,accounts:Account[]|undefined,used:boolea
   if(!a.uses)return a.state==='no_limit'&&!a.limits.length?{number:'∞',says:states.no_limit}:undefined
   const plan=accounts?.find(o=>o.id===a.uses)
   if(!plan)return {says:'shared limit not read'}
+  if(multiplePlans(plan,accounts))return {says:'multiple matching subscription accounts; agent account unconfirmed'}
   const prefix='uses the '+plan.name.replace(/ subscription$/,'')+' subscription'
   const l=tightest(plan),left=l?.percent_left,n=left==null?undefined:about(used?100-left:left)
   const last=n?', last read '+n+(used?' used':' left'):''
