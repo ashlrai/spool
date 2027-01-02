@@ -473,6 +473,9 @@ pub struct Ledger {
     /// their provider names until then is made up.
     #[serde(skip)]
     pub unbegun: std::collections::BTreeSet<String>,
+    /// Whether a shorter limit holds back the longest one of its plan, where that is known.
+    #[serde(skip)]
+    pub holds_back: std::collections::BTreeMap<String, bool>,
     /// Accounts of `early` with less than a tenth left, and whether who asks has to leave
     /// that to judges and second tries.
     #[serde(skip)]

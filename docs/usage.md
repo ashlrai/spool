@@ -157,6 +157,9 @@ ones and those that came early.
 `left_bps` is what the last day leads to. That and what the last hours lead to lie
 between `low_bps` and `high_bps`, and `sure` says that both are known and close.
 `used_up_at` is when nothing is left, and `held_by` the window that holds the work back.
+A limit that runs for a shorter time than another one of the plan has `holds_back`: whether
+it lets less through until that one starts over than is left of it. It is missing while
+Spool cannot tell.
 
 Before you start a long run, `spool plan mission.json --all-in --forecast` says it for each
 plan in **Plans**: what is likely left when it starts over (`left_bps`) and how many

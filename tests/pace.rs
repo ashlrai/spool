@@ -278,6 +278,49 @@ fn all_in_plan_and_queue_prefer_the_earliest_binding_balance() {
     assert_eq!(after["pace"]["actions"]["a"]["funded"], 1);
 }
 
+/// Six days of a week are left for what its five hours cannot use now.
+#[test]
+fn a_week_that_ends_goes_before_five_hours_that_come_back() {
+    let mut f = Fleet::new();
+    let observed = json!({"kind":"observed","limit":10_000,"max_age_seconds":300});
+    f.pool["windows"] = json!({"short":observed,"week":observed,"hour":observed});
+    for group in ["a", "b"] {
+        f.pool["groups"][group]["limit"] = json!(99_999);
+    }
+    // In four hours a quarter of the five hours went, and a fortieth of the week. The day before
+    // was quiet.
+    let mut lines = String::new();
+    let (soon, later) = (f.at + 3600, f.at + 6 * 86_400);
+    for ago in (1..=24).rev() {
+        let at = f.at - ago * 3600;
+        let week = 8500 + ago.min(4) * 60;
+        lines += &format!(
+            "{}\n",
+            json!({"window":"week","at":at,"left_bps":week,"ends_at":later})
+        );
+        if ago <= 4 {
+            let short = 6000 + ago * 600;
+            lines += &format!(
+                "{}\n",
+                json!({"window":"short","at":at,"left_bps":short,"ends_at":soon})
+            );
+        }
+    }
+    fs::create_dir(f.root.path().join(".spool")).unwrap();
+    fs::write(f.root.path().join(".spool/usage.jsonl"), lines).unwrap();
+    f.observe(json!({
+        "short":{"remaining_bps":6000,"reset_at":soon},
+        "week":{"remaining_bps":8500,"reset_at":later},
+        "hour":{"remaining_bps":3800,"reset_at":f.at + 30 * 3600}
+    }));
+    let plan: Value =
+        serde_json::from_slice(&f.run(&["plan", "job.json", "--all-in"], json!({}))).unwrap();
+    assert_eq!(plan["action"], "b", "{}", plan["why"]);
+    let usage: Value = serde_json::from_slice(&f.run(&["usage", "--pace"], json!({}))).unwrap();
+    assert_eq!(usage["windows"]["short"]["holds_back"], false);
+    assert_eq!(usage["pace"]["workers"]["a"]["spend_by"], later);
+}
+
 #[test]
 fn hard_expiry_clips_the_binding_deadline_but_preserves_raw_next_reset() {
     for grant in [false, true] {

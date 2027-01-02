@@ -569,6 +569,31 @@ fn a_longer_limit_holds_a_shorter_one_and_the_other_way_round() {
 }
 
 #[test]
+fn a_shorter_limit_holds_a_week_back_if_all_of_it_together_lets_less_through() {
+    let pool = pool();
+    // Four hours took so much of both, and for two more nobody looked. The week has five days
+    // to go, in which 24 times five hours begin.
+    let holds = |short: u64, week: u64, left: u64| {
+        let steady = |per_hour, left, end| until(NOW - 2 * HOUR, 4, per_hour, left, end);
+        let all = history(vec![
+            ("google-short", steady(short, 2000, NOW + HOUR)),
+            ("google-week", steady(week, left, NOW + 5 * DAY)),
+        ]);
+        let mut found = View::new(&pool, all, &json!({"windows":{}}), NOW, Worked::default())
+            .holds_back()
+            .into_iter();
+        (found.next(), found.next())
+    };
+    let short = |holds: bool| (Some(("google-short".to_owned(), holds)), None);
+    // A tenth of the week in five hours is more than enough, and three percent are not.
+    assert_eq!(holds(1000, 100, 8500), short(false));
+    assert_eq!(holds(2000, 60, 8500), short(true));
+    assert_eq!(holds(2000, 60, 7000), short(false));
+    // Too little went to say so.
+    assert_eq!(holds(1000, 40, 8500), (None, None));
+}
+
+#[test]
 fn the_tightest_limit_holds() {
     let mut pool = pool();
     let window = pool.windows["key"];

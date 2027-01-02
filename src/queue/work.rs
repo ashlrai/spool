@@ -2302,6 +2302,7 @@ fn consume(
                         ledger.given = standing.given.clone();
                         ledger.last = standing.last.clone();
                         ledger.unbegun = standing.unbegun.clone();
+                        ledger.holds_back = standing.holds_back.clone();
                         if no_more {
                             extra::only_fewer(&mut ledger);
                         }

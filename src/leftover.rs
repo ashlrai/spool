@@ -1029,6 +1029,23 @@ impl<'a> View<'a> {
         early.map(|(id, _)| id.clone()).collect()
     }
 
+    /// Of each shorter limit whether it holds back the longest one that all who need it need
+    /// too. If it does not, it comes back often enough, and nothing is lost with what it has
+    /// left. One is missing while the readings do not tell.
+    fn holds_back(&self) -> BTreeMap<String, bool> {
+        let short = |id: &str| {
+            let longest = *self.chain(id).first().filter(|longest| **longest != id)?;
+            let (this, other) = (&self.all[longest], &self.all[id]);
+            let length = holdings::length(self.pool, longest);
+            let most = most((this, length), (other, self.length(id)))?;
+            // How both go together does not change in an hour without a reading.
+            let last = this.last().filter(|last| last.ends_at > self.at)?;
+            Some((id.to_owned(), most < last.left_bps as f64))
+        };
+        let all = self.pool.windows.keys().map(String::as_str);
+        all.filter_map(short).collect()
+    }
+
     fn given(&self) -> BTreeSet<String> {
         let gave = |id: &String| {
             let levels = &self.all[id];
@@ -1134,6 +1151,8 @@ pub(crate) struct Standing {
     pub(crate) last: BTreeSet<String>,
     /// Limits whose time begins with the first request, and there was none yet.
     pub(crate) unbegun: BTreeSet<String>,
+    /// Whether a shorter limit holds back the longest one of its plan, where that is known.
+    pub(crate) holds_back: BTreeMap<String, bool>,
 }
 
 pub(crate) fn standing(pool: &Pool, state: &Path, ledger: &Ledger, at: u64) -> Standing {
@@ -1165,6 +1184,7 @@ pub(crate) fn standing(pool: &Pool, state: &Path, ledger: &Ledger, at: u64) -> S
             .filter(|id| view.now.contains(id.as_str()) && view.unstarted(id))
             .cloned()
             .collect(),
+        holds_back: view.holds_back(),
     }
 }
 
@@ -1201,6 +1221,7 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64, wor
         .collect();
     let say = |then, about| moment(wall(then), wall(at), about);
     let (given, mut lost, mut silent) = (view.given(), vec![], vec![]);
+    let holds_back = view.holds_back();
     for (id, window) in &pool.windows {
         let (levels, limit) = (&view.all[id], called(pool, id));
         let (read_at, end) = levels.last().map_or((0, 0), |l| (l.at, l.ends_at));
@@ -1218,6 +1239,9 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64, wor
         // The end that stands in for it goes by soon, and then the reading is an old one.
         if holdings::waits(id, row) {
             row["unbegun"] = json!(true);
+        }
+        if let Some(holds) = holds_back.get(id) {
+            row["holds_back"] = json!(holds);
         }
         if let Some(until) = row["credit"]["blocked_until"].as_u64() {
             let why = row["credit"]["blocked_by"].as_str();
