@@ -139,6 +139,38 @@ fn the_factory_at_work_comes_first_with_what_it_does() {
     assert_eq!(queue["counts"], json!({"queued":1,"verified":1}));
 }
 
+/// A command given in the project, and not beside the pool, is no reason to make a second one.
+#[test]
+fn a_command_away_from_the_pool_names_the_factory_that_is_there() {
+    let here = Computer::new();
+    let project = here.path("project");
+    fs::create_dir(&project).unwrap();
+    let said = || {
+        let land = ["queue", "land", "big-old"];
+        let out = here.spool(&project, &land).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        let error: Value = serde_json::from_slice(&out.stderr).unwrap();
+        error["error"].as_str().unwrap().to_owned()
+    };
+    assert!(said().contains("Make a factory with"), "{}", said());
+    let one = here.factory("one");
+    here.run(&one, &["factories"]);
+    let pool = one.join("pool.json").display().to_string();
+    let why = said();
+    assert!(!why.contains("Make a factory"), "{why}");
+    assert!(
+        why.contains(&format!("The pool of your factory is {pool}")),
+        "{why}"
+    );
+    here.run(&here.factory("two"), &["factories"]);
+    let why = said();
+    assert!(why.contains("`spool factories` lists yours."), "{why}");
+    assert!(
+        !why.contains("Make a factory") && !why.contains(&pool),
+        "{why}"
+    );
+}
+
 #[test]
 fn a_factory_that_does_a_job_without_a_queue_is_at_work_too() {
     let here = Computer::new();

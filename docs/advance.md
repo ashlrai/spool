@@ -123,7 +123,7 @@ The jobs are in the queue as `big-new`, `big-stock` and so on. Each starts once 
 have passed](queue.md#let-a-job-wait-for-others), from your files with their changes. If one fails,
 [send it back](queue.md#send-a-patch-back), and the others go on once that has passed. Once the last
 one has passed, this makes a commit of each on a [branch](queue.md#land-finished-changes-together).
-Give it in your project:
+Give it in the folder of your pool, as the commands before it:
 
 ```sh
 spool queue land big-old
