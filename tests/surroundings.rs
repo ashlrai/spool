@@ -193,6 +193,45 @@ fn an_agent_hears_how_this_computer_reaches_the_internet() {
     assert_eq!(place.log(), told, "only what it needs for that");
 }
 
+/// A check can install packages first. Behind a proxy it then refused each right answer.
+#[test]
+fn a_check_hears_it_too_unless_it_runs_in_a_sandbox() {
+    for (inside, told) in [
+        (
+            None,
+            "http://proxy.example:3128|localhost|/etc/company.pem|/etc/pip.pem||",
+        ),
+        (Some(json!(["env"])), "|||||"),
+    ] {
+        let place = Place::new("app", "true", "");
+        let log = place.path("log");
+        let asks = "$HTTPS_PROXY|$NO_PROXY|$NODE_EXTRA_CA_CERTS|$PIP_CERT|$HTTP_PROXY|$OTHER";
+        let check = format!("echo \"{asks}\" > {log:?}; grep -qx fixed code");
+        let edit = |name: &str, key: &str, value: Value| {
+            let file = place.path("pool").join(name);
+            let mut all: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+            all[key] = value;
+            fs::write(file, all.to_string()).unwrap();
+        };
+        edit("job.json", "verify", json!(["sh", "-c", check]));
+        if let Some(inside) = inside {
+            edit("pool.json", "check_inside", inside);
+        }
+        let mut run = place.spool(
+            "pool",
+            &["run", "job.json", "--id", "one", "--allow", "subscription"],
+        );
+        run.env("HTTPS_PROXY", "http://proxy.example:3128")
+            .env("NO_PROXY", "localhost")
+            .env("NODE_EXTRA_CA_CERTS", "/etc/company.pem")
+            .env("PIP_CERT", "/etc/pip.pem")
+            .env("HTTP_PROXY", "http://proxy.example:3128")
+            .env("OTHER", "stays here");
+        assert_eq!(said(run.output().unwrap())["status"], "verified");
+        assert_eq!(place.log().trim(), told);
+    }
+}
+
 #[test]
 fn a_python_of_a_version_manager_finds_its_real_one() {
     let place = Place::new("app", "true", "");

@@ -454,6 +454,14 @@ pub(crate) fn network() -> impl Iterator<Item = String> {
         "SSL_CERT_FILE",
         "SSL_CERT_DIR",
         "NODE_EXTRA_CA_CERTS",
+        // What installs packages has names of its own for the same file.
+        "PIP_CERT",
+        "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE",
+        "GIT_SSL_CAINFO",
+        "CARGO_HTTP_CAINFO",
+        "NPM_CONFIG_CAFILE",
+        "npm_config_cafile",
     ];
     let set = |name: &&str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
     names.into_iter().filter(set).map(String::from)

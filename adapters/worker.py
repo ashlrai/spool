@@ -1809,7 +1809,10 @@ def claude_env(args):
 def network():
     """How this computer reaches the internet, where that is only through a proxy or with
     certificates of its own. Spool passes on these, see `network` in src/transport.rs."""
-    names = "HTTPS_PROXY ALL_PROXY NO_PROXY https_proxy all_proxy no_proxy SSL_CERT_FILE SSL_CERT_DIR NODE_EXTRA_CA_CERTS"
+    names = (
+        "HTTPS_PROXY ALL_PROXY NO_PROXY https_proxy all_proxy no_proxy SSL_CERT_FILE SSL_CERT_DIR NODE_EXTRA_CA_CERTS "
+        "PIP_CERT REQUESTS_CA_BUNDLE CURL_CA_BUNDLE GIT_SSL_CAINFO CARGO_HTTP_CAINFO NPM_CONFIG_CAFILE npm_config_cafile"
+    )
     return {name: os.environ[name] for name in names.split() if os.environ.get(name)}
 
 

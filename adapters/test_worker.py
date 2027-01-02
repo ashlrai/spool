@@ -333,7 +333,8 @@ class AdapterTests(unittest.TestCase):
 
     @unittest.skipIf(worker.WINDOWS, "fake CLIs are scripts")
     def test_an_agent_hears_of_the_proxy_and_the_certificates_of_this_computer(self):
-        network = {"HTTPS_PROXY": "http://proxy.example:3128", "no_proxy": "localhost", "NODE_EXTRA_CA_CERTS": "/etc/company.pem"}
+        network = {"HTTPS_PROXY": "http://proxy.example:3128", "no_proxy": "localhost",
+                   "NODE_EXTRA_CA_CERTS": "/etc/company.pem", "PIP_CERT": "/etc/company.pem"}
         self.env.update(network, HTTP_PROXY="http://proxy.example:3128", SSL_CERT_FILE="")
         for name in ("codex", "claude"):
             with self.subTest(name):
