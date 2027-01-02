@@ -176,8 +176,52 @@ fn ensure_ready(status: Status, ready: &[Status]) -> Result<()> {
     })
 }
 
+/// The pool of the team from before an edit that has this proposal open. Nothing where the team
+/// of this pool has it, or no team does.
+pub(super) fn holder(pool: &Pool, state: &Path, id: &str) -> Result<Option<Pool>> {
+    let has = |team: &Team| team.proposals.contains_key(id);
+    let now = state::load(pool, state)?;
+    if now.as_ref().is_some_and(has) {
+        return Ok(None);
+    }
+    let old = open_earlier(pool, state)?.into_iter();
+    let old = old
+        .map(|(old, team)| (old, has(&team)))
+        .find(|(_, has)| *has);
+    ensure!(
+        old.is_some() || !state::without_pool(pool, state)?,
+        "unknown proposal. If it was offered before you edited pool.json, it goes on once that \
+         file is as it was"
+    );
+    Ok(old.map(|(old, _)| old))
+}
+
+/// The teams from before an edit of the pool with the proposals that they still have open.
+fn open_earlier(pool: &Pool, state: &Path) -> Result<Vec<(Pool, Team)>> {
+    let mut all = state::earlier(pool, state)?;
+    for (_, team) in &mut all {
+        team.proposals.retain(|_, p| p.status != Status::Closed);
+    }
+    all.retain(|(_, team)| !team.proposals.is_empty());
+    Ok(all)
+}
+
+/// Closes what the teams from before an edit of the pool still have open.
+pub(in crate::team) fn end_earlier(pool: &Pool, state: &Path) -> Result<()> {
+    for (old, _) in open_earlier(pool, state)? {
+        edit(&old, state, None, |team| {
+            team.share_all = false;
+            Ok(true)
+        })?;
+    }
+    Ok(())
+}
+
 pub(super) struct Hub<'a> {
+    /// What checks run with.
     pub pool: &'a Pool,
+    /// The one that the team belongs to. That is an earlier one after an edit.
+    pub of_team: &'a Pool,
     pub state: &'a Path,
     pub pool_path: &'a Path,
 }
@@ -193,7 +237,7 @@ impl Hub<'_> {
 
     fn update(&self, f: impl FnOnce(&mut Team) -> Result<(bool, Value)>) -> Result<Value> {
         let mut result = None;
-        edit(self.pool, self.state, None, |team| {
+        edit(self.of_team, self.state, None, |team| {
             self.current()?;
             let (changed, receipt) = f(team)?;
             result = Some(receipt);
@@ -203,13 +247,15 @@ impl Hub<'_> {
     }
 
     pub(super) fn list(&self) -> Result<Value> {
-        let t = get(self.pool, self.state)?;
-        let proposals = t
-            .proposals
-            .iter()
-            .map(|(id, p)| p.row(id))
-            .collect::<Result<Vec<_>>>()?;
-        Ok(json!({"pool_sha256":t.pool_sha256,"proposals":proposals}))
+        let old = open_earlier(self.pool, self.state)?;
+        let now = match old.is_empty() {
+            true => Some(get(self.pool, self.state)?),
+            false => state::load(self.pool, self.state)?,
+        };
+        let all = now.iter().chain(old.iter().map(|(_, team)| team));
+        let all = all.flat_map(|team| &team.proposals);
+        let proposals = all.map(|(id, p)| p.row(id)).collect::<Result<Vec<_>>>()?;
+        Ok(json!({"pool_sha256":hash(self.pool)?,"proposals":proposals}))
     }
 
     pub(super) fn offer(
@@ -218,7 +264,7 @@ impl Hub<'_> {
         target: Assignment,
         expect: Option<&str>,
     ) -> Result<Value> {
-        let before = get(self.pool, self.state)?;
+        let before = get(self.of_team, self.state)?;
         // Never ask for a review of a packet that validate() must refuse.
         ensure!(
             before.share_all,
@@ -233,6 +279,12 @@ impl Hub<'_> {
                 .count()
                 < 16,
             "close an earlier proposal before sharing another"
+        );
+        let old = open_earlier(self.pool, self.state)?;
+        ensure!(
+            old.iter()
+                .all(|(_, team)| !team.proposals.contains_key(&target.id)),
+            "choose a new proposal ID"
         );
         let (offer, pin, packet) = Offer::create(self.pool, &before, path, target)?;
         let Some(expected) = expect else {
@@ -268,7 +320,7 @@ impl Hub<'_> {
     }
 
     pub(super) fn submit(&self, target: &Assignment, sub: Submission, mcp: bool) -> Result<Value> {
-        let before = get(self.pool, self.state)?;
+        let before = get(self.of_team, self.state)?;
         let offer = assigned(&before, &target.id, &target.agent)?;
         // A recorded answer keeps its receipt, even after its patch is applied.
         if before.proposals[&target.id].submission_sha256.is_none() {
@@ -312,7 +364,7 @@ impl Hub<'_> {
         ready: &[Status],
         expected: Option<&str>,
     ) -> Result<(Record, review::Review)> {
-        let original = get(self.pool, self.state)?;
+        let original = get(self.of_team, self.state)?;
         let p = original.proposals.get(id).context("unknown proposal")?;
         let offer = assigned(&original, id, &p.agent)?;
         ensure_ready(p.status, ready)?;
@@ -321,7 +373,9 @@ impl Hub<'_> {
             "review_sha256 does not match; run proposal review and pass its review_sha256"
         );
         let sub = p.submission.as_ref().context("missing edits")?;
-        let review = review::inspect(self.pool, self.state, &offer.mission_path, offer, sub)?;
+        // A later edit of the pool takes nothing back that was checked before.
+        let scope = (self.pool, &*original.pool_sha256);
+        let review = review::inspect(scope, self.state, &offer.mission_path, offer, sub)?;
         ensure!(
             p.review_sha256
                 .as_deref()
@@ -329,7 +383,7 @@ impl Hub<'_> {
             "the regenerated review differs from the recorded verification"
         );
         self.current()?;
-        let current = get(self.pool, self.state)?;
+        let current = get(self.of_team, self.state)?;
         let after = current.proposals.get(id).context("unknown proposal")?;
         ensure!(
             p.row(id)? == after.row(id)?,
@@ -355,13 +409,13 @@ impl Hub<'_> {
     // A separate lease permits closing an interrupted claim only after its
     // verifier process has given up this exact proposal's lock.
     fn lease_path(&self, id: &str) -> Result<PathBuf> {
-        let root = state::directory(self.state, self.pool, false)?;
+        let root = state::directory(self.state, self.of_team, false)?;
         Ok(root.join(format!("code-{}.lock", digest(id.as_bytes()))))
     }
 
     fn lease(&self, id: &str) -> Result<fs::File> {
         ensure!(key(id), "invalid proposal ID");
-        let team = get(self.pool, self.state)?;
+        let team = get(self.of_team, self.state)?;
         let p = team.proposals.get(id).context("unknown proposal")?;
         ensure!(p.status != Status::Closed, "proposal closed");
         let file = self.lease_path(id)?;
@@ -409,7 +463,7 @@ impl Hub<'_> {
         };
         let result = review.verify_while(|| {
             self.current()?;
-            let team = get(self.pool, self.state)?;
+            let team = get(self.of_team, self.state)?;
             require_claim(team.proposals.get(id).context("unknown proposal")?)
         });
         let mut finished = self.update(|t| {
@@ -443,7 +497,7 @@ impl Hub<'_> {
             "proposal changed, review the latest state before closing"
         );
         ensure!(key(id), "invalid proposal ID");
-        let team = get(self.pool, self.state)?;
+        let team = get(self.of_team, self.state)?;
         let p = team.proposals.get(id).context("unknown proposal")?;
         ensure!(p.status != Status::Closed, "proposal closed");
         ensure!(

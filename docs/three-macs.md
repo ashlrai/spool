@@ -193,10 +193,13 @@ Back at the laptop, do the same the other way round: end the shift on the other 
 a checkpoint there, and restore it on the laptop. Of each job it takes what changed on the
 other side, and what came to the laptop meanwhile stays. If both did the same job, the one that
 passed stays, and `changed_on_both` names it. The steps of a plan stay together, so all of them
-come from the side that the plan is taken from. Every call counts, wherever it was made, also
+come from the side that the plan is taken from. So do the smaller jobs of one that was too large
+for every worker. Every call counts, wherever it was made, also
 in the [limits](usage.md#limits-of-your-own) of an account. If you pause the queue on one of
 them, or turn an agent off, that travels too, and so does the end of it. You can go on like
 this, back and forth, and also bring a standby up to date again while the laptop still works.
+A file that is older than the last one is refused, going by the clock of the computer that made it.
+If a clock was set since and you know that the file is newer, the refusal says what to add.
 
 Start only one of the two, or both do the same jobs.
 
@@ -237,7 +240,8 @@ spool service start queue work --all-in --live
 
 - The laptop works as long as it is there. Close it, and 25 seconds later the other computer
   takes over its queue and goes on. What the laptop had under way is asked for again a minute
-  after that.
+  after that. Only a call on a third computer keeps its place until its
+  [time is over](protocol.md#settle-an-uncertain-call), as that one can go on without the laptop.
 - Open it again, and after half a minute the other computer finishes what it began and gives the
   queue back. Until then the laptop starts no job.
 - `spool service status` and the app say who works now, and why this computer waits.

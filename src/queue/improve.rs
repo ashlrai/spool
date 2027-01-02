@@ -43,7 +43,7 @@ pub(crate) use offer::TAKING;
 pub(crate) use offer::code;
 pub(super) use ship::shorten;
 pub(crate) use ship::verify as check_delivery;
-pub(crate) use ship::{Hub, called_test, check_lines, complete};
+pub(crate) use ship::{Hub, called_test, check_lines, complete, patience, said};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -529,8 +529,7 @@ impl Program {
         );
         let groups: BTreeSet<_> = solo(pool).map(|(_, r)| &r.group).collect();
         if groups.len() < 2 {
-            let mut more = ["codex", "claude"].into_iter();
-            let more = more.find_map(|id| crate::init::later(pool, id));
+            let more = crate::help::another(pool, &repo);
             bail!(
                 "a change is judged by a worker on another account, so enable workers on at least two{}",
                 more.map_or(String::new(), |run| format!(". `{run}` adds one"))
@@ -1416,6 +1415,7 @@ impl Round<'_> {
         let most = self.program.timeout_ms;
         // As in the check of a job. A sandbox can have variables of its own.
         let env = crate::checks::variables(&self.tree.dir, area.own());
+        let env = crate::sandbox::variables(env);
         let env = self.pool.check_inside.is_none().then_some(&*env);
         let base = crate::prove::on_base(&area.test, &self.tree.dir, env, most, !known)?;
         let ok = base.passed == Some(true);
@@ -2221,9 +2221,18 @@ impl Round<'_> {
         (mission, tests)
     }
 
-    fn ask(&mut self) -> Result<Option<String>> {
-        let Some(next) = self.next()? else {
-            return Ok(None);
+    fn ask(&mut self, found: &mut issues::Watch) -> Result<Option<String>> {
+        let next = loop {
+            let Some(next) = self.next()? else {
+                return Ok(None);
+            };
+            let idea = next.idea.as_ref().filter(|idea| !idea.broke);
+            let claims = self.program.offer > 0;
+            match idea.and_then(|idea| idea.issue) {
+                // Somebody else has it, so the next one has its turn.
+                Some(number) if !issues::begin(self, found, number, claims)? => {}
+                _ => break next,
+            }
         };
         let area = self.program.areas[next.index].id.clone();
         let heals = self.red(&area) && next.idea.as_ref().is_some_and(Idea::heals);
@@ -2680,7 +2689,12 @@ impl Round<'_> {
             };
             match (change.state, ended) {
                 // It was done before anybody could stop it.
-                (State::Writing, Ok(_)) if change.why.as_deref() == Some(issues::WITHDRAWN) => {
+                (State::Writing, Ok(_))
+                    if change
+                        .why
+                        .as_deref()
+                        .is_some_and(|why| issues::STOPPED.contains(&why)) =>
+                {
                     self.drop_room(&change.job);
                     self.progress.log[index].turn(State::Overtaken);
                     self.save()?;
@@ -4088,14 +4102,17 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     progress.repairs.begin(&program);
     ship::complete(&repo, "HEAD")?;
     let mut tree = Tree::open(dir.join("tree"), &repo, &program.branch, "HEAD", true)?;
-    tree.elsewhere = ship::checked(&program, &progress);
+    let remote = program.ship.as_ref().map(|ship| &*ship.remote);
+    ship::goes_to(&tree.dir, remote.unwrap_or("origin"))?;
+    if let Some(ship) = &program.ship {
+        ship::meets(&tree.dir, ship, &progress.delivery)?;
+    }
+    tree.elsewhere = ship::checked(&program, &progress, &tree.dir);
     tree.hosts = crate::fleet::checkers(pool);
     let mut follow = match program.ship {
         Some(_) => None,
         None => follow::Follow::new(&repo)?,
     };
-    let remote = program.ship.as_ref().map(|ship| &*ship.remote);
-    ship::goes_to(&tree.dir, remote.unwrap_or("origin"))?;
     let last = Tree::newest(&repo)?;
     if let Err(error) = tree.take(&last) {
         let Some(Unsound(failing, _)) = error.downcast_ref().filter(|_| !opts.plan) else {
@@ -4197,11 +4214,6 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     // Until which commit this run has read what merges left out.
     let mut merges: Option<String> = None;
     let need = u64::from(p.program.attempts) + 2;
-    if let Some(ship) = &p.program.ship {
-        // This is answered at once. If it is not, nothing else here waits for GitHub.
-        let short = ["git", "ls-remote", &ship.remote, "HEAD"];
-        _ = Hub::call(&p.tree.dir, &short, &[]);
-    }
     let status = loop {
         crate::again::alive();
         // Whoever compares the hours of two versions has to know that before it does.
@@ -4350,7 +4362,8 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         }
         moved |= issues::step(&mut p, &mut found, held || queue.paused()?)?;
         if let Some(ship) = p.program.ship.as_ref().filter(|_| !held) {
-            p.others.look(&p.tree, ship);
+            let own = (&p.progress.delivery, &*p.progress.log);
+            p.others.look(&p.tree, ship, own);
         }
         if p.program.ship.is_some() {
             // Without an answer only a number is missing.
@@ -4364,7 +4377,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
                 Err(error) => eprintln!("delivery repair: {error:#}"),
             }
         }
-        while !queue.paused()? && !held && p.ask()?.is_some() {
+        while !queue.paused()? && !held && p.ask(&mut found)?.is_some() {
             moved = true;
         }
         let time_is_up = Instant::now() >= end;
@@ -4401,7 +4414,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
                     &mut p.progress,
                     &mut watch,
                 );
-                p.tree.elsewhere = ship::checked(&p.program, &p.progress);
+                p.tree.elsewhere = ship::checked(&p.program, &p.progress, &p.tree.dir);
             }
         }
         // What merges left out has not landed after all. Many can come at once.

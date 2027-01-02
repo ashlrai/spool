@@ -132,6 +132,40 @@ class VerifiedCommentTests(unittest.TestCase):
         ok = ci_verified.upsert_pr_comment("ashlrai/spool", "123", "body", "tok", opener=opener)
         self.assertFalse(ok)
 
+    def test_the_queue_merges_only_a_commit_that_passed_by_itself(self):
+        def run(*answers):
+            left, asked, waits = list(answers), [], []
+
+            def opener(req, timeout=20):
+                asked.append(req.full_url)
+                answer = left.pop(0)
+                if isinstance(answer, Exception):
+                    raise answer
+                return FakeResponse({"check_runs": answer})
+
+            return ci_verified.alone("ashlrai/spool", "abc", "tok", opener=opener, sleep=waits.append), asked, waits
+
+        def ended(how, at=1):
+            return {"id": at, "status": "completed", "conclusion": how}
+
+        runs = {"id": 2, "status": "in_progress", "conclusion": None}
+        end, asked, waits = run([ended("success")])
+        self.assertEqual((end, waits), ("success", []))
+        self.assertIn("/commits/abc/check-runs?check_name=Verified", asked[0])
+        # GitHub knows nothing of it yet, then it runs, and once there is no answer.
+        end, _, waits = run([], [runs], urllib.error.URLError("gone"), [ended("success", 2)])
+        self.assertEqual((end, len(waits)), ("success", 3))
+        # The newest one counts.
+        self.assertEqual(run([ended("failure", 2), ended("success")])[0], "failure")
+        self.assertEqual(run([runs, ended("success")], [ended("cancelled", 2)])[0], "cancelled")
+        end, _, waits = run(*[[runs]] * 99)
+        self.assertEqual((end, sum(waits)), ("", 600))
+
+        text = (TESTS_DIR.parent / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        verified = text[text.index("\n  verified:"):]
+        self.assertIn('ci_verified.py --alone "$(git rev-parse HEAD^2)"', verified)
+        self.assertIn("checks: read", verified)
+
     def test_one_issue_is_open_while_main_is_red(self):
         def run(results, known):
             calls = []

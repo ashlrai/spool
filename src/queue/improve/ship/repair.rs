@@ -509,6 +509,8 @@ pub(crate) fn called_test(path: &str) -> bool {
         // As in `MeanTest.java`, and not a file that is only called `spec`.
         || words.next().is_some_and(|w| w.ends_with("Test") || w.ends_with("Tests"))
         || words.any(|word| word == "spec")
+        // As Perl calls them.
+        || file.ends_with(".t")
 }
 
 fn patched(
@@ -981,11 +983,11 @@ fn adopt(
         over("the request changed")
     );
     hub.fetch_target()?;
-    let (seen, _) = hub.prepare(d)?;
     ensure!(
-        seen.as_deref() == Some(expected),
+        hub.fetch(d.branch(hub.tree))?.as_deref() == Some(expected),
         over("the request changed on GitHub")
     );
+    hub.prepare(&mut d.clone())?;
     let head = hub.rest(d)?;
     if head != asked.head && hub.repaired(&head, &asked.head, ids)? {
         return Ok(Adopted::There(head));
@@ -1062,6 +1064,7 @@ mod tests {
             "ui/chat.test.tsx",
             "ui/chat.spec.ts",
             "src/MeanTest.java",
+            "t/mean.t",
             "own/case.py",
         ] {
             assert_eq!(what("0", file), None);

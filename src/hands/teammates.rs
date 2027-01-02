@@ -570,7 +570,8 @@ pub(super) fn talk(
     }
 
     let before = job.before.clone().unwrap_or_else(|| texts(&view));
-    let end = Instant::now() + Duration::from_secs(if cfg!(test) { 1 } else { LONGEST_WAIT });
+    let nobody = cfg!(test) || super::on_paper().is_some();
+    let end = Instant::now() + Duration::from_secs(if nobody { 1 } else { LONGEST_WAIT });
     let (mut reply, mut since) = (String::new(), Instant::now());
     let quiet = job.stops.unwrap_or_else(|| stops(&view));
     let whole = loop {

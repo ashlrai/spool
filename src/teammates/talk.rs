@@ -1,6 +1,6 @@
 //! What Spool writes to a persistent agent. It writes only where a person put an
 //! address into the pool, says that it is Spool, and never sends the same twice.
-use super::{DAY, Seen, Teammate};
+use super::{DAY, Seen, Teammate, page_of};
 use crate::{
     accounts::Whose,
     agents, hands,
@@ -71,7 +71,7 @@ pub(super) fn check_feed(of: &Teammate, name: &str) -> Result<()> {
         );
     } else {
         ensure!(
-            of.channel.is_none() && of.idle.is_none() && (of.app.is_none() || of.worker.is_some()),
+            of.channel.is_none() && of.idle.is_none(),
             "`channel` and `idle` of teammate {name} need `unlimited`"
         );
     }
@@ -123,6 +123,14 @@ impl Teammate {
         self.web
     }
 
+    /// How Spool writes to it: as its entry says, or else by the first address that it has.
+    fn writes(&self) -> Option<&str> {
+        let own = self.feed().map(|(_, _, channel)| channel);
+        own.or(self.messages.as_ref().map(|_| "messages"))
+            .or(self.app.as_ref().map(|_| "app"))
+            .or(self.web.then_some("web"))
+    }
+
     pub(crate) fn app(&self) -> Option<(&str, &str)> {
         Some((self.app.as_deref()?, self.worker.as_deref()?))
     }
@@ -141,6 +149,10 @@ const JOBS: &str = "teammate-jobs.json";
 const READER: &str = include_str!("../../adapters/answers.py");
 const WEB: &str = include_str!("../../adapters/duet_web.py");
 const NO_MAC: &str = "Only a Mac can write in Messages.";
+/// Where one of them reads and answers, as people call it.
+pub(crate) const MESSAGES: &str = "Messages";
+const ITS_APP: &str = "its app";
+const ITS_PAGE: &str = "its chat on the web";
 
 /// What a line does with the issue it is about.
 #[derive(Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
@@ -440,14 +452,14 @@ pub fn address(text: &str) -> bool {
 fn words(
     name: &str,
     of: &Teammate,
-    project: &str,
+    (project, page): (&str, &str),
     issue: u64,
     lines: &[Line],
     over: Option<u64>,
 ) -> String {
     let branch = &of.branches[..];
     let branch = branch.first().map_or(name, String::as_str);
-    let what = format!("issue #{issue} of {project}\nhttps://github.com/{project}/issues/{issue}");
+    let what = format!("issue #{issue} of {project}\n{page}/issues/{issue}");
     // What a person wrote to it said nothing of that.
     let knows = |l: &Line| l.step == Step::Hand && l.issue.is_some() && l.sent == Some(true);
     if lines.iter().any(knows) {
@@ -484,7 +496,14 @@ fn words(
 }
 
 /// What it hears when nothing moves. `reads` says whether Spool sees its answers there.
-fn again(name: &str, project: &str, issue: u64, quiet: &str, asked: usize, reads: bool) -> String {
+fn again(
+    name: &str,
+    (project, page): (&str, &str),
+    issue: u64,
+    quiet: &str,
+    asked: usize,
+    reads: bool,
+) -> String {
     let only = match reads {
         true => "",
         false => " I see only what is on GitHub, not what you answer here.",
@@ -495,7 +514,7 @@ fn again(name: &str, project: &str, issue: u64, quiet: &str, asked: usize, reads
     };
     format!(
         "This is Spool. You have issue #{issue} of {project} from me, and I have seen nothing from \
-         you there for {quiet}.\nhttps://github.com/{project}/issues/{issue}\n\n\
+         you there for {quiet}.\n{page}/issues/{issue}\n\n\
          Please write in the issue how far you are, and end with \"{name}\" in a line of its own. If \
          something is missing, begin with \"Waiting for\" and what you need.{only}{last}"
     )
@@ -509,7 +528,7 @@ fn send_on(
     name: &str,
     text: &str,
 ) -> Result<Result<(), String>> {
-    match of.feed().map(|(_, _, channel)| channel) {
+    match of.writes() {
         Some("web") => send_web(state, text),
         Some("app") => match send_app(pool, state, name, of, text)? {
             Ok(()) => Ok(Ok(())),
@@ -520,16 +539,6 @@ fn send_on(
             let to = of.messages.as_deref().context("messages")?;
             send(state, to, text)
         }
-        None if of.messages.is_some() => {
-            let to = of.messages.as_deref().context("messages")?;
-            send(state, to, text)
-        }
-        None if of.app.is_some() => match send_app(pool, state, name, of, text)? {
-            Ok(()) => Ok(Ok(())),
-            Err(_) if of.web() => send_web(state, text),
-            Err(why) => Ok(Err(why)),
-        },
-        None if of.web() => send_web(state, text),
         None => {
             bail!("the pool has no address of {name}. Put it there as `messages`, `app` or `web`")
         }
@@ -884,7 +893,7 @@ fn hear_messages(pool: &Pool, state: &Path, heard: &mut Heard) -> Result<bool> {
             Last {
                 at: at.min(now()),
                 asks: needs(&text),
-                place: "Messages",
+                place: MESSAGES,
             },
         );
         let lines = all.get_mut(name).context("talk")?;
@@ -930,7 +939,6 @@ fn hear_apps(pool: &Pool, state: &Path, heard: &mut Heard) -> Result<()> {
         if !of.answers {
             continue;
         }
-        const WEB: &str = "its chat on the web";
         let (text, place) = if let Some(app) = of.app.as_deref() {
             let worker = of.worker.clone().or_else(|| {
                 pool.resources.iter().find_map(|(worker, r)| {
@@ -943,16 +951,16 @@ fn hear_apps(pool: &Pool, state: &Path, heard: &mut Heard) -> Result<()> {
             match worker.zip(of.chat.as_deref()).and_then(|(worker, chat)| {
                 hands::read_app(&hands::pool_file(state), state, &worker, app, chat).ok()
             }) {
-                Some(text) => (text, "its app"),
+                Some(text) => (text, ITS_APP),
                 None if of.web() => match web(state, "read", "") {
-                    Ok(said) => (said.text, WEB),
+                    Ok(said) => (said.text, ITS_PAGE),
                     Err(_) => continue,
                 },
                 None => continue,
             }
         } else if of.web() {
             match web(state, "read", "") {
-                Ok(said) => (said.text, WEB),
+                Ok(said) => (said.text, ITS_PAGE),
                 Err(_) => continue,
             }
         } else {
@@ -1094,12 +1102,14 @@ pub fn hand(pool: &Pool, state: &Path, name: &String, issue: u64, out: bool) -> 
     let _lock = lock(&state.join("talks.lock"))?;
     let mut all = talks(state)?;
     let lines = all.get(name).map(Vec::as_slice).unwrap_or_default();
-    let text = words(name, of, project, issue, lines, None);
+    let page = page_of(project);
+    let text = words(name, of, (project, &page), issue, lines, None);
     if !out {
         // GitHub fills in this page from its address. A person picks the repository there.
         let owner = project.split('/').next().unwrap_or_default();
+        let site = page.trim_end_matches(project.as_str());
         let token = format!(
-            "https://github.com/settings/personal-access-tokens/new?name={}&target_name={owner}\
+            "{site}settings/personal-access-tokens/new?name={}&target_name={owner}\
              &expires_in=90&contents=write&pull_requests=write&issues=write",
             &name[..name.len().min(40)]
         );
@@ -1347,7 +1357,9 @@ pub(crate) struct Stop {
     pub name: String,
     pub issue: Option<u64>,
     pub at: u64,
-    /// Why Messages took nothing. Without this it gave no answer and lost its issue.
+    /// Where Spool writes to it.
+    pub place: &'static str,
+    /// Why nothing went out there. Without this it gave no answer and lost its issue.
     pub why: Option<String>,
 }
 
@@ -1360,15 +1372,20 @@ pub(crate) fn stops(pool: &Pool, state: &Path) -> Vec<Stop> {
         let last = all.get_mut(name)?.pop()?;
         // Whoever wrote it heard that it did not go out.
         last.issue?;
-        // Another computer can do nothing about Messages on a Mac.
-        let refused = of.messages.is_some()
-            && last.sent == Some(false)
-            && last.why.as_deref() != Some(NO_MAC);
+        // Another computer can do nothing about Messages or an app on a Mac.
+        let elsewhere = |why: &str| [NO_MAC, hands::NO_MAC].contains(&why);
+        let refused = last.sent == Some(false) && !last.why.as_deref().is_some_and(elsewhere);
         let silent = last.step == Step::Back && (of.work().is_some() || of.feed().is_some());
         (of.reach().is_some() && (refused || silent)).then(|| Stop {
             name: name.clone(),
             issue: last.issue,
             at: last.at,
+            // What its app did not take went to its page after that.
+            place: match of.writes() {
+                Some("messages") => MESSAGES,
+                Some("app") if !of.web() => ITS_APP,
+                _ => ITS_PAGE,
+            },
             why: last.why.filter(|_| refused),
         })
     };
@@ -1511,7 +1528,7 @@ fn keep(
             line = Some(Line::new(
                 again(
                     name,
-                    project,
+                    (project, &page_of(project)),
                     issue,
                     &quiet,
                     asked,
@@ -1571,7 +1588,7 @@ fn keep(
                         updated_at: at,
                     },
                 );
-                let text = words(name, of, project, next, lines, over);
+                let text = words(name, of, (project, &page_of(project)), next, lines, over);
                 Some(Line::new(text, project, next, Step::Hand))
             }
             (None, Some(over)) => Some(Line::new(
@@ -1643,7 +1660,7 @@ fn supply(
             line = Some(Line::new(
                 again(
                     name,
-                    project,
+                    (project, &page_of(project)),
                     issue,
                     &quiet,
                     asked,
@@ -1669,7 +1686,7 @@ fn supply(
         let next = ready.into_iter().find(|n| !theirs.contains(n) && !had(n));
         match (next, over) {
             (Some(next), _) => {
-                let text = words(name, of, project, next, lines, over);
+                let text = words(name, of, (project, &page_of(project)), next, lines, over);
                 Some(Line::new(text, project, next, Step::Hand))
             }
             (None, Some(over)) => Some(Line::new(
@@ -1794,7 +1811,16 @@ mod tests {
     #[test]
     fn it_hears_where_spool_looks_for_its_answer() {
         let only = "not what you answer here";
-        let text = |reads| again("dot", "acme/app", 12, "5 hours", 1, reads);
+        let text = |reads| {
+            again(
+                "dot",
+                ("acme/app", "https://github.com/acme/app"),
+                12,
+                "5 hours",
+                1,
+                reads,
+            )
+        };
         assert!(text(false).contains(only));
         assert!(!text(true).contains(only));
         assert!(text(true).contains("what you need. If I see nothing by tomorrow"));

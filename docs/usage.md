@@ -130,7 +130,8 @@ about all plans together, and each limit has its own sentence below the table.
 - A plan that is used up before its reset lasts longer with `--all-in`, because then its
   [last tenth is kept](#more-at-once-before-it-is-lost). The forecast says when that begins.
 - The first reading tells how fast it went since the limit started over. The forecast is
-  not sure before it saw the last hours. It stays for an hour if a reader fails.
+  not sure before it saw the last hours, and until then it only decides which plan goes first. It
+  stays for an hour if a reader fails.
 - Where one limit is part of another, as five hours are of a week, you see which one
   holds the work back. Only what the longer one has left in the end counts as lost.
 - If one of these is used up for days, such as a limit of your own, nobody can use the

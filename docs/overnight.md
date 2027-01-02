@@ -84,11 +84,21 @@ commits (two distinct commits, counted once in the total). Dashed paths
 entering from before the window represent 114 commits whose recorded Git
 author times precede 7 PM. Their times are not moved or treated as known
 session starts. The distinct total is not the sum of overlapping names.
-Lane labels: CC is Claude Code, AG Antigravity, DV Devin, GB Grok Build,
-CU Cursor, IN Instinct, AN Anthropic, GLM is Z.ai, and ? is unnamed.
+Lane labels: Claude Code, Antigravity, Devin, Grok Build, Cursor, Instinct, Anthropic, GLM (Z.ai), unnamed. The historical static chart spans recorded commit age, not agent run time.
 
 There are 332 such groups, covering 1,425 named/unnamed participations
 from 1,423 distinct commits. The separate earlier 35-outcome trace on the
 homepage records actual roles and observed times in a different two-hour
 window; its 19 landings are not another count of this graph's commits.
 See [public numbers](numbers.md) for the checked-commit and attribution rules.
+
+
+In the earlier trace, Antigravity [fixed a pairing-state bug](https://github.com/ashlrai/spool/commit/5644ec0b5c0289833fb3ae308290e4a3799ce9c9); Spool moved the stalled review to another Mac.
+
+## Observed local work
+
+Jan 1 to 2, 2027. An anonymous frozen sample records 385 finite writer calls on 362 locally verified and landed Spool improvement jobs. The observation runs from 18:52:49 UTC Jan 1 to 06:17:32 UTC Jan 2; the last local landing is 06:25:46 UTC. Bars begin and end at the recorded call times. Sublanes separate overlapping intervals; they do not represent identities. Threads reach each job's recorded local pass and local landing. A dot can combine marks with exactly the same timestamp. Filled violet bars replied; outlined bars stopped or were rejected. The pale green knots indicate local pass, and white/ink marks on the purple rail are local landings.
+
+The portrait close-up follows a continuous 48-call hour, Jan 1 20:16:49 to 21:16:49 UTC, with four recorded provider families. The full overview retains all 385 calls, including the 13 unidentified calls (shown as Other). Claude Code and Grok Bot appear as supporting tool marks, not additional measured lanes. The logo lanes in the whole graph are Antigravity, Codex, Devin, GLM (Z.ai), unidentified. The respective call counts are 151, 143, 68, 10 and 13. Of 385 calls, 378 replied, five stopped and two were rejected. Each selected job was locally verified, not every call. The activity feed was truncated and reported one unreadable record; this is a selected locally landed subset, not all Spool activity. No matching public GitHub merge ancestry is established for this sample. Public checked commits and PRs are the separate Dec 22 to 23 evidence above.
+
+[Sanitized frozen receipt](https://github.com/ashlrai/spool/blob/main/brand/observed-local-spool-work.json) (SHA256 `2ee79a6c4c9577fc06a2eb6107a0d0b33cf0b160e37907de73dc70fa45b8086d`). No original job identifiers, paths, prompts or account names are included.

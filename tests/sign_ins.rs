@@ -74,6 +74,7 @@ printf '%s\n' "$@" > "$HOME/there"
 const STOPPED: &str = r#"68 {"version":1,"status":"worker_stopped","stage":"transport"}"#;
 const REFUSED: &str = r#"68 {"version":1,"status":"worker_stopped","stage":"signed_out"}"#;
 const NO_MODEL: &str = r#"68 {"version":1,"status":"worker_stopped","stage":"no_model"}"#;
+const NO_CONNECTION: &str = r#"68 {"version":1,"status":"worker_stopped","stage":"no_connection"}"#;
 const ANSWER: &str = r#"0 {"brief":"done","edits":{"code":"fixed"}}"#;
 
 struct Place {
@@ -467,6 +468,44 @@ fn a_model_that_its_maker_does_not_offer_costs_the_job_nothing() {
     assert_eq!(status().0, "verified");
 }
 
+#[test]
+fn a_call_that_never_got_out_costs_neither_the_job_nor_its_account_anything() {
+    let mut place = Place::new();
+    place.pool["windows"] = json!({"hour":{"kind":"rolling","limit":3,"seconds":3600}});
+    place.pool["groups"]["openai"]["windows"] = json!(["hour"]);
+    // It writes the mission. The job may make one call.
+    place.run("openai");
+    let used = || {
+        let ledger = place.ledger();
+        let window = ledger["usage"]["hour"]["used"].clone();
+        (ledger["spent"]["openai"].clone(), window)
+    };
+    let before = used();
+    assert_eq!(before, (json!(1), json!(1)));
+    place.says("openai", NO_CONNECTION);
+    place.cli(&["queue", "add", "mission.json", "--id", "waits"]);
+    let calls = place.calls();
+    for n in 1..3 {
+        place.cli(&["queue", "work", "--live", "--all-in"]);
+        let job = place.cli(&["queue", "status", "waits"]);
+        // It waits for a while, and each time for longer.
+        assert_eq!((&job["status"], place.calls() - calls), (&json!("held"), n));
+        place.cli(&["queue", "work", "--live", "--all-in"]);
+        assert_eq!(place.calls() - calls, n);
+        let why = job["why"].as_str().unwrap();
+        assert!(why.starts_with("openai got no connection"), "{why}");
+        assert_eq!(used(), before);
+        place.cli(&["queue", "retry", "waits"]);
+    }
+    place.says("openai", ANSWER);
+    place.cli(&["queue", "work", "--live", "--all-in"]);
+    assert_eq!(
+        place.cli(&["queue", "status", "waits"])["status"],
+        "verified"
+    );
+    assert_eq!(used(), (json!(2), json!(2)));
+}
+
 /// The program of `spare` is none that Spool knows by name.
 #[test]
 fn a_sign_in_that_ends_in_a_call_costs_the_job_nothing() {
@@ -632,6 +671,16 @@ fn a_second_account_of_a_tool_has_a_sign_in_of_its_own() {
     ] {
         assert_eq!(tools[name]["state"], state, "{tools}");
         assert_eq!(tools[name]["workers"], json!([worker]), "{tools}");
+    }
+    // So the app can say how to sign in to this one, and not to the first one again.
+    let workers = place.cli(&["status"])["workers"].clone();
+    for (name, sign_in) in [
+        ("grok", Value::Null),
+        ("spare", json!("spare")),
+        ("openai", Value::Null),
+    ] {
+        assert!(workers[name].is_object(), "{workers}");
+        assert_eq!(workers[name]["sign_in"], sign_in, "{name}");
     }
     let entries = place.cli(&["inbox"])["entries"].clone();
     let asks = entries.as_array().unwrap().iter();

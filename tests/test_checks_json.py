@@ -1,6 +1,7 @@
 """What `checks.json` says about this project."""
 
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -75,6 +76,97 @@ class ChecksJsonTests(unittest.TestCase):
         for before in saves:
             save = before.splitlines()[-2]
             self.assertTrue("github.event_name == 'push'" in save or "head.repo.full_name == github.repository)" in save, save)
+
+    def test_a_release_candidate_gets_the_push_sha_group(self):
+        text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        group = next(line.strip() for line in text.splitlines() if line.startswith("  group: verify-"))
+        # Recognize the actual expression's structure, then exercise its captured
+        # operands on synthetic events. No runner or release is started here.
+        shape = re.fullmatch(
+            r"group: verify-\$\{\{ github\.event_name == '(?P<schedule>[^']+)' && '(?P<daily>[^']+)' \|\| "
+            r"\(github\.event_name == '(?P<push>[^']+)' && github\.ref == '(?P<main>[^']+)' && "
+            r"\(startsWith\(github\.event\.head_commit\.message, '(?P<legacy>[^']+)'\) \|\| "
+            r"contains\(github\.event\.head_commit\.message, '(?P<marker>[^']+)'\) \|\| "
+            r"\(github\.event\.commits && contains\(join\(github\.event\.commits\.\*\.message, '(?P<sep>[^']+)'\), "
+            r"'(?P=marker)'\)\)\)\) && github\.sha \|\| github\.ref \}\}", group)
+        self.assertIsNotNone(shape, group)
+        words = shape.groupdict()
+        sha = "a" * 40
+        main = "refs/heads/main"
+        marker = "[spool-release-candidate]"
+
+        def chosen(event, ref, message="", commits=None):
+            if event == words["schedule"]:
+                return words["daily"]
+            match = message.lower()
+            batch = words["sep"].join(commits or ()).lower()
+            if event == words["push"] and ref == words["main"] and (
+                match.startswith(words["legacy"].lower()) or words["marker"].lower() in match
+                or words["marker"].lower() in batch
+            ):
+                return sha
+            return ref
+
+        for event, ref, head, commits, expected in [
+            ("push", main, "ordinary", ["ordinary"], main),
+            ("push", main, "Spool v0.1.63", [], sha),
+            ("push", main, marker, [], sha),
+            ("push", main, "newer", [marker, "newer"], sha),
+            ("push", main, "newer", None, main),
+            ("push", main, "newer", ["newer"], main),
+            ("schedule", main, marker, [marker], "mac-daily"),
+            ("pull_request", "refs/pull/1/merge", marker, [marker], "refs/pull/1/merge"),
+            ("merge_group", "refs/heads/queue", marker, [marker], "refs/heads/queue"),
+            ("push", "refs/heads/other", marker, [marker], "refs/heads/other"),
+        ]:
+            with self.subTest(event=event, ref=ref, head=head, commits=commits):
+                self.assertEqual(chosen(event, ref, head, commits), expected)
+        self.assertIn("  cancel-in-progress: ${{ github.event_name == 'pull_request' }}", text)
+        self.assertIn("on:\n  push:\n    branches: [main]\n  pull_request:", text)
+        self.assertIn("  merge_group:\n  schedule:", text)
+        self.assertIn("    needs: [linux, interface, mac, mac_daily, windows, prove]", text)
+
+    def test_the_checker_of_main_is_ready_for_whoever_begins_next(self):
+        # Of 206 jobs on January 2, 129 built it again, a minute each. `main` had it only once all its checks
+        # were through, and that run waits for the one before it.
+        folder = ROOT / ".github/workflows"
+        every, alone = ((folder / name).read_text(encoding="utf-8") for name in ("ci.yml", "checker.yml"))
+        keys = [re.findall(r"key: checker-\$\{\{ runner.os \}\}-\$\{\{ hashFiles\((.*)\) \}\}", text) for text in (every, alone)]
+        self.assertEqual([len(key) for key in keys], [1, 1])
+        self.assertEqual(keys[0], keys[1])
+        paths = re.search(r"paths: \[(.*)\]", alone)[1].split(", ")
+        self.assertEqual(paths, [part.strip("' ") for part in keys[0][0].split(",")])
+        # The build that it goes on from is found only under the same paths and the same name.
+        built = [re.search(r" path: \|\n((?: +\S.*\n)+?) +key: built-", text)[1].split() for text in (every, alone)]
+        self.assertEqual(*built)
+        self.assertLess(every.index("steps.checker.outputs.cache-primary-key"), every.index("target/debug/spool check --jobs"))
+
+    def test_main_hands_on_no_build_of_an_older_version(self):
+        # Spool had five versions in three days. The builds of all of them were 7 GB, which every runner loaded.
+        text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        step = text[text.index("- id: older"):text.index("- id: checker")]
+        script = re.search(r"run: \|\n((?: {10}.*\n)+)", step)[1]
+        with tempfile.TemporaryDirectory() as place:
+            at, built = Path(place), Path(place) / "checks/built"
+            (at / "cargo").write_text('#!/bin/sh\necho "$*" >> calls\ntest "$6" != "$PWD/checks/built/ui/0/target"\n')
+            (at / "cargo").chmod(0o755)
+
+            def run(version):
+                (at / "Cargo.toml").write_text(f'[package]\nversion = "{version}"\n\n[dependencies]\nversion = "9"\n')
+                (at / "calls").write_text("")
+                env = {**os.environ, "RUNNER_TEMP": place, "PATH": f"{place}:{os.environ['PATH']}"}
+                subprocess.run(["bash", "-e", "-c", script], cwd=at, env=env, check=True)
+                return sorted(line.split("checks/built/")[1] for line in (at / "calls").read_text().splitlines())
+
+            self.assertEqual(run("1.0.0"), [], "nothing is built yet")
+            for name in ("engine", "ui"):
+                (built / name / "0/target/debug").mkdir(parents=True)
+                (built / name / "0/target/CACHEDIR.TAG").touch()
+            self.assertEqual(run("1.0.0"), [], "the builds of this version stay")
+            self.assertEqual(run("1.0.1"), ["engine/0/target", "ui/0/target"])
+            self.assertEqual([(built / name / "0/target").exists() for name in ("engine", "ui")], [True, False],
+                             "what Cargo cannot clean goes whole")
+            self.assertEqual(run("1.0.1"), [])
 
     def test_a_script_of_its_own_runs_no_test_of_the_engine_or_the_app(self):
         # Most new scripts in `adapters/` are used by nothing here. With `adapters/**`, each of them ran every

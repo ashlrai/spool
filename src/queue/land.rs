@@ -9,6 +9,9 @@ use super::{
 use crate::{Permissions, checks, engine::Engine, init::cd, transport};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod both;
+pub(super) use both::both_add;
+
 #[derive(clap::Args)]
 pub struct Options {
     /// Verified jobs of one repository, in the order they should land. The name of a plan or a
@@ -42,6 +45,8 @@ struct Job {
     before: Map<String>,
     after: Map<String>,
     brief: String,
+    /// The files where its lines stand after those of another one that came first.
+    together: Vec<String>,
 }
 
 impl Queue<'_> {
@@ -101,39 +106,6 @@ impl Queue<'_> {
         };
         Ok(jobs.into_iter().map(last).collect())
     }
-}
-
-/// Both changes of one text, where they only clash because each adds lines at the same place.
-/// None if one of them changes or takes away a line there.
-pub(super) fn both_add(base: &str, one: &str, two: &str) -> Result<Option<String>> {
-    // No line of a file begins like this, so none is taken for one of these marks.
-    const WIDTH: usize = 77;
-    let dir = crate::storage::Folder::new()?;
-    let mut args = vec!["merge-file".to_owned(), "-p".into(), "--diff3".into()];
-    args.push(format!("--marker-size={WIDTH}"));
-    for (name, text) in [("one", one), ("base", base), ("two", two)] {
-        let path = dir.path().join(name);
-        fs::write(&path, text)?;
-        args.push(path.to_str().context("expected a UTF-8 path")?.into());
-    }
-    let args: Vec<_> = args.iter().map(String::as_str).collect();
-    let merged = transport::project_git(dir.path(), &args, &[], None)?;
-    let merged = String::from_utf8(merged.stdout)?;
-    let mark = |line: &str| {
-        let first = line.chars().next().filter(|c| "<|=>".contains(*c))?;
-        line.starts_with(&first.to_string().repeat(WIDTH))
-            .then_some(first)
-    };
-    // What stood there before is between the marks of `|` and `=`.
-    let (mut all, mut before) = (String::new(), false);
-    for line in merged.split_inclusive('\n') {
-        match mark(line) {
-            Some(first) => before = first == '|',
-            None if before => return Ok(None),
-            None => all.push_str(line),
-        }
-    }
-    Ok((!all.is_empty()).then_some(all))
 }
 
 impl Job {
@@ -204,6 +176,7 @@ impl Job {
             root,
             prefix,
             brief,
+            together: vec![],
         })
     }
 
@@ -265,7 +238,11 @@ impl Job {
 
     /// What the answer says of it once it landed.
     fn row(&self, commit: &str) -> Value {
-        json!({"id":self.entry.id,"change":title(&self.brief),"commit":commit})
+        let mut row = json!({"id":self.entry.id,"change":title(&self.brief),"commit":commit});
+        if !self.together.is_empty() {
+            row["put_together"] = json!(self.together);
+        }
+        row
     }
 
     /// Tells it from a job of the same name in another queue.
@@ -290,7 +267,7 @@ impl Job {
 
     /// The same change for what a commit has, where both this job and those before it only add
     /// lines at one place of a file, such as a list of changes. Git takes that for a conflict.
-    fn beside(&self, tree: &Tree, commit: &str) -> Result<Option<Self>> {
+    fn beside(&self, all: (&Queue, &Pool, &Tree), commit: &str) -> Result<Option<Self>> {
         let mut new = self.clone();
         let mut any = false;
         // There is no beside for a file that is gone.
@@ -298,7 +275,8 @@ impl Job {
             return Ok(None);
         }
         for name in self.after.keys() {
-            let there = tree.git(&["cat-file", "blob", &format!("{commit}:{name}")], &[])?;
+            let file = format!("{commit}:{name}");
+            let there = all.2.git(&["cat-file", "blob", &file], &[])?;
             let Ok(there) = String::from_utf8(there.stdout) else {
                 return Ok(None);
             };
@@ -306,44 +284,54 @@ impl Job {
             if there == before {
                 continue;
             }
-            let Some(both) = both_add(&before, &there, &after)? else {
+            let Some((both, clash)) = both_add(&before, &there, &after)? else {
                 return Ok(None);
             };
             any = true;
+            new.together.extend(clash.then(|| name.clone()));
             new.before.insert(name.clone(), there);
             new.after.insert(name.clone(), both);
         }
-        Ok(any.then_some(new))
+        // No check passes before a job begins. If its own does now, another one has done what
+        // this one was asked for, and both answers would stand there. One that was sent back
+        // comes after a try that passed.
+        let twice = !new.together.is_empty()
+            && self.entry.identity.revises.is_none()
+            && self.passes_at(all, commit)? == Some(true);
+        Ok((any && !twice).then_some(new))
     }
 
-    /// One commit with this change on another one. None if it does not fit there, or is there
-    /// already, since an empty commit would only claim that it landed twice.
-    fn on(&self, tree: &Tree, commit: &str) -> Result<Option<String>> {
-        let put = |job: &Self| {
+    /// One commit with this change on another one, and the job as it is there. None if it does
+    /// not fit there, or is there already, since an empty commit would only claim that it
+    /// landed twice.
+    fn on(&self, all: (&Queue, &Pool, &Tree), commit: &str) -> Result<Option<(String, Self)>> {
+        let tree = all.2;
+        let put = |job: Self| {
             let change = tree.change(&job.before, &job.after)?;
             let made = tree.stack(commit, &[(change, self.message()?)], true)?;
-            Ok::<_, anyhow::Error>(made.into_iter().next().flatten())
+            let made = made.into_iter().next().flatten();
+            Ok::<_, anyhow::Error>(made.map(|made| (made, job)))
         };
-        let made = match put(self)? {
+        let made = match put(self.clone())? {
             Some(made) => Some(made),
-            None => self
-                .beside(tree, commit)?
-                .map_or(Ok(None), |job| put(&job))?,
+            None => self.beside(all, commit)?.map_or(Ok(None), put)?,
         };
-        let new = |made: &String| {
+        let new = |(made, _): &(String, Self)| {
             let same = tree.git(&["diff-tree", "--quiet", commit, made], &[]);
             same.is_ok_and(|same| !same.success)
         };
         Ok(made.filter(new))
     }
 
+    /// Whether this job changes or reads this file of the repository.
+    fn reads(&self, name: &str) -> bool {
+        let own = name.strip_prefix(&self.prefix);
+        own.is_some_and(|name| self.mission.files.iter().any(|file| file == name))
+    }
+
     /// Whether another change is in a file that this job changes or reads.
     fn meets(&self, other: &Self) -> bool {
-        let reads = |name: &String| {
-            let own = name.strip_prefix(&self.prefix);
-            own.is_some_and(|name| self.mission.files.iter().any(|file| file == name))
-        };
-        other.names().into_iter().any(reads)
+        other.names().into_iter().any(|name| self.reads(name))
     }
 
     /// Its own check on another commit. None if it cannot run there.
@@ -433,7 +421,7 @@ impl Job {
                 ("left_out_by_checks", row)
             }
             Landing::Overtaken => {
-                if !beside && let Some(job) = self.beside(tree, "HEAD")? {
+                if !beside && let Some(job) = self.beside((queue, pool, tree), "HEAD")? {
                     return job.land(queue, pool, tree, (base, gone, lacks), true);
                 }
                 let mut files = vec![];
@@ -469,24 +457,24 @@ impl Job {
 /// its own after that, and so does one that `lacks` a job among or before those that are left.
 /// Returns what the answer says of those that landed.
 fn together(
-    tree: &Tree,
+    all: (&Queue, &Pool, &Tree),
     jobs: &[&Job],
     lacks: impl Fn(&str, &BTreeSet<&str>) -> bool,
 ) -> Result<Map<Value>> {
+    let tree = all.2;
     let head = tree.head()?;
-    let mut rows = Map::new();
     if jobs.len() < 2 || !tree.planned(&head)? {
-        return Ok(rows);
+        return Ok(Map::new());
     }
     let known = |job: &&&Job| job.uncommitted(tree).is_none();
     let mut jobs: Vec<_> = jobs.iter().filter(known).copied().collect();
-    let made = loop {
-        let made = pile(tree, &head, &jobs)?;
+    let (last, rows) = loop {
+        let (made, rows) = pile(all, &head, &jobs)?;
         let on = jobs.iter().zip(&made).filter(|(_, made)| made.is_some());
         let on: BTreeSet<_> = on.map(|(job, _)| job.entry.id.as_str()).collect();
-        let all = jobs.len();
+        let before = jobs.len();
         jobs.retain(|job| !lacks(&job.entry.id, &on));
-        if jobs.len() < all {
+        if jobs.len() < before {
             continue;
         }
         let Some(last) = made.iter().flatten().next_back() else {
@@ -495,32 +483,162 @@ fn together(
         match tree.trial(&head, &made)? {
             // A check failed before too. One job can have repaired it and the next one broken it
             // again, and that shows only one after the other.
-            Trial::Passed if !tree.failing(last, &[])?.is_empty() => return Ok(rows),
-            Trial::Passed => break made,
+            Trial::Passed if !tree.failing(last, &[])?.is_empty() => return Ok(Map::new()),
+            Trial::Passed => break (last.clone(), rows),
             Trial::Broke(n, _) => drop(jobs.remove(n)),
-            Trial::Unsound(_) => return Ok(rows),
+            Trial::Unsound(_) => return Ok(Map::new()),
         }
     };
-    let mut last = head.clone();
-    for (job, commit) in jobs.iter().zip(made) {
-        let Some(commit) = commit else { continue };
-        rows.insert(job.entry.id.clone(), job.row(&commit));
-        last = commit;
-    }
     tree.advance(&head, &last)?;
     Ok(rows)
 }
 
-/// A commit for each job, one on top of the other. One that does not fit gets none.
-fn pile(tree: &Tree, on: &str, jobs: &[&Job]) -> Result<Vec<Option<String>>> {
+/// A commit for each job, one on top of the other, and what the answer says of it. One that
+/// does not fit gets none.
+fn pile(
+    all: (&Queue, &Pool, &Tree),
+    on: &str,
+    jobs: &[&Job],
+) -> Result<(Vec<Option<String>>, Map<Value>)> {
     let mut last = on.to_owned();
-    let mut made = vec![];
+    let (mut made, mut rows) = (vec![], Map::new());
     for job in jobs {
-        let commit = job.on(tree, &last)?;
+        let commit = job.on(all, &last)?.map(|(commit, job)| {
+            rows.insert(job.entry.id.clone(), job.row(&commit));
+            commit
+        });
         last = commit.clone().unwrap_or(last);
         made.push(commit);
     }
-    Ok(made)
+    Ok((made, rows))
+}
+
+/// The jobs on the branch that this queue knows, with their commits, the oldest first.
+fn on_branch(
+    (queue, tree): (&Queue, &Tree),
+    (base, gone): (&str, &str),
+    jobs: &[Job],
+) -> Result<Vec<(String, Job)>> {
+    let mut there = vec![];
+    for (commit, id, mark) in landed(tree, &format!("{base}..HEAD"))? {
+        let this = |job: &Job| job.entry.id == id && job.mark().is_ok_and(|own| own == mark);
+        let job = match jobs.iter().find(|job| this(job)) {
+            Some(job) => Some(job.clone()),
+            None => queue.get(&id).and_then(|job| Job::load(queue, job)).ok(),
+        };
+        if let Some(job) = job.filter(|job| this(job) && !gone.contains(&commit)) {
+            there.push((commit, job));
+        }
+    }
+    Ok(there)
+}
+
+/// Which of these jobs fail their own check on what the worktree has now. One that cannot run
+/// here says nothing.
+fn failing_now((queue, pool, tree): (&Queue, &Pool, &Tree), jobs: &[&Job]) -> BTreeSet<usize> {
+    if !jobs.is_empty() {
+        let jobs = crate::trace::many(jobs.len() as u64, "job");
+        eprintln!("Running the own check of {jobs} once more");
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let fails = std::sync::Mutex::new(BTreeSet::new());
+    std::thread::scope(|scope| {
+        for _ in 0..crate::cores::jobs().min(jobs.len()) {
+            crate::transport::beside(scope, || {
+                let turn = || next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                loop {
+                    let n = turn();
+                    let Some(job) = jobs.get(n) else { break };
+                    if !job.passes(queue, pool, tree).unwrap_or(true) {
+                        fails.lock().expect("checks").insert(n);
+                    }
+                }
+            });
+        }
+    });
+    fails.into_inner().expect("checks")
+}
+
+/// Whether one job was made instead of the other.
+fn instead(queue: &Queue, a: &Job, b: &Job) -> bool {
+    replaced(queue, &a.entry).any(|old| old.id == b.entry.id)
+}
+
+/// Commits that are not on the branch any more, each with the job that it lacks.
+type Lost = Vec<(String, Option<String>)>;
+
+/// Takes your newest commits into the worktree. They, and what they push out, can take away what
+/// another job on the branch relies on, and no check of the project need see that. So each of
+/// those runs its own check once more. One that began with a job that is gone goes too if it
+/// fails. Any other stays, since its change fits. Returns what is gone and the jobs that stay and
+/// fail.
+fn newest(
+    all: (&Queue, &Pool, &Tree),
+    base: &str,
+    jobs: &[Job],
+) -> Result<(Lost, BTreeSet<String>)> {
+    let (queue, _, tree) = all;
+    let first = tree.head()?;
+    let names: BTreeMap<_, _> = landed(tree, "HEAD")?
+        .into_iter()
+        .map(|(commit, id, _)| (commit, id))
+        .collect();
+    let (mut at, mut told) = (first.clone(), BTreeSet::new());
+    let mut lost: Vec<_> = tree.take(base)?.into_iter().map(|c| (c, None)).collect();
+    loop {
+        let now = tree.head()?;
+        if now == at {
+            return Ok((lost, told));
+        }
+        let changed = tree.between(&at, &now)?;
+        let there = on_branch((queue, tree), (base, &tree.left_out("HEAD")?), jobs)?;
+        let gone: BTreeSet<_> = lost.iter().filter_map(|(c, _)| names.get(c)).collect();
+        // Of a job that was sent back, the first one can be what was there.
+        let missing = |id: &String| {
+            let old = |entry: Entry| replaced(queue, &entry).any(|old| gone.contains(&old.id));
+            gone.contains(id) || queue.get(id).is_ok_and(old)
+        };
+        let lacks = |job: &Job| {
+            let needs = after::needs(queue, &job.entry);
+            // The last of them is the nearest.
+            needs.into_iter().rfind(missing)
+        };
+        let mut asked = vec![];
+        for (commit, job) in &there {
+            let lacks = lacks(job);
+            let meets = || changed.iter().any(|name| job.reads(name));
+            if (lacks.is_some() || !told.contains(&job.entry.id) && meets())
+                && !there.iter().any(|(_, other)| instead(queue, other, job))
+            {
+                asked.push((commit, job, lacks));
+            }
+        }
+        let those: Vec<_> = asked.iter().map(|(_, job, _)| *job).collect();
+        let mut out = BTreeMap::new();
+        for n in failing_now(all, &those) {
+            let (commit, job, lacks) = &asked[n];
+            // If it failed before too, this is not why.
+            if job.passes_at(all, &first)? != Some(true) {
+                continue;
+            }
+            match lacks {
+                Some(other) => {
+                    told.remove(&job.entry.id);
+                    out.insert((*commit).clone(), other.clone());
+                }
+                None => drop(told.insert(job.entry.id.clone())),
+            }
+        }
+        at = now;
+        if !out.is_empty() {
+            let those: Vec<_> = out.keys().cloned().collect();
+            let all = tree.leave_out(base, &those)?.into_iter();
+            lost.extend(all.map(|commit| {
+                let lacks = out.remove(&commit);
+                (commit, lacks)
+            }));
+        }
+    }
 }
 
 /// A later job can take away what an earlier one relies on, and a check of the project need not
@@ -530,10 +648,10 @@ fn own_checks(
     all: (&Queue, &Pool, &Tree),
     (base, before, gone): (&str, &str, &str),
     jobs: &[Job],
+    mut told: BTreeSet<String>,
     out: &mut Value,
 ) -> Result<()> {
     let (queue, _, tree) = all;
-    let mut told: BTreeSet<String> = BTreeSet::new();
     loop {
         let head = tree.head()?;
         let new = |id: &str| {
@@ -542,18 +660,11 @@ fn own_checks(
                 .any(|now| now == id)
         };
         // Those that landed another time count too, as far as this queue knows them.
-        let mut there = vec![];
-        for (commit, id, mark) in landed(tree, &format!("{base}..HEAD"))? {
-            let this = |job: &Job| job.entry.id == id && job.mark().is_ok_and(|own| own == mark);
-            let job = match jobs.iter().find(|job| this(job)) {
-                Some(job) => Some(job.clone()),
-                None => queue.get(&id).and_then(|job| Job::load(queue, job)).ok(),
-            };
-            if let Some(job) = job.filter(|job| this(job) && !gone.contains(&commit)) {
-                there.push((commit, new(&id), job));
-            }
-        }
-        let instead = |a: &Job, b: &Job| replaced(queue, &a.entry).any(|old| old.id == b.entry.id);
+        let there = on_branch((queue, tree), (base, gone), jobs)?.into_iter();
+        let there: Vec<_> = there
+            .map(|(commit, job)| (commit, new(&job.entry.id), job))
+            .collect();
+        let instead = |a: &Job, b: &Job| instead(queue, a, b);
         // Without a list of checks, each has passed its own on all that was there before it.
         let planned = tree.planned(&head)?;
         let clash = |n: usize, m: usize| {
@@ -575,26 +686,9 @@ fn own_checks(
                 && (0..there.len()).any(|m| clash(*n, m))
         };
         let asked: Vec<_> = (0..there.len()).filter(asked).collect();
-        if !asked.is_empty() {
-            eprintln!("Running the own check of {} jobs once more", asked.len());
-        }
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        let fails = std::sync::Mutex::new(BTreeSet::new());
-        std::thread::scope(|scope| {
-            for _ in 0..crate::cores::jobs().min(asked.len()) {
-                crate::transport::beside(scope, || {
-                    let turn = || next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    while let Some(&n) = asked.get(turn()) {
-                        // One that cannot run here says nothing.
-                        if !there[n].2.passes(all.0, all.1, tree).unwrap_or(true) {
-                            fails.lock().expect("checks").insert(n);
-                        }
-                    }
-                });
-            }
-        });
+        let those: Vec<_> = asked.iter().map(|n| &there[*n].2).collect();
         let mut again = false;
-        for n in fails.into_inner().expect("checks") {
+        for n in failing_now(all, &those).into_iter().map(|n| asked[n]) {
             let (commit, _, job) = &there[n];
             let fails =
                 |commit: &str| Ok::<_, anyhow::Error>(job.passes_at(all, commit)? == Some(false));
@@ -609,13 +703,13 @@ fn own_checks(
                     }
                 }
             } else if job
-                .on(tree, base)?
-                .map_or(Ok(true), |alone| fails(&alone))?
+                .on(all, base)?
+                .map_or(Ok(true), |(alone, _)| fails(&alone))?
             {
                 continue;
             } else {
                 for m in (0..n).filter(|m| clash(n, *m)) {
-                    let both = pile(tree, base, &[&there[m].2, job])?;
+                    let (both, _) = pile(all, base, &[&there[m].2, job])?;
                     if let [Some(_), Some(both)] = &both[..]
                         && fails(both)?
                     {
@@ -636,10 +730,10 @@ fn own_checks(
             let rest: Vec<_> = rest.map(|(_, _, job)| job).collect();
             // One that takes the place of another one there fits only where that is.
             let takes = |job: &&Job| there.iter().any(|(_, _, other)| instead(job, other));
-            let made = if *late_new && !rest.iter().any(takes) {
-                pile(tree, before, &rest)?
+            let (made, rows) = if *late_new && !rest.iter().any(takes) {
+                pile(all, before, &rest)?
             } else {
-                vec![None]
+                (vec![None], Map::new())
             };
             let whole = made.iter().all(Option::is_some);
             let last = made
@@ -663,8 +757,8 @@ fn own_checks(
                 };
                 let id = &late.entry.id;
                 let row = json!({"id":id,"checks":[check],"tried":tried,"with":earlier});
-                let rows = rest.iter().zip(made.iter().flatten());
-                out["landed"] = rows.map(|(job, commit)| job.row(commit)).collect();
+                let rows = rest.iter().filter_map(|job| rows.get(&job.entry.id));
+                out["landed"] = rows.cloned().collect();
                 out["left_out_by_checks"]
                     .as_array_mut()
                     .expect("a list")
@@ -869,7 +963,7 @@ fn land(
     mut left_out: Vec<Value>,
 ) -> Result<Value> {
     let head = tree.head()?;
-    let lost = tree.take(base)?;
+    let (lost, told) = newest((queue, pool, tree), base, jobs)?;
     // That moved the worktree alone.
     tree.advance(&head, &tree.head()?)?;
     let gone = tree.left_out("HEAD")?;
@@ -877,16 +971,24 @@ fn land(
     let mut known: BTreeMap<_, _> = known
         .map(|(commit, id, mark)| (commit, (id, mark)))
         .collect();
-    for commit in lost {
+    for (commit, lacks) in lost {
         let id = known.remove(&commit).map_or(commit, |(id, _)| id);
         if jobs.iter().all(|job| job.entry.id != id) {
-            left_out.push(json!({"id":id,"reason":"does not fit your newest commits any more"}));
+            let reason = match lacks {
+                Some(other) => format!("its own check fails without {other}"),
+                None => "does not fit your newest commits any more".into(),
+            };
+            left_out.push(json!({"id":id,"reason":reason}));
         }
     }
     known.retain(|commit, _| !gone.contains(commit));
     let mut there: BTreeSet<_> = known.into_values().collect();
     let mut out = json!({"version":1,"branch":tree.branch,"onto":base,"landed":[],
         "already_there":[],"left_out":left_out,"left_out_by_checks":[],"left_out_by_conflict":[]});
+    if !told.is_empty() {
+        let rows = told.iter().map(|id| json!({"id":id,"with":null}));
+        out["no_longer_passes"] = rows.collect();
+    }
     let before = tree.head()?;
     // One that was sent back depends on what became of the other one.
     let mut fresh = vec![];
@@ -916,7 +1018,7 @@ fn land(
         all.find(|other| !on(other))
     };
     let has = |there: &BTreeSet<(String, String)>, id: &str| there.iter().any(|(on, _)| on == id);
-    let mut rows = together(tree, &fresh, |id, on| {
+    let mut rows = together((queue, pool, tree), &fresh, |id, on| {
         lacks(id, &|other| on.contains(other) || has(&there, other)).is_some()
     })
     .or_else(|_| {
@@ -960,10 +1062,12 @@ fn land(
         out[list].as_array_mut().expect("a list").push(row);
     }
     if out["landed"] != json!([]) {
-        own_checks((queue, pool, tree), (base, &before, &gone), jobs, &mut out)?;
+        let at = (base, &*before, &*gone);
+        own_checks((queue, pool, tree), at, jobs, told, &mut out)?;
     }
+    let moved = before != head && before != base;
     let head = tree.head()?;
-    if out["landed"] != json!([]) {
+    if moved || out["landed"] != json!([]) {
         out["failing"] = json!(tree.failing(&head, &[])?);
     }
     if let Some(changed) = checks_changed(tree, base)? {

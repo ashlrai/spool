@@ -1,0 +1,107 @@
+[
+  {
+    "name": "Ante",
+    "mark": "ante",
+    "how": "ACP guide.",
+    "page": "docs/providers.md#tools-outside-the-catalog",
+    "documented": true
+  },
+  {
+    "name": "Autohand Code",
+    "mark": "autohand",
+    "how": "ACP guide.",
+    "page": "docs/providers.md#tools-outside-the-catalog",
+    "documented": true
+  },
+  {
+    "name": "Codebuff",
+    "mark": "codebuff",
+    "how": "See Freebuff.",
+    "page": "docs/providers.md#tools-outside-the-catalog",
+    "documented": true
+  },
+  {
+    "name": "Command Code",
+    "mark": "command-code",
+    "how": "ACP guide.",
+    "page": "docs/providers.md#tools-outside-the-catalog",
+    "documented": true
+  },
+  {
+    "name": "DeepSeek Harness",
+    "mark": "deepseek",
+    "how": "ACP guide.",
+    "page": "docs/providers.md#tools-outside-the-catalog",
+    "documented": true
+  },
+  {
+    "name": "Freebuff",
+    "mark": "freebuff",
+    "how": "Interactive CLI; Git handoff.",
+    "page": "docs/providers.md#tools-outside-the-catalog",
+    "documented": true
+  },
+  {
+    "name": "MiMo Code",
+    "mark": "mimo",
+    "how": "ACP guide.",
+    "page": "docs/providers.md#tools-outside-the-catalog",
+    "documented": true
+  },
+  {
+    "name": "MiniMax Code",
+    "mark": "minimax",
+    "how": "ACP guide.",
+    "page": "docs/providers.md#tools-outside-the-catalog",
+    "documented": true
+  },
+  {
+    "name": "oh-my-pi",
+    "mark": "oh-my-pi",
+    "how": "Task CLI guide.",
+    "page": "docs/providers.md#tools-outside-the-catalog",
+    "documented": true
+  },
+  {
+    "name": "OpenClaude",
+    "mark": "openclaude",
+    "how": "Task CLI guide.",
+    "page": "docs/providers.md#tools-outside-the-catalog",
+    "documented": true
+  },
+  {
+    "name": "Prime Agent",
+    "mark": "prime-agent",
+    "how": "Task CLI guide.",
+    "page": "docs/providers.md#tools-outside-the-catalog",
+    "documented": true
+  },
+  {
+    "name": "Reasonix",
+    "mark": "reasonix",
+    "how": "ACP guide; fixes have stopped.",
+    "page": "docs/providers.md#tools-outside-the-catalog",
+    "documented": true
+  },
+  {
+    "name": "Rovo Dev",
+    "mark": "rovo-dev",
+    "how": "Task CLI guide.",
+    "page": "docs/providers.md#tools-outside-the-catalog",
+    "documented": true
+  },
+  {
+    "name": "TRAE CN",
+    "mark": "trae-cn",
+    "how": "ACP guide.",
+    "page": "docs/providers.md#tools-outside-the-catalog",
+    "documented": true
+  },
+  {
+    "name": "ZCode",
+    "mark": "zcode",
+    "how": "Task CLI guide.",
+    "page": "docs/providers.md#tools-outside-the-catalog",
+    "documented": true
+  }
+]

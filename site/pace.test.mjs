@@ -342,3 +342,50 @@ test('download projection carries only reconciled bounded counters, not asset me
     {...d,observed_at:'2026-01-01T00:03:00Z'},{...d,platforms:{...d.platforms,Windows:{app:-1,cli:4}}},{...d,platforms:{...d.platforms,Other:{app:0,cli:0}}},
     {...d,platforms:{...d.platforms,Linux:{app:Number.MAX_SAFE_INTEGER,cli:2}}}])assert.equal(project({...raw,downloads},{now}).downloads,undefined)
 })
+
+test('a retained landing receipt reports its age without changing totals or polling', async () => {
+  const {controller,project}=await import('./latest-numbers.mjs')
+  const started_at='2026-01-01T00:00:00Z', base=Date.parse(started_at)
+  const receipt=minute=>{
+    const read_at=new Date(base+minute*60000).toISOString().replace('.000Z','Z')
+    return {version:1,repository:'ashlrai/spool',branch:'main',commit:'a'.repeat(40),
+      started_at,read_at,changes:2,verified:1,history:{step:'hour',rows:[[read_at,2,1,null]]},
+      pace:{bucket_seconds:900,rows:[[base/1000,2,1]]}}
+  }
+  let tick=45,calls=0,paints=0,answer=receipt(1)
+  const latest={textContent:''}, embedded={textContent:JSON.stringify(receipt(1))}
+  const doc={visibilityState:'visible',querySelector:q=>q==='[data-latest-receipt]'?embedded:q==='[data-latest-status]'?latest:null}
+  const make=()=>controller({doc,location:new URL('https://spoolsf.com/numbers'),clock:()=>base+tick*60000,
+    pace:()=>{paints++;return true},fetcher:async()=>{calls++;if(!answer)throw Error('offline');return Response.json(answer)}})
+  const state=make(),aged=/at least 45 minutes old/
+  assert.equal(await state.poll(),false) // retained 44 minutes
+  assert.doesNotMatch(latest.textContent,aged)
+  assert.equal(await state.poll(),false)
+  tick=46
+  assert.equal(await state.poll(),false) // retained exactly 45 minutes
+  assert.match(latest.textContent,aged)
+  answer=null;tick=47
+  assert.equal(await state.poll(),false)
+  assert.match(latest.textContent,aged)
+  assert.deepEqual(state.receipt(),project(receipt(1),{now:Infinity}))
+  assert.equal(paints,0)
+  tick=50;answer=receipt(4)
+  assert.equal(await state.poll(),true) // accepted but already old
+  assert.match(latest.textContent,aged)
+  assert.deepEqual(state.receipt(),project(receipt(4),{now:Infinity}))
+  tick=51;answer=receipt(51)
+  assert.equal(await state.poll(),true)
+  assert.doesNotMatch(latest.textContent,aged)
+  assert.deepEqual(state.receipt(),project(receipt(51),{now:Infinity}))
+  assert.equal(calls,5);assert.equal(paints,2)
+  doc.visibilityState='hidden';tick=100
+  const previous=latest.textContent
+  assert.equal(await state.poll(),false)
+  assert.equal(latest.textContent,previous);assert.equal(calls,5)
+  doc.visibilityState='visible';embedded.textContent='null'
+  assert.equal(await make().poll(),false);assert.equal(calls,5)
+  embedded.textContent=JSON.stringify(receipt(200));answer=null
+  assert.equal(await make().poll(),false)
+  assert.doesNotMatch(latest.textContent,aged)
+  assert.equal(calls,6)
+})

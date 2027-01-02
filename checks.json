@@ -41,7 +41,7 @@
     {
       "id": "docs",
       "run": ["python3", "-B", "tests/docs.py", "target/debug/spool"],
-      "needs": ["tests/*.py", "**/*.md", "*.json", "LICENSE", ".github/workflows/*", "docs/images/*", "brand/readme_factory_loop.py", "site/images/*", "site/images/workshop/fleet*.webp", "site/images/workshop/live*.webp", "site/images/workshop/changes*.webp", "site/llms.txt", "site/install.*", "desktop/tests/design.spec.ts", "desktop/src-tauri/*.plist", "src/**", "adapters/**", "!adapters/test_*", "release/**", "!release/test_*", "examples/**", "bench/**", "action.yml", "action/**", "desktop/public/brands/NOTICE.txt"],
+      "needs": ["tests/*.py", "**/*.md", "*.json", "LICENSE", ".github/workflows/*", "docs/images/*", "brand/readme_factory_loop.py", "brand/observed-local-spool-work.json", "site/images/*", "site/images/workshop/fleet*.webp", "site/images/workshop/live*.webp", "site/images/workshop/changes*.webp", "site/llms.txt", "site/install.*", "desktop/tests/design.spec.ts", "desktop/src-tauri/*.plist", "src/**", "adapters/**", "!adapters/test_*", "release/**", "!release/test_*", "examples/**", "bench/**", "action.yml", "action/**", "desktop/public/brands/NOTICE.txt", "staging/store.mjs", "staging/browser-store/contract.sql"],
       "from": "engine"
     },
     {
@@ -151,7 +151,7 @@
     {
       "id": "page",
       "run": ["node", "--test", "site/page.test.mjs"],
-      "needs": ["site/**", "brand/author-night-receipt.json", "docs/**", "adapters/*.json", "desktop/src/brands/catalog.ts", "desktop/public/brands/**", "desktop/src/markdown.mjs", "desktop/src/fonts.css", "desktop/package.json", "skills/spool/**", "README.md", "CHANGELOG.md"],
+      "needs": ["site/**", "brand/website-marks/**", "brand/author-night-receipt.json", "brand/observed-local-spool-work.json", "docs/**", "adapters/*.json", "desktop/src/brands/catalog.ts", "desktop/public/brands/**", "desktop/src/markdown.mjs", "desktop/src/fonts.css", "desktop/package.json", "skills/spool/**", "README.md", "CHANGELOG.md"],
       "from": "types",
       "env": ["SPOOL_TEST_CHROME"],
       "cores": 2
@@ -163,7 +163,7 @@
     },
     {
       "id": "staging",
-      "run": ["node", "--test", "staging/server.test.mjs", "staging/browser.test.mjs"],
+      "run": ["node", "--test", "staging/server.test.mjs", "staging/browser.test.mjs", "staging/billing/test/checkout.test.mjs", "staging/billing/test/isolation.test.mjs", "staging/billing/test/preclaim.test.mjs", "staging/browser-store/postgres.test.mjs"],
       "needs": ["staging/**", "site/lib/**", "site/api/account.mjs", "site/api/auth/**", "site/api/cloud/state.mjs", "site/pricing.json", "desktop/package.json", "desktop/package-lock.json"],
       "from": "types",
       "env": ["SPOOL_TEST_CHROME"]
@@ -171,7 +171,7 @@
     {
       "id": "numbers",
       "run": ["node", "--test", "site/pace.test.mjs", "site/pricing.test.mjs", "site/pricing-usage.test.mjs", "site/stars.test.mjs"],
-      "needs": ["site/**", "docs/**", "adapters/*.json", "desktop/src/brands/catalog.ts", "desktop/public/brands/**", "desktop/src/markdown.mjs", "desktop/src/fonts.css", "desktop/package.json", "skills/spool/**", "README.md", "CHANGELOG.md"]
+      "needs": ["site/**", "brand/website-marks/**", "docs/**", "adapters/*.json", "desktop/src/brands/catalog.ts", "desktop/public/brands/**", "desktop/src/markdown.mjs", "desktop/src/fonts.css", "desktop/package.json", "skills/spool/**", "README.md", "CHANGELOG.md"]
     },
     {
       "id": "evidence",

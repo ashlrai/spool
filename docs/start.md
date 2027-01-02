@@ -113,10 +113,11 @@ Does a row say `unavailable`? Then that reading failed, and the lines below the
 table say why and what to do. After correcting the cause, try
 `spool usage --refresh` again. To make a separate factory, choose a new folder
 name and use it throughout the rest of this guide. Keep your existing factory
-and its work records. If you move its folder, run `spool pool --moved` in it
-afterwards, because until then no agent can start. In a mission of your own that
-names a file of the old folder, write the new path yourself. Did you begin with one
-account? In the factory, `spool pool --connect codex --track codex` adds the next one.
+and its work records. If you move its folder, press **Write it** in
+[the inbox](inbox.md) or run `spool pool --moved` in it afterwards, because until
+then no agent can start. In a mission of your own that names a file of the old
+folder, write the new path yourself. Did you begin with one account? In the
+factory, `spool pool --connect codex --track codex` adds the next one.
 [Accounts and models](providers.md) has every other choice.
 
 ### Optional permissions on a Mac

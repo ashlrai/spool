@@ -53,6 +53,11 @@ test('the pricing page lists every plan id from site/pricing.json', () => {
     }
     assert.match(readFileSync(join(out, 'index.html'), 'utf8'), /id="get"/)
     assert.match(readFileSync(join(out, 'contact.html'), 'utf8'), /id="enterprise-form"/)
+    for (const file of ['index.html', 'contact.html', 'pricing.html', 'docs.html', 'agents.html', 'account.html']) {
+      const more = readFileSync(join(out, file), 'utf8').match(/<nav aria-label="More">([\s\S]*?)<\/nav>/)
+      assert.ok(more, `${file} has the shared navigation`)
+      assert.deepEqual([...more[1].matchAll(/<a href="\/pricing">([^<]+)<\/a>/g)].map(link => link[1]), ['Pricing'], `${file} links to pricing once in shared navigation`)
+    }
     const agentPage = readFileSync(join(out, 'agents.html'), 'utf8')
     const agentText = readFileSync(join(out, 'agents.md'), 'utf8')
     const setupText = readFileSync(join(out, 'llms.txt'), 'utf8')

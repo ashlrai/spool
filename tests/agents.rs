@@ -922,6 +922,50 @@ fn a_mission_is_told_of_a_moved_factory_only_while_that_helps() {
     assert!(done, "{said}");
 }
 
+#[test]
+fn a_factory_that_was_moved_asks_for_its_new_place_and_not_to_start_the_agents() {
+    let desk = Desk::new(&[], &[]);
+    let root = desk.0.path().canonicalize().unwrap();
+    assert!(
+        desk.spool("init new --all-in --track codex --connect codex")
+            .0
+    );
+    let add = "--pool new/pool.json queue add new/mission.json --id first";
+    assert!(desk.spool(add).0);
+    let asks = |pool: &str| {
+        let (done, said) = desk.spool(&format!("--pool {pool} inbox"));
+        assert!(done, "{said}");
+        let all = serde_json::from_str::<Value>(&said).unwrap()["entries"].take();
+        all.as_array().unwrap().clone()
+    };
+    let kinds = |pool: &str| -> Vec<String> {
+        let kind = |e: &Value| e["kind"].as_str().unwrap().to_owned();
+        asks(pool).iter().map(kind).collect()
+    };
+    assert_eq!(kinds("new/pool.json"), ["start"]);
+    fs::rename(root.join("new"), root.join("there")).unwrap();
+    let pool = "there/pool.json";
+    // To start them, or to let them begin new jobs, helps nobody before that.
+    assert_eq!(kinds(pool), ["moved"]);
+    assert!(desk.spool(&format!("--pool {pool} queue pause")).0);
+    assert_eq!(kinds(pool), ["moved"]);
+    let entry = asks(pool).remove(0);
+    assert_eq!(
+        entry["ask"],
+        "This factory was moved. Write its new place into its pool file?"
+    );
+    assert_eq!(
+        (&entry["waiting"], &entry["answers"][0]["away"]),
+        (&json!(1), &json!(false))
+    );
+    let id = entry["id"].as_str().unwrap();
+    let (done, said) = desk.spool(&format!("--pool {pool} inbox answer {id} 1"));
+    assert!(done && said.contains("names the new place"), "{said}");
+    let own = fs::read_to_string(root.join(pool)).unwrap();
+    assert!(!own.contains(root.join("new/").to_str().unwrap()), "{own}");
+    assert_eq!(kinds(pool), ["paused"]);
+}
+
 /// Each worker in the cloud with what only a person knows, how it is paid, its key and
 /// where that may go. Codex needs none.
 const CLOUD: [[&str; 5]; 4] = [
@@ -1501,4 +1545,53 @@ fn a_hosted_session_worker_outranks_a_local_one_and_jules_is_left_out() {
     assert_eq!(report["sessions"]["claude"], "hosted_session", "{report}");
     assert!(report["sessions"].get("jules").is_none(), "{report}");
     assert!(!desk.0.path().join("started").exists());
+}
+
+#[test]
+fn a_loop_with_one_account_names_an_agent_that_is_here_to_judge() {
+    let desk = Desk::new(&["pi", "goose"], &[".pi", ".config/goose"]);
+    assert!(desk.spool("init new --connect pi --project repo").0);
+    desk.write("repo/mean.py", "def mean(rows): return 0\n");
+    desk.write("repo/check.py", "import mean\n");
+    desk.git("add .");
+    desk.git("commit -q -m More");
+    let program = json!({"version":1,"repo":"../repo","aim":"Small, exact sums.","budget":9,
+        "timeout_ms":30000,"areas":[{"id":"mean","files":["mean.py"],"tests":["check.py"],
+        "test":["python3","check.py"]}]});
+    desk.write("new/improve.json", &program.to_string());
+    let plan = "--pool new/pool.json improve run new/improve.json --plan";
+    let repo = desk.0.path().join("repo").canonicalize().unwrap();
+    let goose = format!(
+        "enable workers on at least two. `spool pool --connect goose --project {}` adds one",
+        repo.display()
+    );
+    desk.refuses(plan, &goose);
+    // One whose limits Spool can read comes first.
+    for (name, track) in [("claude", "claude-cli"), ("codex", "codex")] {
+        fs::copy(
+            desk.0.path().join("bin/pi"),
+            desk.0.path().join("bin").join(name),
+        )
+        .unwrap();
+        let first = format!("`spool pool --connect {name} --track {track}` adds one");
+        desk.refuses(plan, &first);
+    }
+    // With nothing else here, it says what most people can get.
+    for name in ["claude", "codex", "goose"] {
+        fs::remove_file(desk.0.path().join("bin").join(name)).unwrap();
+    }
+    desk.refuses(plan, "`spool pool --connect codex --track codex` adds one");
+    // And what it named before is enough.
+    desk.write("bin/goose", "");
+    let goose_at = desk.0.path().join("bin/goose");
+    fs::set_permissions(goose_at, PermissionsExt::from_mode(0o755)).unwrap();
+    desk.does(&format!(
+        "pool --connect goose --project {}",
+        repo.display()
+    ));
+    let (_, said) = desk.spool(plan);
+    assert!(
+        said.contains("this repository has no checks.json"),
+        "{said}"
+    );
 }

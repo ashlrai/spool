@@ -130,12 +130,23 @@ impl Ticket {
         report
     }
 
-    /// The same, with why it waits if a file changed.
-    fn told(&self, q: &Queue) -> Value {
+    /// What changed since it began, if it waits until that is as it was. `pool` is the
+    /// fingerprint of the one that is there now.
+    fn changed(&self, q: &Queue, pool: Option<&str>) -> Option<Vec<String>> {
+        if self.progress.status == State::Invalid {
+            return read(&changed_path(q, &self.id)).ok();
+        }
+        // No shift begins a step of it with another pool, and nobody writes that down.
+        let other = pool.is_some_and(|pool| pool != self.pool_sha256);
+        (other && !self.closed() && !self.over(q)).then(|| vec![POOL.into()])
+    }
+
+    /// The same, with why it waits if something changed.
+    fn told(&self, q: &Queue, pool: Option<&str>) -> Value {
         let mut row = self.report();
-        if let Some(why) = waits_for_files(q, &self.id) {
-            row["why"] = json!(why);
-            row["changed"] = read(&changed_path(q, &self.id)).unwrap_or(json!([]));
+        if let Some(changed) = self.changed(q, pool) {
+            row["why"] = json!(why_changed(&changed));
+            row["changed"] = json!(changed);
         }
         row
     }
@@ -184,6 +195,9 @@ impl Ticket {
 const INPUTS: &str = "plan-inputs";
 const CHANGED: &str = "plan-changed";
 
+/// How a person knows the pool among the names of what changed.
+const POOL: &str = "the pool";
+
 /// What a plan was approved with.
 fn inputs_path(q: &Queue, id: &str) -> PathBuf {
     q.dir.join(INPUTS).join(id)
@@ -200,8 +214,9 @@ fn keep_changed(q: &Queue, t: &Ticket, suite: Result<Suite>) -> Result<()> {
     let known: Option<Vec<String>> = read(&file).ok();
     // Without all of its files, or from an older Spool, nobody knows which one it is.
     let old: Map<String> = read(&inputs_path(q, &t.id)).unwrap_or_default();
+    let pool = suite.as_ref().ok().map(|suite| suite.pool_sha256.clone());
     let now = suite.and_then(|suite| suite.inputs()).unwrap_or_default();
-    let names: Vec<_> = if now.is_empty() || old.is_empty() {
+    let mut names: Vec<_> = if now.is_empty() || old.is_empty() {
         known.clone().unwrap_or_default()
     } else {
         let names = old.keys().chain(now.keys()).collect::<BTreeSet<_>>();
@@ -210,6 +225,10 @@ fn keep_changed(q: &Queue, t: &Ticket, suite: Result<Suite>) -> Result<()> {
             .filter(|name| old.get(*name) != now.get(*name));
         other.cloned().collect()
     };
+    if let Some(pool) = pool {
+        names.retain(|name| name != POOL);
+        names.extend((pool != t.pool_sha256).then(|| POOL.to_owned()));
+    }
     if known.as_ref() != Some(&names) {
         fs::create_dir_all(file.parent().expect("a file in a folder"))?;
         save(&file, &names)?;
@@ -217,21 +236,28 @@ fn keep_changed(q: &Queue, t: &Ticket, suite: Result<Suite>) -> Result<()> {
     Ok(())
 }
 
-/// Why a plan waits, if a file of it changed.
-pub(super) fn waits_for_files(q: &Queue, id: &str) -> Option<String> {
-    let names: Vec<String> = read(&changed_path(q, id)).ok()?;
-    let invalid = |t: Ticket| t.progress.status == State::Invalid;
-    ticket(q, id).is_ok_and(invalid).then_some(())?;
-    let what = match &names[..] {
+/// Why a plan waits, if a file of it or the pool changed.
+pub(super) fn waits(q: &Queue, id: &str, pool: &str) -> Option<String> {
+    let changed = ticket(q, id).ok()?.changed(q, Some(pool))?;
+    Some(why_changed(&changed))
+}
+
+fn why_changed(names: &[String]) -> String {
+    let what = match names {
         [] => "One of its files".to_owned(),
         [one] => one.clone(),
         [some @ .., last] => format!("{} and {last}", some.join(", ")),
     };
-    Some(format!(
+    // Only the name of a file begins as somebody wrote it.
+    let what = match what.strip_prefix("the ") {
+        Some(rest) => format!("The {rest}"),
+        None => what,
+    };
+    format!(
         "{what} changed since the plan began. It goes on once that is as it was, and no agent \
          works for it before. To keep the change, land the steps that passed and give the rest \
          to a new plan"
-    ))
+    )
 }
 
 /// Goes on with a plan whose files are as they were again. The caller holds no lock.
@@ -421,6 +447,15 @@ pub(in crate::queue) fn cancel(q: &Queue, id: &str) -> Result<Value> {
     if cancel_children(q, id, t.checks)? {
         close_open(q, id)?;
     }
+    // A job that somebody made in place of a step that failed has a name of its own. Nobody
+    // needs what it would make once the plan is gone.
+    if t.progress.status == State::Cancelled && t.progress.instead.is_some() {
+        for made in q.entries()?.0.iter().filter(|made| made.open()) {
+            if super::land::replaced(q, made).any(|old| t.progress.job.as_ref() == Some(&old.id)) {
+                cancel_child(q, made)?;
+            }
+        }
+    }
     Ok(t.report())
 }
 
@@ -557,6 +592,7 @@ fn open_ids(q: &Queue) -> Result<BTreeSet<String>> {
 
 pub(in crate::queue) fn summarize(
     q: &Queue,
+    pool: Option<&str>,
     summary: &mut Value,
     omitted: impl Fn(&str) -> Result<Option<Value>>,
 ) -> Result<()> {
@@ -572,7 +608,7 @@ pub(in crate::queue) fn summarize(
             plans.insert(id, json!({"status":"invalid"}));
             continue;
         };
-        let mut row = t.told(q);
+        let mut row = t.told(q, pool);
         if let Some(name) = t.progress.job.as_ref() {
             let extra;
             let job = match jobs.get(name) {
@@ -600,7 +636,7 @@ pub(in crate::queue) fn summarize(
 }
 
 /// The plans that came to a stand in the last week and do not go on by themselves.
-pub(in crate::queue) fn stopped(q: &Queue) -> Result<Map<Value>> {
+pub(in crate::queue) fn stopped(q: &Queue, pool: Option<&str>) -> Result<Map<Value>> {
     let lately = now().saturating_sub(crate::inbox::WEEK);
     let mut all = Map::new();
     for id in ids(q)? {
@@ -618,9 +654,9 @@ pub(in crate::queue) fn stopped(q: &Queue) -> Result<Map<Value>> {
         };
         if changed.is_some_and(|at| at.as_secs() >= lately)
             && let Ok(t) = ticket(q, &id)
-            && stands(&t)
+            && (stands(&t) || t.changed(q, pool).is_some())
         {
-            all.insert(id, t.told(q));
+            all.insert(id, t.told(q, pool));
         }
     }
     Ok(all)
@@ -797,7 +833,10 @@ pub(in crate::queue) fn step(
             t.progress.status = State::Invalid;
             t.progress.broken = !e.is::<Changed>();
             if !t.progress.broken {
-                let _ = keep_changed(q, &t, Suite::load(&t.plan, pool));
+                // The pool can be what changed, and this shift still has the one before.
+                let now = read::<Pool>(pool_path);
+                let now = Suite::load(&t.plan, now.as_ref().unwrap_or(pool));
+                let _ = keep_changed(q, &t, now);
             }
         }
     }
@@ -828,7 +867,20 @@ pub(in crate::queue) fn step(
 
 // Called with the admission lock immediately before each claim.
 pub(in crate::queue) fn claimable(q: &Queue, e: &Entry, pool: &Pool) -> Result<bool> {
-    let Some(id) = &e.plan else { return Ok(true) };
+    let Some(id) = &e.plan else {
+        // One whose agent may still have worked when its plan was dropped is cancelled now.
+        let dropped = |t: Ticket| {
+            t.progress.status == State::Cancelled && t.progress.instead.as_ref() == Some(&e.id)
+        };
+        let gone = e.identity.revises.is_some()
+            && super::land::replaced(q, e)
+                .find_map(|old| old.plan)
+                .is_some_and(|id| ticket(q, &id).is_ok_and(dropped));
+        if gone {
+            cancel_child(q, e)?;
+        }
+        return Ok(!gone);
+    };
     let begun = e.binding.is_some();
     let Ok(mut t) = ticket(q, id) else {
         if path(q, id)?.symlink_metadata().is_ok() {

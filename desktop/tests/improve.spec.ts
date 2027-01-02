@@ -97,7 +97,7 @@ test('a project that is chosen here improves without a command',async({page,nati
   rmSync(join(native.root,'app','check.py')) // Its name does not say that it is a test.
   const app=join(native.root,'app'), unit='import unittest\nfrom code_ import mean\nclass Mean(unittest.TestCase):\n    def test_two(self):\n        self.assertEqual(mean([1, 3]), 2)\n'
   writeFileSync(join(app,'test_code_.py'),unit)
-  writeFileSync(join(app,'names.py'),'from code_ import mean\n')
+  for(let n=0;n<21;n++)writeFileSync(join(app,`names${n}.py`),'from code_ import mean\n') // More than the answer lists.
   writeFileSync(join(app,'checks.json'),JSON.stringify({version:1,groups:[{id:'units',run:[python,'-B','-m','unittest'],needs:['*.py']}]}))
   git(app,'add','-A')
   git(app,'commit','-qm','A test with the name of its source')
@@ -113,7 +113,7 @@ test('a project that is chosen here improves without a command',async({page,nati
     await page.getByRole('button',{name:'Choose a project'}).click()
     const start=page.getByRole('form',{name:'Start improving'})
     await expect(start).toContainText('Agents may change 1 part of app')
-    await expect(start).toContainText('2 files stayed out')
+    await expect(start).toContainText('22 files stayed out')
     await expect(page.getByText('Nothing has started yet')).toBeVisible()
     await shot(page,'improve-ready')
     const program=JSON.parse(readFileSync(join(native.root,'improve.json'),'utf8'))

@@ -253,6 +253,8 @@ impl Snapshot for Catalog {
 
 fn cloud() -> Result<Cloud> {
     let dir = tempfile::tempdir()?;
+    let env = std::iter::once("GROK_BUILD_API_KEY".into());
+    let env: Vec<_> = env.chain(transport::network()).collect();
     let out = transport::invoke(
         &[
             transport::PYTHON.into(),
@@ -265,7 +267,7 @@ fn cloud() -> Result<Cloud> {
         &transport::with_runtime_bytes(GROK),
         45_000,
         64 * 1024,
-        &["GROK_BUILD_API_KEY".into()],
+        &env,
     )?;
     let data: Cloud = transport::object(&out.stdout).context("cloud catalog unavailable")?;
     ensure!(out.success && data.valid(), "invalid cloud catalog");

@@ -315,6 +315,11 @@ impl Resource {
     pub fn tool(&self) -> Option<&str> {
         self.argument(|a| a.rsplit(['/', '\\']).next() == Some("worker.py"))
     }
+
+    /// Started as its own settings have it, so nobody here sees who pays for it.
+    pub(crate) fn own_settings(&self) -> bool {
+        matches!(self.tool(), Some("acp" | "command"))
+    }
 }
 
 // Keep pre-probe pool revisions valid for policies and recovery.
@@ -523,7 +528,7 @@ impl Mission {
     }
 }
 
-fn ten_minutes() -> u64 {
+pub(crate) fn ten_minutes() -> u64 {
     600_000
 }
 

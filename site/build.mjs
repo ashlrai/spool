@@ -274,41 +274,56 @@ const grokLabels = { grok: 'Grok Build TUI', cursor: 'Grok Build ACP' }
 // examples in the site so they cannot register a new workspace or worker.
 const workspaces = JSON.parse(read('adapters/workbenches.json'))
 const examples = JSON.parse(read('site/workspace-examples.json'))
+const agentExamples = JSON.parse(read('site/agent-examples.json'))
 const works = [
-  ['Coding agents', `The first ${finished.length} of these have finished jobs here. The rest have setup instructions only.`,
+  ['Coding agents', `The first ${finished.length} of these have finished jobs here. The rest use named setups or documented interfaces.`,
     [...finished, ...setups].map(({ id, name, mark, kind, tried }) => ({ name: Object.hasOwn(grokLabels, id) ? grokLabels[id] : name, mark, grokFamily: Object.hasOwn(grokLabels, id), former: id === 'cursor' ? 'Formerly Cursor.' : '', ...kind ? {
       how: `${id === 'cursor' ? 'Formerly Cursor. ' : ''}${tried ? 'Has finished jobs here.' : 'No completed job recorded here.'} \`--connect ${id} --project FOLDER\``, page: 'docs/providers.md#use-any-other-agent', anchor: `agent-${id}`,
-    } : { how: `Has finished jobs here. Spool reads what is left of its plan. \`--connect ${id}\``, page: `docs/providers.md#${name.toLowerCase().replaceAll(' ', '-')}` } }))],
+    } : { how: `Has finished jobs here. Spool reads what is left of its plan. \`--connect ${id}\``, page: `docs/providers.md#${name.toLowerCase().replaceAll(' ', '-')}` } })).concat(agentExamples)],
   ['Persistent agents', `${alone.length} persistent agents listed. ${alone.filter(({ name }) => receipts.has(name)).length} have a contribution recorded here.`,
     alone.map(({ name, mark, needs }) => ({ name, mark, status: receipts.has(name) ? 'Contribution recorded' : 'Contribution not yet recorded', how: `${needs}.`, page: 'docs/persistent-agents.md#what-each-one-needs' }))],
   ['Apps for many agents', 'Continue from a reviewed Git commit.',
     [...workspaces.map(({ name, mark, folder }) => ({ name, mark, status: 'Recognized workspace', how: `Recognized workspace folder: \`${folder}\`. Choose a project and connect a coding agent.`, page: 'docs/apps-many-agents.md#recognized-workspaces' })),
       ...examples.map(row => ({ ...row, status: 'Independent tool' }))], 'workspaces'],
-  ['Models', 'DeepSeek, Qwen, Mistral, Gemma and NVIDIA Nemotron are examples of models served by local Ollama, not separately tested in Spool.', others.models],
+  ['Models', 'Model services, gateways, local and cloud compute.', others.models],
   ['Chat', 'Check usage or pause work. You choose whether it can start jobs or ask the leader.', others.chat, 'chat'],
-  ['Where it runs', 'Spool Cloud is a paid private beta. Public signup is closed.',
+  ['Where it runs', 'Paid private beta.',
     [{ name: 'Spool Cloud', mark: 'spool', how: 'Sign in with GitHub if invited.', page: 'docs/hosted.md#spool-cloud' }, ...others.places], 'hosts'],
   ['Work requests', 'Choose which requests become jobs.', others.requests, 'requests'],
 ]
 // The app says which marks have one color. Those turn white in the dark.
 const mono = new Set([...read('desktop/src/brands/catalog.ts').matchAll(/^  '?([\w-]+)'?: 'mono',/gm)].map(([, mark]) => mark))
-const logo = mark => {
+const logo = (mark, grid = false) => {
+  if (['google-colab','prime-agent','trae-cn','zcode','nvidia','ante','codebuff','freebuff','mimo'].includes(mark)) {
+    const raster = id => write(`marks/${id}.png`, readFileSync(join(ROOT, `brand/website-marks/${id}.png`)))
+    raster(mark)
+    if (mark === 'nvidia') {
+      raster('nvidia-dark')
+      return '<picture><source media="(prefers-color-scheme:dark)" srcset="/marks/nvidia-dark.png"><img src="/marks/nvidia.png" alt="" loading="lazy"></picture>'
+    }
+    return `<img src="/marks/${mark}.png" alt=""${grid ? '' : ' width="28" height="28"'} loading="lazy">`
+  }
   // The website uses the maker's exact current figure, not the old traced mark.
   const src = mark === 'instinct' ? '/images/instinct.webp' : `/marks/${mark}.svg`
   write(`marks/${mark}.svg`, read(`desktop/public/brands/${mark}.svg`))
-  return `<img${mono.has(mark) ? ' class="ink"' : ''} src="${src}" alt="" width="28" height="28" loading="lazy">`
+
+  if (mark === 'autohand') {
+    write('marks/autohand-dark.svg', read('desktop/public/brands/autohand-dark.svg'))
+    return '<picture><source media="(prefers-color-scheme:dark)" srcset="/marks/autohand-dark.svg"><img src="/marks/autohand.svg" alt="" loading="lazy"></picture>'
+  }
+  return `<img${mono.has(mark) ? ' class="ink"' : ''} src="${src}" alt=""${grid ? '' : ' width="28" height="28"'} loading="lazy">`
 }
 // The example vault diagram needs one mark outside the provider cards.
 write('marks/supabase.svg', read('desktop/public/brands/supabase.svg'))
-function worksRow({ name, mark, file, how, page, anchor, grokFamily, former }, kind) {
+function worksRow({ name, mark, file, how, page, anchor, grokFamily, former, documented }, kind) {
   // HTML can jump to a single catalog row. Markdown links to the setup instructions.
   const href = place(anchor ? page.split('#')[0] + '#' + anchor : page, '')
   const css = grokFamily ? ' class="grok-family"' : kind === 'persistent' ? ' class="persistent-agent"' : ''
   // Compact grids never show a tooltip. Give those links their description directly.
-  const compact = kind && kind !== 'persistent'
-  const description = compact ? how.replaceAll('`', '') : former
+  const compact = documented || kind && kind !== 'persistent'
+  const description = documented ? (name === 'Codebuff' || name === 'Freebuff' ? 'Workspace guide' : 'Interface guide') : compact ? how.replaceAll('`', '') : former
   const more = description ? ` aria-description="${safe(description)}"` : ''
-  const icon = file ? `<img src="/images/workspaces/${file}" alt="" width="24" height="24" loading="lazy">` : logo(mark)
+  const icon = file ? `<img src="/images/workspaces/${file}" alt="" loading="lazy">` : logo(mark, true)
   const tip = compact ? '' : `<span class="work-tip">${safe(how).replace(/`([^`]+)`/g, '<code>$1</code>')}</span>`
   return `<li><a href="${href}"${css}${more}>${icon}${safe(name)}${tip}</a></li>`
 }
@@ -318,10 +333,11 @@ const persistentHome = 'One shared list of work, even when an agent lives in its
 const sections = []
 for (const [name, about, rows, kind] of works) {
   const persistent = name === 'Persistent agents'
-  const list = kind ? ` class="compact ${kind}" aria-label="${name}"` : ''
+  const list = kind ? ` class="compact ${kind}" aria-label="${name}"` : name === 'Coding agents' ? ' class="coding" aria-label="Coding agents"' : ''
   const links = rows.map(row => worksRow(row, persistent ? 'persistent' : kind)).join('')
-  const contact = kind === 'hosts' ? ' <a href="/account">Sign in</a> with GitHub if invited.' : ''
-  sections.push(`<section><div><h3>${name}</h3><p>${persistent ? persistentHome : about}${contact}</p></div><ul${list}>${links}</ul></section>`)
+  const homeAbout = name === 'Coding agents' ? 'Workers and interface guides.' : about
+  const contact = kind === 'hosts' ? ' <a href="/contact?topic=spool-cloud">Request access</a>. <a href="/pricing">Pricing</a>. <a href="/account">Sign in</a> if invited.' : ''
+  sections.push(`<section><div><h3>${name}</h3><p>${persistent ? persistentHome : homeAbout}${contact}</p></div><ul${list}>${links}</ul></section>`)
 }
 facts['works with'] = sections.join('\n      ')
 

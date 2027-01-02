@@ -62,7 +62,7 @@ pub(super) fn all(pool: &Pool, state: &Path, book: &Book, data: &Value) -> Vec<E
         at: data["as_of"].as_u64().unwrap_or(0),
         jobs: jobs.into_iter().flatten().collect(),
         loops: improve::loops(state),
-        plans: queue::stopped_plans(state),
+        plans: queue::stopped_plans(state, data["pool_sha256"].as_str()),
         stuck: OnceCell::new(),
     };
     [
@@ -250,6 +250,11 @@ impl<'a> See<'a> {
                     entry("unclear", vec![Answer::new("stopped", "", &settle).here()])
                 }
                 ("queued" | "blocked" | "paused" | "interrupted" | "held", _) if self.old(row) => {
+                    // Its plan says what would bring both back.
+                    let plan = self.plans.get(said(row, "plan"));
+                    if plan.is_some_and(|plan| plan["changed"].is_array()) {
+                        continue;
+                    }
                     Entry {
                         waiting: 0,
                         ..entry("stale", vec![cancel, Answer::go("")])
@@ -374,7 +379,7 @@ impl<'a> See<'a> {
             };
             let look = || Answer::open("See how far it is", "queue", &["queue", "status"]);
             match said(plan, "status") {
-                "stopped" => {
+                "stopped" if plan["changed"].is_null() => {
                     let Some(row) = self.jobs.iter().find(|row| row["id"] == job) else {
                         continue;
                     };
@@ -395,7 +400,7 @@ impl<'a> See<'a> {
                         ..entry("plan", job, &ask, &why, answers)
                     });
                 }
-                "invalid" if plan["changed"].is_array() => {
+                _ if plan["changed"].is_array() => {
                     let names = plan["changed"].as_array().into_iter().flatten();
                     let names: Vec<_> = names.filter_map(Value::as_str).collect();
                     let what = match &names[..] {
@@ -404,7 +409,8 @@ impl<'a> See<'a> {
                     };
                     let ask = format!("Put {what} back as it was for the plan {id}.");
                     let why = "That changed since the plan began, and no agent works for a plan \
-                               with other files than you gave it. It goes on by itself after that.";
+                               with anything else than you gave it. It goes on by itself after \
+                               that. To keep the change, give what is left to a new plan.";
                     let drop = Answer::new("cancel", "", &["queue", "cancel-plan", id]);
                     let key = &digest(names.join("\n").as_bytes())[..12];
                     out.push(entry("plan.files", key, &ask, why, vec![look(), drop]));
@@ -658,6 +664,9 @@ impl<'a> See<'a> {
                 let words = many(draft.more as u64, "word");
                 write!(why, " It also has {words} of text. {rest}").expect("a string");
             }
+            if !draft.note.is_empty() {
+                write!(why, " {}", draft.note).expect("a string");
+            }
             let mission = draft.mission.to_str()?;
             let add = ["queue", "add", mission, "--id", &draft.id];
             let mut answers = vec![Answer::new("yes", "", &add), Answer::go("")];
@@ -849,7 +858,15 @@ impl<'a> See<'a> {
             .min()
             .or_else(|| left.iter().filter_map(|entry| entry.since).min());
         let run = ["queue", "work", "--all-in", "--live"];
-        if some && q["paused"] == true {
+        if kit::all_stay(self.pool).is_err() {
+            // No agent can begin before that, so nobody is asked to start or to allow one.
+            let write = Answer::new("write", "", &["pool", "--moved"]);
+            out.push(Entry {
+                waiting,
+                answers: vec![write.here()],
+                ..Entry::new("moved", "factory", "", "")
+            });
+        } else if some && q["paused"] == true {
             let flag = fs::metadata(self.state.join("queue/paused"));
             let since = flag.and_then(|flag| flag.modified()).ok();
             let since = since.and_then(|at| Some(at.duration_since(UNIX_EPOCH).ok()?.as_secs()));
@@ -933,6 +950,29 @@ impl<'a> See<'a> {
                     format!(
                         "It looks where your terminal looked when you began it. This terminal \
                          finds that in another folder. To let it look there too, type: {again}"
+                    ),
+                )
+            });
+        }
+        // Nobody waits for a proxy that is gone while all goes well.
+        let lost = self.jobs.iter().any(|row| row["reason"] == "lost_calls");
+        let gone = lost.then(|| service::cut_off(self.state));
+        for (name, proxy, again) in gone.into_iter().flatten() {
+            let what = if name == "queue" { "the queue" } else { &name };
+            out.push(Entry {
+                waiting,
+                answers: vec![
+                    Answer::open("See what runs", "queue", &["service", "status"]),
+                    Answer::go("Not now"),
+                ],
+                ..Entry::new(
+                    "proxy",
+                    &format!("{name}-{proxy}"),
+                    format!("Tell {what} how to reach the internet here."),
+                    format!(
+                        "It goes through the proxy {proxy}, as your terminal did when you began \
+                         it, and that gives no answer. Calls to agents broke off. If a terminal \
+                         reaches the internet now, type there: {again}"
                     ),
                 )
             });
@@ -1985,8 +2025,13 @@ impl<'a> See<'a> {
             .into_iter()
             .partition(|stop| stop.why.is_some());
         let mut out = vec![];
-        // It is one Messages, whoever it is for.
-        if let Some(why) = refused.first().and_then(|stop| stop.why.as_deref()) {
+        // It is one Messages, whoever it is for. In an app or on a page each has a chat of its own.
+        let mut places = BTreeMap::<_, Vec<_>>::new();
+        for stop in &refused {
+            let own = (stop.place != teammates::MESSAGES).then_some(&*stop.name);
+            places.entry((own, stop.place)).or_default().push(stop);
+        }
+        for ((own, place), refused) in places {
             let names: Vec<_> = refused.iter().map(|stop| &*stop.name).collect();
             let titles: Vec<_> = names.iter().map(|name| title(name)).collect();
             let send = resume("Send it now", "Sending…", &names);
@@ -1996,9 +2041,9 @@ impl<'a> See<'a> {
                 answers: vec![send.here()],
                 ..Entry::new(
                     "mate",
-                    "messages",
-                    format!("Let Spool write to {} in Messages.", titles.join(" and ")),
-                    why,
+                    &own.map_or("messages".into(), |name| format!("{name}-refused")),
+                    format!("Let Spool write to {} in {place}.", titles.join(" and ")),
+                    refused[0].why.as_deref().unwrap_or_default(),
                 )
             });
         }

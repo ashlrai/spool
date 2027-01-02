@@ -385,6 +385,15 @@ pub(super) fn tell(q: &Queue, e: &Entry, view: &mut Value, ledger: Option<&Ledge
     view["why"] = json!(why);
 }
 
+/// What to say of a job that ended without a result.
+pub(super) fn over(q: &Queue, id: &str) -> Option<String> {
+    let job = q.get(id).ok();
+    let hope = job
+        .clone()
+        .is_some_and(|job| job.open() || result(q, job).is_some());
+    (!hope).then(|| format!("{id} {}", ended(q, id, job.as_ref())))
+}
+
 /// How a job ended without a result, and what helps those that wait for it.
 fn ended(q: &Queue, id: &str, job: Option<&Entry>) -> String {
     let Some(job) = job else {
@@ -581,7 +590,7 @@ fn changed(q: &Queue, (e, given): (&Entry, &Snapshot), line: &[Entry]) -> Result
             if *now == before[name] {
                 now.clone_from(text);
             } else if now != text {
-                let Some(both) = both_add(&before[name], now, text)? else {
+                let Some((both, _)) = both_add(&before[name], now, text)? else {
                     let id = &job.id;
                     bail!(match by.get(&own) {
                         Some(other) => format!(

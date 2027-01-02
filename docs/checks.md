@@ -15,16 +15,17 @@ command. What the project says of itself does not.
 spool check --write
 ```
 
-It looks for what the project runs as a check already: in the workflows in
-`.github`, in the `Makefile` and in the scripts of `package.json`. Where none of
-these runs the tests of a Cargo project, a Go module, pytest or Python's own `unittest`,
-it adds the usual command. For Python that is pytest where its settings, a `conftest.py`,
-the requirements or a test ask for it. It does the same for CMake with CTest, Meson, Maven,
-Gradle, sbt, .NET, Swift, Elixir, PHPUnit, Pest, RSpec, Rake, Deno, Dart and Flutter where the
-file that begins such a project lies at the top. In Python and Node that command is there before
-the first test, and passes until you have one. Where nothing there runs the tests of a
-language, it looks in the folders below, such as `backend` and `frontend`. Then it tries each
-one:
+It looks for what the project runs as a check already: in the workflows in `.github`, in the
+`Makefile` and in the scripts of `package.json`. Where none of these runs the tests of a Cargo
+project, a Go module, pytest or Python's own `unittest`, it adds the usual command. For Python
+that is pytest where its settings, a `conftest.py`, the requirements or a test ask for it. It does
+the same for CMake with CTest, Meson, Maven, Gradle, sbt, .NET, Swift, Elixir, PHPUnit, Pest, the
+script `test` of Composer, RSpec, Rake, Deno, Dart, Flutter and the tests of Perl in `t` where the
+file that begins such a project lies at the top. A rule of a `Makefile` that only builds a test is
+no check, and the target that runs it is one. In Python and Node that command is there before the
+first test, and passes until you have one. Where nothing there runs the tests of a language, it
+looks in the folders below, such as `backend` and `frontend`. Python's own tests run in the folder
+of their project there, so that they find its code. Then it tries each one:
 
 1. It runs with every file, in a folder of its own. The disk notes which files it
    reads and which folders it lists.
@@ -58,6 +59,7 @@ Read the result before you commit it. What was left out may only need your help:
 | It runs in a folder of its own | Name the folder, as in `npm --prefix web test` |
 | It asks for Git | Start with `git init`, as in `["sh", "-c", "git init -q && git add -A && npm test"]` |
 | It fails here, or `npm ci` does | `end` has what it said. It gets no file that Git ignores and does not track, and only the variables that `env` names |
+| It fails here already, so the check runs the others | This is about one test, and a few that fail are no reason to have none. Repair it, then take its `--deselect`, `--skip` or `-skip` out of `run`. Spool does this for pytest, Cargo and Go |
 | It passes without opening any of the code here | It may do nothing yet, or use an installed copy |
 | It ran no test here yet | Write a first test, or let the [improvement loop](improve.md#start) write it. Until then it shows at most that the code compiles |
 | No check here reads its code | It names a folder. Add a command that tests what is in there |
@@ -105,7 +107,7 @@ One check for each of four languages:
 | `first_needs` | The files that `first` is made from, such as a lock file. While they stay the same, `first` [does not run again](#install-packages-once). |
 | `keep` | Folders to hold on to between runs, such as `target`. |
 | `from` | Another group whose build these checks use, such as the program in it. `needs` then lists only what they read themselves. |
-| `env` | Variables to pass on. Only `PATH`, `SPOOL_CORES` and a temp folder are there by themselves. |
+| `env` | Variables to pass on. Only `PATH`, `SPOOL_CORES` and a temp folder are there by themselves. Behind a [web proxy](providers.md#behind-a-web-proxy), name `HTTPS_PROXY` and what else your terminal has for it. |
 | `on` | The systems it is for: `linux`, `macos` or `windows`. |
 | `cores`, `seconds` | How many cores one of them keeps busy, and how long it may take. |
 | `tools` | Commands that tell which version is installed. A new one means that every pass is earned again. |
@@ -255,6 +257,7 @@ minute more than ten times its usual time is stopped. So is any after five minut
 unless `seconds` allows more. A busy computer can be the reason, so it then runs
 once more by itself, for up to ten minutes or twice as long as `seconds`. Only after
 that it counts as failed. A check that prints more than 100 MB is stopped too, and has failed.
+So is one that holds more than half of the memory when the computer has nearly none left.
 
 ## Use another computer
 

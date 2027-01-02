@@ -4413,14 +4413,25 @@ def read(source, since=None):
     return {"ok": True, "url": page, "entries": list(rows.values())}
 
 
+def own(url, page):
+    """Whether a page names its own address. The one that a company's filter or the sign-in of a
+    network sends in its place does not."""
+    site = lambda link: (urlsplit(link).hostname or "").removeprefix("www.")
+    named = re.findall(r"""(?i)<(?:link|meta)\b(?=[^<>]{0,2000}\b(?:canonical|og:url)\b)"""
+                       r"""[^<>]{0,2000}?\s(?:href|content)\s*=\s*["']?(https://[^\s"'<>]+)""", page)
+    return site(url) in map(site, named)
+
+
 def shown(url):
+    """What the page of an offer shows, and whether the page is the maker's for sure."""
     if not url.startswith("https://") or "@" in urlsplit(url).netloc:
         raise ValueError("not a web page")
+    page = fetch(url)
     # Without the space, a word would stick to the one in the next tag.
-    text = " ".join(plain(fetch(url).replace("<", " <"), LIMIT).split())
+    text = " ".join(plain(page.replace("<", " <"), LIMIT).split())
     if not text:
         raise ValueError("the page has no visible text")
-    return text
+    return text, own(url, page)
 
 
 def excerpt(text):
@@ -4444,10 +4455,13 @@ def excerpt(text):
 
 def gone(url, words):
     """What the page of an offer no longer shows."""
-    text = shown(url).lower()
+    text, sure = shown(url)
     # $100 is not in $100,000, and not in US$100.
-    return [word for word in words
-            if not re.search(rf"(?<![\w$]){re.escape(word.lower())}(?!\w|[,.]\d)", text)]
+    missing = [word for word in words
+               if not re.search(rf"(?<![\w$]){re.escape(word.lower())}(?!\w|[,.]\d)", text.lower())]
+    if len(missing) == len(words) and not sure:
+        raise ValueError("another page came")
+    return missing
 
 
 def offers(pages):
@@ -4509,7 +4523,8 @@ def main(names):
             print(f"{problem} arguments. Use --offer-page https://maker.example/offer", file=sys.stderr)
             return 2
         try:
-            page = {"text": excerpt(shown(names[1])), "day": time.strftime("%Y-%m-%d", time.gmtime())}
+            text, sure = shown(names[1])
+            page = {"text": excerpt(text), "day": time.strftime("%Y-%m-%d", time.gmtime())} if sure else {}
         except (ValueError, OSError, http.client.HTTPException):
             page = {}
         print(json.dumps(page))

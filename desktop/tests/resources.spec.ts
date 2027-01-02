@@ -372,6 +372,8 @@ test('whatever keeps an agent from work is said beside it in plain words, and on
     // A provider turns off the other limits of a plan while one is used up.
     ['r',make('collector unavailable for paused',{windows:['paused','tight']}),'Limited'],
     ['t',make('agent-t rests until 14:20 UTC, its last 3 calls broke off'),'BlockedIts last calls broke off'],
+    // As the engine says it, with a path and a command that nobody can read in so small a place.
+    ['u',make('This factory was moved from /home/me/my-factory_2. `spool pool --moved` writes its new place into its pool file.'),'BlockedThis factory was moved'],
   ]
   const snapshot={pool_sha256:hash,as_of:now,all_in:true,live:true,status:'ok',message:'',next:'',pending_reservations:0,collectors:{},disabled_workers:{},mix:{calls:{}},
     workers:Object.fromEntries(said.map(([id,w])=>['agent-'+id,w])),actions:{alone:{readers:[],writer:'agent-n'},paired:{readers:['agent-n'],writer:'agent-i'}},eligible_actions:{alone:funding},groups:{},windows:{tight:reading({}),over:reading({expires_at:now-60,reset_at:null,expired:true}),
@@ -399,9 +401,12 @@ test('whatever keeps an agent from work is said beside it in plain words, and on
   await expect(row(page,'Codex').locator('.rsState')).toHaveText('Not in useSigned in')
   await expect(row(page,'agent-m').locator('.rsWhat')).toHaveText('On studio')
   await expect(row(page,'studio').locator('.rsState')).toHaveText('Not seen latelyLast seen 2h 1m ago')
-  await expect(page.getByRole('group',{name:'State'})).toHaveText('1 working1 ready1 busy1 not checked5 limited1 needs sign-in8 need a look1 not in use2 off')
+  await expect(page.getByRole('group',{name:'State'})).toHaveText('1 working1 ready1 busy1 not checked5 limited1 needs sign-in9 need a look1 not in use2 off')
   await row(page,'agent-i').locator('.rsName').click()
   await expect(page.getByRole('dialog').locator('.hint')).toHaveText('Its server does not answer. Start it, then choose Check now.')
+  await page.keyboard.press('Escape')
+  await row(page,'agent-u').locator('.rsName').click()
+  await expect(page.getByRole('dialog').locator('.hint')).toHaveText('This factory was moved. Write its new place into its pool file in the inbox.')
   await page.keyboard.press('Escape')
   // The sheet of an agent says what it does and what is left. The numbers of the engine are folded.
   const sheet=page.getByRole('dialog')
@@ -455,4 +460,29 @@ test('three agents that are switched off one after the other all go off',async({
   expect(new Set(names).size).toBe(3)
   for(const name of names)await main.getByRole('switch',{name,exact:true}).first().click()
   await expect.poll(()=>page.evaluate(()=>new Set((window as unknown as {off:string[]}).off).size)).toBe(3)
+})
+
+test('resource deadlines distinguish ended limits, future windows and old or unavailable readings',async({page})=>{
+  const now=offered.as_of
+  const plan={...offered.groups.xai,windows:[],used:100,limit:100,expires_at:null}
+  const reading:Reading={...offered.windows['grok-week'],observed_at:now-120,observed_remaining_bps:9500,remaining:9500,used:500,reset_at:now+7200,expires_at:null,valid_until:now+900}
+  const worker=(group:string,windows:string[]=[]):Worker=>({...offered.workers.codex,provider:null,account:null,uses:null,group,windows,observation:null})
+  const workers={expired:worker('expired'),due:worker('due'),future:worker('future'),undated:worker('undated'),reset:worker('plan',['reset']),resetDue:worker('plan',['resetDue']),old:worker('plan',['old']),unbegun:worker('plan',['unbegun']),unknown:worker('plan',['missing'])}
+  const snapshot:Snapshot={...offered,as_of:now,workers,accounts:[],disabled_workers:{},actions:{},eligible_actions:{},queue:{...offered.queue,jobs:[],away:[]},
+    groups:{plan,expired:{...plan,expires_at:now-1},due:{...plan,expires_at:now},future:{...plan,used:40,expires_at:now+7200},undated:{...plan,used:40}},
+    windows:{reset:reading,resetDue:{...reading,reset_at:now},old:{...reading,valid_until:now},unbegun:{...reading,unbegun:true},missing:{...reading,observed_at:null,observed_remaining_bps:null,remaining:0,used:null,valid_until:null,reset_at:null,error:'missing observation'}}}
+  await demo(page,{snapshot},now)
+  await visit(page,'Everything')
+  const left=(id:string)=>row(page,id).locator('.rsLeft')
+  await shot(page,'resource-deadlines')
+  await expect(left('expired')).toHaveText('0 of 100 leftEnded')
+  await expect(left('due')).toHaveText('0 of 100 leftEnded')
+  await expect(left('future')).toHaveText('60 of 100 leftEnds in 2h 0m')
+  await expect(left('undated')).toHaveText('60 of 100 leftYour limit for Spool')
+  await expect(left('reset')).toHaveText('95% leftResets in 2h 0m')
+  // At the reset boundary the observed balance becomes historical, never renewed or confirmed by the UI.
+  await expect(left('resetDue')).toHaveText('Was 95%Read 2m ago')
+  await expect(left('old')).toHaveText('Was 95%Read 2m ago')
+  await expect(left('unbegun')).toHaveText('95% leftHas not started')
+  await expect(left('unknown')).toHaveText('Usage unknownCheck usage')
 })

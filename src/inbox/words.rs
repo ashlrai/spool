@@ -114,7 +114,7 @@ pub(super) const WORDS: &[Words] = &[
     Words { of: "plan.files", several: "",
         ask: "", why: "",
         answers: &[
-            way("open", "", "Which steps passed, and which files changed.", ""),
+            way("open", "", "Which steps passed, and what changed.", ""),
             way("cancel", "Drop the plan", "Nobody does the rest. What passed can still land.", "You dropped the plan."),
         ],
         best: "It comes first because dropping the plan is not the only way.",
@@ -168,7 +168,7 @@ pub(super) const WORDS: &[Words] = &[
     Words { of: "request", several: "",
         ask: "", why: "",
         answers: &[
-            way("yes", "Give it to an agent", "It becomes a job with your own mission, its files and its checks.", "An agent does it once one has room."),
+            way("yes", "Give it to an agent", "It becomes a job with your own mission, its files and its checks.", "It is a job now."),
             way("go", "No", "Nobody does it here. What was written there stays.", "You left it."),
             way("open", "Read it there", "All that was said about it.", ""),
         ],
@@ -177,7 +177,7 @@ pub(super) const WORDS: &[Words] = &[
     Words { of: "passing", several: "",
         ask: "", why: "",
         answers: &[
-            way("again", "I changed its check, so try again", "It becomes a new job with the mission as that file has it now.", "An agent does it once one has room."),
+            way("again", "I changed its check, so try again", "It becomes a new job with the mission as that file has it now.", "It is a new job now."),
             way("go", "Leave it", "Nobody does it here. What was written there stays.", "You left it."),
             way("open", "See which check it needs", "An example that fails until somebody did the work.", ""),
         ],
@@ -303,6 +303,12 @@ pub(super) const WORDS: &[Words] = &[
         nothing: "If you do nothing, it waits." },
 
     // Nobody works on what waits.
+    Words { of: "moved", several: "",
+        ask: "This factory was moved. Write its new place into its pool file?",
+        why: "What it starts is still looked for in its old folder, so no agent can work.",
+        answers: &[way("write", "Write it", "Nothing else in the file changes. The app asks once about the changed file.", "The pool file names the new place now.")],
+        best: "",
+        nothing: NO_AGENT },
     Words { of: "paused", several: "",
         ask: "", why: "",
         answers: &[
@@ -370,6 +376,14 @@ pub(super) const WORDS: &[Words] = &[
         ],
         best: "",
         nothing: "If you do nothing, no agent that it does not find gets work." },
+    Words { of: "proxy", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "What it does now, and since when.", ""),
+            NOT_NOW,
+        ],
+        best: "",
+        nothing: "If you do nothing, it goes on once that proxy answers again." },
     Words { of: "unreadable", several: "",
         ask: "", why: "",
         answers: &[
@@ -624,7 +638,7 @@ pub(super) const WORDS: &[Words] = &[
 
     Words { of: "mate.refused", several: "",
         ask: "", why: "",
-        answers: &[way("resume", "", "Do this once Messages may take it. Spool sends what waits.", "What waited went out in Messages.")],
+        answers: &[way("resume", "", "Do this once that is repaired. Spool sends what waits.", "What waited went out.")],
         best: "",
         nothing: "If you do nothing, it gets no work from Spool. All others go on." },
     Words { of: "mate.silent", several: "",

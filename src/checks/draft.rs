@@ -9,6 +9,7 @@ use super::*;
 use std::time::{Duration, SystemTime};
 
 mod alike;
+mod failing;
 use alike::FEW;
 
 /// Every file but the plan itself, so that writing it makes no check run again.
@@ -28,7 +29,7 @@ const TOOLS: &str = "cargo test|cargo nextest run|cargo clippy|cargo check|cargo
     mvn test|mvn -B test|./mvnw test|./mvnw -B test|gradle test|./gradlew test|sbt test|\
     dotnet test|swift test|mix test|php vendor/bin/phpunit|php vendor/bin/pest|\
     bundle exec rspec|bundle exec rake test|rake test|deno test|deno task test|dart test|\
-    flutter test";
+    flutter test|composer test|prove -lr";
 /// Other programs that check, by their own name. Spool cannot tell what they change or load,
 /// so it only says that they were left out.
 const LEFT: &str = "tox nox pre-commit prek rspec minitest rubocop rake phpunit pest phpstan psalm \
@@ -46,6 +47,8 @@ const STARTS: &[(&str, &str)] = &[
     ("manage.py", "python3 manage.py test"),
     ("composer.json", "composer test"),
     ("mix.exs", "mix test"),
+    ("Makefile.PL", "perl Makefile.PL && make test"),
+    ("Build.PL", "perl Build.PL && ./Build test"),
     ("Package.swift", "swift test"),
     ("build.sbt", "sbt test"),
 ];
@@ -66,6 +69,7 @@ const LANGUAGES: &[&str] = &[
     "dart pubspec.yaml",
     "lua",
     "zig",
+    "pl pm t Makefile.PL Build.PL cpanfile",
 ];
 /// How a usual command begins that only a shell can run.
 const SH: &str = "sh -c ";
@@ -101,12 +105,15 @@ const UNKNOWN: &str = "Spool cannot tell that it only checks";
 const CHANGES: &str = "It can change files";
 const APART: &str = "It runs in a folder of its own, and a check starts at the top";
 const SHELL: &str = "It needs a shell or values of the workflow. A script of yours can hold it";
+const MADE: &str = "It makes a file and runs nothing";
 const UNSEEN: &str = "None of the commands here finds this test";
 const PLAIN: &str = "Only pytest finds this test";
 const UNREAD: &str = "No check here reads its code. Add a command that tests it";
 const EMPTY: &str =
     "It ran no test here yet. The improvement loop can write the first ones: spool improve draft";
 const LATER: &str = "It is tried only if the tests that make starts do not read this folder";
+const FAILS: &str =
+    "It fails here already, so the check runs the others. Repair it and take it back in";
 const FULL: &str = "A list has room for 64 checks";
 const WIDE: &str = "It gets every file, because it fails without one that it does not open";
 const BLIND: &str = "It gets every file, because this disk does not note what is read";
@@ -223,6 +230,10 @@ struct Script {
     /// Its commands, and what a target needs first.
     runs: Vec<String>,
     from: String,
+    /// A file that a rule of a Makefile makes, and that nothing runs there.
+    made: bool,
+    /// A target that has no commands.
+    idle: bool,
 }
 
 struct Project<'a> {
@@ -353,7 +364,33 @@ fn parts(script: &str) -> Vec<String> {
 /// Is it a Makefile, or a part of one?
 fn makes(path: &str) -> bool {
     let part = path.ends_with(".mk") || path.ends_with(".inc");
-    part || path.to_lowercase().contains("makefile")
+    // Perl writes one from `Makefile.PL`.
+    part || path.to_lowercase().contains("makefile") && !path.ends_with(".PL")
+}
+
+/// Whether this target of a Makefile is a file that its rule makes, as with a compiler. The
+/// name of a test says then what it is, and not that it runs.
+fn made(name: &str, body: &str, phony: &[String]) -> bool {
+    let (needs, recipe) = body.split_once('\n').unwrap_or((body, ""));
+    let recipe = recipe.replace("$(@)", "$@").replace("${@}", "$@");
+    let words: Vec<_> = recipe.split_whitespace().collect();
+    let own = |word: &str| word == "$@" || word == name;
+    let into = |w: &[&str]| ["-o", ">"].contains(&w[0]) && own(w[1]);
+    let close = |w: &&str| {
+        ["-o", ">"]
+            .iter()
+            .any(|to| w.strip_prefix(to).is_some_and(own))
+    };
+    let writes = words.windows(2).any(into) || words.iter().any(close);
+    // Make knows itself how to get from these to a program.
+    let source = |w: &str| {
+        [".c", ".cc", ".cpp", ".cxx", ".o"]
+            .iter()
+            .any(|end| w.ends_with(end))
+    };
+    let known = words.is_empty() && needs.split_whitespace().any(source);
+    let runs = |w: &&str| w.strip_prefix("./").is_some_and(own);
+    (writes || known) && !words.iter().any(runs) && !phony.iter().any(|other| other == name)
 }
 
 /// The targets of a Makefile, each with what it needs and runs, and what its
@@ -514,7 +551,8 @@ fn manifest(program: &str) -> &'static str {
         "dotnet" => "csproj",
         "swift" => "Package.swift",
         "mix" => "mix.exs",
-        "php" => "composer.json",
+        "php" | "composer" => "composer.json",
+        "prove" => "Makefile.PL",
         "bundle" | "rake" => "Rakefile",
         "deno" => "deno.json",
         "dart" | "flutter" => "pubspec.yaml",
@@ -576,6 +614,7 @@ pub(crate) fn in_folder(program: &str) -> &'static str {
 pub(crate) fn inside(run: &[String]) -> Option<&str> {
     let at = run.windows(2).find_map(|w| match w[0].as_str() {
         "--prefix" | "--dir" | "--cwd" | "-C" => Some(w[1].as_str()),
+        "-c" if w[1].starts_with("cd ") => w[1][3..].split_once(" && ").map(|(folder, _)| folder),
         "--manifest-path" | "-c" => w[1].rsplit_once('/').map(|(folder, _)| folder),
         _ => None,
     });
@@ -661,6 +700,7 @@ impl<'a> Project<'a> {
         };
         let mut scripts = vec![];
         for (path, body) in &text {
+            let mut phony = vec![];
             let all = if path.ends_with("package.json") {
                 json(body)["scripts"]
                     .as_object()
@@ -671,7 +711,10 @@ impl<'a> Project<'a> {
                     .filter(|(_, runs)| !runs.contains("no test specified"))
                     .collect()
             } else if makes(path) {
-                targets(body)
+                let all = targets(body);
+                let named = all.iter().filter(|(name, _)| name == ".PHONY");
+                phony = named.flat_map(|(_, names)| argv(names)).collect();
+                all
             } else if path.ends_with(".py") {
                 continue;
             } else if path.ends_with("sh") || body.starts_with("#!") {
@@ -680,6 +723,8 @@ impl<'a> Project<'a> {
                 continue;
             };
             scripts.extend(all.into_iter().map(|(name, runs)| Script {
+                made: makes(path) && made(&name, &runs, &phony),
+                idle: makes(path) && !runs.contains(['\n', ';']),
                 name,
                 runs: parts(&runs),
                 from: (*path).to_owned(),
@@ -701,6 +746,12 @@ impl<'a> Project<'a> {
 
     fn has(&self, path: &str) -> bool {
         self.files.contains_key(path)
+    }
+    /// Whether `unittest` gets to this file from the top. It goes into a folder only if that is a
+    /// package.
+    fn packaged(&self, path: &str) -> bool {
+        let mut ends = path.match_indices('/').map(|(end, _)| &path[..end]);
+        ends.all(|folder| self.has(&format!("{folder}/__init__.py")))
     }
     fn says(&self, path: &str, what: &str) -> bool {
         self.text.get(path).is_some_and(|t| t.contains(what))
@@ -786,10 +837,13 @@ impl<'a> Project<'a> {
             _ => s.from.strip_prefix(folder) == Some("/package.json"),
         };
         let own = || self.scripts.iter().filter(here);
+        let file = |name: &str| own().any(|s| s.name == name && s.made);
         if !own().any(|s| s.name == name) {
             return Err("There is none of this name at the top of the project".into());
         } else if !is_named_a_check(name) {
             return Err(UNKNOWN.into());
+        } else if file(name) {
+            return Err(MADE.into());
         }
         let mut all: Vec<_> = own().filter(|s| s.answers(name)).collect();
         let mut at = 0;
@@ -810,7 +864,7 @@ impl<'a> Project<'a> {
             }
         }
         let starter = "npm pnpm yarn bun run run-s run-p npm-run-all make MAKE";
-        let check = |s: &&Script| s.name != name && is_named_a_check(&s.name);
+        let check = |s: &&Script| s.name != name && is_named_a_check(&s.name) && !file(&s.name);
         let other = |w: &str| {
             w.starts_with('-') || one_of(w, starter) || own().filter(check).any(|s| s.answers(w))
         };
@@ -819,6 +873,10 @@ impl<'a> Project<'a> {
             .all(|s| s.words().all(other))
         {
             return Err("It only starts other checks".into());
+        }
+        let only = |s: &Script| s.idle && s.words().all(&file);
+        if make && own().filter(|s| s.name == name).all(only) {
+            return Err(MADE.into());
         }
         let run = match folder {
             _ if make => vec![program, name],
@@ -875,7 +933,7 @@ impl<'a> Project<'a> {
             }
         }
         let own = self.scripts.iter().filter(|s| !s.from.contains('/'));
-        let own = own.filter(|s| is_named_a_check(&s.name));
+        let own = own.filter(|s| is_named_a_check(&s.name) && !s.made);
         let own: Vec<_> = own.map(|s| (s.name.clone(), s.from.clone())).collect();
         for (name, from) in own {
             let node = from == "package.json";
@@ -984,11 +1042,7 @@ impl<'a> Project<'a> {
             all.is_empty() || all.contains(&language(like))
         };
         let mut lines = vec![];
-        // It goes into a folder only if that is a package.
-        let found = |path: &&str| {
-            let mut ends = path.match_indices('/').map(|(end, _)| &path[..end]);
-            code(path) && ends.all(|folder| self.has(&format!("{folder}/__init__.py")))
-        };
+        let found = |path: &&str| code(path) && self.packaged(path);
         if let Some(from) = all("py").find(found)
             && !all("py").any(test)
             // Django starts its tests in another way.
@@ -1027,9 +1081,10 @@ impl<'a> Project<'a> {
             false => program.to_owned(),
         };
         let says = |what: &str| self.says("composer.json", what);
-        let php = match says("pestphp/pest") {
-            true => Some("pest"),
-            false => says("phpunit/phpunit").then_some("phpunit"),
+        let php = match () {
+            () if says("pestphp/pest") => Some("php vendor/bin/pest"),
+            () if says("phpunit/phpunit") => Some("php vendor/bin/phpunit"),
+            () => self.composer().then_some("composer test"),
         };
         let bundle = if self.has("Gemfile") {
             "bundle exec "
@@ -1084,7 +1139,8 @@ impl<'a> Project<'a> {
             named("meson.build").map(|from| (meson, from)),
             deno,
             named("pubspec.yaml").map(|from| (dart.into(), from)),
-            php.and_then(|tool| Some((format!("php vendor/bin/{tool}"), named("composer.json")?))),
+            php.and_then(|run| Some((run.to_owned(), named("composer.json")?))),
+            self.perl().map(|from| ("prove -lr t".to_owned(), from)),
             ruby,
         ];
         // Without any code there is nothing to test.
@@ -1095,6 +1151,49 @@ impl<'a> Project<'a> {
         };
         let usual = usual.map(|one| Vec::from_iter(one.filter(|(_, from)| code(from))));
         usual.into()
+    }
+
+    /// Whether `composer.json` has a script `test` that does nothing but check.
+    fn composer(&self) -> bool {
+        let text = self.text.get("composer.json");
+        let all = text.and_then(|text| serde_json::from_str::<Value>(text).ok());
+        let all = all.unwrap_or_default();
+        let (mut names, mut at) = (vec!["test".to_owned()], 0);
+        while let Some(name) = names.get(at).cloned() {
+            let runs = match &all["scripts"][&name] {
+                Value::String(one) => vec![one.as_str()],
+                Value::Array(all) => all.iter().filter_map(Value::as_str).collect(),
+                // Of Composer itself, as `@php`, or of nobody.
+                _ if at > 0 => vec![],
+                _ => return false,
+            };
+            for run in runs.iter().flat_map(|run| parts(run)) {
+                if more(&run).is_some() || unfit(&run).is_some() {
+                    return false;
+                }
+                let other = run.split(' ').next().and_then(|w| w.strip_prefix('@'));
+                names.extend(
+                    other
+                        .filter(|w| !names.iter().any(|n| n == w))
+                        .map(str::to_owned),
+                );
+            }
+            at += 1;
+        }
+        true
+    }
+
+    /// What begins a project in Perl whose tests need nothing built. One with code in C does.
+    fn perl(&self) -> Option<&'a str> {
+        let mut all = self.files.keys();
+        let tests = all.any(|path| path.starts_with("t/") && path.ends_with(".t"));
+        let built = self.files.keys().any(|path| path.ends_with(".xs"));
+        let begins = |path: &&String| one_of(path, "Makefile.PL Build.PL cpanfile");
+        let from = self.files.keys().find(begins);
+        let test = || self.files.keys().find(|path| path.ends_with(".t"));
+        from.or_else(test)
+            .filter(|_| tests && !built)
+            .map(String::as_str)
     }
 
     /// A folder for what CMake and Meson build, without a file of the project in it.
@@ -1192,6 +1291,20 @@ impl<'a> Project<'a> {
                 runs.push((format!("pytest {folder}"), run, settings.to_owned()));
             }
         }
+        // Pytest runs those of `unittest` too.
+        let all = |d: &Draft| starts(&d.group.run.join(" "), "python3 -m pytest");
+        if !self
+            .found
+            .iter()
+            .any(|d| all(d) && inside(&d.group.run).is_none())
+        {
+            let own = self.unittest_below().into_iter();
+            let own = own.filter(|(folder, ..)| !done.contains(&**folder));
+            runs.extend(own.map(|(folder, script, from)| {
+                let run = arguments(["sh", "-c", &script]);
+                (format!("unittest {folder}"), run, from)
+            }));
+        }
         let make = |d: &Draft| starter(&d.group.run) == "make" && d.group.id.contains("test");
         let make = self.found.iter().any(make);
         for below in runs {
@@ -1258,12 +1371,24 @@ impl<'a> Project<'a> {
             }
         }
         for below in std::mem::take(&mut self.later) {
-            let of = language(manifest(starter(&below.1)));
+            // A script begins with `cd`, and only tests in Python are run by one.
+            let of = language(manifest(starter(&below.1))).or_else(|| language("a.py"));
             let folder = inside(&below.1).unwrap_or_default();
             let mut tests = drafts.iter().filter(|d| d.group.id.contains("test"));
             if !tests.any(|d| d.reads(of, folder, true)) {
                 self.take_below(below);
             }
+        }
+        // It runs the tests of `unittest` too, and can leave out those that fail.
+        let (one, other) = ("python3 -m unittest", "python3 -m pytest");
+        let was = |with: &str| tried.iter().any(|run| starts(&run.join(" "), with));
+        let read = |d: &Draft| d.seen.iter().any(|path| code(path));
+        if was(one)
+            && !was(other)
+            && !drafts.iter().any(read)
+            && let Some((_, from)) = self.unittest().into_iter().next()
+        {
+            self.take(tool(argv(other)), other, from);
         }
     }
 
@@ -1342,7 +1467,10 @@ impl<'a> Project<'a> {
         // It goes into a folder only if that is a package.
         let finds = |line: &String, path: &str| {
             let start = line.split(" -s ").nth(1).and_then(|l| l.split(' ').next());
-            let start = start.map_or_else(String::new, |folder| format!("{folder}/"));
+            let way = line.strip_prefix(SH).and_then(|l| l.strip_prefix("cd "));
+            let way = way.and_then(|l| Some(l.split_once(" && ")?.0));
+            let start = way.into_iter().chain(start);
+            let start: String = start.map(|folder| format!("{folder}/")).collect();
             path.strip_prefix(&start).is_some_and(|rest| {
                 let ends = rest.match_indices('/').map(|(n, _)| start.len() + n);
                 let mut folders = ends.map(|end| format!("{}/__init__.py", &path[..end]));
@@ -1378,13 +1506,15 @@ impl<'a> Project<'a> {
     /// The tests of a Python project that needs nothing but Python, a line for each folder
     /// that has some, and a file there that says so.
     fn unittest(&self) -> Vec<(String, &'a str)> {
-        let tests = self
-            .text
-            .iter()
-            .filter(|(path, _)| python_test(path).is_some());
-        let tests: Vec<_> = tests.map(|(path, text)| (*path, text)).collect();
-        let own = tests.iter().filter(|(_, text)| brings(text, "unittest"));
-        let own = own.filter_map(|(path, _)| Some((python_test(path)?.0, *path)));
+        let folder = |path| match python_test(path) {
+            Some((folder, _)) => Some(folder),
+            // Those inside of a package are found from the top.
+            None => (named_a_test(path) && !aside(path) && self.packaged(path)).then_some(""),
+        };
+        let own = self.text.iter().filter_map(|(path, text)| {
+            let folder = folder(path)?;
+            brings(text, "unittest").then_some((folder, *path))
+        });
         let own = BTreeMap::from_iter(own);
         let package = |folder: &str| self.has(&format!("{folder}/__init__.py"));
         let line = |(&folder, &from): (&&str, &&'a str)| {
@@ -1399,6 +1529,72 @@ impl<'a> Project<'a> {
             Some((line, from))
         };
         own.iter().filter_map(line).collect()
+    }
+
+    /// The folders below the top with tests for `unittest` that it does not find from there. Each
+    /// with a command that runs them in the folder of their project, where they find its code, and
+    /// the file that begins it.
+    fn unittest_below(&self) -> Vec<(String, String, String)> {
+        let package = |at: &str| self.has(&format!("{at}/__init__.py"));
+        let mut out = BTreeMap::new();
+        for (path, text) in &self.text {
+            let (at, name) = path.rsplit_once('/').unwrap_or(("", path));
+            let plain = |c: char| c.is_ascii_alphanumeric() || "/._-".contains(c);
+            if !(name.starts_with("test") && name.ends_with(".py") && at.chars().all(plain))
+                || !brings(text, "unittest")
+                || for_pytest(text)
+                || aside(at)
+                || django_file(path)
+                || python_test(path).is_some()
+                || self.packaged(path)
+            {
+                continue;
+            }
+            let mut ends = at.rmatch_indices('/').map(|(end, _)| &at[..end]);
+            let tests = |at: &&str| one_of(at.rsplit('/').next().unwrap_or(at), "tests test");
+            // What holds the folder with the tests, and is no package itself.
+            let tests = std::iter::once(at).chain(ends.clone()).find(tests);
+            let long = tests.map_or(at.len(), |at| at.rfind('/').unwrap_or(0));
+            let all = std::iter::once(at).chain(&mut ends);
+            let base = all.into_iter().find(|at| at.len() <= long && !package(at));
+            let Some(base) = base.filter(|_| long > 0) else {
+                continue;
+            };
+            let mut start = at;
+            while let Some(above) = start.rfind('/').map(|end| &start[..end])
+                && above.len() > base.len()
+                && package(start)
+            {
+                start = above;
+            }
+            let own = start[base.len()..].trim_start_matches('/');
+            let run = match own {
+                "" => String::new(),
+                _ if package(start) => format!(" discover -s {own} -t ."),
+                _ => format!(" discover -s {own}"),
+            };
+            // As if its packages were installed.
+            let src = format!("{base}/src/");
+            let src = self
+                .files
+                .range(src.clone()..)
+                .take_while(|(path, _)| path.starts_with(&src));
+            let src = match src.into_iter().any(|(path, _)| path.ends_with(".py")) {
+                true if !own.starts_with("src") => "PYTHONPATH=src ",
+                _ => "",
+            };
+            let begins = "pyproject.toml setup.py setup.cfg requirements.txt";
+            let mut begins = begins.split(' ').map(|name| format!("{base}/{name}"));
+            let from = begins.find(|path| self.has(path));
+            out.entry((base.to_owned(), own.to_owned()))
+                .or_insert_with(|| {
+                    let script = format!("cd {base} && {src}python3 -m unittest{run}");
+                    (script, from.unwrap_or_else(|| (*path).to_owned()))
+                });
+        }
+        let out = out.into_iter();
+        out.map(|((base, _), (script, from))| (base, script, from))
+            .collect()
     }
 
     /// What it takes to run at all.
@@ -1517,9 +1713,11 @@ impl<'a> Project<'a> {
             "composer.json" => {
                 group.first = argv("composer install --no-interaction --no-progress");
                 group.first_needs = argv("composer.json composer.lock");
-                (argv("vendor"), "")
+                // As root it starts nothing without that.
+                (argv("vendor"), "COMPOSER_ALLOW_SUPERUSER COMPOSER_HOME")
             }
             "Rakefile" => (vec![], "GEM_HOME GEM_PATH BUNDLE_PATH"),
+            "Makefile.PL" => (vec![], "PERL5LIB PERL_LOCAL_LIB_ROOT"),
             "CMakeLists.txt" => (
                 argv(self.build()),
                 "CC CXX CMAKE_PREFIX_PATH PKG_CONFIG_PATH",
@@ -1538,7 +1736,7 @@ impl<'a> Project<'a> {
         group
             .env
             .extend(set.filter(|name| std::env::var_os(name).is_some()));
-        if !one_of(kind, "composer.json Rakefile") {
+        if !one_of(kind, "composer.json Rakefile Makefile.PL") {
             group.cores = 4;
         }
     }
@@ -2006,6 +2204,7 @@ fn try_all(
                 let said = said.map_or_else(
                     || {
                         let again = parallel && Project::try_probe(room, &mut draft, &probe, 1)?;
+                        let again = again || failing::others(project, room, &mut draft, &probe)?;
                         project.finish_probe(room, &mut draft, &probe, again)
                     },
                     Ok,
@@ -2516,6 +2715,44 @@ mod tests {
     }
 
     #[test]
+    fn a_rule_that_makes_a_test_is_no_check_and_the_target_that_runs_it_is_one() {
+        // Once `make tests/test_cart` was the check here. It only calls the compiler, so broken
+        // code passed.
+        for text in [
+            "test: tests/test_cart\n\t./tests/test_cart\ntests/test_cart: tests/a.c\n\t$(CC) $^ -o $@\n",
+            "test: test_cart\n\t./test_cart\ntest_cart: a.c b.c\n\t$(CC) $^ -o $(@)\n",
+            "test: test_cart\n\t./test_cart\ntest_cart: a.o b.o\n",
+            "test: test_cart\n\t./test_cart\ntest_cart: a.sh\n\tcat a.sh > $@\n",
+            "test: check_a check_b\n\t./check_a && ./check_b\ncheck_a check_b: a.c\n\tcc -o$@ $@.c\n",
+        ] {
+            let (found, left) = look(&[("Makefile", text)]);
+            assert_eq!(found, ["make-test: make test, "], "{text}: {left}");
+            assert_eq!(left, "[]", "{text}");
+        }
+        // A rule that also runs what it made is one, and so is a name that is no file.
+        for (text, want) in [
+            ("test_cart: a.c\n\tcc -o $@ a.c && ./$@\n", "test_cart"),
+            (
+                "test: unit/test\nunit/test:\n\t./all.sh\n.PHONY: test unit/test\n",
+                "unit/test",
+            ),
+            (
+                "test: test_a\ntest_a: a.py\n\t@echo $@\n\tpython3 a.py\n",
+                "test_a",
+            ),
+        ] {
+            let (found, left) = look(&[("Makefile", text)]);
+            assert_eq!(found.len(), 1, "{found:?} {left}");
+            assert!(found[0].contains(&format!("make {want},")), "{found:?}");
+        }
+        // And this one runs nothing at all.
+        let none = "test: tests/test_cart\ntests/test_cart: a.c\n\tcc -o $@ $^\n";
+        let (found, left) = look(&[("Makefile", none)]);
+        assert!(found.is_empty(), "{found:?}");
+        assert!(left.contains("It makes a file and runs nothing"), "{left}");
+    }
+
+    #[test]
     fn a_list_holds_64_checks_and_what_is_usual_only_fills_a_gap() {
         let scripts: Map<_> = (0..70).map(|n| (format!("test:{n}"), "a")).collect();
         let scripts = json!({"scripts":scripts}).to_string();
@@ -2577,6 +2814,13 @@ mod tests {
         );
         let both = [places[0], places[2], ("tests/__init__.py", "")];
         assert_eq!(one(&both), ["unittest: python3 -m unittest, "]);
+        let inside = [
+            ("a/tests/test_a.py", unit),
+            ("a/__init__.py", ""),
+            ("a/tests/__init__.py", ""),
+        ];
+        assert_eq!(one(&inside), ["unittest: python3 -m unittest, "]);
+        assert_eq!(one(&inside[..2]), [""; 0]);
         for asks in [
             &[("tests/test_a.py", "import unittest, \\\n    pytest\n")][..],
             &[
@@ -2590,7 +2834,6 @@ mod tests {
             // A word in a sentence is no import.
             &[("tests/test_a.py", "# Like unittest, import it.\n")][..],
             &[("tests/help.py", unit)],
-            &[("lib/tests/test_a.py", unit)],
         ] {
             assert_eq!(one(none), [""; 0], "{none:?}");
         }
@@ -2752,6 +2995,47 @@ mod tests {
         assert_eq!(runs(&top).0, ["go test ./...", "python3 -m pytest"]);
         let set = [("back/tox.ini", "[pytest]\npythonpath = lib\n"), side[5]];
         assert_eq!(runs(&set).0, ["python3 -m pytest -c back/tox.ini back"]);
+        // Python's own tests begin in the folder of their project, where they find its code.
+        for (files, wanted) in [
+            (
+                &[("back/setup.py", ""), ("back/tests/test_a.py", unit)][..],
+                &["sh -c cd back && python3 -m unittest discover -s tests"][..],
+            ),
+            (
+                &[
+                    ("libs/a/src/a/__init__.py", ""),
+                    ("libs/a/tests/__init__.py", ""),
+                    ("libs/a/tests/deep/__init__.py", ""),
+                    ("libs/a/tests/deep/test_a.py", unit),
+                    ("libs/b/b/__init__.py", ""),
+                    ("libs/b/b/test_b.py", unit),
+                    ("tools/test_c.py", unit),
+                ],
+                &[
+                    "sh -c cd libs/a && PYTHONPATH=src python3 -m unittest discover -s tests -t .",
+                    "sh -c cd libs/b && python3 -m unittest discover -s b -t .",
+                    "sh -c cd tools && python3 -m unittest",
+                ],
+            ),
+            // Those at the top find these themselves.
+            (
+                &[
+                    ("tests/test_a.py", unit),
+                    ("lib/__init__.py", ""),
+                    ("lib/test_b.py", unit),
+                ],
+                &[
+                    "python3 -m unittest",
+                    "python3 -m unittest discover -s tests",
+                ],
+            ),
+            (
+                &[("test_a.py", plain), ("back/tests/test_a.py", unit)],
+                &["python3 -m pytest"],
+            ),
+        ] {
+            assert_eq!(runs(files).0, wanted, "{files:?}");
+        }
         // `npm init` writes a test that only fails.
         let none = r#"{"scripts":{"test":"echo \"Error: no test specified\" && exit 1"}}"#;
         assert_eq!(

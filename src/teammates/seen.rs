@@ -1,6 +1,6 @@
 //! What Spool saw of an agent, and when.
 use super::{DAY, Teammate, WEEK};
-use crate::store::now;
+use crate::{accounts::Whose, queue::improve::Hub, store::now};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -102,4 +102,29 @@ impl Seen {
     pub fn quiet(&self, at: u64) -> bool {
         self.last.as_ref().is_some_and(|sign| sign.at + DAY <= at)
     }
+}
+
+/// The page of a project, where GitHub said that it is. A company can have GitHub on a host of
+/// its own, and `gh` asks that one.
+pub(super) fn page(project: &str, said: &str) -> String {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b".-".contains(&b);
+    let own = said
+        .strip_prefix("https://")
+        .and_then(|rest| rest.split_once('/'));
+    match own.filter(|(_, name)| name.eq_ignore_ascii_case(project)) {
+        Some((host, _)) if host.bytes().all(plain) => format!("https://{host}/{project}"),
+        _ => format!("https://github.com/{project}"),
+    }
+}
+
+/// The same, where nobody has asked GitHub about the project yet.
+pub(super) fn page_of(project: &str) -> String {
+    let path = format!("repos/{project}");
+    let ask = ["gh", "api", &path, "--jq", ".html_url"];
+    let said = Hub::call(Whose::Project(project), &ask, &[]).ok();
+    let said = said.filter(|out| out.success).map(|out| out.stdout);
+    page(
+        project,
+        String::from_utf8_lossy(&said.unwrap_or_default()).trim(),
+    )
 }
