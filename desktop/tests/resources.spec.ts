@@ -431,7 +431,7 @@ test('whatever keeps an agent from work is said beside it in plain words, and on
   await page.setViewportSize({width:700,height:600})
   await page.reload()
   await visit(page,'Routes')
-  await expect(page.locator('tbody tr')).toHaveCount(3)
+  await expect(page.locator('tbody tr')).toHaveCount(4)
   expect(await page.locator('.tableWrap').evaluate(e=>e.scrollWidth-e.clientWidth)).toBe(0)
   // Beside a wide leader an account takes two lines, so that its name stays whole.
   await page.setViewportSize({width:1140,height:800})
