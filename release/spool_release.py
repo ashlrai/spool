@@ -9,6 +9,7 @@ import io
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import secrets
 import shutil
@@ -403,7 +404,7 @@ def check_icon(package):
                 "The Mac app lacks its icon for macOS 26. The build needs Xcode 26 or later.")
 
 
-def disk_tool(*argv):
+def disk_tool(*argv, disk=None):
     """macOS looks into every new disk by itself. As long as it does, the disk is busy: `detach` ends
     with 16, and `create`, which takes its own disk away at the end, with 1. So ask again a little later."""
     for rest in (1, 2, 4, 8, 16, None):
@@ -413,6 +414,23 @@ def disk_tool(*argv):
             if rest is None or getattr(lost.__cause__, "returncode", None) not in (1, 16):
                 raise
             time.sleep(rest)
+        if disk:
+            # One that says so can have unmounted it before. Then nothing is at that place any more,
+            # and only what the system calls the disk leads to it, if it is still there.
+            left = disk()
+            if left is None:
+                return None
+            argv = (*argv[:-1], left)
+
+
+def attached(image):
+    """What the system calls the disk of this image, or None once it is gone."""
+    known = plistlib.loads(run("/usr/bin/hdiutil", "info", "-plist").encode())
+    for each in known["images"]:
+        if os.path.realpath(each["image-path"]) == os.path.realpath(image):
+            # Its parts have longer names, as in /dev/disk4 and /dev/disk4s1.
+            return min((part["dev-entry"] for part in each["system-entities"]), key=len, default=None)
+    return None
 
 
 @contextlib.contextmanager
@@ -421,7 +439,7 @@ def mounted(image, where, *more):
     try:
         yield where
     finally:
-        disk_tool("detach", "-quiet", "-force", where)
+        disk_tool("detach", "-quiet", "-force", where, disk=lambda: attached(image))
 
 
 def disk_image(package, image):

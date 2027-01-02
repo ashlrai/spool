@@ -480,12 +480,20 @@ exit "$RESULT"
                 with self.assertRaisesRegex(release.ReleaseError, reason):
                     release.stage(TAG, target, self.root, engine, self.root / reason)
 
+    def disks(self, *images):
+        """What a Mac says about the disks it has, with a disk of two parts for each image."""
+        return plistlib.dumps({"images": [{"image-path": os.path.realpath(image), "system-entities": [
+            {"dev-entry": f"/dev/disk{at}s1"}, {"dev-entry": f"/dev/disk{at}"}]}
+            for at, image in enumerate(images, 4)]}).decode()
+
     def test_a_disk_that_a_mac_still_looks_into_is_taken_away_a_little_later(self):
         for code, busy, asked in ((16, 2, 3), (1, 1, 2), (16, 99, 6), (2, 99, 1)):
             with self.subTest(code=code, busy=busy):
                 calls, rests = [], []
 
                 def run(*argv, **_):
+                    if argv[1] == "info":
+                        return self.disks("Spool.dmg")
                     calls.append(argv[1])
                     if argv[1] == "detach" and calls.count("detach") <= busy:
                         raise release.Lost("still busy") from subprocess.CalledProcessError(code, argv)
@@ -496,6 +504,25 @@ exit "$RESULT"
                         calls.append("read")
                 self.assertEqual(calls, ["attach", "read"] + ["detach"] * asked)
                 self.assertEqual(len(rests), asked - 1)
+
+    def test_a_disk_that_has_left_its_place_is_taken_away_by_its_name(self):
+        # `detach` unmounts it first. If it fails after that, nothing is at that place any more.
+        for disks, asked in ((("other.dmg", "Spool.dmg"), ["disk", "/dev/disk5"]), (("other.dmg",), ["disk"])):
+            with self.subTest(disks=disks):
+                calls = []
+
+                def run(*argv, **_):
+                    if argv[1] == "info":
+                        return self.disks(*disks)
+                    calls.append(argv[-1])
+                    if argv[1] == "detach" and argv[-1] == "disk":
+                        code = 16 if calls.count("disk") == 1 else 1
+                        raise release.Lost("not there") from subprocess.CalledProcessError(code, argv)
+
+                with patch.object(release, "run", run), patch.object(release.time, "sleep"):
+                    with release.mounted("Spool.dmg", "disk"):
+                        pass
+                self.assertEqual(calls, ["Spool.dmg", *asked])
 
     @unittest.skipUnless(sys.platform == "darwin", "Only a Mac makes disk images.")
     def test_a_mac_app_comes_on_a_disk_that_opens_as_a_window(self):
