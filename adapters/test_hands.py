@@ -14,7 +14,7 @@ from unittest.mock import patch
 import storage
 from test_fence import FENCE, LOCAL, MAC, NO_FENCE
 import together
-from worker import COUNTS, QuotaPaused, Refusal, Steps, claude_result, filled, shows_only
+from worker import COUNTS, QuotaPaused, Refusal, Steps, claude_result, filled, shows_only, total
 
 WORKER = Path(__file__).with_name("worker.py")
 
@@ -460,6 +460,70 @@ for result in (dict(protocolVersion=1), dict(sessionId="s"), dict(stopReason="en
                     self.assertEqual((code, reply.get("edits"), reply.get("tokens")), (0, {"new.py": "x"}, 7), reply)
                     if stop == "max_tokens":
                         self.assertIn("cut off", reply["brief"])
+
+    @unittest.skipIf(MAC and not LOCAL, "no fence starts inside another")
+    def test_acp_counts_what_the_end_of_a_turn_says(self):
+        # As Gemini CLI 0.74.1 ends a turn. It names its setting for each request but the first.
+        usage = dict(inputTokens=10000, outputTokens=80, cachedReadTokens=4000, thoughtTokens=20, totalTokens=10080)
+        models = [dict(model=name, token_count=dict(input_tokens=5000, output_tokens=40)) for name in ("gemini-9-pro", "auto")]
+        meta = dict(quota=dict(token_count=dict(input_tokens=10000, output_tokens=80), model_usage=models))
+        session = dict(sessionId="s", models=dict(currentModelId="auto", availableModels=[]))
+        agent = f"""
+import json, pathlib
+for result in (dict(protocolVersion=1), {session}, dict(stopReason="end_turn", usage={usage}, _meta={meta})):
+    request = json.loads(input())
+    if request["method"] == "session/prompt":
+        pathlib.Path("new.py").write_text("x")
+    print(json.dumps(dict(jsonrpc="2.0", id=request["id"], result=result)), flush=True)
+"""
+        for trace in ("0", "1"):
+            for stop in ("end_turn", "max_tokens"):
+                with self.subTest(trace=trace, stop=stop):
+                    options = ("--", sys.executable, "-c", agent.replace("end_turn", stop))
+                    done = self.start("pass", "acp", options=options, env={"LC_SPOOL_TRACE": trace})
+                    self.assertEqual(json.loads(done.stdout).get("tokens"), 10100, done.stderr)
+                    lines = [json.loads(line) for line in done.stderr.splitlines() if line.startswith("{")]
+                    used = [line["used"] for line in lines if "used" in line]
+                    row = dict(model="gemini-9-pro", input=6000, cached=4000, output=100, thinking=20)
+                    self.assertEqual(used, [[row]] if trace == "1" else [])
+                    told = [line["model"] for line in lines if "from" in line]
+                    self.assertEqual(told, ["auto", "gemini-9-pro"] if trace == "1" else [])
+
+    def test_no_token_of_an_acp_agent_counts_twice(self):
+        def used(result=None, update=None):
+            with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+                steps = Steps()
+            if update:
+                steps.spend(dict(jsonrpc="2.0", method="session/update", params=dict(update=update)))
+            if result:
+                steps.spend(dict(jsonrpc="2.0", id=2, result=dict(stopReason="end_turn", **result)))
+            return steps.used()
+
+        # In the newer drafts the cache is a part of the input, and what the model thought one of
+        # the output. In older agents one or both stand beside that.
+        for given, said in (117, 5), (10, 5), (10, 2):
+            usage = dict(inputTokens=given, outputTokens=said, cachedReadTokens=100, cachedWriteTokens=7, thoughtTokens=3, totalTokens=122)
+            row = dict(input=10, cached=100, written=7, output=5, thinking=3)
+            with self.subTest(given=given, said=said):
+                self.assertEqual(used(dict(usage=usage)), [row])
+                self.assertEqual(used(update=dict(sessionUpdate="token_usage", usage=usage)), [row])
+        # Qwen Code tells it beside its words, and the end of a turn replaces what came before.
+        update = dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text=""),
+                      _meta=dict(usage=dict(inputTokens=9, outputTokens=2, totalTokens=11, cachedReadTokens=0)))
+        self.assertEqual(used(update=update), [dict(input=9, cached=0, output=2)])
+        self.assertEqual(used(dict(usage=dict(inputTokens=4, outputTokens=1, totalTokens=5)), update), [dict(input=4, output=1)])
+        self.assertEqual(used({}, update), [dict(input=9, cached=0, output=2)])
+
+    def test_several_models_of_one_turn_keep_all_of_its_tokens(self):
+        with patch.dict(os.environ, LC_SPOOL_TRACE="0"):
+            steps = Steps()
+        names = dict(big=(900, 40), small=(100, 10))
+        models = [dict(model=name, token_count=dict(input_tokens=a, output_tokens=b)) for name, (a, b) in names.items()]
+        usage = dict(inputTokens=1000, outputTokens=50, cachedReadTokens=300, thoughtTokens=5, totalTokens=1050)
+        steps.spend(dict(jsonrpc="2.0", id=2, result=dict(stopReason="end_turn", usage=usage, _meta=dict(quota=dict(model_usage=models)))))
+        big = dict(model="big", input=600, cached=300, output=45, thinking=5)
+        self.assertEqual(steps.used(), [big, dict(model="small", input=100, output=10)])
+        self.assertEqual(total(steps.used()), 1055)
 
     def test_the_trace_skips_json_decoding_on_plain_progress_lines(self):
         event = dict(type="turn.completed", usage=dict(input_tokens=5, output_tokens=2))

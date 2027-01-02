@@ -47,6 +47,7 @@ def replay(row, kept):
         steps.on, steps.write = True, lambda line: models.append(line.get("model"))
         with steps.follow(output, "/"):
             pass
+    tokens = tokens or worker.total(steps.used())
     return dict(model=([model for model in models if model] or [None])[-1], said=said, tokens=tokens)
 
 
