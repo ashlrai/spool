@@ -1392,24 +1392,52 @@ impl Round<'_> {
         track.is_some_and(|track| track.failing.is_some())
     }
 
+    /// What the budget has left beside a verdict on each change that needs one to land.
+    fn left(&self) -> u64 {
+        let verdict = |c: &&Change| c.state == State::Writing && self.program.before(&c.area);
+        let verdicts = self.progress.log.iter().filter(verdict).count() as u64;
+        let kept = self.progress.granted.saturating_add(2 * verdicts);
+        self.program.budget.saturating_sub(kept)
+    }
+
     /// Whether the budget has this much left after judging what nobody was asked
     /// to judge yet.
     fn affords(&self, units: u64) -> bool {
-        let (mut each, mut all) = (0_u64, 0);
+        self.affords_with(units, 0)
+    }
+
+    fn affords_another(&self) -> bool {
+        self.affords_with(self.program.attempts.into(), 1)
+    }
+
+    /// The same after judging so many `more` changes as well.
+    fn affords_with(&self, units: u64, more: usize) -> bool {
+        // One call reads many changes, but only those that the same workers may judge.
+        let call = |change: &Change| {
+            let judges = self.judges(change);
+            (!judges.is_empty()).then(|| (judges, change.first_judge.is_some()))
+        };
+        // And one that is judged before it lands has a call to itself.
+        let mut areas = self.program.areas.iter();
+        let alone = more * usize::from(areas.any(|area| self.program.before(&area.id)));
+        let (mut calls, mut written) = (BTreeSet::new(), more - alone);
         for change in &self.progress.log {
-            let before = self.program.before(&change.area);
-            if before && change.state == State::Writing {
-                each += 2;
-            } else if !before && change.state.open() || change.unread() && change.judge.is_none() {
-                // One call reads many of these.
-                all = 2;
+            let after = change.state.open() && !self.program.before(&change.area);
+            if after && change.state == State::Writing {
+                written += 1;
+            } else if after || change.unread() && change.judge.is_none() {
+                calls.extend(call(change));
             }
         }
-        self.progress
-            .granted
-            .saturating_add(each + all)
-            .saturating_add(units)
-            <= self.program.budget
+        // Nobody knows yet on which accounts those are written.
+        let by = |id: &String| Change {
+            by: Some(id.clone()),
+            ..Change::default()
+        };
+        let all = solo(self.pool).filter_map(|(id, _)| call(&by(id)));
+        let all: BTreeSet<_> = all.filter(|one| !calls.contains(one)).collect();
+        calls.extend(all.into_iter().take(written));
+        2 * (calls.len() + alone) as u64 + units <= self.left()
     }
 
     /// How many places of plans nobody uses and no change waits for. What such a plan has
@@ -1563,7 +1591,7 @@ impl Round<'_> {
             if out >= self.cap()? {
                 return self.rescue();
             }
-            if !self.affords(u64::from(self.program.attempts) + 2) {
+            if !self.affords_another() {
                 return Ok(None);
             }
             return self.pick(None, Want::All);
@@ -1580,7 +1608,7 @@ impl Round<'_> {
         if more && (self.program.backlog.is_some() || self.idle()? == 0) {
             return self.rescue();
         }
-        if !self.affords(u64::from(self.program.attempts) + 2) {
+        if !self.affords_another() {
             return Ok(None);
         }
         self.pick(None, if more { Want::Sure } else { Want::All })
@@ -1590,9 +1618,7 @@ impl Round<'_> {
     /// there may be, or some that take long would keep it back.
     fn rescue(&mut self) -> Result<Option<Next>> {
         let mends = |c: &Change| c.heals && c.state.open();
-        if self.progress.log.iter().any(mends)
-            || !self.affords(u64::from(self.program.attempts) + 2)
-        {
+        if self.progress.log.iter().any(mends) || !self.affords_another() {
             return Ok(None);
         }
         self.pick(None, Want::Repair)
@@ -4024,7 +4050,6 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let (mut waited, mut told) = (None, None);
     // Until which commit this run has read what merges left out.
     let mut merges: Option<String> = None;
-    let need = u64::from(p.program.attempts) + 2;
     if let Some(ship) = &p.program.ship {
         // This is answered at once. If it is not, nothing else here waits for GitHub.
         let short = ["git", "ls-remote", &ship.remote, "HEAD"];
@@ -4033,7 +4058,7 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let status = loop {
         crate::again::alive();
         // Whoever compares the hours of two versions has to know that before it does.
-        if p.paused()? || !p.affords(need) {
+        if p.paused()? || !p.affords_another() {
             p.progress.idle_at = now();
             p.save()?;
         }
@@ -4351,10 +4376,12 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     if let Some(goes_on) = goes_on {
         out["goes_on"] = goes_on;
     }
-    if status == "resting" && !p.affords(need) {
+    if status == "resting" && !p.affords_another() {
         eprintln!(
-            "the budget is too small for another change: {} of {} units are granted, and one more needs {need}. Raise `budget` in the program to go on",
-            p.progress.granted, p.program.budget
+            "the budget is too small for another change: {} of {} units are granted, and one more needs {}. Raise `budget` in the program to go on",
+            p.progress.granted,
+            p.program.budget,
+            p.program.attempts + 2
         );
     }
     // Jobs wait in the queue until a consumer runs them.

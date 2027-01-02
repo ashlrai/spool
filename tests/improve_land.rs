@@ -2056,6 +2056,47 @@ fn landed(f: &Factory, changes: &[(&str, &str, usize)], at: u64) {
     });
 }
 
+/// One call reads only what the same workers may judge, so three accounts that write need three.
+#[test]
+fn a_small_budget_keeps_enough_to_judge_what_each_account_wrote() {
+    // A third change on a third account would leave only one unit for its judge.
+    small_budget(["ann", "bob", "cid"], (2, 6));
+    small_budget(["ann", "bob", "ann"], (3, 7));
+}
+
+fn small_budget(names: [&str; 3], landed_and_granted: (u64, u64)) {
+    let f = four_parts("import a, b, c, d");
+    edit(&f.root().join("pool.json"), |pool| {
+        for name in names {
+            let mut worker = pool["resources"]["ann"].clone();
+            worker["group"] = json!(name);
+            worker["capabilities"] = json!([name]);
+            worker["command"] = json!(worker::command(&f.root().join("worker.py"), &[name]));
+            pool["resources"][name] = worker;
+            pool["groups"][name] = pool["groups"]["ann"].clone();
+            pool["actions"][name] = json!({"writer":name});
+        }
+    });
+    edit(&f.root().join("improve.json"), |program| {
+        for (n, name) in names.iter().enumerate() {
+            program["areas"][n]["requires"] = json!([name]);
+        }
+        program["areas"].as_array_mut().unwrap().pop();
+        (program["attempts"], program["budget"]) = (json!(1), json!(7));
+    });
+    f.lands_first();
+    f.turns(4);
+    let done = f.pass();
+    let count = |key: &str| done[key].as_u64().unwrap();
+    assert_eq!(
+        (count("landed"), count("granted_units")),
+        landed_and_granted,
+        "{done}"
+    );
+    assert_eq!(done["unread"]["changes"], 0, "{done}");
+    assert_eq!(f.requests("faults").len(), 2);
+}
+
 #[test]
 fn a_judge_reads_the_largest_changes_first_and_only_what_fits() {
     let f = Factory::new();
