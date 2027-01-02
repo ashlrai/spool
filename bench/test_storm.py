@@ -1,6 +1,4 @@
 """What a storm finds afterwards, and a short one with the real engine. No account."""
-import contextlib
-import io
 import json
 import os
 from pathlib import Path
@@ -115,21 +113,18 @@ class GitHub(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("SPOOL_BIN"), "set SPOOL_BIN for the real engine")
 class Short(unittest.TestCase):
-    def blow(self, kind, seed):
-        out, said = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(said):
-            code = storm.main(["--spool", os.environ["SPOOL_BIN"], "--seconds", "30", "--seed", str(seed)], kind)
-        report = json.loads(out.getvalue())
-        self.assertEqual((code, report["faults"]), (0, []), said.getvalue())
-        self.assertGreater(report["in_main"], 5, said.getvalue())
-        self.assertGreater(report["killed"], 0, said.getvalue())
-        return report
-
     def test_changes_land_while_it_blows_and_all_are_there_afterwards(self):
-        self.blow(storm.Storm, 5)
-
-    def test_sessions_start_while_it_blows_and_none_twice(self):
-        self.assertGreater(self.blow(session_storm.SessionStorm, 4)["sessions"], 1)
+        # Both at once, since each waits most of the time.
+        begin = lambda module, seed: subprocess.Popen(
+            [sys.executable, "-B", module.__file__, "--spool", os.environ["SPOOL_BIN"], "--seconds", "30", "--seed", str(seed)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        for one in [begin(storm, 5), begin(session_storm, 4)]:
+            out, said = one.communicate()
+            report = json.loads(out)
+            self.assertEqual((one.returncode, report["faults"]), (0, []), said)
+            self.assertGreater(report["in_main"], 5, said)
+            self.assertGreater(report["killed"], 0, said)
+            self.assertGreater(report.get("sessions", 2), 1, said)
 
 
 if __name__ == "__main__":
