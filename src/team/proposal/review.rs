@@ -130,7 +130,7 @@ fn diff(before: &Map<String>, after: &Map<String>) -> Result<String> {
 }
 
 pub(super) fn inspect(
-    pool: &Pool,
+    (pool, of_team): (&Pool, &str),
     state: &Path,
     path: &Path,
     offer: &Offer,
@@ -161,12 +161,20 @@ pub(super) fn inspect(
         candidate.values().map(String::len).sum::<usize>() <= spec::MAX,
         "proposal exceeds the mission size limit"
     );
-    let patch = diff(&source, &candidate)?;
+    let mut patch = diff(&source, &candidate)?;
+    // The names from the top are no part of this, so a check that an older Spool ran still counts.
     let patch_sha256 = digest(patch.as_bytes());
+    let above = patch::above(&snap.root)?;
+    if !above.is_empty() {
+        patch = diff(
+            &patch::from_top(&above, &source),
+            &patch::from_top(&above, &candidate),
+        )?;
+    }
     let candidate_sha256 = hash(&candidate)?;
     let review_sha256 = hash(&(
         "team-proposal-review-v1",
-        hash(pool)?,
+        of_team,
         offer,
         submission,
         &verifier,
@@ -356,7 +364,7 @@ mod tests {
 
         fn inspect(&self) -> Result<Review> {
             inspect(
-                &self.pool,
+                (&self.pool, &hash(&self.pool)?),
                 &self.root.path().join(".spool"),
                 &self.offer.mission_path,
                 &self.offer,
@@ -406,7 +414,8 @@ mod tests {
         let review = f.inspect()?;
         let copy = f.root.path().join("copy.json");
         fs::copy(&f.offer.mission_path, &copy)?;
-        assert!(inspect(&f.pool, f.root.path(), &copy, &f.offer, &f.submission).is_err());
+        let pool = (&f.pool, &*hash(&f.pool)?);
+        assert!(inspect(pool, f.root.path(), &copy, &f.offer, &f.submission).is_err());
         for name in ["mission.json", TARGET, "readonly", "expected"] {
             let path = f.root.path().join(name);
             let original = fs::read(&path)?;

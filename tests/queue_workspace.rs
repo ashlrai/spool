@@ -218,6 +218,8 @@ fn queue_add_shows_a_workspace_and_makes_it_only_with_the_hash_it_printed() {
         text.contains("broken, on the branch spool/broken"),
         "{text}"
     );
+    let all = "\nThe end of what it said:\n  first\n  no such package\nTo try again";
+    assert!(text.contains(all), "{text}");
     assert!(!root.join(".spool/jobs/broken").exists());
     // What it says to do makes room for another try.
     let (_, lines) = text.split_once("take it away first:\n").unwrap();

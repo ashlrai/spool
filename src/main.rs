@@ -684,11 +684,10 @@ fn app(cli: Cli) -> Result<Value> {
         return Ok(Value::Null);
     }
     let path = cli.pool.canonicalize().with_context(|| {
-        let name = cli.pool.display();
-        let make = help::command().unwrap_or("spool init FOLDER".into());
         format!(
-            "cannot open {name}. Make a factory with `{make}`, or name yours with --pool. \
-             `spool factories` lists the ones you have"
+            "cannot open {}. {}",
+            cli.pool.display(),
+            factories::instead()
         )
     })?;
     ensure!(path.is_file(), "expected a pool file");

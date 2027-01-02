@@ -22,6 +22,8 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 import logos
+import observed_work
+import observed_work_svg
 import type as letters
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -986,6 +988,24 @@ class Site(unittest.TestCase):
                 self.assertEqual((icon.get("width"), icon.get("height")), ("36", "36"))
                 self.assertNotRegex(source, r"<(?:view|text|image|use)\b")
                 self.assertEqual(source, logos.readme(file.stem.removeprefix("tool-")), "run python3 brand/logos.py")
+
+    def test_observed_writer_receipt_and_fallbacks_are_reproducible(self):
+        script = (SITE / "story.js").read_text()
+        packed, = re.findall(r'observedReceipt=observedWork\("([A-Za-z0-9+/=]+)"\)', script)
+        self.assertEqual(packed, observed_work.pack())
+        for name, width, height, down, dark in [
+            ("observed", 900, 670, False, False),
+            ("observed-dark", 900, 670, False, True),
+            ("observed-long", 390, 2150, True, True),
+        ]:
+            with self.subTest(name=name):
+                source = (SITE / f"images/{name}.svg").read_text()
+                self.assertEqual(source, observed_work_svg.draw(width, height, down, dark))
+                self.assertEqual(source, (OUT / f"images/{name}.svg").read_text())
+                self.assertIn("Observed Spool work", source)
+        # The previous public author-time graph is still a distinct, available artifact.
+        self.assertIn('href="/images/land.svg"', (OUT / "index.html").read_text())
+        self.assertTrue((OUT / "images/land.svg").is_file())
 
     def test_tools_outside_the_catalog_have_sources_and_no_worker_cards(self):
         guide = (REPO / "docs/providers.md").read_text().split("### Tools outside the catalog")[1].split("\n### ")[0]

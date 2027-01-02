@@ -168,7 +168,7 @@ pub(super) const WORDS: &[Words] = &[
     Words { of: "request", several: "",
         ask: "", why: "",
         answers: &[
-            way("yes", "Give it to an agent", "It becomes a job with your own mission, its files and its checks.", "An agent does it once one has room."),
+            way("yes", "Give it to an agent", "It becomes a job with your own mission, its files and its checks.", "It is a job now."),
             way("go", "No", "Nobody does it here. What was written there stays.", "You left it."),
             way("open", "Read it there", "All that was said about it.", ""),
         ],
@@ -177,7 +177,7 @@ pub(super) const WORDS: &[Words] = &[
     Words { of: "passing", several: "",
         ask: "", why: "",
         answers: &[
-            way("again", "I changed its check, so try again", "It becomes a new job with the mission as that file has it now.", "An agent does it once one has room."),
+            way("again", "I changed its check, so try again", "It becomes a new job with the mission as that file has it now.", "It is a new job now."),
             way("go", "Leave it", "Nobody does it here. What was written there stays.", "You left it."),
             way("open", "See which check it needs", "An example that fails until somebody did the work.", ""),
         ],

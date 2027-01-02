@@ -7,6 +7,7 @@ from functools import lru_cache
 import json
 from pathlib import Path
 import re
+import runpy
 import shlex
 import subprocess
 import sys
@@ -164,6 +165,37 @@ def plugin_errors(root):
     return []
 
 
+def shown_files(room):
+    """What a page shows for a file is what the program takes."""
+    page = (ROOT / "docs/scripts.md").read_text(encoding="utf-8")
+    shown = dict(re.findall(r"^cat > (\S+) <<'JSON'\n(.*?)^JSON$", page, re.M | re.S))
+    home, pack = Path(room, "spool-home"), Path(room, "pack")
+    for folder in (home, pack):
+        folder.mkdir()
+    for name, text in shown.items():
+        (home / name).write_text(text, encoding="utf-8")
+    for repository in json.loads(shown["change.json"])["repositories"]:
+        folder = str(home / repository["path"])
+        git = ["git", "-c", "user.name=T", "-c", "user.email=t@example.com", "-C", folder]
+        subprocess.run(["git", "init", "-q", "-b", "main", folder], check=True)
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "first"], check=True)
+    manifest = next(text for text in re.findall(r"```json\n(.*?)```", page, re.S) if '"missions"' in text)
+    (pack / "pack.json").write_text(manifest, encoding="utf-8")
+    for one in json.loads(manifest)["missions"]:
+        (pack / one["mission"]).write_text("{}", encoding="utf-8")
+        for name in one["checks"]:
+            (pack / name).touch()
+    for reader, given in (("repo_groups.py", "change.json"), ("template_packs.py", "../pack")):
+        done = subprocess.run([sys.executable, "-B", str(ROOT / "adapters" / reader), given], cwd=home,
+                              capture_output=True, encoding="utf-8", timeout=60)
+        if done.returncode:
+            yield f"docs/scripts.md: {given}: {done.stdout or done.stderr}"
+    remote = runpy.run_path(str(ROOT / "adapters/remote_factories.py"))
+    for one in remote["entries_of"](json.loads(shown["remote-factories.json"])["factories"]):
+        if "refused" in one:
+            yield f"docs/scripts.md: remote-factories.json: {one['refused']}"
+
+
 def main(room):
     pages = [p for depth in ("*.md", "*/*.md", "*/*/*.md", "site/llms.txt") for p in sorted(ROOT.glob(depth))]
     wrong, count = plugin_errors(ROOT), 0
@@ -206,6 +238,7 @@ def main(room):
         line = f"| [{row['name']}]({row['docs']}) | `{row['folder']}` |"
         if line not in told["docs/providers.md"]:
             wrong.append(f"docs/providers.md: add this to the table of apps: {line}")
+    wrong += shown_files(room)
     winget = (ROOT / "docs/winget.md").read_text(encoding="utf-8")
     if "not qualified" not in winget:
         wrong.append("docs/winget.md: say that the Windows installer is not qualified")

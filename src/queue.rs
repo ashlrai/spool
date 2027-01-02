@@ -441,6 +441,11 @@ impl Entry {
         self.resumable() || self.status == Status::Held
     }
 
+    /// Nobody was asked. A part of a split job can also end so after its agent found nothing to do.
+    fn passed_at_once(&self) -> bool {
+        self.status == Status::AlreadyPassing && self.units == 0
+    }
+
     /// Its calls broke off, and it waits until an agent answers again.
     fn lost_calls(&self) -> bool {
         self.status == Status::Held && self.reason.as_deref() == Some("lost_calls")
@@ -679,6 +684,10 @@ fn validate_id(id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Why a job ended with nothing done.
+const PASSED: &str =
+    "The check passed before anyone started. Write a check that fails without the change.";
+
 /// What the tests of a change have to show.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Shows<'a> {
@@ -695,7 +704,7 @@ pub(crate) struct Snapshot {
     pub(crate) files: Map<String>,
     pub(crate) identity: Identity,
     /// The folder the files came from. A verified change lands there.
-    root: PathBuf,
+    pub(crate) root: PathBuf,
 }
 
 /// Where GitHub is asked about it before an account that is shared gets it.
@@ -1256,6 +1265,9 @@ impl Queue<'_> {
         let mut view = serde_json::to_value(e)?;
         // The map answers for it. In a list of thousands it would only take time.
         view.as_object_mut().map(|row| row.remove("spent"));
+        if e.passed_at_once() {
+            view["why"] = json!(PASSED);
+        }
         // The last shift left it, and without one nobody is busy.
         if !active && e.why.as_deref() == Some(work::BUSY) {
             view.as_object_mut().map(|row| row.remove("why"));
@@ -1821,6 +1833,7 @@ impl Queue<'_> {
         Ok(Some(result))
     }
     fn check_verified(&self, e: &Entry) -> Result<()> {
+        ensure!(!e.passed_at_once(), PASSED);
         ensure!(e.status == Status::Verified, "the job is not verified");
         let rec: Record = read(&run_dir(self.state, &e.run)?.join("record.json"))?;
         ensure!(
