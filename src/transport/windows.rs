@@ -164,6 +164,11 @@ pub(crate) fn end(note: &Path) -> bool {
     ended(note)
 }
 
+/// So nothing goes on beyond its time.
+pub(crate) fn overdue(_: &Path) -> bool {
+    true
+}
+
 fn read_output(mut stdout: impl Read, limit: usize) -> Result<Vec<u8>> {
     let mut output = Vec::new();
     let mut buf = [0; 16384];

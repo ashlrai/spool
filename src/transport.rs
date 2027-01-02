@@ -17,9 +17,9 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 #[cfg(unix)]
-pub(crate) use unix::{begin, end, ended};
+pub(crate) use unix::{begin, end, ended, overdue};
 #[cfg(windows)]
-pub(crate) use windows::{end, ended, wait_stdio};
+pub(crate) use windows::{end, ended, overdue, wait_stdio};
 
 /// While `spool check` runs, Ctrl-C, SIGTERM and a terminal that closes end every
 /// command it started.
@@ -544,6 +544,7 @@ pub fn worker(
         };
         return watch(command, input, timeout_ms, limit, None, Some(end), None).map(answer);
     };
+    let _call = crate::store::Call::begin();
     let (told, tells) = {
         let _turn = turn();
         std::io::pipe()?

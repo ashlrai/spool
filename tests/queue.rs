@@ -3175,6 +3175,41 @@ fn after_a_shift_died_in_a_call_the_next_one_waits_for_the_agent_to_end() {
     assert_eq!(q.calls(), "interrupted a\ninterrupted a\n");
 }
 
+/// An agent that hangs, and whose shift was killed. Nobody waits for it any more.
+#[cfg(unix)]
+#[test]
+fn what_goes_on_beyond_its_time_ends_before_somebody_else_begins_the_same_job() {
+    let runs = |id: &str| {
+        let state = Command::new("ps").args(["-o", "stat=", "-p", id]).output();
+        let state = String::from_utf8(state.unwrap().stdout).unwrap();
+        !state.is_empty() && !state.starts_with('Z')
+    };
+    for known in [true, false] {
+        let q = Queue::new();
+        q.add("hold", &["a"], 0);
+        q.dies("hold", &[]);
+        let steps = fs::read_dir(q.root().join(".spool/runs/q-hold/steps")).unwrap();
+        let mut steps = steps.map(|item| item.unwrap().path());
+        let note = steps.find(|path| path.extension().is_some_and(|e| e == "group"));
+        let note = note.unwrap();
+        let mark = fs::read_to_string(&note).unwrap();
+        let (id, _) = mark.split_once(' ').unwrap();
+        if !known {
+            // Without the time when it began, it could be a program of somebody else.
+            fs::write(&note, id).unwrap();
+        }
+        assert!(runs(id));
+        q.time_is_up("hold");
+        q.shift(&[], || {
+            q.until("the next call", || q.calls().lines().count() == 2);
+            assert_eq!(runs(id), !known);
+            fs::write(q.root().join("release"), "").unwrap();
+            q.wait("hold.finished");
+        });
+        q.status("hold", "verified", 2);
+    }
+}
+
 #[test]
 fn a_job_whose_shift_died_before_its_first_call_can_be_cancelled() {
     let q = Queue::new();
@@ -3271,6 +3306,39 @@ fn a_job_of_a_dead_shift_can_be_dropped_as_soon_as_its_agent_has_ended() {
     assert_eq!(q.run_state("interrupted"), "abandoned");
     assert_eq!(q.json(&["work"])["finished"], 0);
     assert_eq!(q.calls(), "interrupted a\n");
+}
+
+/// Its shift was killed between the two files that say so, the run and the receipt.
+#[test]
+fn a_cancelled_job_whose_shift_died_before_the_receipt_says_that_it_was_cancelled() {
+    let q = Queue::new();
+    q.add("hold", &["a"], 0);
+    q.dies("hold", &[]);
+    q.ends("hold");
+    q.json(&["add", "hold/m.json", "--id", "behind", "--after", "hold"]);
+    let receipt = q.root().join(".spool/queue/jobs/hold/receipt.json");
+    let before = fs::read(&receipt).unwrap();
+    q.json(&["cancel", "hold"]);
+    assert_eq!(q.run_state("hold"), "abandoned");
+    fs::write(&receipt, before).unwrap();
+    fs::write(receipt.with_file_name("cancel"), "").unwrap();
+    q.restore_active_marker("hold");
+
+    let told = || {
+        q.status("hold", "cancelled", 1);
+        assert_eq!(q.json(&["status"])["counts"]["cancelled"], 1);
+        assert_eq!(q.json(&["status", "--all"])["counts"]["cancelled"], 1);
+    };
+    told();
+    q.json(&["work"]);
+    told();
+    let why = q.json(&["status", "behind"])["why"].take();
+    let why = why.as_str().unwrap();
+    assert!(
+        why.starts_with("It waits for hold, which was cancelled."),
+        "{why}"
+    );
+    assert_eq!(q.calls(), "hold a\n");
 }
 
 #[test]
@@ -3739,6 +3807,95 @@ fn malformed_receipts_are_isolated_and_never_replaced_by_fresh_work() {
     assert_eq!(q.calls(), "ready a\n");
 }
 
+/// Who may read a folder and not write into it. Nothing is closed to root, so that one gives
+/// this right away first.
+#[cfg(unix)]
+fn as_a_person(mut spool: Command) -> Command {
+    #[cfg(target_os = "linux")]
+    // SAFETY: two system calls with numbers alone, between the start and the program.
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(&mut spool, || {
+            for right in [1, 2] {
+                libc::prctl(libc::PR_CAPBSET_DROP, right, 0, 0, 0);
+            }
+            Ok(())
+        });
+    }
+    spool
+}
+
+#[cfg(unix)]
+fn close(q: &Queue, job: &str, closed: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = fs::Permissions::from_mode(if closed { 0o500 } else { 0o700 });
+    fs::set_permissions(q.root().join(".spool/queue/jobs").join(job), mode).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_job_whose_folder_is_closed_keeps_nobody_else_from_work() {
+    let q = Queue::new();
+    for (id, priority) in [("first", 3), ("closed", 2), ("later", 1)] {
+        q.add(id, &["a"], priority);
+    }
+    let tell = |spool: Command| -> Value {
+        let out = as_a_person(spool).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let told = |args: &[&str]| tell(q.command(args));
+    close(&q, "closed", true);
+    let done = told(&["work"]);
+    assert_eq!(done["counts"], json!({"verified":2}), "{done}");
+    for report in [
+        done,
+        told(&["status"]),
+        told(&["status", "--all"]),
+        told(&["work"]),
+    ] {
+        assert_eq!(report["unreadable"], json!(["closed"]), "{report}");
+    }
+    let mut inbox = Command::new(env!("CARGO_BIN_EXE_spool"));
+    inbox.current_dir(q.root()).env("HOME", q.root());
+    inbox.args(["--pool", "fleet.json", "inbox"]);
+    let inbox = tell(inbox);
+    let asks = inbox["entries"].as_array().unwrap().iter();
+    let mut asks = asks.map(|entry| entry["ask"].as_str().unwrap());
+    assert!(
+        asks.any(|ask| ask == "Look at a job that nobody can read."),
+        "{inbox}"
+    );
+    close(&q, "closed", false);
+    let done = told(&["work"]);
+    assert_eq!(done["counts"], json!({"verified":3}), "{done}");
+    assert_eq!(done["unreadable"], json!([]), "{done}");
+    assert_eq!(q.calls(), "first a\nlater a\nclosed a\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_is_closed_while_its_agent_works_ends_no_shift_and_loses_no_answer() {
+    let q = Queue::new();
+    q.add("hold", &["a"], 1);
+    q.add("next", &["a"], 0);
+    let mut shift = as_a_person(q.command(&["work", "--for-seconds", "30"]));
+    let mut shift = shift.stdout(Stdio::null()).spawn().unwrap();
+    q.wait("hold.started");
+    close(&q, "hold", true);
+    fs::write(q.root().join("release"), "").unwrap();
+    q.until("the end of the next job", || {
+        q.json(&["status", "next"])["status"] == "verified"
+    });
+    close(&q, "hold", false);
+    q.until("the end of the first job", || {
+        q.json(&["status", "hold"])["status"] == "verified"
+    });
+    q.json(&["stop"]);
+    assert!(shift.wait().unwrap().success());
+    q.status("hold", "verified", 1);
+    assert_eq!(q.calls(), "hold a\nnext a\n");
+}
+
 #[test]
 fn latest_possible_expiry_is_reported_and_still_outranks_unmetered_local_work() {
     let q = Queue::new();
@@ -3939,6 +4096,51 @@ fn a_job_goes_on_as_after_a_crash_when_its_old_shift_is_killed() {
     assert_eq!(q.calls().matches("hold a\n").count(), 2);
 }
 
+/// An agent is paid for its answer, so a shift that was told to end, or only does one round,
+/// waits for room to write it down.
+#[test]
+fn a_shift_that_ends_keeps_an_answer_that_comes_while_the_disk_is_full() {
+    let timed = &["work", "--for-seconds", "30"][..];
+    for (work, stops) in [
+        (&["work"][..], &[][..]),
+        (timed, &[&["stop"][..]]),
+        (timed, &[&["stop", "--hand-over"]]),
+        // Who says it once more does not want to wait for that.
+        (timed, &[&["stop"], &["stop"]]),
+    ] {
+        let q = Queue::new();
+        q.add("hold", &["a"], 0);
+        let left = q.root().join("left");
+        let mut shift = q.command(work);
+        shift.env("SPOOL_TEST_DISK_LEFT", &left);
+        let mut shift = shift
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        q.wait("hold.started");
+        if let Some(stop) = stops.first() {
+            q.json(stop);
+        }
+        fs::write(&left, "0").unwrap();
+        fs::write(q.root().join("release"), "").unwrap();
+        let said = BufReader::new(shift.stderr.take().unwrap()).lines();
+        let mut said = said.map(Result::unwrap);
+        let waits =
+            said.find(|line| line.ends_with("Everything waits here until that works again"));
+        assert!(waits.is_some(), "{work:?} {stops:?} did not wait");
+        if let Some(stop) = stops.get(1) {
+            q.json(stop);
+            assert!(!shift.wait().unwrap().success());
+            continue;
+        }
+        fs::remove_file(&left).unwrap();
+        assert!(shift.wait().unwrap().success());
+        q.status("hold", "verified", 1);
+        assert_eq!(q.calls(), "hold a\n");
+    }
+}
+
 #[test]
 fn a_drain_with_a_limit_starts_nothing_after_it() {
     let q = Queue::new();
@@ -4066,6 +4268,64 @@ fn an_edit_of_the_pool_throws_no_job_out() {
         let events = q.events("checkpoint-retry");
         let moved = events.iter().filter(|e| e["event"] == "pool_changed");
         assert_eq!(moved.count(), 1, "{what}");
+    }
+}
+
+/// A shift was killed in its first check. The next one took the folder of that run away, since
+/// the pool is another one now, and was killed before it said so.
+#[test]
+fn a_job_whose_run_went_away_before_its_first_call_begins_anew() {
+    for (held, units) in [(false, 0), (true, 0), (true, 1)] {
+        let q = Queue::new();
+        q.define("one", &["a"]);
+        let path = q.root().join("one/m.json");
+        let mut mission: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let check = r#"grep -qx fixed code && exit 0
+            touch "$1/checks"
+            until test -e "$1/release"; do sleep 0.02; done
+            exit 1"#;
+        mission["verify"] = json!(["sh", "-c", check, "check", q.root()]);
+        fs::write(&path, mission.to_string()).unwrap();
+        q.json(&["add", "one/m.json", "--id", "one"]);
+        let mut shift = q.command(&["work"]).stdout(Stdio::null()).spawn().unwrap();
+        q.wait("checks");
+        shift.kill().unwrap();
+        shift.wait().unwrap();
+        fs::write(q.root().join("release"), "").unwrap();
+        q.edit_pool(|pool| pool["groups"]["a"]["slots"] = json!(2));
+        fs::remove_dir_all(q.root().join(".spool/runs/q-one")).unwrap();
+
+        let path = q.root().join(".spool/queue/jobs/one/receipt.json");
+        let mut receipt: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            (&receipt["status"], &receipt["units"]),
+            (&json!("running"), &json!(0))
+        );
+        assert!(receipt["binding"].is_string());
+        if held {
+            // An older version went on from there, and then held it.
+            receipt["status"] = json!("held");
+            receipt["reason"] = json!("checkpoint_mismatch");
+            receipt["units"] = json!(units);
+            fs::write(&path, receipt.to_string()).unwrap();
+            // It took one file after the other away, and this one can be the last.
+            let run = q.root().join(".spool/runs/q-one");
+            fs::create_dir(&run).unwrap();
+            fs::write(run.join("lock"), "").unwrap();
+            q.json(&["retry", "one"]);
+        }
+        q.json(&["work"]);
+        // Nobody knows what became of a call that was paid.
+        let (status, calls) = match units {
+            0 => ("verified", "one a\n"),
+            _ => ("held", ""),
+        };
+        let job = q.json(&["status", "one"]);
+        assert_eq!(
+            (&job["status"], q.calls().as_str()),
+            (&json!(status), calls),
+            "{job}"
+        );
     }
 }
 
