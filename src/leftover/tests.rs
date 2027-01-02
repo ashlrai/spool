@@ -869,7 +869,7 @@ fn the_report_tells_how_the_last_periods_ended() {
     let google = &data["windows"]["google-short"];
     assert_eq!(
         google["past"][0],
-        json!({"ended_at":NOW - 5 * HOUR,"left_bps":0,"read_at":NOW - 5 * HOUR - 60,"early":false})
+        json!({"ended_at":NOW - 5 * HOUR,"left_bps":0,"read_at":NOW - 5 * HOUR - 60,"at_most":false,"early":false})
     );
     assert_eq!(google["past"].as_array().unwrap().len(), 3);
     assert!(
@@ -955,7 +955,7 @@ fn a_plan_tells_four_weeks_of_resets_and_which_of_them_nobody_saw() {
     let row = &data["windows"]["claude-week"]["past"][1];
     assert_eq!(
         *row,
-        json!({"ended_at":back(2),"left_bps":null,"read_at":null,"early":false})
+        json!({"ended_at":back(2),"left_bps":null,"read_at":null,"at_most":false,"early":false})
     );
     let says = summary(&data, "claude-week");
     let ends = "Its last periods ended with 3%, unknown, 8%, 12%, 70% left, the latest first.";
@@ -1059,13 +1059,15 @@ fn a_plan_says_what_it_left_at_its_last_reset_and_on_average_of_four_weeks() {
     let says = "Claude's week had 3% left at its last reset. Over four weeks it was 8% on average, which is not under 5%. Of 4 resets, 1 had no reading.";
     assert_eq!(
         resets(&data),
-        json!({"last_bps":300,"average_bps":766,"under_goal":false,"read":3,"unread":1,"says":says})
+        json!({"last_bps":300,"last_at_most":false,"average_bps":766,"average_at_most":false,
+            "under_goal":false,"read":3,"unread":1,"says":says})
     );
     // A shorter limit of the same plan loses nothing by itself, and a key costs what it does.
     for id in ["google-short", "key"] {
         assert_eq!(data["windows"][id]["at_resets"], Value::Null);
     }
-    let none = json!({"last_bps":null,"average_bps":null,"under_goal":null,"read":0,"unread":0,
+    let none = json!({"last_bps":null,"last_at_most":false,"average_bps":null,
+        "average_at_most":false,"under_goal":null,"read":0,"unread":0,
         "says":"Antigravity's week was not read yet."});
     assert_eq!(data["windows"]["google-week"]["at_resets"], none);
     let good = resets(&left(&[(2, 600), (1, 200)]));
@@ -1080,23 +1082,43 @@ fn a_plan_says_what_it_left_at_its_last_reset_and_on_average_of_four_weeks() {
         (&gone["says"], &gone["last_bps"]),
         (&json!(says), &Value::Null)
     );
-    // Much that was left days before the end somebody may have used after that.
+    // What was left long before the end somebody may have used after that. So it is the most
+    // that was lost, and no reason to say nothing of it.
     let old = |bps: u64| {
-        let mut levels = vec![Level::new(end - 14 * DAY - HOUR, 600, end - 14 * DAY)];
-        note(&mut levels, Level::new(end - 12 * DAY, bps, end - 7 * DAY));
+        let mut levels = vec![Level::new(end - 14 * DAY - HOUR, 200, end - 14 * DAY)];
+        note(
+            &mut levels,
+            Level::new(end - 7 * DAY - 13 * HOUR, bps, end - 7 * DAY),
+        );
         note(&mut levels, Level::new(NOW, 9000, end));
         told(&pool, history(vec![("claude-week", levels)]))
     };
-    let data = old(6200);
-    assert_eq!(resets(&data), gone);
-    let ends = "Its last periods ended with unknown, 6% left, the latest first.";
+    let data = old(900);
+    let says = "Claude's week had at most 9% left at its last reset, read 13 hours before. Over four weeks it was at most 6% on average, which is not surely under 5%.";
+    assert_eq!(
+        resets(&data),
+        json!({"last_bps":900,"last_at_most":true,"average_bps":550,"average_at_most":true,
+            "under_goal":false,"read":2,"unread":0,"says":says})
+    );
+    let ends = "Its last periods ended with at most 9%, 2% left, the latest first.";
     assert!(summary(&data, "claude-week").ends_with(ends), "{data:#}");
     let row = &data["windows"]["claude-week"]["past"][0];
+    let read_at = json!(end - 7 * DAY - 13 * HOUR);
     assert_eq!(
-        (&row["left_bps"], &row["read_at"]),
-        (&Value::Null, &Value::Null)
+        (&row["left_bps"], &row["at_most"], &row["read_at"]),
+        (&json!(900), &json!(true), &read_at)
     );
-    assert_eq!(resets(&old(400))["last_bps"], 400);
+    // Also if somebody used it after that, the average is under the goal.
+    let good = resets(&old(700));
+    let ends = "Over four weeks it was at most 4% on average, which is under 5%.";
+    assert!(good["says"].as_str().unwrap().ends_with(ends), "{good}");
+    assert_eq!(good["under_goal"], true);
+    // With so little nobody asks when it was read.
+    let little = resets(&old(400));
+    assert_eq!(
+        (&little["last_bps"], &little["last_at_most"]),
+        (&json!(400), &json!(false))
+    );
     // One that came early ended nothing that somebody could have used in time.
     let mut levels = vec![];
     note(&mut levels, Level::new(NOW - 7 * DAY, 200, NOW - 6 * DAY));

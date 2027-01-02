@@ -149,11 +149,13 @@ In JSON, `leftover` has the first line, and each window its `summary`, its `fore
 its `past` periods. Shares are in hundredths of a percent, so 2000 is 20 percent.
 `past` begins with the latest. For the longest limit of a plan it goes four weeks back,
 and a period that nobody read has `null` for what was left, which is not nothing. For a
-shorter one such a period is left out. A reading counts if it came in the last
-twentieth, which is eight hours of a week, or if less than 5 percent was left.
+shorter one such a period is left out. If 5 percent or more was left and the last reading
+came before the last twentieth, which is eight hours of a week, somebody may have used it
+after that. Then `at_most` is true, because no more than that was left.
 `at_resets` is the line that each plan has about them: `last_bps`, `average_bps` over four
-weeks and `under_goal`, which is less than 5 percent. The average leaves out the `unread`
-ones and those that came early.
+weeks and `under_goal`, which is surely less than 5 percent. `last_at_most` and
+`average_at_most` say that it can have been less. The average leaves out the `unread` ones
+and those that came early.
 `left_bps` is what the last day leads to. That and what the last hours lead to lie
 between `low_bps` and `high_bps`, and `sure` says that both are known and close.
 `used_up_at` is when nothing is left, and `held_by` the window that holds the work back.

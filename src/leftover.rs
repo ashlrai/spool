@@ -300,9 +300,8 @@ fn thin(levels: &mut Vec<Level>, now: u64) {
 }
 
 /// When each period ended, the latest first, and its last reading. There is none for one
-/// that went by while nobody looked, which only the `length` of a limit tells. Nor is there
-/// one if much was left long before the end, because somebody may have used it after that.
-/// Only if it is `whole`, the periods are there that went by between two readings.
+/// that went by while nobody looked, which only the `length` of a limit tells. Only if it is
+/// `whole`, the periods are there that went by between two readings.
 fn ended(
     levels: &[Level],
     length: Option<u64>,
@@ -314,12 +313,7 @@ fn ended(
         let Some(end) = level.ended_at else {
             continue;
         };
-        let known = |length: u64| {
-            level.left_bps < GOAL
-                || end < level.ends_at
-                || end.saturating_sub(level.at) <= length / 20
-        };
-        all.push((end, length.is_none_or(known).then_some(level)));
+        all.push((end, Some(level)));
         let last = n + 1 == levels.len();
         let length = length.filter(|_| whole);
         if let (Some(length), Some(next)) = (length, level.next_at.or(last.then_some(at))) {
@@ -331,43 +325,70 @@ fn ended(
     all
 }
 
+/// Whether much was left long before the end of its period. Somebody may have used it after
+/// that, so it says only how much was left at most.
+fn at_most(level: &Level, length: Option<u64>) -> bool {
+    let end = level.ended_at.unwrap_or(level.ends_at);
+    let long = |length: u64| end.saturating_sub(level.at) > length / 20;
+    level.left_bps >= GOAL && end >= level.ends_at && length.is_some_and(long)
+}
+
 /// What a limit had left when it started over, the last time and on average of four weeks.
-fn at_resets(limit: &str, read: bool, past: &[(u64, Option<&Level>)], at: u64) -> Value {
+fn at_resets(
+    limit: &str,
+    read: bool,
+    past: &[(u64, Option<&Level>)],
+    length: Option<u64>,
+    at: u64,
+) -> Value {
     // What was there at one that came early nobody had the time to use.
     let due = |l: &Level| l.ended_at == Some(l.ends_at);
     let early = !past.is_empty();
     let past = past.iter().filter(|(_, l)| l.is_none_or(due));
-    let past: Vec<_> = past.map(|(end, l)| (*end, l.map(|l| l.left_bps))).collect();
+    let past: Vec<_> = past.collect();
+    let most = |l: &Level| at_most(l, length);
+    let words = |most: bool| if most { "at most " } else { "" };
     let mut says = match past.first() {
         None if !read => format!("{limit} was not read yet."),
         None if early => format!("{limit} started over only early lately."),
         None => format!("{limit} has not started over since Spool reads it."),
         Some((_, None)) => format!("Nobody read what {limit} had left at its last reset."),
-        Some((_, Some(left))) => {
-            let left = percent(*left as f64);
-            format!("{limit} had {left} left at its last reset.")
+        Some((end, Some(l))) => {
+            let (left, most) = (percent(l.left_bps as f64), most(l));
+            let read = format!(", read {} before", span(end.saturating_sub(l.at)));
+            let read = if most { &read[..] } else { "" };
+            format!(
+                "{limit} had {}{left} left at its last reset{read}.",
+                words(most)
+            )
         }
     };
     let lately = past.iter().filter(|(end, _)| end + FOUR_WEEKS >= at);
-    let (read, unread): (Vec<_>, Vec<_>) = lately.map(|(_, left)| *left).partition(Option::is_some);
-    let average = read
-        .iter()
-        .flatten()
-        .sum::<u64>()
-        .checked_div(read.len() as u64);
+    let lately: Vec<_> = lately.map(|(_, l)| *l).collect();
+    let read: Vec<_> = lately.iter().flatten().collect();
+    let sum = read.iter().map(|l| l.left_bps).sum::<u64>();
+    let average = sum.checked_div(read.len() as u64);
+    let average_most = read.iter().any(|l| most(l));
     if let Some(average) = average {
-        let not = if average < GOAL { "" } else { "not " };
+        let not = match (average < GOAL, average_most) {
+            (true, _) => "",
+            (false, true) => "not surely ",
+            (false, false) => "not ",
+        };
         says += &format!(
-            " Over four weeks it was {} on average, which is {not}under 5%.",
+            " Over four weeks it was {}{} on average, which is {not}under 5%.",
+            words(average_most),
             percent(average as f64)
         );
     }
-    if !unread.is_empty() {
-        let all = read.len() + unread.len();
-        says += &format!(" Of {all} resets, {} had no reading.", unread.len());
+    let unread = lately.len() - read.len();
+    if unread > 0 {
+        says += &format!(" Of {} resets, {unread} had no reading.", lately.len());
     }
-    json!({"last_bps":past.first().and_then(|(_, left)| *left),"average_bps":average,
-        "under_goal":average.map(|left| left < GOAL),"read":read.len(),"unread":unread.len(),"says":says})
+    let last = past.first().and_then(|(_, l)| *l);
+    json!({"last_bps":last.map(|l| l.left_bps),"last_at_most":last.is_some_and(most),
+        "average_bps":average,"average_at_most":average_most,
+        "under_goal":average.map(|left| left < GOAL),"read":read.len(),"unread":unread,"says":says})
 }
 
 /// From each reading to the next, the latest first: since when, for how many seconds,
@@ -1344,16 +1365,24 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64, wor
         let observed = matches!(window, Window::Observed { .. });
         let length = holdings::length(pool, id).filter(|_| observed);
         let past = ended(levels, length, decides, at).into_iter();
-        let past = past.filter(|(_, l)| decides || l.is_some()).enumerate();
+        let most = |l: &Level| at_most(l, length);
+        let past = past.filter(|(_, l)| decides || l.is_some_and(|l| !most(l)));
+        let past = past.enumerate();
         let counts = |n, end| n < SHOWN || decides && end + FOUR_WEEKS >= at;
         let past = past.take_while(|(n, (end, _))| counts(*n, *end));
         let past: Vec<_> = past.map(|(_, period)| period).collect();
         // A credit ends and does not start over, and a rolling limit never does at once.
         let starts = !holdings::is_credit(pool, id) && !matches!(window, Window::Rolling { .. });
-        let resets = || at_resets(&limit, !levels.is_empty(), &past, at);
+        let resets = || at_resets(&limit, !levels.is_empty(), &past, length, at);
         row["at_resets"] = json!((decides && starts).then(resets));
         let early = |l: &Level| l.ended_at < Some(l.ends_at);
-        let left = |l: Option<&Level>| l.map_or("unknown".into(), |l| percent(l.left_bps as f64));
+        let left = |l: Option<&Level>| {
+            let Some(l) = l else {
+                return "unknown".into();
+            };
+            let words = if most(l) { "at most " } else { "" };
+            format!("{words}{}", percent(l.left_bps as f64))
+        };
         // What an early reset found was given back and not lost, so no period ended with it.
         let whole = past.iter().filter(|(_, l)| !l.is_some_and(early));
         let whole: Vec<_> = whole.take(SHOWN).map(|(_, l)| left(*l)).collect();
@@ -1388,7 +1417,7 @@ fn report(pool: &Pool, all: History, data: &mut Value, wall: fn(u64) -> u64, wor
         });
         let past = past.iter().map(|(end, l)| {
             json!({"ended_at":end,"left_bps":l.map(|l| l.left_bps),"read_at":l.map(|l| l.at),
-                "early":l.is_some_and(early)})
+                "at_most":l.is_some_and(most),"early":l.is_some_and(early)})
         });
         row["past"] = past.collect();
         row["summary"] = json!((!text.is_empty()).then(|| text.join(" ")));

@@ -24,8 +24,9 @@ const resetsOf=(s:Snapshot,a:Account):AtResets|null|undefined=>{
 /** An unread reset is left out of the average. It is never shown as zero. */
 const said=(r:AtResets|null|undefined)=>{
   if(!r||r.last_bps==null&&r.average_bps==null)return 'not read yet'
-  const last=r.last_bps==null?'last reset not read':left(r.last_bps)+' left at its last reset'
-  return r.average_bps==null?last:last+', '+left(r.average_bps)+' on average over four weeks'
+  const most=(at?:boolean)=>at?'at most ':''
+  const last=r.last_bps==null?'last reset not read':most(r.last_at_most)+left(r.last_bps)+' left at its last reset'
+  return r.average_bps==null?last:last+', '+most(r.average_at_most)+left(r.average_bps)+' on average over four weeks'
 }
 
 /** What a plan would lose goes to the queue first, and then where its person said. */

@@ -24,6 +24,13 @@ test('each plan on the leftovers page says what it left at its last reset and ov
   }
 })
 
+test('what was read long before a reset is the most that was left',async({page})=>{
+  await demo(page,{snapshot:{...snapshot,windows:{...snapshot.windows,'claude-week':{...snapshot.windows['claude-week'],at_resets:{last_bps:900,last_at_most:true,average_bps:550,average_at_most:true,under_goal:false,read:2,unread:0}}}}})
+  await visit(page,'Usage')
+  const claude=plan(page,'Claude subscription')
+  await expect(claude).toContainText('at most 9% left at its last reset, at most 6% on average over four weeks')
+})
+
 test('an unread reset is not averaged as zero',async({page})=>{
   await demo(page,{snapshot:{...snapshot,windows:{...snapshot.windows,'claude-week':{...snapshot.windows['claude-week'],at_resets:{last_bps:null,average_bps:800,under_goal:false,read:3,unread:1}}}}})
   await visit(page,'Usage')
