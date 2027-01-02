@@ -3916,11 +3916,13 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     if opts.background {
         return crate::again::background(state, &name, opts.for_seconds, false);
     }
+    let queue = Queue::new(state);
+    // The checks below can take many minutes, and a stop meanwhile is meant for this loop too.
+    let stops = queue.stop_generation()?;
     let (program, repo) = Program::load(&opts.program, pool)?;
     fs::create_dir_all(&dir)?;
     let dir = dir.canonicalize()?;
     let _guard = lock(&dir.join("lock")).context("this program is already running")?;
-    let queue = Queue::new(state);
     let mut progress = load(&dir)?;
     program.proof_fits(&progress.areas)?;
     keep_reasons(&mut progress, &queue);
@@ -4014,7 +4016,6 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let mut repair_report = None;
     let end = Instant::now() + Duration::from_secs(opts.for_seconds);
     crate::store::patient(state, opts.for_seconds);
-    let stops = queue.stop_generation()?;
     let generation = opts.stops_before.unwrap_or(stops);
     crate::again::begin((state, pool), &name, opts.for_seconds, None, generation);
     let mut looker = crate::still::Looker::new(state);

@@ -41,6 +41,37 @@ fn the_loop_goes_on_as_soon_as_a_job_ends() {
     assert!(landed && stopped == [true, true], "{landed} {stopped:?}");
 }
 
+#[test]
+fn a_loop_that_is_stopped_while_it_starts_asks_for_nothing() {
+    let f = Factory::new();
+    let (began, go) = (f.root().join("began"), f.root().join("go"));
+    let whole = format!(
+        "import os, time\nopen({began:?}, 'w').close()\nwhile not os.path.exists({go:?}):\n    time.sleep(0.01)\n"
+    );
+    fs::write(f.root().join("app/whole.py"), whole).unwrap();
+    f.commit("A check that waits");
+    let args = ["--for-seconds", "600", "--interval-seconds", "1"];
+    let mut run = f.spool(&[&["improve", "run", "improve.json"], &args[..]].concat());
+    let mut run = run.stdout(Stdio::piped()).spawn().unwrap();
+    while !began.exists() {
+        assert!(run.try_wait().unwrap().is_none());
+        sleep(Duration::from_millis(20));
+    }
+    f.json(&["queue", "stop"]);
+    fs::write(go, "").unwrap();
+    while run.try_wait().unwrap().is_none() {
+        if f.json(&["improve", "status"])["open"] != json!([]) {
+            let _ = run.kill();
+            let _ = run.wait();
+            panic!("it asked for a change after the stop");
+        }
+        sleep(Duration::from_millis(40));
+    }
+    let done = run.wait_with_output().unwrap();
+    let done: Value = serde_json::from_slice(&done.stdout).unwrap();
+    assert_eq!(done["status"], "stopped");
+}
+
 #[cfg(unix)]
 #[test]
 fn the_loop_asks_git_for_all_parts_and_commits_at_once() {
