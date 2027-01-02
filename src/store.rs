@@ -1087,7 +1087,8 @@ impl Ledger {
         ensure!(active < places, "no free slots in {}", r.group);
         ensure!(
             g.limit.saturating_sub(used) >= u64::from(r.units),
-            "quota exhausted in {}",
+            "quota exhausted in {}, a limit that does not start over; raise it in the pool, or \
+             use another worker",
             r.group
         );
         for id in pool.limits(r) {
