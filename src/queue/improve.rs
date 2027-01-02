@@ -529,8 +529,7 @@ impl Program {
         );
         let groups: BTreeSet<_> = solo(pool).map(|(_, r)| &r.group).collect();
         if groups.len() < 2 {
-            let mut more = ["codex", "claude"].into_iter();
-            let more = more.find_map(|id| crate::init::later(pool, id));
+            let more = crate::help::another(pool, &repo);
             bail!(
                 "a change is judged by a worker on another account, so enable workers on at least two{}",
                 more.map_or(String::new(), |run| format!(". `{run}` adds one"))
