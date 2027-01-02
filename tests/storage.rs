@@ -746,6 +746,61 @@ fn local_models_are_told_with_what_they_take_and_whether_the_pool_uses_them() {
 }
 
 #[test]
+fn more_local_models_than_it_lists_are_counted_and_hide_nothing_else() {
+    let place = Place::new();
+    place.stand_ins();
+    let model = |n: u64| {
+        json!({"name":format!("org/n{n}"),"keeper":"Hugging Face","bytes":n * 1_000_000_000,
+            "memory_bytes":null,"ids":[],"used_at":null,"folder":null,"prompts":false})
+    };
+    let mut models: Vec<_> = (1..=514).map(model).collect();
+    // A name that could steer a terminal is not shown, and not a reason to show none.
+    models[513]["name"] = json!("org/\u{1b}[2J");
+    let disk = json!({"left":500 * GIB,"frees":0,"models":models});
+    place.write("disk-local.json", disk.to_string());
+    let told = place.json("pool", &["storage"]);
+    let row = &told["machines"]["local"];
+    assert!(row["look"].is_object(), "{}", told["summary"]);
+    let rows = row["models"].as_array().unwrap();
+    assert_eq!((rows.len(), &row["more_models"]), (512, &json!(2)));
+    assert!(rows.iter().all(|row| row["name"] != "org/n1"));
+    let text = told["summary"].as_str().unwrap();
+    assert!(text.contains("\n  and 2 more\n"), "{text}");
+}
+
+#[test]
+fn a_model_that_worked_while_the_clock_was_ahead_did_not_work_just_now() {
+    let place = Place::new();
+    place.stand_ins();
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    let now = now.unwrap().as_secs();
+    let worked = |model: Value| {
+        let disk = json!({"left":500 * GIB,"frees":0,"models":[model]});
+        place.write("disk-local.json", disk.to_string());
+        let told = place.json("pool", &["storage"]);
+        told["machines"]["local"]["models"][0]["used_at"].clone()
+    };
+    let model = json!({"name":"big:7b","keeper":"Ollama","bytes":5_000_000_000_u64,
+        "memory_bytes":null,"ids":[],"used_at":null,"folder":null,"prompts":false});
+    let mut ran = model.clone();
+    ran["used_at"] = json!(now - 60);
+    assert_eq!(worked(ran), now - 60);
+    assert_eq!(worked(model.clone()), now - 60);
+    // What a look kept of that moment does not stay either.
+    let shelf = fs::read_dir(place.path("pool/.spool/inventory")).unwrap();
+    let mut shelf = shelf.map(|file| file.unwrap().path());
+    let shelf = shelf.find(|path| {
+        let name = path.file_name().unwrap().to_string_lossy();
+        name.starts_with("models-") && name.ends_with(".json")
+    });
+    let shelf = shelf.unwrap();
+    let mut kept: Value = serde_json::from_slice(&fs::read(&shelf).unwrap()).unwrap();
+    kept["models"][0]["used_at"] = json!(now + 30 * 86_400);
+    fs::write(&shelf, kept.to_string()).unwrap();
+    assert_eq!(worked(model), Value::Null);
+}
+
+#[test]
 fn a_peer_with_an_impossible_or_later_time_does_not_break_growth() {
     let place = Place::new();
     place.stand_ins();

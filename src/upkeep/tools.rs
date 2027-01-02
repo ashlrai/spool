@@ -163,6 +163,9 @@ pub struct Report {
 }
 impl Snapshot for Report {
     const NAME: &'static str = "software";
+    fn place(state: &Path, _: &str, host: &str) -> PathBuf {
+        fleet::of_computer(state, Self::NAME, host)
+    }
     fn observed_at(&self) -> u64 {
         self.observed_at
     }
@@ -180,18 +183,56 @@ impl Snapshot for Report {
     }
 }
 impl Report {
-    fn cache(&self, state: &Path, pool: &Pool, host: &str) -> Result<()> {
-        // A targeted check must not erase other tools or refresh their ages.
-        let mut merged = self.clone();
-        if let Ok(Some(old)) = Report::cached(state, pool, host)
-            && old.platform == self.platform
-        {
-            merged.observed_at = merged.observed_at.max(old.observed_at);
-            for (id, v) in old.tools {
-                merged.tools.entry(id).or_insert(v);
-            }
+    /// What an earlier look knew stays known unless this one knows better: tools it left out,
+    /// newer versions it did not ask for or could not hear of, and since when they wait. A
+    /// time that has not come yet is no knowledge, because the clock was ahead then.
+    fn learn(&mut self, old: Option<Self>) -> Self {
+        let mut all = old
+            .filter(|old| old.platform == self.platform)
+            .unwrap_or_else(|| Self {
+                tools: Map::new(),
+                ..self.clone()
+            });
+        if all.observed_at > now() + 300 {
+            all.observed_at = 0;
         }
-        merged.store(state, pool, host)
+        all.observed_at = all.observed_at.max(self.observed_at);
+        let come = |at: &u64| *at <= all.observed_at;
+        for row in all.tools.values_mut() {
+            row.since = row.since.filter(come);
+            row.observed_at = Some(row.observed_at).filter(come).unwrap_or(0);
+        }
+        for (id, row) in &mut self.tools {
+            row.observed_at = self.observed_at;
+            let mut since = row.since.filter(come);
+            if let Some(before) = all.tools.get(id) {
+                let same = row.current == before.current;
+                // It only looked at what is here, and a download that is gone does not wait.
+                if row.state == "installed"
+                    && same
+                    && row.manager == before.manager
+                    && !before.restarts()
+                {
+                    row.clone_from(before);
+                    continue;
+                }
+                if matches!(row.state.as_str(), "blocked" | "unknown")
+                    && (same || row.current.is_none())
+                {
+                    row.current.clone_from(&before.current);
+                    row.available = row.available.take().or_else(|| before.available.clone());
+                }
+                if row.available == before.available {
+                    since = since.or(before.since);
+                }
+            }
+            let known = row.current.as_deref().zip(row.available.as_deref());
+            let waits = row.state == "available" || known.is_some_and(|(old, new)| newer(new, old));
+            row.since = waits.then(|| since.unwrap_or(self.observed_at));
+        }
+        let looked = self.tools.iter().map(|(id, row)| (id.clone(), row.clone()));
+        all.tools.extend(looked);
+        all
     }
 }
 
@@ -255,17 +296,12 @@ fn inspect(
             "unexpected update result"
         );
     }
-    let old = Report::cached(state, pool, host).ok().flatten();
-    for (id, row) in &mut report.tools {
-        row.observed_at = report.observed_at;
-        let before = old.as_ref().and_then(|old| old.tools.get(id));
-        let before = before.filter(|before| before.available == row.available);
-        let known = row.current.as_deref().zip(row.available.as_deref());
-        let waits = row.state == "available" || known.is_some_and(|(old, new)| newer(new, old));
-        let since = row.since.or_else(|| before?.since);
-        row.since = waits.then(|| since.unwrap_or(report.observed_at));
+    let all = report.learn(Report::cached(state, pool, host).ok().flatten());
+    let saved = all.store(state, pool, host);
+    // An update that went in is no failure because this could not be saved.
+    if !matches!(mode, Probe::Apply(..)) {
+        saved?;
     }
-    report.cache(state, pool, host)?;
     Ok(report)
 }
 
@@ -289,11 +325,9 @@ pub fn inventory(state: &Path, pool: &Pool, host: &str, refresh: bool) -> Value 
 
 /// How many tools have a newer version waiting, going by saved checks alone.
 pub fn waiting(state: &Path, pool: &Pool) -> usize {
-    let Ok(sha) = hash(pool) else { return 0 };
-    fleet::machines(pool)
-        .iter()
-        .filter_map(|host| Report::open(&Report::place(state, &sha, host)).ok()?)
-        .flat_map(|report| report.tools.into_values())
+    seen(state, pool)
+        .into_iter()
+        .flat_map(|(_, report)| report.tools.into_values())
         .filter(|tool| tool.state == "available")
         .count()
 }
@@ -346,13 +380,9 @@ pub fn restart(state: &Path, pool: &Pool, allowed: &[String]) -> Result<()> {
 /// What each computer of the pool had when somebody last looked.
 pub type Seen = Vec<(String, Report)>;
 
-/// The hash of a pool takes a while with many agents, so all of them share one.
 pub fn seen(state: &Path, pool: &Pool) -> Seen {
-    let Ok(pool_sha256) = hash(pool) else {
-        return vec![];
-    };
     let read = |host: String| {
-        let report = Report::open(&Report::place(state, &pool_sha256, &host));
+        let report = Report::open(&Report::place(state, "", &host));
         Some((host, report.ok()??))
     };
     fleet::machines(pool).into_iter().filter_map(read).collect()
@@ -504,9 +534,10 @@ struct Receipt {
 }
 
 impl Receipt {
-    /// Nobody knows how it ended, so nothing repeats it.
+    /// Nobody knows how it ended, so nothing repeats it. An older Spool wrote `unknown` when
+    /// its first look failed, before it touched anything.
     fn held(&self) -> bool {
-        matches!(self.status.as_str(), "started" | "failed" | "unknown")
+        matches!(self.status.as_str(), "started" | "failed")
     }
 }
 
@@ -585,9 +616,14 @@ pub fn apply(
         if matches!(last.status.as_str(), "updated" | "observed")
             && last.from == current
             && last.to == target
+            && !asked
         {
+            let next = format!(
+                "Spool updated {tool} to {target} before. Whoever went back to {current} keeps \
+                 that until the next version. Add --now to update it again."
+            );
             return Ok(
-                json!({"status":"already_attempted","host":host,"tool":tool,"attempt":last}),
+                json!({"status":"already_attempted","host":host,"tool":tool,"attempt":last,"next":next}),
             );
         }
     }

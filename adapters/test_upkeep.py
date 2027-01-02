@@ -270,6 +270,20 @@ class UpkeepTests(unittest.TestCase):
         fetch.assert_not_called()
         invoke.assert_not_called()
 
+    def test_an_update_whose_first_look_fails_touched_nothing(self):
+        attempt = ("--expect-current", "2.1.345", "--expect-available", "2.1.346")
+        slow = subprocess.TimeoutExpired("claude", 8)
+        for broken, detail in (
+            (patch.object(u, "discover", side_effect=slow), "check_failed"),
+            (patch.object(u, "wait", return_value=(set(), set())), "check_incomplete"),
+        ):
+            with broken, patch.object(u, "apply") as update:
+                seen = self.cli("--tool", "claude", "--check")["claude"]
+                row = self.cli("--tool", "claude", "--apply", *attempt)["claude"]
+            self.assertEqual((seen["state"], seen["detail"]), ("unknown", detail))
+            self.assertEqual((row["state"], row["detail"]), ("blocked", detail))
+            update.assert_not_called()
+
     def test_cli_expectations_are_checked_before_any_mutation(self):
         for before, after in [("2.1.344", "2.1.346"), ("2.1.345", "2.1.347")]:
             with (
