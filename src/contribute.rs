@@ -6,7 +6,7 @@ use crate::{
     models::name,
     prices,
     prove::beside,
-    queue::improve::{Hub, code, seen, unlinked},
+    queue::improve::{Hub, code, patience, seen, unlinked},
     sandbox, service,
     spec::{self, Map, Pool, Reply, Request, hash},
     storage,
@@ -211,7 +211,7 @@ impl<'a> GitHub<'a> {
         let mut cmd = Hub::command(self.cwd, argv)?;
         cmd.env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", transport::git_null());
-        let out = transport::run(cmd, &[], GITHUB_MS, ANSWER).context(failed)?;
+        let out = transport::run(cmd, &[], patience(argv, GITHUB_MS), ANSWER).context(failed)?;
         ensure!(out.success, failed);
         Ok(out.stdout)
     }

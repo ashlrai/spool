@@ -35,9 +35,23 @@ const RETRY: Duration = Duration::from_secs(300);
 /// loop has one thread, so each of those who ask would hold up all other work once more.
 static SILENT: Mutex<BTreeMap<PathBuf, Instant>> = Mutex::new(BTreeMap::new());
 const NO_ANSWER: &str = "GitHub gives no answer.";
+/// How long a transfer may take on a slow line. One that brings nothing ends long before, see
+/// `Hub::command`.
+const TRANSFER_MS: u64 = 60 * 60 * 1000;
+/// What Git and `ssh` say when they ended one for that.
+const STALLED: [&str; 2] = ["Operation too slow", "Timeout, server"];
 /// The project on GitHub that a loop is about, for the folder with all its worktrees. In a clone
 /// of a fork, `gh` takes the project that it was forked from unless somebody names one.
 static ABOUT: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
+
+/// How long a call to GitHub may take, where `usual` is enough for each that only asks.
+pub(crate) fn patience(argv: &[&str], usual: u64) -> u64 {
+    let moves = match argv {
+        ["gh", what @ ..] => what.starts_with(&["repo", "clone"]),
+        _ => argv.iter().any(|word| ["fetch", "push"].contains(word)),
+    };
+    if moves { TRANSFER_MS } else { usual }
+}
 
 /// Bring what this commit has and a clone made with `--filter` lacks. Git gets it only when it
 /// needs it, and then as Spool, whom a private project does not know. Here it asks as the person.
@@ -1100,9 +1114,14 @@ impl<'a> Hub<'a> {
             gh_call(whose, argv, input)
         } else {
             let time = if short { 20_000 } else { 120_000 };
+            let time = patience(argv, time);
             transport::heard(Self::command(whose, argv)?, input, time, 8 << 20)
         };
-        if asks && out.as_ref().is_err_and(transport::late) {
+        let silent_there = match &out {
+            Ok((out, why)) => !out.success && STALLED.iter().any(|said| why.contains(said)),
+            Err(error) => transport::late(error),
+        };
+        if asks && silent_there {
             silent().insert(whose.dir().into(), Instant::now() + RETRY);
             bail!(NO_ANSWER);
         }
@@ -1169,6 +1188,8 @@ impl<'a> Hub<'a> {
         command
             .envs(transport::GUARD_ENV)
             .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_HTTP_LOW_SPEED_LIMIT", "1")
+            .env("GIT_HTTP_LOW_SPEED_TIME", "120")
             .env("GH_PROMPT_DISABLED", "1")
             .env("NO_COLOR", "1")
             .env("GIT_ATTR_NOSYSTEM", "1");
@@ -3475,6 +3496,40 @@ mod tests {
         git(&["remote", "set-url", "origin", "hub:ann/app"])?;
         goes_to(&tree, "origin")?;
         assert_eq!(told(&tree, "gh")?, None);
+        Ok(())
+    }
+
+    /// On a slow line the same part was loaded again every few minutes, and nothing landed.
+    #[test]
+    fn a_transfer_may_take_long_and_ends_when_nothing_arrives() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let git = |args: &[&str]| transport::project_git(dir.path(), args, &[], None);
+        git(&["init", "-q"])?;
+        for argv in [
+            &["git", "fetch", "--quiet", "origin"][..],
+            &["git", "push", "--quiet", "origin"],
+            &["git", "-C", "x", "-c", "a=b", "fetch", "origin"],
+            &["gh", "repo", "clone", "acme/app"],
+        ] {
+            assert_eq!(patience(argv, 5), TRANSFER_MS, "{argv:?}");
+            let command = Hub::command(dir.path(), argv)?;
+            let has = |name: &str, is: &str| {
+                let mut all = command.get_envs();
+                all.any(|(key, value)| key == name && value.is_some_and(|value| value == is))
+            };
+            assert!(has("GIT_HTTP_LOW_SPEED_LIMIT", "1") && has("GIT_HTTP_LOW_SPEED_TIME", "120"));
+            let mut args = command.get_args().filter_map(|arg| arg.to_str());
+            let alive = args.any(|arg| {
+                arg.starts_with("core.sshCommand=ssh ") && arg.contains("ServerAliveInterval")
+            });
+            assert!(alive || argv[0] == "gh", "{command:?}");
+        }
+        for argv in [
+            &["git", "ls-remote", "origin"][..],
+            &["gh", "pr", "view", "7"],
+        ] {
+            assert_eq!(patience(argv, 5), 5, "{argv:?}");
+        }
         Ok(())
     }
 

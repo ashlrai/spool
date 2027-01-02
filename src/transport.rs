@@ -903,7 +903,8 @@ fn git_defaults() -> Vec<String> {
         "-c".into(),
         "gc.auto=0".into(),
         "-c".into(),
-        "core.sshCommand=ssh".into(),
+        // A connection that is gone does not end by itself while Git waits for an answer.
+        "core.sshCommand=ssh -oServerAliveInterval=15 -oServerAliveCountMax=4".into(),
         "-c".into(),
         "core.pager=cat".into(),
         "-c".into(),

@@ -360,6 +360,8 @@ fn what_does_not_go_out_says_why_and_since_when() {
     let there = "https://op:hunter2@github.com/acme/app/";
     let none = format!("fatal: unable to access '{there}': Could not resolve host: github.com");
     let denied = "Warning: Permanently added a host.\nremote: Permission to acme/app.git denied.";
+    let slow = "error: RPC failed; curl 28 Operation too slow. Less than 1 bytes/sec transferred the last \
+                120 seconds";
     for (tool, script, says) in [
         (
             "git",
@@ -371,6 +373,11 @@ fn what_does_not_go_out_says_why_and_since_when() {
             "git",
             refused("push", denied),
             "`git push` failed: Permission to acme/app.git denied.",
+        ),
+        (
+            "git",
+            refused("push", slow),
+            "GitHub gives no answer.",
         ),
         (
             "gh",
