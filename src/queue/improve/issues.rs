@@ -157,19 +157,26 @@ struct Wish {
     unsure: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     parts: Vec<Part>,
+    /// The areas of its next parts that the program does not have now.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    gone: BTreeSet<String>,
     /// Why nobody can begin with it. A person has to say where it belongs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     why: Option<String>,
 }
 
 impl Wish {
+    /// The area that the next part is in line for.
+    fn in_line(&self) -> Option<&String> {
+        let mut next = parts::ready(&self.parts).into_iter();
+        next.find_map(|at| Some(&self.parts[at].area).filter(|area| !self.gone.contains(*area)))
+    }
+
     /// Whether nothing happens any more until the person says something.
     fn asks(&self) -> bool {
         let works = |part: &Part| part.made.works();
         self.why.is_some()
-            || !self.parts.is_empty()
-                && parts::ready(&self.parts).is_empty()
-                && !self.parts.iter().any(works)
+            || !self.parts.is_empty() && self.in_line().is_none() && !self.parts.iter().any(works)
     }
 
     fn status(&self) -> String {
@@ -180,11 +187,13 @@ impl Wish {
             return SORTS.into();
         }
         let landed = parts::counted(&self.parts);
-        let next = parts::ready(&self.parts);
-        match next.first() {
+        match (self.in_line(), self.gone.first()) {
             _ if self.parts.iter().any(|part| part.made.works()) => format!("{WORKS} {landed}"),
-            Some(at) => format!("{LINES_UP}{}. {landed}", self.parts[*at].area),
-            None => parts::stands(&self.parts, parts::IDEA),
+            (Some(area), _) => format!("{LINES_UP}{area}. {landed}"),
+            (None, Some(area)) => format!(
+                "{landed} The next one is for {area}, and there is no such area any more. Bring it back, or drop the idea and say the rest once more."
+            ),
+            (None, None) => parts::stands(&self.parts, parts::IDEA),
         }
     }
 }
@@ -235,6 +244,17 @@ impl Tracker {
     /// The person says now where a wish belongs, or wants it no more.
     pub fn settle(&mut self, at: u64) -> Option<String> {
         self.wishes.remove(&at).map(|wish| wish.text)
+    }
+
+    /// The parts for this area that nobody has begun are for another one now.
+    pub fn moves(&mut self, area: &str, heir: &str) {
+        let issues = self.issues.values_mut().map(|issue| &mut issue.parts);
+        let wishes = self.wishes.values_mut().map(|wish| &mut wish.parts);
+        for part in issues.chain(wishes).flatten() {
+            if part.area == area && part.free() {
+                part.area = heir.into();
+            }
+        }
     }
 
     pub fn wishes(&self) -> usize {
@@ -1187,10 +1207,13 @@ fn wishes(
         }
     }
     tracker.wishes.retain(|_, wish| !parts::landed(&wish.parts));
-    for (at, wish) in &tracker.wishes {
+    for (at, wish) in &mut tracker.wishes {
+        wish.gone.clear();
         for index in parts::ready(&wish.parts) {
             let area = &wish.parts[index].area;
-            if program.area(area).is_some() {
+            if program.area(area).is_none() {
+                wish.gone.insert(area.clone());
+            } else {
                 let idea = Idea {
                     text: wish.text.clone(),
                     at: Some(at / NANO),
@@ -1470,7 +1493,7 @@ pub fn step(p: &mut Round, watch: &mut Watch, held: bool) -> Result<bool> {
     if let Some(of) = unsorted
         && !held
         && !p.progress.tracker.sorting()
-        && p.affords(u64::from(p.program.attempts) + 4)
+        && p.affords_with(u64::from(p.program.attempts) + 2, 1)
         && match of {
             Of::Issue(number) => begin(p, watch, number, false)?,
             Of::Wish(_) => true,

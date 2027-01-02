@@ -652,6 +652,9 @@ struct Progress {
     /// Why nothing can land at the moment, whatever it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     trouble: Option<String>,
+    /// Why nothing new begins, since the budget is used up and all that it paid for is over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spent: Option<String>,
     /// The project's last commit, if it fails checks and the loop goes on without it, and which.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     left_aside: Option<(String, String)>,
@@ -1462,24 +1465,64 @@ impl Round<'_> {
         track.is_some_and(|track| track.failing.is_some())
     }
 
+    /// What the budget has left beside a verdict on each change that needs one to land.
+    fn left(&self) -> u64 {
+        let verdict = |c: &&Change| c.state == State::Writing && self.program.before(&c.area);
+        let verdicts = self.progress.log.iter().filter(verdict).count() as u64;
+        let kept = self.progress.granted.saturating_add(2 * verdicts);
+        self.program.budget.saturating_sub(kept)
+    }
+
     /// Whether the budget has this much left after judging what nobody was asked
     /// to judge yet.
     fn affords(&self, units: u64) -> bool {
-        let (mut each, mut all) = (0_u64, 0);
+        self.affords_with(units, 0)
+    }
+
+    fn affords_another(&self) -> bool {
+        self.affords_with(self.program.attempts.into(), 1)
+    }
+
+    /// The same after judging so many `more` changes as well.
+    fn affords_with(&self, units: u64, more: usize) -> bool {
+        // One call reads many changes, but only those that the same workers may judge.
+        let call = |change: &Change| {
+            let judges = self.judges(change);
+            (!judges.is_empty()).then(|| (judges, change.first_judge.is_some()))
+        };
+        // And one that is judged before it lands has a call to itself.
+        let mut areas = self.program.areas.iter();
+        let alone = more * usize::from(areas.any(|area| self.program.before(&area.id)));
+        let (mut calls, mut written) = (BTreeSet::new(), more - alone);
         for change in &self.progress.log {
-            let before = self.program.before(&change.area);
-            if before && change.state == State::Writing {
-                each += 2;
-            } else if !before && change.state.open() || change.unread() && change.judge.is_none() {
-                // One call reads many of these.
-                all = 2;
+            let after = change.state.open() && !self.program.before(&change.area);
+            if after && change.state == State::Writing {
+                written += 1;
+            } else if after || change.unread() && change.judge.is_none() {
+                calls.extend(call(change));
             }
         }
-        self.progress
-            .granted
-            .saturating_add(each + all)
-            .saturating_add(units)
-            <= self.program.budget
+        // Nobody knows yet on which accounts those are written.
+        let by = |id: &String| Change {
+            by: Some(id.clone()),
+            ..Change::default()
+        };
+        let all = solo(self.pool).filter_map(|(id, _)| call(&by(id)));
+        let all: BTreeSet<_> = all.filter(|one| !calls.contains(one)).collect();
+        calls.extend(all.into_iter().take(written));
+        2 * (calls.len() + alone) as u64 + units <= self.left()
+    }
+
+    /// What to say once the budget is used up and nothing that it paid for is under way.
+    fn spent(&self) -> Option<String> {
+        let need = u64::from(self.program.attempts) + 2;
+        let (granted, budget) = (self.progress.granted, self.program.budget);
+        let open = self.progress.log.iter().any(|c| c.state.open()) || look::waits(self);
+        (!open && !self.affords_another()).then(|| {
+            format!(
+                "The budget is too small for another change: {granted} of {budget} units are granted, and one more needs {need}. Raise `budget` in the program and start the loop again"
+            )
+        })
     }
 
     /// How many places of plans nobody uses and no change waits for. What such a plan has
@@ -1626,7 +1669,7 @@ impl Round<'_> {
             if out >= self.cap()? {
                 return self.rescue();
             }
-            if !self.affords(u64::from(self.program.attempts) + 2) {
+            if !self.affords_another() {
                 return Ok(None);
             }
             return self.pick(None, Want::All);
@@ -1643,7 +1686,7 @@ impl Round<'_> {
         if more && (self.program.backlog.is_some() || self.idle()? == 0) {
             return self.rescue();
         }
-        if !self.affords(u64::from(self.program.attempts) + 2) {
+        if !self.affords_another() {
             return Ok(None);
         }
         self.pick(None, if more { Want::Sure } else { Want::All })
@@ -1657,9 +1700,7 @@ impl Round<'_> {
         let unsound = self.unsound()?.is_some();
         let waits = |c: &Change| unsound && c.state == State::Landing;
         let mends = |c: &Change| c.heals && c.state.open() && !waits(c);
-        if self.progress.log.iter().any(mends)
-            || !self.affords(u64::from(self.program.attempts) + 2)
-        {
+        if self.progress.log.iter().any(mends) || !self.affords_another() {
             return Ok(None);
         }
         let mut left = usize::MAX;
@@ -1778,7 +1819,8 @@ impl Round<'_> {
             let areas = self.program.areas.iter().rev();
             let heir = areas.max_by_key(has).filter(|area| has(area) > 0);
             let had = track.strands();
-            if let Some(heir) = heir.filter(|_| !track.ideas.is_empty()) {
+            if let Some(heir) = heir {
+                self.progress.tracker.moves(id, &heir.id);
                 moved.push((heir.id.clone(), std::mem::take(&mut track.ideas)));
             }
             track.lost = heir.is_none();
@@ -1786,6 +1828,7 @@ impl Round<'_> {
                 eprintln!("area {id} is gone. {LOST}");
             }
         }
+        moved.retain(|(_, ideas)| !ideas.is_empty());
         for (heir, ideas) in moved {
             let own = &mut self.progress.areas.entry(heir).or_default().ideas;
             own.splice(0..0, ideas);
@@ -2081,9 +2124,15 @@ impl Round<'_> {
                 }),
                 false => format!("Add a test in {tests} that fails without your change and passes with it."),
             };
+            // Without the change only that module stays of the file.
+            let own = |name: &String| name.ends_with(".rs") && area.files.contains(name);
+            let within = match !heals && area.tests.iter().any(own) {
+                true => " What only tests need, such as an import, a helper or a method, goes into their module below `#[cfg(test)]` and not among the code.",
+                false => "",
+            };
             format!(
                 "{size}\n\
-                 {test}\n\
+                 {test}{within}\n\
                  Start your brief with one plain sentence of at most 70 characters saying what the project does now, such as \"Resume a paused job after the computer restarts\". It becomes the commit title. Then say which input or state went wrong before."
             )
         });
@@ -3446,7 +3495,8 @@ fn tell_blocked_context(report: &mut Value, q: &Queue, progress: &Progress, pool
     let rows = blocked_routes(q, progress, pool);
     // Like the look at blocked ones, this one reads only so many.
     let few = out(progress).count() <= 32;
-    if let Some(why) = few.then(|| stuck(q, progress)).flatten() {
+    let why = few.then(|| stuck(q, progress)).flatten();
+    if let Some(why) = why.or_else(|| progress.spent.clone()) {
         report["stuck"] = json!(why);
     }
     // The improvement phase is still writing, but it is not an active writer.
@@ -3610,6 +3660,12 @@ fn view(
         "issues":progress.tracker.view(), "trouble":progress.trouble,
         "trial":progress.trials.told(),
     });
+    if let Some(spent) = &progress.spent
+        && progress.tracker.waiting() > 0
+        && report["issues"]["why"].is_null()
+    {
+        report["issues"]["why"] = json!(spent);
+    }
     let resting = |t: &Track| {
         t.missing.is_some() || t.failing.is_some() || t.ideas.is_empty() && t.tried >= ANGLES.len()
     };
@@ -3713,9 +3769,10 @@ pub(crate) fn loops(state: &Path) -> Vec<Value> {
     let row = |folder: fs::DirEntry| {
         let (name, dir) = (folder.file_name(), folder.path());
         let p = load(&dir).ok()?;
+        let wanted = p.tracker.waiting() + waiting(&dir, &p).unwrap_or(0);
         Some(json!({
             "id":name.to_str()?, "trouble":p.trouble, "delivery":p.delivery, "broken":unmended(&p),
-            "left_aside":p.left_aside,
+            "left_aside":p.left_aside, "spent":p.spent.filter(|_| wanted > 0),
             "repeats":p.delivery.repeats(&dir.join("tree")),
             "works":running(&dir) && !dir.join("paused").exists(), "longest":p.longest.needs(),
             "sessions":p.tracker.offers.need_someone(&dir),
@@ -4090,11 +4147,13 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     if opts.background {
         return crate::again::background(state, &name, opts.for_seconds, false);
     }
+    let queue = Queue::new(state);
+    // The checks below can take many minutes, and a stop meanwhile is meant for this loop too.
+    let stops = queue.stop_generation()?;
     let (program, repo) = Program::load(&opts.program, pool)?;
     fs::create_dir_all(&dir)?;
     let dir = dir.canonicalize()?;
     let _guard = lock(&dir.join("lock")).context("this program is already running")?;
-    let queue = Queue::new(state);
     let mut progress = load(&dir)?;
     program.proof_fits(&progress.areas)?;
     keep_reasons(&mut progress, &queue);
@@ -4204,20 +4263,20 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     let mut repair_report = None;
     let end = Instant::now() + Duration::from_secs(opts.for_seconds);
     crate::store::patient(state, opts.for_seconds);
-    let stops = queue.stop_generation()?;
     let generation = opts.stops_before.unwrap_or(stops);
     crate::again::begin((state, pool), &name, opts.for_seconds, None, generation);
     let mut looker = crate::still::Looker::new(state);
     let mut context_receipts = BTreeMap::new();
     let mut context_noted = BTreeSet::new();
     let (mut waited, mut told) = (None, None);
+    // Whether it has said that its budget is used up.
+    let mut poor = false;
     // Until which commit this run has read what merges left out.
     let mut merges: Option<String> = None;
-    let need = u64::from(p.program.attempts) + 2;
     let status = loop {
         crate::again::alive();
         // Whoever compares the hours of two versions has to know that before it does.
-        if p.paused()? || !p.affords(need) {
+        if p.paused()? || !p.affords_another() {
             p.progress.idle_at = now();
             p.save()?;
         }
@@ -4446,6 +4505,11 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         }
         trial::count(&mut p.progress);
         p.progress.forget();
+        p.progress.spent = p.spent();
+        if let Some(spent) = p.progress.spent.as_ref().filter(|_| !poor) {
+            eprintln!("{spent}");
+            poor = true;
+        }
         p.save()?;
         if queue.stop_generation()? != generation {
             break "stopped";
@@ -4461,16 +4525,25 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
             || p.progress.tracker.sorting()
             || p.progress.log.iter().any(|c| c.state.open())
             || look::waits(&p);
+        // What landed can wait for `every_minutes`, and nobody else would send it.
+        let later = !busy && p.progress.delivery.later(&p.tree);
         // Even when paused, there may be more issues or repairs to check later.
-        if !moved
+        let done = !moved
             && !busy
             && !held
-            && (time_is_up || p.program.issues.is_none() && next_repair.is_none())
-        {
+            && (time_is_up || p.program.issues.is_none() && next_repair.is_none());
+        if done && !later {
             break "resting";
         }
         if time_is_up {
-            break if held && !busy { "paused" } else { "working" };
+            break if held && !busy && !later {
+                "paused"
+            } else {
+                "working"
+            };
+        }
+        if done && watch.hurry() {
+            continue;
         }
         // Whoever starts both needs a moment for the second.
         let waits = stuck(&queue, &p.progress);
@@ -4536,12 +4609,6 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     out["status"] = json!(status);
     if let Some(goes_on) = goes_on {
         out["goes_on"] = goes_on;
-    }
-    if status == "resting" && !p.affords(need) {
-        eprintln!(
-            "the budget is too small for another change: {} of {} units are granted, and one more needs {need}. Raise `budget` in the program to go on",
-            p.progress.granted, p.program.budget
-        );
     }
     // Jobs wait in the queue until a consumer runs them.
     out["workers_running"] = json!(queue.consumer_active()?);

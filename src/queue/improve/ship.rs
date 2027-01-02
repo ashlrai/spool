@@ -222,7 +222,7 @@ pub struct Ship {
     #[serde(default = "into")]
     pub(super) into: String,
     /// Begin a request at most this often, and only once the last one is merged.
-    /// Changes in between go out together.
+    /// Changes in between go out together. Once nothing else is left to do, they wait no longer.
     #[serde(default = "often")]
     #[schemars(range(max = 10080))]
     every_minutes: u64,
@@ -416,6 +416,32 @@ impl Out {
     }
 }
 
+/// What fails here although no log points at a change that is left. To find that one takes many
+/// tries, so it runs beside all else. Nothing goes out before it is over.
+#[derive(Clone, Serialize, Deserialize)]
+struct Blame {
+    base: String,
+    head: String,
+    /// Each check that fails, and what it says.
+    checks: Vec<(String, String)>,
+    /// What came out of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    found: Option<Out>,
+}
+
+impl Blame {
+    fn look(self, tree: Tree) -> JoinHandle<Result<Option<Out>>> {
+        crate::transport::apart(move || {
+            for (id, said) in &self.checks {
+                if let Some(change) = culprit(&tree, &self.base, &self.head, id)? {
+                    return Ok(Some(Out::found(change, id, said)));
+                }
+            }
+            Ok(None)
+        })
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Red {
     names: Vec<String>,
@@ -508,6 +534,10 @@ pub struct Delivery {
     again: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     search: Option<Search>,
+    /// What searches sent that are over. It stays on the branch there until something else goes
+    /// out, and is nobody else's work.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tried: Vec<String>,
     /// What was not sent with the rest. It stays on the branch here until the
     /// rest is merged.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -528,9 +558,15 @@ pub struct Delivery {
     /// What they had there when a search found none of our changes to blame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     in_vain: Option<String>,
+    /// The newest change here that this request has. What landed since goes out with the next
+    /// one, so this one only gets smaller until all of it passes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    newest: Option<String>,
     /// When the rest last failed here with nobody to blame, and what it was made of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     unsent: Option<(u64, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    blame: Option<Blame>,
     merged: u64,
     /// Merged commits that wait until a judge has read what is new in them, and
     /// what was wrong is repaired. The oldest comes first.
@@ -596,6 +632,17 @@ impl Delivery {
         self.why = Some(said);
     }
 
+    fn end_search(&mut self) {
+        let steps = self.search.take().map(|search| search.steps);
+        let steps = steps.into_iter().flatten();
+        self.tried.extend(steps.filter(|step| !step.is_empty()));
+    }
+
+    /// The changes that were left out.
+    fn gone(&self) -> Vec<String> {
+        self.out.iter().map(|out| out.change.clone()).collect()
+    }
+
     /// How long a step that failed waits for its next try. GitHub is mostly back in a moment.
     /// Where it is not, each wait is as long as the trouble so far.
     fn pause(&self, now: u64) -> Duration {
@@ -608,6 +655,40 @@ impl Delivery {
         if !self.out.iter().any(|out| out.change == one.change) {
             self.out.push(one);
         }
+    }
+
+    /// Says what fails here without a change to blame, unless a repair came to nothing before.
+    fn nobody(&mut self, checks: &[(String, String)], so: &str) {
+        let last = self.red.as_ref().and_then(|red| red.repair.as_ref());
+        self.why = last.and_then(|repair| repair.why.clone()).or_else(|| {
+            let names: Vec<_> = checks.iter().map(|(id, _)| id.as_str()).collect();
+            Some(format!("{} still fails here. {so}", names.join(", ")))
+        });
+    }
+
+    /// Nothing goes out with what fails now. Where that is `new`, the change that it fails with is
+    /// looked for.
+    fn ask(
+        &mut self,
+        base: &str,
+        head: &str,
+        checks: Vec<(String, String)>,
+        state: String,
+        new: bool,
+    ) -> Option<String> {
+        let so = if new { LOOKING } else { NOBODY };
+        self.nobody(&checks, so);
+        self.unsent = Some((store::now(), state));
+        self.blame = new.then(|| Blame {
+            base: base.into(),
+            head: head.into(),
+            checks,
+            found: None,
+        });
+        self.stage = Stage::Failing;
+        self.end_search();
+        self.again = true;
+        None
     }
 
     /// Count the time in which GitHub had no computer for its checks.
@@ -627,9 +708,9 @@ impl Delivery {
     }
 
     /// Whether we pushed this commit, for a request or a search.
-    pub(super) fn sent(&self, commit: &String) -> bool {
-        let mut searches = self.search.iter();
-        self.commit == *commit || searches.any(|search| search.steps.contains(commit))
+    pub(super) fn sent(&self, commit: &str) -> bool {
+        let steps = self.search.iter().flat_map(|search| &search.steps);
+        commit == self.commit || steps.chain(&self.tried).any(|step| step == commit)
     }
 
     /// The number of our open request.
@@ -663,16 +744,31 @@ impl Delivery {
         self.held.is_some()
     }
 
+    /// Whether something landed here that no request has had yet.
+    fn more(&self, tree: &Tree) -> Result<bool> {
+        let made = tree.made(&format!("{}..HEAD", self.there))?;
+        Ok(!made.is_empty() && !tree.within("HEAD", &self.commit)?)
+    }
+
+    /// Whether that goes out by itself, if only later. What failed for more than the lack of a
+    /// connection needs a person first.
+    pub(super) fn later(&self, tree: &Tree) -> bool {
+        !self.there.is_empty() && !self.held() && !self.stuck && self.more(tree).unwrap_or(false)
+    }
+
     /// The record, and in the words of its commits what waits and what went
     /// out last, or only how many those are.
     pub(super) fn view(&self, tree: &Tree, words: bool) -> Value {
         let own = Self {
             search: None,
+            tried: vec![],
             out: vec![],
             sent: vec![],
             red: None,
             theirs: None,
+            newest: None,
             unsent: None,
+            blame: None,
             seen: None,
             rewritten: vec![],
             ..self.clone()
@@ -782,12 +878,15 @@ pub struct Watch {
     then: Option<(String, JoinHandle<Result<bool>>)>,
     /// A search on this computer, and what was sent when it began.
     here: Option<(String, JoinHandle<Result<Option<Search>>>)>,
+    blame: Option<JoinHandle<Result<Option<Out>>>>,
     /// All checks of what was sent, because none ran there.
     all: Option<(String, JoinHandle<Result<bool>>)>,
     /// What was sent and failed, and its repair while that runs.
     mend: Option<(String, Option<Mending>)>,
     /// When the checks of the branch that requests go to are looked at again.
     there: Option<Instant>,
+    /// The next request does not wait for `every_minutes`.
+    hurry: bool,
 }
 type Mending = JoinHandle<Result<Vec<u8>>>;
 
@@ -938,6 +1037,18 @@ fn still_fails(id: &str) -> String {
     format!("{id} still fails here after leaving changes out")
 }
 
+/// The first change with which a check fails on this computer. None if it fails
+/// without all of them, or if what it fails with is not ours to take back.
+fn culprit(tree: &Tree, base: &str, head: &str, id: &str) -> Result<Option<String>> {
+    let only = [id.to_owned()];
+    let fails = |commit: &str| Ok(!tree.failing(commit, &only)?.is_empty());
+    let Some(change) = tree.first(base, head, &fails)? else {
+        return Ok(None);
+    };
+    let text = tree.text(&["show", "-s", "--format=%B", &change])?;
+    Ok(text.contains("\nSpool-Job: ").then_some(change))
+}
+
 /// What stands before the issues that only the changes of another Spool close.
 const THEIRS: &str = "Another Spool put changes here, too.";
 
@@ -963,10 +1074,20 @@ pub struct Seen<'a> {
 }
 
 impl Watch {
+    /// Nothing else is left to do, so what waits goes out now. False if it was told already.
+    pub fn hurry(&mut self) -> bool {
+        if self.hurry {
+            return false;
+        }
+        (self.hurry, self.next) = (true, None);
+        true
+    }
+
     /// Whether nothing of it runs now.
     pub fn quiet(&self) -> bool {
         self.then.is_none()
             && self.here.is_none()
+            && self.blame.is_none()
             && self.all.is_none()
             && !self.mend.as_ref().is_some_and(|(_, run)| run.is_some())
     }
@@ -975,6 +1096,7 @@ impl Watch {
     pub fn finished(&self) -> bool {
         self.then.as_ref().is_some_and(|(_, run)| run.is_finished())
             || self.here.as_ref().is_some_and(|(_, run)| run.is_finished())
+            || self.blame.as_ref().is_some_and(JoinHandle::is_finished)
             || self.all.as_ref().is_some_and(|(_, run)| run.is_finished())
             || self
                 .mend
@@ -1005,6 +1127,8 @@ impl<'a> Seen<'a> {
     }
 }
 
+const LOOKING: &str = "Looking for the change to blame";
+const NOBODY: &str = "No single change is to blame. Nothing was sent";
 const NO_GH: &str =
     "`gh` is missing. Get it from https://cli.github.com, then run `gh auth login`.";
 
@@ -1950,12 +2074,32 @@ impl<'a> Hub<'a> {
         Ok(true)
     }
 
+    /// Send all that is ready.
     fn send(&self, d: &mut Delivery) -> Result<()> {
-        if self.held(d)? {
+        if d.blame.is_none() {
+            d.newest = None;
+        }
+        self.send_less(d)
+    }
+
+    /// Once something was left out, send only the rest of the same changes.
+    fn send_less(&self, d: &mut Delivery) -> Result<()> {
+        if d.blame.is_some() || self.held(d)? {
             return Ok(());
         }
         let (seen, left) = self.prepare(d)?;
-        let mut head = self.rest(d)?;
+        // What somebody else added to it is on our branch now, on top of all.
+        if d.out.is_empty() || seen.as_ref().is_some_and(|commit| !d.sent(commit)) {
+            d.newest = None;
+        }
+        let newest = self.tree.head()?;
+        let mut head = self.same(d, &d.gone())?;
+        let range = format!("{}..{head}", self.there());
+        if d.newest.is_some() && self.tree.made(&range)?.is_empty() {
+            // Nothing of it is left, so the others take its place.
+            d.newest = None;
+            head = self.rest(d)?;
+        }
         if let Some(red) = &d.red {
             let already = !d.commit.is_empty()
                 && !self
@@ -1970,7 +2114,9 @@ impl<'a> Hub<'a> {
                 head = checked;
             }
         }
-        self.send_head(d, &head, seen.as_deref())
+        self.send_head(d, &head, seen.as_deref())?;
+        d.newest.get_or_insert(newest);
+        Ok(())
     }
 
     /// Prove the remainder before asking GitHub to check it again.
@@ -1994,7 +2140,7 @@ impl<'a> Hub<'a> {
             && *had == state(&head)?
         {
             d.stage = Stage::Failing;
-            d.search = None;
+            d.end_search();
             d.again = true;
             return Ok(None);
         }
@@ -2002,7 +2148,7 @@ impl<'a> Hub<'a> {
             let failing = self.tree.delivery_checks(&head, ids)?;
             if failing.is_empty() {
                 if self.brought_back(d)? {
-                    head = self.rest(d)?;
+                    head = self.same(d, &d.gone())?;
                     continue;
                 }
                 return Ok(Some(head));
@@ -2010,6 +2156,11 @@ impl<'a> Hub<'a> {
             let fixes = failing.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
             let fixes = checks::mends(&self.tree.dir, &fixes)?;
             if !fixes.is_empty() {
+                if d.newest.take().is_some() {
+                    // That goes on top of all that is here.
+                    head = self.same(d, &d.gone())?;
+                    continue;
+                }
                 let patch = self.tree.mended(&head, &fixes)?;
                 if !patch.is_empty() {
                     let tree = self.tree.beside("delivery", &head)?;
@@ -2038,17 +2189,12 @@ impl<'a> Hub<'a> {
             let wrong = failing
                 .iter()
                 .find(|(id, _)| d.out.iter().any(|out| out.guessed(id)));
-            if let Some((id, said)) = wrong {
-                let with = |out: &Out| !out.guessed(id);
-                let out: Vec<_> = d.out.iter().filter(|out| with(out)).collect();
-                let out: Vec<_> = out.iter().map(|out| out.change.clone()).collect();
-                let whole = self.tree.without(&base, &out)?;
-                if let Some(change) = self.culprit(&base, &whole, id)? {
-                    d.out.retain(with);
-                    d.exclude(Out::found(change, id, said));
-                    head = self.rest(d)?;
-                    continue;
-                }
+            if let Some(wrong) = wrong {
+                d.out.retain(|out| !out.guessed(&wrong.0));
+                let whole = self.same(d, &d.gone())?;
+                let state = state(&whole)?;
+                let new = known.as_ref() != Some(&state);
+                return Ok(d.ask(&base, &whole, vec![wrong.clone()], state, new));
             }
             let n = d.out.len();
             for (id, said) in &failing {
@@ -2075,40 +2221,13 @@ impl<'a> Hub<'a> {
                 }
             }
             if d.out.len() == n {
-                // One wrong change hides the next one that fails the same check, and here no log
-                // points at it.
-                let mut hidden = None;
+                // One wrong change can hide the next one that fails the same check, and a request
+                // that no longer fits comes here before anything was found.
                 let state = state(&head)?;
-                let new = n > 0 && known.as_ref() != Some(&state);
-                d.unsent = Some((store::now(), state));
-                for (id, said) in failing.iter().filter(|_| new) {
-                    if let Some(change) = self.culprit(&base, &head, id)? {
-                        hidden = Some((id, said, change));
-                        break;
-                    }
-                }
-                if let Some((id, said, change)) = hidden {
-                    d.exclude(Out::found(change, id, said));
-                }
+                let new = known.as_ref() != Some(&state);
+                return Ok(d.ask(&base, &head, failing, state, new));
             }
-            if d.out.len() == n {
-                let last = d.red.as_ref().and_then(|red| red.repair.as_ref());
-                d.why = last.and_then(|repair| repair.why.clone()).or_else(|| {
-                    Some(format!(
-                        "{} still fails here after leaving changes out. Nothing was sent",
-                        failing
-                            .iter()
-                            .map(|(id, _)| id.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ))
-                });
-                d.stage = Stage::Failing;
-                d.search = None;
-                d.again = true;
-                return Ok(None);
-            }
-            head = self.rest(d)?;
+            head = self.same(d, &d.gone())?;
         }
     }
 
@@ -2124,7 +2243,7 @@ impl<'a> Hub<'a> {
             if d.out.iter().any(|other| one.shares(other)) {
                 let others = d.out.iter().map(|out| &out.change);
                 let others: Vec<_> = others.filter(|c| **c != one.change).cloned().collect();
-                let with = self.tree.without(&self.there(), &others)?;
+                let with = self.same(d, &others)?;
                 if self.tree.delivery_checks(&with, &one.here)?.is_empty() {
                     d.out.remove(at);
                     // They proved it without this one.
@@ -2138,18 +2257,6 @@ impl<'a> Hub<'a> {
             d.out[at].proven = true;
         }
         Ok(false)
-    }
-
-    /// The first change with which a check fails on this computer. None if it fails
-    /// without all of them, or if what it fails with is not ours to take back.
-    fn culprit(&self, base: &str, head: &str, id: &str) -> Result<Option<String>> {
-        let only = [id.to_owned()];
-        let fails = |commit: &str| Ok(!self.tree.failing(commit, &only)?.is_empty());
-        let Some(change) = self.tree.first(base, head, &fails)? else {
-            return Ok(None);
-        };
-        let text = self.tree.text(&["show", "-s", "--format=%B", &change])?;
-        Ok(text.contains("\nSpool-Job: ").then_some(change))
     }
 
     fn send_head(&self, d: &mut Delivery, head: &str, seen: Option<&str>) -> Result<()> {
@@ -2183,7 +2290,7 @@ impl<'a> Hub<'a> {
         }
         let open = self.pull(&[], branch, "open", Some(self.target()))?;
         let before = open.as_ref().and_then(|open| open["body"].as_str());
-        let ours = seen.is_some_and(|seen| d.sent(&seen.to_owned()));
+        let ours = seen.is_some_and(|seen| d.sent(seen));
         let (title, body) = self.words(&made, before.unwrap_or_default(), ours);
         if let Some(open) = open {
             d.number = open["number"].as_u64();
@@ -2217,6 +2324,7 @@ impl<'a> Hub<'a> {
         d.why = None;
         d.again = false;
         d.search = None;
+        d.tried.clear();
         d.unchecked = !self.tree.elsewhere;
         d.queued = false;
         Ok(())
@@ -2289,7 +2397,7 @@ impl<'a> Hub<'a> {
     fn refresh(&self, d: &Delivery, head: &str, before: &Value) -> Result<()> {
         let made = self.tree.made(&format!("{}..{head}", self.there()))?;
         let before = before.as_str().unwrap_or_default();
-        let (title, body) = self.words(&made, before, d.sent(&head.to_owned()));
+        let (title, body) = self.words(&made, before, d.sent(head));
         let number = d.number.context("missing number")?.to_string();
         self.text(
             &[
@@ -2326,8 +2434,19 @@ impl<'a> Hub<'a> {
 
     /// The branch without what was left out, as the commit that goes out.
     fn rest(&self, d: &Delivery) -> Result<String> {
-        let out: Vec<_> = d.out.iter().map(|out| out.change.clone()).collect();
-        self.tree.without(&self.there(), &out)
+        self.tree.without(&self.there(), &d.gone())
+    }
+
+    /// The branch without these, and without what landed here since the request began.
+    fn same(&self, d: &Delivery, out: &[String]) -> Result<String> {
+        let (there, head) = (self.there(), self.tree.head()?);
+        if let Some(newest) = &d.newest
+            && self.within(newest, &head)?
+            && !self.tree.made(&format!("{newest}..{head}"))?.is_empty()
+        {
+            return self.tree.beside("delivery", newest)?.without(&there, out);
+        }
+        self.tree.without(&there, out)
     }
 
     /// Why nothing of a request is left.
@@ -2359,7 +2478,7 @@ impl<'a> Hub<'a> {
         // It is nothing new.
         d.commit = rest;
         d.stage = Stage::Closed;
-        d.search = None;
+        d.end_search();
         d.red = None;
         d.why = Some(why.into());
         Ok(())
@@ -2568,7 +2687,7 @@ impl<'a> Hub<'a> {
         for one in out {
             d.exclude(one);
         }
-        self.send(d)
+        self.send_less(d)
     }
 
     /// What to try to find the change that these checks fail with. None when
@@ -3069,19 +3188,19 @@ impl<'a> Hub<'a> {
             .as_str()
             .is_some_and(|branch| branch != d.branch(self.tree));
         let head = now["headRefOid"].as_str().unwrap_or_default();
-        let sent =
-            || head == d.commit || d.search.iter().any(|s| s.steps.iter().any(|c| c == head));
         let moved = match (now["url"].as_str(), &d.url) {
             (Some(url), Some(ours)) => !url.eq_ignore_ascii_case(ours),
             _ => false,
         };
-        other || moved && !sent()
+        other || moved && !d.sent(head)
     }
 
     /// Forget a request that is not ours, so the next step opens one of our own.
     fn leave_foreign(&self, d: &mut Delivery) {
         d.stage = Stage::Idle;
-        (d.number, d.url, d.search, d.red, d.why) = (None, None, None, None, None);
+        d.newest = None;
+        d.end_search();
+        (d.number, d.url, d.red, d.why) = (None, None, None, None);
         (d.again, d.queued) = (false, false);
         d.commit.clear();
     }
@@ -3113,8 +3232,9 @@ impl<'a> Hub<'a> {
         d.stage = Stage::Idle;
         d.queued = false;
         d.why = None;
-        d.search = None;
+        d.end_search();
         d.red = None;
+        d.newest = None;
         self.landed(d, commit);
         Ok(true)
     }
@@ -3168,7 +3288,7 @@ impl<'a> Hub<'a> {
             _ => bail!("GitHub gave no state for the pull request"),
         }
         let head = now["headRefOid"].as_str().context("missing commit")?;
-        if !d.sent(&head.to_owned()) {
+        if !d.sent(head) {
             self.fetch_target()?;
             self.fetch(d.branch(self.tree))?;
             if self.shares(d, head, Some(&now))? {
@@ -3189,7 +3309,7 @@ impl<'a> Hub<'a> {
                 }
             }
             self.fetch_target()?;
-            self.send(d)?;
+            self.send_less(d)?;
             return Ok(None);
         }
         let all = now["statusCheckRollup"].as_array();
@@ -3202,7 +3322,7 @@ impl<'a> Hub<'a> {
                 let there = self.fetch(branch)?;
                 if there.as_ref().is_some_and(|c| d.sent(c)) {
                     self.push(branch, &d.commit, there.as_deref(), &[])?;
-                    d.search = None;
+                    d.end_search();
                     d.at = store::now();
                 } else {
                     self.send(d)?;
@@ -3299,7 +3419,7 @@ impl<'a> Hub<'a> {
                 if self.narrow(d, None).is_ok() {
                     return Ok(None);
                 }
-                d.search = None;
+                d.end_search();
             }
             d.stage = Stage::Failing;
             return Ok(Some((*first).clone()));
@@ -3341,7 +3461,7 @@ impl<'a> Hub<'a> {
                     // The queue gave it back, because a check failed together with what
                     // landed before it. Taken in, that shows on the request itself.
                     self.fetch_target()?;
-                    self.send(d)?;
+                    self.send_less(d)?;
                 }
             }
             return Ok(None);
@@ -3542,6 +3662,30 @@ fn found(d: &mut Delivery, watch: &mut Watch) {
     }
 }
 
+/// Take in which change is to blame, waiting for the search if it still runs.
+fn blamed(d: &mut Delivery, watch: &mut Watch) {
+    let Some(run) = watch.blame.take() else {
+        return;
+    };
+    let found = run.join();
+    let Some(blame) = d.blame.take() else {
+        return;
+    };
+    match found {
+        Ok(Ok(Some(found))) => {
+            let found = Some(found);
+            d.blame = Some(Blame { found, ..blame });
+        }
+        Ok(Ok(None)) => d.nobody(&blame.checks, NOBODY),
+        // It says nothing about the changes, so the next look begins again.
+        Ok(Err(error)) => {
+            eprintln!("no search for the change to blame: {error:#}");
+            d.unsent = None;
+        }
+        Err(_) => d.unsent = None,
+    }
+}
+
 /// Whether everything is checked on GitHub before it is merged. That counts
 /// until a request got no checks there, and once it is clear that it goes to GitHub.
 pub fn checked(program: &Program, progress: &super::Progress, tree: &Path) -> bool {
@@ -3565,6 +3709,9 @@ fn take_finished(d: &mut Delivery, dir: &Path, watch: &mut Watch) {
         .is_some_and(|(_, run)| run.is_finished())
     {
         found(d, watch);
+    }
+    if watch.blame.as_ref().is_some_and(JoinHandle::is_finished) {
+        blamed(d, watch);
     }
     if watch.all.as_ref().is_some_and(|(_, run)| run.is_finished()) {
         tried(d, watch);
@@ -3594,6 +3741,7 @@ pub fn drain(dir: &Path, progress: &mut super::Progress, watch: &mut Watch) -> b
 pub fn finish(dir: &Path, progress: &mut super::Progress, watch: &mut Watch) {
     ended(&mut progress.delivery, dir, watch);
     found(&mut progress.delivery, watch);
+    blamed(&mut progress.delivery, watch);
     tried(&mut progress.delivery, watch);
     // The next run repairs it again.
     if let Some((_, Some(run))) = watch.mend.take() {
@@ -3659,7 +3807,8 @@ pub fn anew(
                         change.commit = new;
                     }
                 }
-                (d.held, d.why, d.search, d.red) = (None, None, None, None);
+                d.end_search();
+                (d.held, d.why, d.red) = (None, None, None);
                 d.out.clear();
                 if d.stage == Stage::Checking {
                     // The open request still has the old ones, so this goes out at once.
@@ -3727,9 +3876,20 @@ pub fn step(
     };
     let due = watch.next.is_none_or(|t| Instant::now() >= t);
     let due = due || watch.mend.as_ref().is_some_and(mended);
-    if due {
+    if d.red.is_none() {
+        d.blame = None;
+    }
+    let found = d.blame.take_if(|blame| blame.found.is_some());
+    if due || found.is_some() {
         watch.next = Some(Instant::now() + LOOK);
         let failed = (|| {
+            if let Some(found) = found.and_then(|blame| blame.found) {
+                d.exclude(found);
+                d.unsent = None;
+                hub.fetch_target()?;
+                hub.send_less(&mut d)?;
+                return Ok(None);
+            }
             if let (Some(commit), None) = (&d.then, &watch.then) {
                 watch.then = Some((commit.clone(), hub.then(commit, dir)?));
             }
@@ -3758,8 +3918,7 @@ pub fn step(
                 return Ok(None);
             }
             let head = tree.head()?;
-            let made = tree.made(&format!("{}..{head}", hub.there()))?;
-            let new = !made.is_empty() && !hub.within(&head, &d.commit)?;
+            let new = d.more(tree)?;
             let behind = !hub.within(&hub.there(), &head)?;
             let failing = d.stage == Stage::Failing;
             // A pending repair still owns its retry and timeout path. If a
@@ -3795,7 +3954,8 @@ pub fn step(
                 || old
                 || failing && (new || behind)
                 || new && d.theirs.as_ref().is_some_and(Red::mended)
-                || new && store::went_by(d.at, ship.every_minutes * 60, store::now())
+                || new
+                    && (watch.hurry || store::went_by(d.at, ship.every_minutes * 60, store::now()))
             {
                 hub.send(&mut d)?;
             } else if failing {
@@ -3862,6 +4022,9 @@ pub fn step(
             }
         }
     }
+    if let (Some(blame), None) = (&d.blame, &watch.blame) {
+        watch.blame = Some(blame.clone().look(tree.clone()));
+    }
     sooner(&mut watch.next, d.red.as_ref());
     sooner(&mut watch.there, d.theirs.as_ref());
     if !d.due.is_empty() {
@@ -3892,6 +4055,7 @@ pub fn step(
     if d.at != progress.delivery.at {
         d.sent.push(d.at);
         (d.queued_seconds, d.queued_at) = (None, None);
+        watch.hurry = false;
     }
     // A repair that nobody waits for any more is not begun.
     let had = [&progress.delivery.red, &progress.delivery.theirs];

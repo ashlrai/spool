@@ -29,7 +29,7 @@ mod away;
 mod draft;
 pub(crate) use alone::alone;
 pub(crate) use away::{Said, There, elsewhere, serve, there};
-pub(crate) use draft::{aside, begins, language, one_of, page};
+pub(crate) use draft::{aside, begins, language, one_of, page, tests};
 
 pub(crate) const FILE: &str = "checks.json";
 const DAY: u64 = 86_400;
@@ -686,7 +686,7 @@ impl Source<'_> {
         // also those that a sparse checkout left out, and which did not change. Each look
         // has a copy to itself, so none waits for another or sees its files.
         fs::create_dir_all(self.memory.join("objects"))?;
-        let dir = tempfile::tempdir()?;
+        let dir = Folder::new()?;
         let index = dir.path().join("index");
         self.copy_index(&index)?;
         let mut set = vec![
@@ -824,7 +824,7 @@ impl Source<'_> {
         if !self.contents(lists)?.values().any(odd) {
             return Ok(files);
         }
-        let room = tempfile::tempdir()?;
+        let room = Folder::new()?;
         let index = room.path().join("index");
         self.git_on(&index, &[], &["read-tree", tree], &[], 1 << 16)?;
         let own = self.in_another_form(&files, Some(&index))?;
@@ -3027,6 +3027,12 @@ fn run_on(
     });
     let changed = Condvar::new();
     let (before, habits) = (habits.clone(), Mutex::new(habits));
+    // The higher, the sooner. What was tried once waits, and nothing can begin without a build.
+    let turn = |task: &Task| match task {
+        Task::Again(..) => -1.0,
+        Task::Check(check, _) => before.get(&check.id).map_or(f64::MAX, |h| h.seconds),
+        Task::Build(..) => f64::INFINITY,
+    };
     let builds = Mutex::new(vec![]);
     let run = |check: &Check, gets: &Files, kept: Option<&Shared>, limit: u64| {
         let limit = until.map_or(limit, |end| limit.min(left(end)).max(1));
@@ -3282,6 +3288,8 @@ fn run_on(
                         let at = if again { 0 } else { b.open.len() };
                         b.open.insert(at, task);
                     }
+                    // What another build lets begin can take longer than these.
+                    b.open.sort_by(|a, b| turn(a).total_cmp(&turn(b)));
                     if over || b.over {
                         b.end();
                     }

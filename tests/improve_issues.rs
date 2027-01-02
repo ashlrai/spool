@@ -2105,6 +2105,62 @@ fn your_own_idea_for_several_areas_lands_part_by_part() {
 
 #[cfg(unix)]
 #[test]
+fn a_part_of_your_idea_goes_on_in_the_area_that_has_its_files_now() {
+    let f = split(
+        &issue(12, "Something else", &["d"]),
+        json!([
+            {"area":"a","what":"Let value return one in a.py."},
+            {"area":"b","what":"Let value return one in b.py.","after":[1]}
+        ]),
+    );
+    f.issues(&[]);
+    f.json(&["improve", "idea", "Let value say one everywhere."]);
+    let mut stands = String::new();
+    for _ in 0..12 {
+        f.turns(1);
+        stands = ideas(&f)[0]["status"].as_str().unwrap().to_owned();
+        if stands.contains("1 of 2") {
+            break;
+        }
+    }
+    assert!(stands.contains("1 of 2"), "{stands}");
+    // Nobody has the file, so it is not in line for anything.
+    let file = f.root().join("improve.json");
+    let program: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let with = |change: &dyn Fn(&mut Vec<Value>)| {
+        let mut program = program.clone();
+        change(program["areas"].as_array_mut().unwrap());
+        fs::write(&file, program.to_string()).unwrap();
+        f.turns(2);
+    };
+    with(&|areas| areas.retain(|area| area["id"] != "b"));
+    let idea = ideas(&f).remove(0);
+    let status = idea["status"].as_str().unwrap();
+    assert!(
+        status.contains("for b, and there is no such area"),
+        "{idea}"
+    );
+    assert_eq!(idea["asks"], true);
+    let asks = |f: &Factory| {
+        let inbox = f.json(&["inbox"]);
+        let all = inbox["entries"].as_array().unwrap();
+        all.iter().filter(|entry| entry["kind"] == "idea").count()
+    };
+    assert_eq!(asks(&f), 1);
+    // Another area has it.
+    with(&|areas| {
+        let area = areas.iter_mut().find(|area| area["id"] == "b");
+        area.unwrap()["id"] = json!("sums");
+    });
+    for _ in 0..6 {
+        f.turns(1);
+    }
+    assert_eq!(ideas(&f), Vec::<Value>::new());
+    assert_eq!(asks(&f), 0);
+}
+
+#[cfg(unix)]
+#[test]
 fn an_idea_that_fits_nowhere_asks_where_it_belongs() {
     let f = with_issues(&[]);
     f.sorts("none");
@@ -2186,6 +2242,51 @@ fn an_issue_waits_when_its_area_is_gone() {
     fs::write(file, other.replace("\"mean\"", "\"sums\"")).unwrap();
     f.pass();
     assert_eq!(f.waits(12), "It fits no area. Add a label that names one.");
+}
+
+/// With `issues` the loop goes on when its budget is used up, because that is no reason to end it.
+#[cfg(unix)]
+#[test]
+fn a_loop_that_goes_on_without_a_budget_says_why_nothing_begins() {
+    let f = with_issues(&[issue(12, "An empty list fails", &["mean"])]);
+    let budget = |units: u64| {
+        let file = f.root().join("improve.json");
+        edit(&file, |program| program["budget"] = json!(units));
+    };
+    budget(2);
+    let said = "0 of 2 units are granted, and one more needs 3. Raise `budget`";
+    let log = f.root().join("said");
+    let args = ["--for-seconds", "600", "--interval-seconds", "1"];
+    let mut run = f.spool(&[&["improve", "run", "improve.json"], &args[..]].concat());
+    let mut run = run.stderr(fs::File::create(&log).unwrap()).spawn().unwrap();
+    let end = Instant::now() + Duration::from_secs(180);
+    while !fs::read_to_string(&log).unwrap().contains(said) {
+        if Instant::now() > end || run.try_wait().unwrap().is_some() {
+            let _ = run.kill();
+            panic!("{}", fs::read_to_string(&log).unwrap());
+        }
+        sleep(Duration::from_millis(40));
+    }
+    // It looks again each second.
+    sleep(Duration::from_secs(3));
+    f.json(&["queue", "stop"]);
+    assert!(run.wait().unwrap().success());
+    let all = fs::read_to_string(&log).unwrap();
+    assert_eq!(all.matches(said).count(), 1, "{all}");
+
+    let inbox = || f.json(&["inbox"])["entries"].to_string();
+    let status = f.json(&["improve", "status"]);
+    assert_eq!(f.waits(12), "In line for mean.");
+    for why in [&status["issues"]["why"], &status["stuck"]] {
+        assert!(why.as_str().unwrap().contains(said), "{status}");
+    }
+    assert!(inbox().contains(said), "{}", inbox());
+    // With more it goes on, and nobody hears of it any more.
+    budget(90);
+    f.pass();
+    let status = f.json(&["improve", "status"]);
+    assert_eq!(status["issues"]["why"], Value::Null);
+    assert!(!status.to_string().contains(said) && !inbox().contains(said));
 }
 
 #[cfg(unix)]

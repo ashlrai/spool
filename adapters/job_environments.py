@@ -130,6 +130,8 @@ class Machine:
         if action not in self.open():
             late = action in (IN_DOUBT[self.asked] if self.doubt else ALLOWED[self.state])
             raise Refused(self.over() if late else "out_of_order")
+        # After no answer it is the same step once more, and the owner gave the result up already.
+        giving_up = giving_up or action == "destroy" and self.giving_up
         require(not giving_up or action == "destroy" and self.waiting, "nothing_to_lose")
         require(action != "destroy" or not self.waiting or giving_up, "result_not_collected")
         self.asked, self.doubt, self.giving_up = action, False, giving_up
@@ -186,8 +188,8 @@ class Machine:
             "state": "uncertain" if self.doubt else self.state, "machine": self.id, "asked": self.asked,
             "ends_at": self.ends_at(), "uncollected": self.request["job"] if self.waiting else None,
             "lost": self.lost, "next": self.next(),
-            # A destroy that would lose the result needs `--lose-result`, so it is not offered here.
-            "allowed": [step for step in self.open() if step != "destroy" or not self.waiting],
+            # A destroy that would lose the result needs `--lose-result` once, so it is not offered before.
+            "allowed": [step for step in self.open() if step != "destroy" or not self.waiting or self.giving_up],
         }
 
     def take(self, event):

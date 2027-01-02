@@ -101,6 +101,19 @@ The test sits the exam with stand-ins and the real engine:
 cd bench && SPOOL_BIN=../target/debug/spool python3 -B -m unittest test_leader
 ```
 
+## Put the improvement loop through a storm
+
+```sh
+cargo build
+python3 -B bench/storm.py --seconds 600
+```
+
+The loop works on a small project, with a stand-in for GitHub and two for agents. Nobody is asked and nothing leaves your computer. Agents crash, answer nonsense or send a change that is wrong. People push to the same files, and open, edit, close or take the issues that the loop works on, and some of these need changes in several places. GitHub fails now and then, and Spool is killed about every 15 seconds. Then all is calm, and the loop may send what is left.
+
+Every change adds one function with its own name, so the report can say what became of it. `faults` lists what must not be: a change that was lost or got in twice, a wrong one that got in, a good one that was blamed for a check or left out because of what others added, an issue that was closed without its change, and a loop that does not come to rest. With one of these the script ends with 1 and keeps its folder. With an even `--seed` the loop can find a bad change on your computer, and with an odd one only on GitHub, which takes longer. The seed also says how `main` takes a request: as it is, only with its newest commit, or through a merge queue that gives some of them back. The same seed gives the same weather, but never the same moments.
+
+[A workflow](../.github/workflows/storm.yml) runs two storms of 15 minutes each day, and opens an issue with what it finds.
+
 ## Time a first proven change
 
 [Issue #108](https://github.com/ashlrai/spool/issues/108) measures the time

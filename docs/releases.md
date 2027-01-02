@@ -483,12 +483,23 @@ starts it by hand. From another branch it only tries and reports nothing.
 
 ### Prepare a draft
 
-To see a release before it is public, take these steps of the script yourself:
+To prepare a release for review without publishing it:
 
-1. Raise the version in the files of `VERSIONED`, say in `CHANGELOG.md` what is new, push
-   that to `main` and wait for its checks.
-2. Tag the commit `vX.Y.Z` and push the tag.
-3. Under **Actions → Draft release** choose **Run workflow**, then `main` and the tag. The
-   tag has to be on the newest commit of `main`. If a draft for that tag exists, delete it
-   first, or the run fails at its very end.
-4. Look at the files of the draft. Then publish it on its page, or let the script do that.
+1. On a branch, raise the version in the files listed by `VERSIONED` in
+   `release/publish.py` and write the reviewed entry in `CHANGELOG.md`. Do not run the
+   publisher to prepare the branch: it also changes worker trust lists, pushes and publishes.
+   Review any new worker or fence digest separately; preparing the version does not authorize
+   a change to those lists.
+2. Open a pull request to `main` and let the protected merge queue land it after the required
+   checks. Record the actual resulting main commit's full SHA. Wait for its own successful
+   `Verify` main push run, including the full Linux, Interface, macOS and Windows checks.
+   A pull request or merge-group run is not the release check.
+3. While that reviewed commit is still the latest `main`, under **Actions → Draft release**
+   choose **Run workflow**, select `main`, and enter the stable version (such as `vX.Y.Z`)
+   and the exact commit SHA. If main has moved, stop and choose a newly reviewed and verified
+   current commit; do not change the requested SHA to an unreviewed one. There is no need to
+   create a tag first. If a tag or draft already exists, inspect it rather than moving the tag
+   or deleting the draft.
+4. Review the unpublished draft's exact source commit, packages, checksums, provenance and
+   signing status. Publishing is a separate approval; preparing or building a draft does
+   not publish it.

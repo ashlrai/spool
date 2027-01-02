@@ -146,9 +146,16 @@ and writing, but do not hide your files.
 
 The check runs once without the change, before anybody hears of it, and once with it. For Spool
 it is [`spool check`](checks.md). Elsewhere it is `cargo test --locked`, `go test ./...`,
-`npm test`, `python3 -m pytest` or `make test`, whichever the
-project has first, or what you write after `--`. It has
-no network and 30 minutes.
+`npm test`, `python3 -m pytest` or `make test`, whichever the project has first. In any other
+project it is the first command for tests that `spool check --write --list` finds there, such as
+`python3 -m unittest` or `bundle exec rake test`, and then `make check`. Or it is what you write
+after `--`. It has no network and 30 minutes.
+
+What Cargo and Go need for it is loaded before, into a folder of its own that goes away again
+afterwards. It comes only from crates.io or through the usual proxy of Go. That happens away from
+the settings of the project, and starts nothing of it or of a package. A project that takes
+something straight from a repository gets none of this. Whoever said yes to `--weekly` before
+Spool could do it says so again to allow it.
 
 A check says less if the change also changed what it runs. So the pull request names each file
 in which it did that, such as `package.json` or `pytest.ini`, and each test that was there and

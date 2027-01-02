@@ -2,10 +2,12 @@
 
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import urllib.error
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -132,6 +134,40 @@ class VerifiedCommentTests(unittest.TestCase):
         ok = ci_verified.upsert_pr_comment("ashlrai/spool", "123", "body", "tok", opener=opener)
         self.assertFalse(ok)
 
+    def test_the_queue_merges_only_a_commit_that_passed_by_itself(self):
+        def run(*answers):
+            left, asked, waits = list(answers), [], []
+
+            def opener(req, timeout=20):
+                asked.append(req.full_url)
+                answer = left.pop(0)
+                if isinstance(answer, Exception):
+                    raise answer
+                return FakeResponse({"check_runs": answer})
+
+            return ci_verified.alone("ashlrai/spool", "abc", "tok", opener=opener, sleep=waits.append), asked, waits
+
+        def ended(how, at=1):
+            return {"id": at, "status": "completed", "conclusion": how}
+
+        runs = {"id": 2, "status": "in_progress", "conclusion": None}
+        end, asked, waits = run([ended("success")])
+        self.assertEqual((end, waits), ("success", []))
+        self.assertIn("/commits/abc/check-runs?check_name=Verified", asked[0])
+        # GitHub knows nothing of it yet, then it runs, and once there is no answer.
+        end, _, waits = run([], [runs], urllib.error.URLError("gone"), [ended("success", 2)])
+        self.assertEqual((end, len(waits)), ("success", 3))
+        # The newest one counts.
+        self.assertEqual(run([ended("failure", 2), ended("success")])[0], "failure")
+        self.assertEqual(run([runs, ended("success")], [ended("cancelled", 2)])[0], "cancelled")
+        end, _, waits = run(*[[runs]] * 99)
+        self.assertEqual((end, sum(waits)), ("", 600))
+
+        text = (TESTS_DIR.parent / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        verified = text[text.index("\n  verified:"):]
+        self.assertIn('ci_verified.py --alone "$(git rev-parse HEAD^2)"', verified)
+        self.assertIn("checks: read", verified)
+
     def test_one_issue_is_open_while_main_is_red(self):
         def run(results, known):
             calls = []
@@ -156,6 +192,66 @@ class VerifiedCommentTests(unittest.TestCase):
         self.assertEqual(run(["success", "skipped"], [mine]), [("PATCH", "7", "closed", None)])
         # A run that somebody stopped says nothing about `main`.
         self.assertEqual(run(["success", "cancelled"], [mine]), [])
+
+    def test_a_green_push_does_not_close_what_the_daily_run_found(self):
+        # Every day one of the four Macs failed, and the next push closed the issue about it.
+        issues = []
+
+        def request(url, token, *, method="GET", payload=None, opener=None):
+            if method == "POST":
+                issues.append({"number": len(issues) + 1, "state": "open", **payload})
+            elif method == "PATCH":
+                issues[int(url.rpartition("/")[2]) - 1].update(payload)
+            return [issue for issue in issues if issue["state"] == "open"]
+
+        def run(event, results, number=1, attempt=1, workflow="ashlrai/spool/.github/workflows/ci.yml@refs/heads/main"):
+            needs = {name: {"result": result} for name, result in results.items()}
+            env = {"GITHUB_EVENT_NAME": event, "GITHUB_REPOSITORY": "ashlrai/spool", "GITHUB_RUN_ID": "1",
+                   "GITHUB_SHA": "a" * 40, "GITHUB_TOKEN": "tok", "NEEDS": json.dumps(needs),
+                   "GITHUB_WORKFLOW_REF": workflow, "GITHUB_RUN_NUMBER": str(number),
+                   "GITHUB_RUN_ATTEMPT": str(attempt)}
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(ci_verified, "_request", request), \
+                    mock.patch.object(ci_verified, "fetch_failed_jobs", lambda *_: []):
+                ci_verified.main([])
+            return [(issue["title"], issue["state"]) for issue in issues]
+
+        daily = "Repair the daily check of main on a Mac"
+        failed = {"mac": "success", "mac_daily": "failure", "linux": "skipped"}
+        passed = {"mac": "success", "mac_daily": "success", "linux": "skipped"}
+        opened = [(daily, "open"), ("Repair main", "open")]
+        self.assertEqual(run("schedule", failed, 4), [(daily, "open")])
+        self.assertEqual(run("push", {"linux": "success"}), [(daily, "open")])
+        self.assertEqual(run("push", {"linux": "failure"}), opened)
+        before = issues[0].copy()
+        # Earlier reruns never replace or close a newer daily failure.
+        self.assertEqual(run("schedule", failed, 3, 99), opened)
+        self.assertEqual(run("schedule", passed, 3, 99), opened)
+        self.assertEqual(issues[0], before)
+        for missing in ({"mac": "success"}, {"mac": "success", "mac_daily": "skipped"},
+                        {"mac": "skipped", "mac_daily": "success"},
+                        {"mac": "success", "mac_daily": "cancelled"}):
+            self.assertEqual(run("schedule", missing, 5), opened)
+        self.assertEqual(run("schedule", passed, 0), opened)
+        self.assertEqual(run("schedule", passed, 5, workflow="other"), opened)
+        # A later attempt of the same daily run can clear that run's failure.
+        self.assertEqual(run("schedule", passed, 4, 2), [(daily, "closed"), ("Repair main", "open")])
+        self.assertEqual(run("push", {"linux": "success"}), [(daily, "closed"), ("Repair main", "closed")])
+        # A new day's failure, then a newer day's pass.
+        self.assertEqual(run("schedule", failed, 6)[-1], (daily, "open"))
+        self.assertEqual(run("schedule", passed, 7)[-1], (daily, "closed"))
+
+    def test_daily_issue_with_unknown_order_is_left_for_review(self):
+        calls = []
+
+        def opener(req, timeout=20):
+            calls.append(req.get_method())
+            return FakeResponse([{"number": 5, "body": ci_verified.DAILY}])
+
+        for results in ({"success"}, {"failure"}):
+            calls.clear()
+            ci_verified.tell_main("ashlrai/spool", ci_verified.MARKER, results, "tok", (3, 1), opener=opener)
+            self.assertEqual(calls, ["GET"])
 
     def test_a_failure_in_the_merge_queue_is_told_on_the_request(self):
         self.assertEqual(ci_verified.queued("refs/heads/gh-readonly-queue/main/pr-123-0a1b2c"), "123")

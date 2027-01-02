@@ -194,7 +194,7 @@ pub fn open(log: &[Change]) -> Vec<Value> {
 
 /// Whether a judge will still say something about what landed.
 pub fn waits(p: &Round) -> bool {
-    let affordable = p.affords(0);
+    let affordable = p.left() >= 2;
     let mut unread = p.progress.log.iter().filter(|c| c.unread());
     unread.any(|c| affordable || c.judge.is_some())
 }
@@ -236,7 +236,7 @@ pub fn ask(p: &mut Round) -> Result<bool> {
             || pile.len() >= MANY
             || first.is_some_and(|at| crate::store::went_by(at, WAIT, now()));
         // GitHub is asked only when somebody could begin.
-        if out || !due || !p.affords(0) || p.awake(&judges).is_empty() {
+        if out || !due || p.left() < 2 || p.awake(&judges).is_empty() {
             continue;
         }
         let Some(judges) = p.readers(judges) else {

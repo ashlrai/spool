@@ -26,16 +26,41 @@ pub(super) struct Tree {
     pub(super) hosts: Vec<String>,
 }
 
-/// Settles each file that clashes in this index where both sides only add lines at one place of
-/// it and both belong there. False if one of them does more, or if none clashes.
+/// Settles each file that clashes in this index where one side only adds something that stands by
+/// itself. False if both do more in one of them, or if none clashes.
 fn keep_both(dir: &Path, index: &Path) -> Result<bool> {
+    let all = settled(dir, Some(index), land::both_fit)?;
+    let Some(all) = all.into_iter().collect::<Option<Vec<_>>>() else {
+        return Ok(false);
+    };
+    put_in(dir, Some(index), &all)?;
+    Ok(!all.is_empty())
+}
+
+/// Puts these contents into an index.
+fn put_in(dir: &Path, index: Option<&Path>, entries: &[String]) -> Result<()> {
+    for entry in entries {
+        let args = ["update-index", "--cacheinfo", entry];
+        let done = transport::project_git(dir, &args, &[], index)?;
+        ensure!(done.success, "cannot settle a conflict");
+    }
+    Ok(())
+}
+
+/// Each file that clashes in this index, with what `fit` makes of what was there and both sides.
+/// None for one that it cannot settle, or that only one side still has.
+fn settled(
+    dir: &Path,
+    index: Option<&Path>,
+    fit: fn(&str, &str, &str) -> Result<Option<String>>,
+) -> Result<Vec<Option<String>>> {
     let said = |args: &[&str], input: &[u8]| {
-        let out = transport::project_git(dir, args, input, Some(index))?;
+        let out = transport::project_git(dir, args, input, index)?;
         ensure!(out.success, "cannot read both sides of a conflict");
         Ok(out.stdout)
     };
     let Ok(listed) = String::from_utf8(said(&["ls-files", "--unmerged", "-z"], &[])?) else {
-        return Ok(false);
+        return Ok(vec![None]);
     };
     let mut clash: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
     for row in listed.split_terminator('\0') {
@@ -44,26 +69,27 @@ fn keep_both(dir: &Path, index: &Path) -> Result<bool> {
         let side = what.next().zip(what.next()).context("its content")?;
         clash.entry(name).or_default().push(side);
     }
-    for (name, sides) in &clash {
+    let one = |(name, sides): (&str, Vec<(&str, &str)>)| {
         // Where one side made it or took it away, there are only two. A link or another
         // repository has no lines.
         let file = sides.iter().all(|(mode, _)| mode.starts_with("100"));
         let ([(_, base), (mode, one), (_, two)], true) = (&sides[..], file) else {
-            return Ok(false);
+            return Ok(None);
         };
         let text = |blob| said(&["cat-file", "blob", blob], &[]).map(String::from_utf8);
         let (Ok(base), Ok(one), Ok(two)) = (text(base)?, text(one)?, text(two)?) else {
-            return Ok(false);
+            return Ok(None);
         };
-        let Some((both, _)) = land::both_add(&base, &one, &two)? else {
-            return Ok(false);
+        let Some(both) = fit(&base, &one, &two)? else {
+            return Ok(None);
         };
         let blob = said(&["hash-object", "-w", "--stdin"], both.as_bytes())?;
-        let blob = String::from_utf8(blob)?;
-        let entry = format!("{mode},{},{name}", blob.trim());
-        said(&["update-index", "--cacheinfo", &entry], &[])?;
-    }
-    Ok(!clash.is_empty())
+        Ok(Some(format!(
+            "{mode},{},{name}",
+            String::from_utf8(blob)?.trim()
+        )))
+    };
+    clash.into_iter().map(one).collect()
 }
 
 /// The checks that the project's latest commits fail by themselves, and how that is said.
@@ -2237,6 +2263,70 @@ pub(super) mod tests {
         let (shared, also) = (long.read("shared"), long.read("also"));
         assert!(shared.contains("theirs 30\n") && shared.contains("line ten\n"));
         assert!(also.contains("theirs 30\n") && also.contains("line 50\n"));
+        Ok(())
+    }
+
+    #[test]
+    fn what_landed_below_a_change_that_is_taken_out_stays() -> Result<()> {
+        let long = Long::new()?;
+        let base = long.tree.text(&["rev-parse", "main"])?;
+        let file = |names: &[&str]| {
+            let tests = names
+                .iter()
+                .map(|n| format!("\ndef test_{n}():\n    {n}()\n"));
+            format!("import sums\n{}", tests.collect::<String>())
+        };
+        let land = |title, names: &[&str]| long.change(title, &[("tests.py", &file(names))]);
+        land("Begin", &[])?;
+        let wrong = land("Wrong", &["wrong"])?;
+        land("Right", &["wrong", "right"])?;
+        land("Also right", &["wrong", "right", "also"])?;
+
+        let lost = long.tree.leave_out(&base, std::slice::from_ref(&wrong))?;
+        assert_eq!(lost, [wrong]);
+        assert_eq!(long.read("tests.py"), file(&["right", "also"]));
+        Ok(())
+    }
+
+    /// Most changes add to the end of the same files, and so does everybody else.
+    #[test]
+    fn the_change_that_breaks_something_is_found_between_what_others_added() -> Result<()> {
+        let long = Long::new()?;
+        let one = |name: &str| format!("\n\ndef {name}(x):\n    return x + 1\n");
+        let file = |names: &[&str]| {
+            let all: String = names.iter().map(|name| one(name)).collect();
+            format!("def old(x):\n    return x\n{all}")
+        };
+        let land = |title, names: &[&str]| long.change(title, &[("sums.py", &file(names))]);
+        let base = long.upstream(&[("sums.py", &file(&[]))])?;
+        long.tree.take(&base)?;
+        let first = land("First", &["one"])?;
+        let wrong = land("Wrong", &["one", "wrong"])?;
+        land("Next", &["one", "wrong", "two"])?;
+        land("Last", &["one", "wrong", "two", "three"])?;
+        // One of them was left out since, and somebody else added something there.
+        assert_eq!(
+            long.tree.leave_out(&base, std::slice::from_ref(&first))?,
+            [first]
+        );
+        let base = long.upstream(&[("sums.py", &file(&["theirs"]))])?;
+        long.tree.take(&base)?;
+        let head = long.tree.head()?;
+        let now = long.read("sums.py");
+        assert!(
+            ["theirs", "wrong", "two", "three"]
+                .iter()
+                .all(|name| now.contains(&one(name))),
+            "{now}"
+        );
+
+        let text = |commit: &str| long.tree.text(&["show", &format!("{commit}:sums.py")]);
+        let found = long.tree.first(&base, &head, &|commit| {
+            let text = text(commit)?;
+            assert!(text.contains(one("theirs").trim_end()), "{text}");
+            Ok(text.contains("def wrong"))
+        })?;
+        assert_eq!(found, Some(wrong));
         Ok(())
     }
 

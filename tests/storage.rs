@@ -883,8 +883,8 @@ print(json.dumps(dict(brief="Done.", edits={name: text(name) for name in request
 "#;
 
 /// The names of all folders that are in the temp folder while this command works.
-fn folders_of(place: &Place, args: &[&str]) -> BTreeSet<String> {
-    let mut command = place.command("pool", args);
+fn folders_of(place: &Place, dir: &str, args: &[&str]) -> BTreeSet<String> {
+    let mut command = place.command(dir, args);
     let mut child = command.stdout(Stdio::null()).spawn().unwrap();
     let mut seen = BTreeSet::new();
     while child.try_wait().unwrap().is_none() {
@@ -929,12 +929,30 @@ fn copies_of_the_files_of_a_job_lie_only_where_a_sweep_finds_them() {
         place.write("pool/m.json", mission.to_string());
         place.json("pool", &["queue", "add", "m.json", "--id", id]);
     }
-    for args in [
-        &["queue", "work", "--live", "--allow-sleep"][..],
-        &["queue", "patch", "wide"],
-        &["queue", "land", "one,two"],
+    // Git writes this list in another form than it keeps, so a check needs a copy of it.
+    for (name, text) in [
+        ("app/.gitattributes", "list ident\n"),
+        ("app/list", "zero\n"),
+        ("was/list", "zero\n"),
+        ("is/list", "zero\none\n"),
+        ("app/try", "grep -q zero list\n"),
+        ("was/try", "grep -q zero list\n"),
+        ("is/try", "grep -q zero list && grep -q one list\n"),
     ] {
-        let mut seen = folders_of(&place, args);
+        place.write(name, text);
+    }
+    project(&place, "sh try");
+    let prove = "prove --original ../was --test-file try --project ../app --at main \
+                 --memory ../memory -- sh try";
+    let prove: Vec<_> = prove.split(' ').collect();
+    for (dir, args) in [
+        ("pool", &["queue", "work", "--live", "--allow-sleep"][..]),
+        ("pool", &["queue", "patch", "wide"]),
+        ("pool", &["queue", "land", "one,two"]),
+        ("app", &["check"]),
+        ("is", &prove),
+    ] {
+        let mut seen = folders_of(&place, dir, args);
         seen.retain(|name| !name.starts_with("spool-"));
         assert!(seen.is_empty(), "{args:?} {seen:?}");
     }

@@ -2243,6 +2243,110 @@ class WatchTests(unittest.TestCase):
             ),
         )
 
+    def while_read(self, change):
+        """Submit once, and change the program each time that somebody begins or ends to read it."""
+        real_stamp, output = watch.stamp, io.StringIO()
+
+        def stamp(path):
+            mark = real_stamp(path)
+            if path == self.controller:
+                change()
+            return mark
+
+        with patch.object(sys, "argv", self.command("--once")), contextlib.redirect_stdout(output):
+            with patch.object(watch, "stamp", stamp):
+                try:
+                    code = watch.main()
+                except watch.Refused as error:
+                    return error.fields
+        return [code, *(json.loads(line)["event"] for line in output.getvalue().splitlines())]
+
+    def test_program_that_gets_another_name_while_it_is_read_is_still_the_same(self):
+        # Each shift gives the program another name. A finite change can settle.
+        other = self.root / "older"
+
+        def rename():
+            if not other.exists():
+                os.link(self.controller, other)
+
+        self.assertEqual(self.while_read(rename), [0, "queued"])
+
+    def test_controller_link_removal_during_recheck_can_settle(self):
+        other = self.root / "older"
+        os.link(self.controller, other)
+        pins = watch.Pins()
+        pins.pin(self.controller, "spool")
+        info = self.controller.stat()
+        os.utime(self.controller, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000))
+        real_stamp, visits = watch.stamp, 0
+
+        def stamp(path):
+            nonlocal visits
+            mark = real_stamp(path)
+            if path == self.controller:
+                visits += 1
+                if visits == 2:
+                    other.unlink()
+            return mark
+
+        with patch.object(watch, "stamp", stamp):
+            pins.check()
+        self.assertFalse(other.exists())
+        self.assertEqual(pins.files[self.controller][1], watch.stamp(self.controller))
+
+    def test_program_whose_names_keep_changing_cannot_confirm_a_stable_read(self):
+        other = self.root / "older"
+
+        def rename():
+            other.unlink() if other.exists() else os.link(self.controller, other)
+
+        refused = self.while_read(rename)
+        self.assertIsInstance(refused, dict)
+        self.assertEqual((refused["reason"], refused["component"]), ("trusted_input_changed", "spool"))
+        self.assertFalse(self.calls.exists())
+
+    def test_non_controller_pins_require_a_stable_stamp(self):
+        for kind, path in (("pool", self.pool), ("mission", self.mission), ("verify_file", self.guard)):
+            for recheck in (False, True):
+                with self.subTest(kind=kind, recheck=recheck):
+                    pins, other = watch.Pins(), self.root / "another"
+                    if recheck:
+                        pins.pin(path, kind)
+                        os.utime(path, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns + 1_000_000))
+                    real_stamp, visits = watch.stamp, 0
+
+                    def stamp(file):
+                        nonlocal visits
+                        mark = real_stamp(file)
+                        if file == path:
+                            visits += 1
+                            if visits == (2 if recheck else 1):
+                                os.link(path, other)
+                        return mark
+
+                    try:
+                        with patch.object(watch, "stamp", stamp), self.assertRaises(watch.Refused) as raised:
+                            pins.check() if recheck else pins.pin(path, kind)
+                        self.assertEqual(
+                            (raised.exception.fields["reason"], raised.exception.fields["component"]),
+                            ("trusted_input_changed", kind),
+                        )
+                    finally:
+                        other.unlink(missing_ok=True)
+
+    def test_program_that_changes_while_it_is_read_is_refused_although_its_date_is_old(self):
+        before, turns = self.controller.stat(), iter(range(1000))
+
+        def rewrite():
+            self.controller.write_bytes(self.controller.read_bytes()[:-3] + b"%03d" % next(turns))
+            os.utime(self.controller, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+        self.controller.write_bytes(self.controller.read_bytes() + b"#000")
+        before = self.controller.stat()
+        refused = self.while_read(rewrite)
+        self.assertEqual((refused["reason"], refused["component"]), ("trusted_input_changed", "spool"))
+        self.assertFalse(self.calls.exists())
+
     def test_mission_swap_after_pinning_cannot_read_another_file(self):
         outside = self.root / "outside.json"
         outside.write_bytes(self.mission.read_bytes())

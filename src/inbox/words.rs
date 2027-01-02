@@ -651,6 +651,14 @@ pub(super) const WORDS: &[Words] = &[
         ],
         best: "",
         nothing: "If you do nothing, your changes wait as long as now." },
+    Words { of: "slow.budget", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "Which issues and ideas are in line.", ""),
+            way("go", "", "They wait until you raise the budget.", "You left it as it is."),
+        ],
+        best: "",
+        nothing: "If you do nothing, they stay in line." },
 
     Words { of: "mate.refused", several: "",
         ask: "", why: "",

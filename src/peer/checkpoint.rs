@@ -437,7 +437,8 @@ pub(crate) fn take(
     }
     if let Some(mut spent) = spent {
         if let Some(seconds) = over {
-            let end = store::now() + seconds;
+            // This second has begun already, and the other computer needs all of that time.
+            let end = store::now() + seconds + 1;
             let pool: Pool = crate::spec::read(pool)?;
             for run in checkpoint.runs.iter().filter(|run| runs.contains(&run.id)) {
                 let record = run.files.get("record.json");

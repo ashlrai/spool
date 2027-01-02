@@ -1169,6 +1169,68 @@ fn two_changes_that_fail_the_same_check_are_both_found() {
     assert_eq!((&done["landed"], &done["broke"]), (&json!(2), &json!(2)));
 }
 
+/// The four are out, and no log says with which of them `slow` fails. Meanwhile somebody merged
+/// what no longer fits with `d`.
+#[cfg(unix)]
+fn a_merge_clashes(slow: &str) -> Factory {
+    let log = "12:00:00.1Z ✗ slow 1.0 s\n12:00:00.2Z ✓ whole 0.1 s\nKeyError: 'nt'";
+    let f = four_are_ready("b.py", "return 1", log);
+    f.slow(&format!("import a, b\n{slow}\n"));
+    assert_eq!(f.pass()["landed"], 4);
+    fs::write(f.root().join("app/d.py"), "def value():\n    return 2\n").unwrap();
+    f.commit("By somebody else");
+    f.git(&["push", "-q", "origin", "main"]);
+    f
+}
+
+/// Here `b` fails it only beside `a`.
+#[cfg(unix)]
+const TOGETHER: &str = "assert a.value() + b.value() < 2";
+
+/// A busy computer can make a call of Git end too early.
+#[cfg(unix)]
+#[test]
+fn a_search_that_an_error_ended_is_made_again() {
+    let f = a_merge_clashes(TOGETHER);
+    let broke = f.root().join("broke");
+    f.before(
+        "git",
+        &format!(
+            "case \"$*\" in *'Look for the cause'*) [ -e {broke:?} ] || {{ : > {broke:?}; exit 1; }};; esac"
+        ),
+    );
+    let done = f.until("merged", json!(1));
+    assert!(broke.exists());
+    assert_eq!(count(&done), [2, 0, 1], "{done}");
+}
+
+#[cfg(unix)]
+#[test]
+fn what_fails_only_together_is_found_also_when_a_merge_clashes_with_another_change() {
+    for (slow, merged) in [(TOGETHER, 1), ("raise SystemExit(1)", 0)] {
+        let f = a_merge_clashes(slow);
+        let mut done = f.pass();
+        for _ in 0..8 {
+            if done["delivery"]["merged"] == merged && done["delivery"]["stage"] != "checking" {
+                break;
+            }
+            done = f.pass();
+        }
+        assert_eq!(done["delivery"]["merged"], merged, "{}", done["delivery"]);
+        if merged == 0 {
+            // Main fails it by itself, so nothing is to blame and nothing was left out for it.
+            let why = "slow still fails here. No single change is to blame. Nothing was sent";
+            assert_eq!(done["delivery"]["why"], why);
+            continue;
+        }
+        for (name, value) in [("a", 1), ("b", 0), ("c", 1), ("d", 2)] {
+            let code = f.git(&["show", &format!("origin/main:{name}.py")]);
+            assert!(code.ends_with(&format!("return {value}")), "{name}: {done}");
+        }
+        assert_eq!((count(&done), &done["overtaken"]), ([2, 0, 1], &json!(1)), "{done}");
+    }
+}
+
 /// The check fails with `a` until `c` comes, and with `d`. So it begins to fail with `a`, which is
 /// innocent once all of them are there.
 #[cfg(unix)]
@@ -1547,6 +1609,33 @@ fn the_next_request_begins_right_after_a_merge() {
         (&json!(1), &json!("checking"))
     );
     assert_eq!(f.called("\"create\""), 2);
+}
+
+/// The budget ends right after a merge, and one more change has landed by then.
+#[cfg(unix)]
+#[test]
+fn what_waits_for_its_time_goes_out_before_the_loop_rests() {
+    let f = on_github();
+    f.program(json!({"ship":{"every_minutes":1440},"budget":8}));
+    f.ci("");
+    assert_eq!(f.round()["delivery"]["stage"], "checking");
+    f.another();
+    assert_eq!(f.round()["landed"], 2);
+    f.ci("SUCCESS");
+    let done = f.until("merged", json!(1));
+    assert_eq!(done["delivery"]["waits"].as_array().unwrap().len(), 1);
+    assert_eq!(f.called("\"create\""), 1);
+
+    let args = ["--for-seconds", "600", "--interval-seconds", "1"];
+    let mut run = f.spawn(&[&["improve", "run", "improve.json"], &args[..]].concat());
+    while f.called("\"create\"") < 2 {
+        assert!(run.try_wait().unwrap().is_none(), "it ended before that went out");
+        sleep(Duration::from_millis(40));
+    }
+    f.json(&["queue", "stop"]);
+    assert!(run.wait().unwrap().success());
+    f.until("merged", json!(2));
+    assert_eq!(f.pass()["status"], "resting");
 }
 
 #[cfg(unix)]
