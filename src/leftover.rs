@@ -169,15 +169,18 @@ pub(crate) fn keep(state: &Path, ledger: &Ledger) -> Result<()> {
     }
     let mut all = load(state);
     let before = all.clone();
+    let at = now();
     for (window, level) in heard {
-        note(all.entry(window).or_default(), level);
+        let levels = all.entry(window).or_default();
+        past(levels, at);
+        note(levels, level);
     }
     if all == before {
         return Ok(());
     }
     let mut text = vec![];
     for (window, mut levels) in all {
-        thin(&mut levels, now());
+        thin(&mut levels, at);
         for level in levels {
             let window = window.clone();
             serde_json::to_writer(&mut text, &Line { window, level })?;
@@ -222,6 +225,17 @@ fn corrected(levels: &mut [Level], new: &Level) {
         if let Some(anew) = level.anew(new) {
             *level = anew;
         }
+    }
+}
+
+/// A clock that was ahead for a while leaves readings from the future. They would hold back
+/// each one that comes until then, and they ended no period.
+fn past(levels: &mut Vec<Level>, now: u64) {
+    levels.retain(|level| level.at <= now);
+    if let Some(last) = levels.last_mut()
+        && last.next_at.is_some_and(|next| next > now)
+    {
+        (last.ended_at, last.next_at) = (None, None);
     }
 }
 
@@ -619,7 +633,7 @@ fn on_a_day(then: u64, now: u64) -> String {
 }
 
 /// The month and day of so many days after 1970 began, such as `March 31`.
-fn date(day: u64) -> String {
+pub(crate) fn date(day: u64) -> String {
     const MONTHS: [&str; 12] = [
         "March",
         "April",
