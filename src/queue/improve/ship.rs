@@ -2691,7 +2691,7 @@ impl<'a> Hub<'a> {
             });
         }
         if let Some(repair) = red.repair.as_mut() {
-            let there = |commit: &String| self.within(commit, &head).unwrap_or(false);
+            let there = |commit: &String| self.has(&head, commit).unwrap_or(false);
             if repair.landed.take_if(|commit| there(commit)).is_some() {
                 repair.why = Some("Its repair is there and did not help".into());
                 // Then an agent is asked after all.
@@ -2811,9 +2811,44 @@ impl<'a> Hub<'a> {
         vec![(None, reason(&lines))]
     }
 
-    /// Write down how long the changes in this merge were under way, and whether every
+    /// The commit that a request ended with, if it was merged without its commits.
+    fn squashed<'v>(&self, number: u64, now: &'v Value, merge: &str) -> Result<Option<&'v str>> {
+        let head = now["headRefOid"].as_str().unwrap_or_default();
+        let here = || self.tree.git(&["cat-file", "-e", head], &[]);
+        if !head.is_empty() && !here()?.success {
+            // Somebody else added to it, and its branch may be gone.
+            let there = format!("refs/pull/{number}/head");
+            let fetch = [
+                "git",
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                self.remote(),
+                &there,
+            ];
+            self.run(&fetch, &[])?;
+        }
+        // It can also have gone to another branch than ours do.
+        let squashed = !head.is_empty()
+            && here()?.success
+            && self.within(merge, &self.there())?
+            && !self.within(head, merge)?;
+        Ok(squashed.then_some(head))
+    }
+
+    /// Whether a commit there has this change, also with another commit.
+    fn has(&self, commit: &str, change: &String) -> Result<bool> {
+        if self.within(change, commit)? {
+            return Ok(true);
+        }
+        let arrived = self.tree.arrivals(&format!("{commit}..HEAD"))?;
+        let mut with = arrived.iter().filter(|one| one.changes.contains(change));
+        Ok(with.any(|one| self.within(&one.with, commit).unwrap_or(false)))
+    }
+
+    /// Write down how long these changes were under way until the merge, and whether every
     /// check had passed.
-    fn arrived(&self, d: &mut Delivery, merge: &str, passed: bool) -> Result<()> {
+    fn arrived(&self, d: &mut Delivery, range: &str, passed: bool) -> Result<()> {
         d.wait(false);
         let times = std::mem::take(&mut d.sent);
         // One that was open before this was measured says nothing.
@@ -2826,7 +2861,7 @@ impl<'a> Hub<'a> {
             passed,
         };
         let state = self.dir.ancestors().nth(2).context("missing state")?;
-        for (_, text) in self.tree.made(&format!("{merge}^1..{merge}"))? {
+        for (_, text) in self.tree.made(range)? {
             let job = text
                 .lines()
                 .find_map(|line| line.strip_prefix("Spool-Job: "));
@@ -2870,9 +2905,17 @@ impl<'a> Hub<'a> {
             .as_str()
             .context("missing merge commit")?;
         self.fetch(&self.ship.into)?;
-        self.tree.take(&self.there())?;
+        let squashed = self.squashed(d.number.context("missing number")?, now, commit)?;
+        let range = match squashed {
+            Some(head) => format!("{commit}..{head}"),
+            None => format!("{commit}^1..{commit}"),
+        };
         let passed = self.seen(now).is_ok_and(|seen| seen.passed(d.unchecked));
-        _ = self.arrived(d, commit, passed);
+        _ = self.arrived(d, &range, passed);
+        if let Some(head) = squashed {
+            self.tree.settle(commit, head)?;
+        }
+        self.tree.take(&self.there())?;
         d.stage = Stage::Idle;
         d.queued = false;
         d.why = None;
@@ -3151,7 +3194,13 @@ impl<'a> Hub<'a> {
     /// with one is repaired in it too.
     fn sound(&self, commit: &str) -> Result<bool> {
         let all = self.tree.text(&["rev-list", commit])?;
-        let all: BTreeSet<_> = all.lines().collect();
+        let mut all: BTreeSet<_> = all.lines().collect();
+        let arrived = self.tree.arrivals(&format!("{commit}..HEAD"))?;
+        for one in &arrived {
+            if all.contains(&*one.with) {
+                all.extend(one.changes.iter().map(String::as_str));
+            }
+        }
         let within = |c: &&Change| c.commit.as_deref().is_some_and(|c| all.contains(c));
         let log: Vec<_> = self.log.iter().filter(within).cloned().collect();
         Ok(!log.iter().any(|c| c.unread() || look::faulty(&log, c)))
@@ -3748,6 +3797,46 @@ mod tests {
         assert_eq!(tree.take(&base)?.len(), 1);
         let search = Search::new(tree, &base, &tree.head()?, vec![])?.context("a search")?;
         assert_eq!(search.high, 85);
+        Ok(())
+    }
+
+    /// To Git the branch still has what somebody squashed, and the project does not.
+    #[test]
+    fn a_search_after_a_squash_looks_only_at_what_came_later() -> Result<()> {
+        let long = crate::queue::tree::tests::Long::new()?;
+        let tree = &long.tree;
+        long.change("First", &[("shared", "line 10\n => line ten\n")])?;
+        let sent = long.change("Second", &[("new", "new\n")])?;
+        // It builds on the first one, and is here before the squash is.
+        let early = long.change("Early", &[("shared", "line ten\n => line 10.0\n")])?;
+        let with = [("shared", "line 10\n => line ten\n"), ("new", "new\n")];
+        long.upstream(&[with[0], with[1], ("theirs", "t\n")])?;
+        let with = tree.text(&["rev-parse", "main"])?;
+        tree.settle(&with, &sent)?;
+        let late = long.change("Late", &[("late", "l\n")])?;
+        let base = long.upstream(&[("more", "m\n")])?;
+        tree.take(&base)?;
+        let head = tree.head()?;
+        let made = tree.made(&format!("{base}..{head}"))?;
+        let made: Vec<_> = made.iter().map(|(commit, _)| commit).collect();
+        assert_eq!(made, [&early, &late]);
+
+        let mut search = Search::new(tree, &base, &head, vec![])?.context("a search")?;
+        let mut line = search.line(tree, &head)?;
+        for (n, files, ten) in [(0, 0, "ten"), (1, 0, "10.0"), (2, 1, "10.0")] {
+            let state = search.state(tree, &mut line, n)?;
+            let there = tree.text(&["ls-tree", "--name-only", &state])?;
+            // What the project has is in each of them.
+            let has = |name: &str| there.lines().filter(|file| *file == name).count();
+            assert_eq!(
+                ["new", "theirs", "more", "late"].map(has),
+                [1, 1, 1, files],
+                "{n}"
+            );
+            let shared = tree.text(&["show", &format!("{state}:shared")])?;
+            assert!(shared.contains(&format!("line {ten}\n")), "{n}: {shared}");
+        }
+        assert_eq!(search.high, 2);
         Ok(())
     }
 

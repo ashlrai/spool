@@ -497,7 +497,9 @@ on this computer is left to GitHub.
    branch anew from what is there now, with its own changes that are not there yet. What
    it had before stays here under `refs/spool/before/`. If your own folder still has the
    commit, bring that up to date first, because the loop begins with what is there. If you
-   put the commits back instead, it goes on by itself. A squash or a rebase merge on GitHub rewrites nothing.
+   put the commits back instead, it goes on by itself. A squash or a rebase merge on GitHub
+   rewrites nothing. What you merge that way has arrived as with any other merge: it goes out
+   only once, and `then` waits until a judge has read it.
 
 Nobody is asked for approval. What stays is proof: the change's own test and the
 project's checks. A second opinion follows. A repair of a whole request (7) can wait for that

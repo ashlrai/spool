@@ -173,40 +173,97 @@ fn an_open_request_brings_nothing_back_that_was_taken_out_by_force() {
 }
 
 #[cfg(unix)]
+impl Factory {
+    /// Somebody merges the request by hand, so that its commits never get there.
+    fn merges_without_its_commits(&self, how: &str) {
+        self.git(&["fetch", "-q", "origin", "main", "spool/improve"]);
+        self.git(&["reset", "-q", "--hard", "origin/main"]);
+        if how == "squash" {
+            self.git(&["merge", "-q", "--squash", "origin/spool/improve"]);
+            self.git(&["commit", "-qm", "All of it (#7)"]);
+        } else {
+            // As GitHub does it, each one is made again.
+            let own = ["rev-list", "--reverse", "--no-merges", "main..origin/spool/improve"];
+            for commit in self.git(&own).lines() {
+                self.git(&["cherry-pick", "--allow-empty", "--no-commit", commit]);
+                self.git(&["commit", "-q", "--allow-empty", "-C", commit, "--reset-author"]);
+            }
+        }
+        self.git(&["push", "-q", "origin", "main"]);
+        edit(&self.root().join("request"), |request| {
+            request["state"] = json!("MERGED");
+            request["mergeCommit"] = json!({"oid":self.git(&["rev-parse", "main"])});
+        });
+    }
+}
+
+#[cfg(unix)]
 #[test]
 fn a_squash_or_a_rebase_on_github_rewrites_nothing() {
-    let f = four_wait("import a, b, c, d");
-    f.ships();
-    f.checks(json!([{"name":"Linux"}]));
-    assert_eq!(f.pass()["delivery"]["stage"], "checking");
-    // Somebody squashes the request, so its commits never get there.
-    f.git(&["fetch", "-q", "origin", "main", "spool/improve"]);
-    f.git(&["merge", "-q", "--squash", "origin/spool/improve"]);
-    f.git(&["commit", "-qm", "Four changes (#7)"]);
-    f.git(&["push", "-q", "origin", "main"]);
-    let mut request = f.request();
-    request["state"] = json!("MERGED");
-    request["mergeCommit"] = json!({"oid":f.git(&["rev-parse", "main"])});
-    fs::write(f.root().join("request"), request.to_string()).unwrap();
-    f.checks(json!([{"name":"Linux","conclusion":"SUCCESS"}]));
-    assert_eq!(f.pass()["delivery"]["merged"], 1);
-    // And a branch of theirs lands by a rebase, as other commits than those it had.
-    f.git(&["checkout", "-q", "-b", "theirs", "main^"]);
-    for n in ["one", "two"] {
-        fs::write(f.root().join("app").join(n), n).unwrap();
-        f.commit(n);
+    for how in ["squash", "rebase"] {
+        let f = four_wait("import a, b, c, d");
+        f.ships();
+        f.checks(json!([{"name":"Linux"}]));
+        assert_eq!(f.pass()["delivery"]["stage"], "checking");
+        // One that builds on them lands here before anybody hears of the merge.
+        let twice = "def value():\n    return 1 or 2\n";
+        fs::write(f.root().join(".spool/improve/main/tree/a.py"), twice).unwrap();
+        f.lands("later.py");
+        f.merges_without_its_commits(how);
+        // And a branch of theirs lands by a rebase, as other commits than those it had.
+        f.git(&["checkout", "-q", "-b", "theirs", "main^"]);
+        for n in ["one", "two"] {
+            fs::write(f.root().join("app").join(n), n).unwrap();
+            f.commit(n);
+        }
+        f.git(&["push", "-q", "origin", "theirs"]);
+        f.git(&["rebase", "-q", "main"]);
+        f.git(&["push", "-q", "origin", "theirs:main"]);
+        f.git(&["checkout", "-q", "main"]);
+        f.recall("at", json!(1));
+        let done = f.until("merged", json!(1));
+        assert_eq!(done["delivery"]["held"], Value::Null);
+        // What they have there is there, so only the new one goes out.
+        assert_eq!((&done["landed"], &done["overtaken"]), (&json!(4), &json!(0)), "{how}");
+        assert_eq!(f.request()["title"], "Add later.py", "{how}");
+        assert_eq!(f.request()["body"].to_string().matches("### ").count(), 1);
+        f.checks(json!([{"name":"Linux","conclusion":"SUCCESS"}]));
+        f.until("merged", json!(2));
+        let there = f.ever("main");
+        assert!(there.contains("later.py") && there.contains("two"), "{there}");
+        assert_eq!(f.git(&["show", "origin/main:a.py"]), twice.trim());
     }
-    f.git(&["push", "-q", "origin", "theirs"]);
-    f.git(&["rebase", "-q", "main"]);
-    f.git(&["push", "-q", "origin", "theirs:main"]);
-    f.git(&["checkout", "-q", "main"]);
-    f.lands("later.py");
-    f.recall("at", json!(1));
-    // First goes out once more what somebody squashed.
-    let done = f.until("merged", json!(3));
-    assert_eq!(done["delivery"]["held"], Value::Null);
-    let there = f.ever("main");
-    assert!(there.contains("later.py") && there.contains("two"), "{there}");
+}
+
+/// What comes of it is the same as after a merge: nobody does it twice, and it is released only
+/// once a judge has read it.
+#[cfg(unix)]
+#[test]
+fn what_is_merged_without_its_commits_has_arrived() {
+    for how in ["squash", "rebase"] {
+        let f = on_github();
+        let then = "echo $SPOOL_COMMIT >> ../../../../released";
+        f.program(json!({"ship":{"every_minutes":0,"then":["sh","-c",then]}}));
+        f.lands_first();
+        f.ci("");
+        f.turns(1);
+        assert_eq!(f.pass()["delivery"]["stage"], "checking");
+        f.merges_without_its_commits(how);
+        let merged = f.git(&["rev-parse", "main"]);
+        for _ in 0..2 {
+            let done = f.pass();
+            assert_eq!((&done["landed"], &done["overtaken"]), (&json!(1), &json!(0)), "{how}");
+            let delivery = &done["delivery"];
+            assert_eq!((&delivery["merged"], &delivery["stage"]), (&json!(1), &json!("idle")));
+            assert_eq!(delivery["due"], json!([merged]), "{how}");
+            assert!(!f.root().join("released").exists());
+        }
+        let arrived = fs::read_to_string(f.root().join(".spool/queue/arrived.jsonl")).unwrap();
+        assert!(arrived.contains("/pull/7") && arrived.lines().count() == 1, "{arrived}");
+        f.mumbles();
+        f.json(&["queue", "work", "--live"]);
+        f.until("released", json!(merged));
+    }
 }
 
 /// The four are out, and one of them fails there.
