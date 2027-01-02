@@ -819,8 +819,69 @@ impl Tree {
     }
 
     pub(super) fn apply(&self, patch: &[u8]) -> Result<bool> {
-        let args = ["apply", "--3way", "--index", "--whitespace=nowarn", "-"];
-        Ok(self.git(&args, patch)?.success)
+        let index = |how| ["apply", "--3way", how, "--whitespace=nowarn", "-"];
+        // In a copy of the index and without a look at the files. Of one that is stored with
+        // other line ends than `.gitattributes` asks for since then, Git says that it has changed
+        // in every fresh copy, and changes nothing there.
+        let room = tempfile::tempdir()?;
+        let copy = room.path().join("index");
+        fs::copy(
+            self.dir
+                .join(self.text(&["rev-parse", "--git-path", "index"])?),
+            &copy,
+        )?;
+        let git =
+            |args: &[&str], input| transport::project_git(&self.dir, args, input, Some(&copy));
+        if git(&index("--cached"), patch)?.success {
+            let files = git(&["write-tree"], &[])?;
+            if files.success {
+                let files = String::from_utf8(files.stdout)?;
+                self.text(&["read-tree", "--reset", "-u", files.trim()])?;
+                return Ok(true);
+            }
+        }
+        // A Git before 2.32 cannot do both at once. Where the patch does not fit, this shows how.
+        Ok(self.git(&index("--index"), patch)?.success)
+    }
+
+    /// Those of these files that are not what the index has, byte for byte. Each name ends with
+    /// a zero. Git also names one that it would only store in another way now.
+    fn differ(&self, names: &[u8]) -> Result<Vec<u8>> {
+        let kept = self.git(&["ls-files", "--stage", "-z"], &[])?.stdout;
+        let kept: BTreeMap<_, _> = std::str::from_utf8(&kept)?
+            .split_terminator('\0')
+            .filter_map(|row| {
+                let (what, name) = row.split_once('\t')?;
+                Some((name, what.split(' ').nth(1)?))
+            })
+            .collect();
+        let names = std::str::from_utf8(names)?.split_terminator('\0');
+        let file = |name: &&str| {
+            let there = self.dir.join(name).symlink_metadata();
+            there.is_ok_and(|there| there.is_file())
+        };
+        let (files, mut differ): (Vec<_>, Vec<_>) = names.partition(file);
+        for some in files.chunks(64) {
+            let args = [&["hash-object", "--no-filters", "--"], some].concat();
+            let now = self.text(&args)?;
+            let now = some.iter().zip(now.lines());
+            differ.extend(
+                now.filter(|(name, now)| kept.get(*name) != Some(now))
+                    .map(|(n, _)| *n),
+            );
+        }
+        Ok(differ
+            .iter()
+            .flat_map(|name| [name.as_bytes(), b"\0"].concat())
+            .collect())
+    }
+
+    /// Stage what is different in these files.
+    fn stage(&self, names: &[u8]) -> Result<()> {
+        let args = ["update-index", "--remove", "-z", "--stdin"];
+        let done = self.git(&args, &self.differ(names)?)?;
+        ensure!(done.success, "cannot stage the change");
+        Ok(())
     }
 
     /// Let the project's own tools put the files changed since a commit in
@@ -840,9 +901,7 @@ impl Tree {
         let each = std::str::from_utf8(&names)?.split_terminator('\0');
         let changed = each.map(|name| (name.to_owned(), Default::default()));
         checks::tidy(&self.dir, &changed.collect())?;
-        let args = ["update-index", "--remove", "-z", "--stdin"];
-        ensure!(self.git(&args, &names)?.success, "cannot stage the change");
-        Ok(())
+        self.stage(&names)
     }
 
     /// Whether a patch fits on some commit. Nothing of it stays behind.
@@ -1279,7 +1338,9 @@ impl Tree {
     pub(super) fn mended(&self, commit: &str, ids: &[String]) -> Result<Vec<u8>> {
         let tree = self.beside("mending", commit)?;
         checks::mend(&tree.dir, ids)?;
-        tree.text(&["add", "-u"])?;
+        let now = tree.git(&["diff-files", "--name-only", "-z"], &[])?;
+        ensure!(now.success, "cannot see what was repaired");
+        tree.stage(&now.stdout)?;
         let files = tree.text(&["write-tree"])?;
         let args = ["diff-tree", "-p", "--binary", commit, &files];
         Ok(tree.git(&args, &[])?.stdout)
@@ -1881,6 +1942,36 @@ pub(super) mod tests {
             let count = self.tree.text(&["count-objects"])?;
             Ok(count.split(' ').next().context("a count")?.parse()?)
         }
+    }
+
+    /// As in a project that began on Windows and says only since then what is text.
+    #[test]
+    fn a_file_kept_with_other_line_ends_than_it_should_have_takes_a_change() -> Result<()> {
+        let long = Long::new()?;
+        let tree = &long.tree;
+        long.change(
+            "From Windows",
+            &[("code", "one\r\ntwo\r\n"), ("other", "x\r\n")],
+        )?;
+        fs::write(tree.dir.join(".git/info/attributes"), "* text\n")?;
+        // A fresh copy, which Git calls changed.
+        fs::remove_file(tree.dir.join("code"))?;
+        fs::remove_file(tree.dir.join("other"))?;
+        tree.text(&["checkout", "--", "code", "other"])?;
+        let patch = "--- a/code\n+++ b/code\n@@ -1,2 +1,2 @@\n one\r\n-two\r\n+three\r\n";
+        assert!(tree.apply(patch.as_bytes())?);
+        let staged = ["diff", "--cached", "--name-only", "HEAD"];
+        assert_eq!(tree.text(&staged)?, "code");
+        assert_eq!(long.read("code"), "one\r\nthree\r\n");
+
+        // What a tool or an agent did not touch is not staged beside what it did.
+        tree.stage(b"code\0other\0")?;
+        assert_eq!(tree.text(&staged)?, "code");
+        fs::write(tree.dir.join("other"), "y\r\n")?;
+        fs::remove_file(tree.dir.join("also"))?;
+        tree.stage(b"also\0code\0other\0")?;
+        assert_eq!(tree.text(&staged)?, "also\ncode\nother");
+        Ok(())
     }
 
     #[test]

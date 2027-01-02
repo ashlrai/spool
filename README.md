@@ -22,6 +22,16 @@ for review.
 [![App and CLI downloads](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fashlrai%2Fspool%2Fnumbers%2Fnumbers.json&query=%24.downloads.total&label=downloads&color=535ed5&cacheSeconds=120)](https://github.com/ashlrai/spool/blob/numbers/downloads.json)<br>
 <sub>Downloads count app and CLI file requests, including repeats.</sub>
 
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/images/workshop/fleet-dark.webp">
+  <img src="site/images/workshop/fleet.webp" width="860" alt="Spool’s sample fleet map connects computers and cloud sessions to agents and models. A dashed line marks a subscription at its limit.">
+</picture>
+</p>
+
+*Sample fleet · [Map guide](docs/map.md) · [Full size (light)](site/images/workshop/fleet@2x.webp) ·
+[Full size (dark)](site/images/workshop/fleet@2x-dark.webp)*
+
 ## Install
 
 The desktop app needs macOS 12.3 or newer on a Mac, and Ubuntu 22.04,

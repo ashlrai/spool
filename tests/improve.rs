@@ -564,6 +564,30 @@ fn nobody_is_asked_while_the_project_fails_its_own_checks() {
 }
 
 #[test]
+fn a_change_that_took_several_smaller_jobs_lands_like_any_other() {
+    let f = Factory::new();
+    // Each file fits into one call, and both together do not.
+    let long = |text: &str| format!("{text}#{}\n", "x".repeat(40_000));
+    let (code, test) = (long(CODE), long(TEST));
+    fs::write(f.root().join("app/code_.py"), &code).unwrap();
+    fs::write(f.root().join("app/check.py"), &test).unwrap();
+    f.commit("Longer");
+    f.program(json!({"judge":"after"}));
+    let edits = json!({"code_.py":long(FIXED),"check.py":format!("{test}assert mean([]) == 0\n")});
+    let answer = json!({"brief":"Return zero for an empty list.","edits":edits});
+    fs::write(f.root().join("change"), answer.to_string()).unwrap();
+    let done = f.round();
+    assert_eq!(done["landed"], 1, "{done:#}");
+    assert_eq!(f.asked(false).len(), 2);
+    let said = f.git(&["log", "-1", "--format=%B", "spool/improve"]);
+    assert!(said.contains("Return zero for an empty list"), "{said}");
+    assert!(
+        said.contains("Written-By: ann") || said.contains("Written-By: bob"),
+        "{said}"
+    );
+}
+
+#[test]
 fn the_tests_of_a_job_get_the_variables_that_the_checks_name() {
     let f = Factory::new();
     // Go needs such a variable to find what it has built. The terminal has both of these.
