@@ -1231,6 +1231,16 @@ test('an unreadable first ledger has no cached work status',async({page,fixture}
   await expect(page.locator('.systemState')).toHaveCount(0)
 })
 
+test('a start from the app names an agent that it leaves out because its calls can cost money',async({page,fixture})=>{
+  const [worker]=Object.values(fixture.snapshot.workers)
+  Object.assign(worker,{state:'blocked',blocked:'requires --allow api'})
+  await page.goto('/')
+  await visit(page,'Work queue')
+  await button(page,'Run queue').click()
+  await expect(page.getByRole('dialog',{name:'Run queue'})).toContainText(
+    'can cost money, so this start leaves it out. In a terminal, spool queue work --all-in --allow api --live does not.')
+})
+
 test('queue parallelism defaults to automatic and keeps a selected numerical limit',async({page,fixture})=>{
   await page.goto('/')
   await visit(page,'Work queue')

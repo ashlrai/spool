@@ -611,7 +611,17 @@ use. So a terminal asks you once whether Spool may give it work although that ca
 - **Yes**, or `--may-cost-money`: it works like a plan, until its provider refuses it. Say
   this also if you know that its plan stops by itself.
 - **No**, or nobody there to ask: it only works where you [allow](all-in.md#what-you-allow)
-  `api`. Its `billing` in `pool.json` says so, and `subscription` there means yes.
+  `api`, for example with `spool queue work --all-in --allow api --live`. `--all-in` alone
+  leaves it out.
+
+A "no" can become a "yes" later. The inbox asks once work waits that nobody else may do, and
+this says it at any time:
+
+```sh
+spool pool --connect opencode --may-cost-money
+```
+
+For a "no" again, write `api` as the `billing` of its group in `pool.json`.
 
 Spool sets no number of calls. Would you like one? Write a `limit` for its group.
 

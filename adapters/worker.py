@@ -346,6 +346,13 @@ def at_the_end(event):
     return list(filter(None, rows if any(rows) else [counts(event.get("usage"))]))
 
 
+def acp_model(name):
+    """The ID in what an agent of the protocol calls its model. Qwen Code puts around it where it
+    found the model and how it signs in: `$runtime|openai|ID(openai)`."""
+    found = re.fullmatch(r"(?:\$runtime\|[\w-]+\|)?(\S+)\([\w-]+\)", name or "")
+    return found[1] if found else name
+
+
 def acp_usage(usage):
     """What an agent of the protocol used. In its newer drafts the cache is a part of the input,
     and what the model thought one of the output. Some older agents have them beside these two.
@@ -443,7 +450,7 @@ class Steps:
         change = event.get("step_update") or event.get("params", {}).get("update") or {}
         end, usage = event.get("result"), change.get("usage") or (change.get("_meta") or {}).get("usage")
         if "jsonrpc" in event and isinstance(end, dict):
-            self.setting = (end.get("models") or {}).get("currentModelId") or self.setting
+            self.setting = acp_model((end.get("models") or {}).get("currentModelId")) or self.setting
             if rows := acp_end(end, self.setting):
                 self.tell(model=rows[0].get("model"))
                 self.spent, self.sums, self.recount = dict(enumerate(rows)), None, True
@@ -2798,10 +2805,11 @@ def acp_step(steps, message):
     anything, so only its kind, a file and what command_step keeps are told."""
     given = message.get("result") or message.get("params", {}).get("update") or {}
     for option in given.get("configOptions") or ():
-        part = {"model": "model", "thought_level": "effort"}.get(option.get("category"))
-        if part:
-            steps.tell(**{part: option.get("currentValue")})
-    steps.tell(model=(given.get("models") or {}).get("currentModelId"))
+        if option.get("category") == "model":
+            steps.tell(model=acp_model(option.get("currentValue")))
+        elif option.get("category") == "thought_level":
+            steps.tell(effort=option.get("currentValue"))
+    steps.tell(model=acp_model((given.get("models") or {}).get("currentModelId")))
     if message.get("method") != "session/update":
         return
     change = message["params"]["update"]
