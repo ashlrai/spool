@@ -410,6 +410,9 @@ pub struct Mission {
     /// project yet.
     #[serde(skip)]
     pub(crate) began: Option<Map<String>>,
+    /// Files of the whole that the smaller jobs before this last one took away.
+    #[serde(skip)]
+    pub(crate) gone: Vec<String>,
     /// What the operator sent an earlier change back with. Kept out for the same
     /// reason, and because it is private.
     #[serde(skip)]
@@ -715,12 +718,12 @@ impl Pool {
                     "{name} works on {host}, so its variables are set there. Remove its env"
                 );
                 for word in &r.command {
-                    let plain = |c: &char| c.is_ascii_alphanumeric() || "._/-:=+".contains(*c);
+                    let plain = |c: &char| c.is_ascii_alphanumeric() || "._/-:=+@".contains(*c);
                     let odd = word.chars().find(|c| !plain(c));
                     ensure!(
                         !word.is_empty() && odd.is_none(),
                         "{name} works on {host}, where a command has only letters, digits and \
-                         ._/-:=+ in its words, not {:?}",
+                         ._/-:=+@ in its words, not {:?}",
                         odd.map(String::from).unwrap_or_default()
                     );
                 }
@@ -921,10 +924,32 @@ pub(crate) fn starts(_: &fs::Metadata) -> bool {
 #[serde(deny_unknown_fields)]
 pub struct Reply {
     pub brief: String,
+    /// What each of these files holds now. One with `null` is gone.
     #[serde(deserialize_with = "unique_map")]
-    pub edits: Map<String>,
+    pub edits: Map<Option<String>>,
     #[serde(default)]
     pub tokens: Option<u64>,
+}
+
+/// The files with what an answer changed in them.
+pub(crate) fn with_edits(files: &Map<String>, edits: &Map<Option<String>>) -> Map<String> {
+    let mut files = files.clone();
+    for (name, text) in edits {
+        match text {
+            Some(text) => files.insert(name.clone(), text.clone()),
+            None => files.remove(name),
+        };
+    }
+    files
+}
+
+/// What makes the second of these out of the first.
+pub(crate) fn edits_between(before: &Map<String>, after: &Map<String>) -> Map<Option<String>> {
+    let names = before.keys().chain(after.keys());
+    let changed = names.filter(|name| before.get(*name) != after.get(*name));
+    changed
+        .map(|name| (name.clone(), after.get(name).cloned()))
+        .collect()
 }
 
 impl Reply {
@@ -940,6 +965,7 @@ impl Reply {
             self.brief = self.brief.replace(value, &format!("[{name}]"));
         }
         self.edits.iter().find_map(|(path, text)| {
+            let text = text.as_deref()?;
             let new = |value: &str| text.contains(value) && !had(path, value);
             let (name, _) = keys.iter().find(|(_, value)| new(value))?;
             Some((name.clone(), path.clone()))

@@ -856,6 +856,20 @@ test('what somebody wrote for one factory does not come up in another',async({pa
   await expect(page.getByRole('button',{name:/^Failed/})).toHaveAttribute('aria-pressed','false')
 })
 
+test('an old window does not take the version of a new engine for its own',async({page,fixture})=>{
+  await page.goto('/')
+  await visit(page,'Queue')
+  await tell(page,{...fixture.spool,window:'0.1.0'})
+  await tell(page,{...fixture.spool,version:'0.2.0',window:'0.1.0'})
+  await expect(page.getByText('Spool 0.2.0 is installed, and this window is still 0.1.0. Quit Spool and open it again.')).toBeVisible()
+  await expect(page.getByText('This is Spool 0.2.0 now.')).toHaveCount(0)
+  // Opened again, it is the new one.
+  await page.reload()
+  await visit(page,'Queue')
+  await tell(page,{...fixture.spool,version:'0.2.0',window:'0.2.0'})
+  await expect(page.getByText('This is Spool 0.2.0 now.')).toBeVisible()
+})
+
 test('after a restart the app stands where it stood and says what is new',async({page,fixture})=>{
   await page.setViewportSize({width:1200,height:580})
   await stood(page,{page:'updates','upkeep.host':'studio','leader.text':'Half a question',panel:true},160)
@@ -873,9 +887,9 @@ test('after a restart the app stands where it stood and says what is new',async(
   await expect(page.getByRole('heading',{name:'Everything is current'})).toBeVisible()
   await visit(page,'Queue')
   await expect(page.getByText('This is Spool 0.1.0 now.')).toHaveCount(0)
-  // Later that is long ago. A reload begins as usual.
+  // Later that is long ago. A reload begins as usual, and only what nobody has sent is still there.
   await page.reload()
-  await expect(page.getByRole('textbox',{name:'Message the leader'})).toHaveValue('')
+  await expect(page.getByRole('textbox',{name:'Message the leader'})).toHaveValue('Half a question')
   await expect(page.getByRole('heading',{name:'Updates',exact:true})).toHaveCount(0)
 })
 

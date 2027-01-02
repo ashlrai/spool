@@ -10,7 +10,7 @@ import { Corner, Head } from './LeaderPlace'
 import { LeaderAvatar, LeaderIdentity, leaderName } from './LeaderProfile'
 import { Resize } from './Resize'
 import { useDraft, useLasting } from './lasting'
-import { Empty, IconButton, Mark, WorkerMark } from './ui'
+import { Empty, IconButton, Mark, sends, WorkerMark } from './ui'
 import { find, manner, obstacle, order, Picker, useAsked, Who } from './Picker'
 import { spent } from './Spend'
 import { kinds, openTrace } from './Trace'
@@ -307,7 +307,7 @@ function LeaderPanel({app,state,close,dock,carry,drop,input,setInput,wrote}:Lead
           onPaste={textOnly} onDragOver={textOnly} onDrop={textOnly}
           onFocus={revealComposer}
           readOnly={app.sending} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{
-            if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send()}
+            if(sends(e)){e.preventDefault();void send()}
           }}/>
         <div className="between">
           <button className="whoButton" id="leader-model" title="Who answers" aria-label={'Who answers: '+(who?[who.m.name,manner(who.way)].filter(Boolean).join(', '):'Auto')} aria-haspopup="dialog" aria-expanded={!!picking} aria-keyshortcuts="Meta+J Control+J" onClick={e=>setPicking(e.currentTarget)}>

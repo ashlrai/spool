@@ -16,6 +16,8 @@ export const placeIcons:Record<Place,LucideIcon>={home:House,live:Activity,work:
 const mac=()=>navigator.platform.includes('Mac')
 /** Whether the key for commands is held. In a text on a Mac, Control moves the cursor and deletes. */
 export const commanded=(e:{metaKey:boolean;ctrlKey:boolean})=>mac()?e.metaKey&&!e.ctrlKey:e.ctrlKey||e.metaKey
+/** The Enter that sends. A Mac tells of the one that takes a word in Japanese, Chinese or Korean only after that word is done, with the code 229. */
+export const sends=(e:{key:string;shiftKey:boolean;keyCode:number;nativeEvent:{isComposing:boolean}})=>e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing&&e.keyCode!==229
 export const shortcut=(key:string)=>(mac()?'Meta+':'Control+')+key
 export function IconButton({text,keys,icon:Icon,run,active=false,busy=false,disabled=false}:{text:string;keys?:string;icon:LucideIcon;run:()=>void;active?:boolean;busy?:boolean;disabled?:boolean}){
   return <button type="button" className={'iconButton'+(active?' active':'')} aria-label={text} title={text} aria-keyshortcuts={keys&&shortcut(keys)} onClick={run} disabled={disabled||busy}>

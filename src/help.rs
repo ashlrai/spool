@@ -817,6 +817,7 @@ mod tests {
             "context",
             "feed",
             "find",
+            "gone",
             "hint",
             "improve-test",
             "pin",

@@ -343,6 +343,7 @@ impl Options {
             public: false,
             piece_of: None,
             began: None,
+            gone: vec![],
             last_time: String::new(),
             limits: Map::new(),
             revision: None,
