@@ -73,6 +73,8 @@ spool requests github OWNER/REPO --mention fix.json --pull-request review.json
 - `--mention` is for comments that mention Spool, with or without `@`: below an issue or a pull
   request, on a line of one, and in a review. Only those of owners, members and collaborators count.
   `--name` changes the name to look for.
+  The job also gets the title and the text of what the comment stands below, as a quotation of up to
+  8,000 letters. Somebody else can have written that, so the question says who and how much it is.
 - `--pull-request` is for new pull requests from the project itself. The job gets the title, the
   link and the change as a quotation, up to 30,000 letters of it. The question says how much that is.
   The files of the job are those in your folder, without the change. One from a fork is never

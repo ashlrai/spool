@@ -20,6 +20,10 @@ case "$path" in
 esac
 "#;
 
+/// What a question about a comment ends with. The issue is from somebody else.
+const ISSUE: &str =
+    "The job also gets the issue of @bob as a quotation: its title and 3 words of text.";
+
 /// It answers for Linear and Jira with the file of that host, and writes down what was asked.
 const PYTHON: &str = r#"
 import io, pathlib, sys, urllib.request
@@ -80,7 +84,8 @@ impl Factory {
         let event = |(id, right, body): &(u64, &str, &str)| {
             json!({"id":id.to_string(),"type":"IssueCommentEvent",
                 "created_at":format!("2026-12-30T01:{id:02}:00Z"),
-                "payload":{"action":"created","issue":{"number":7},"comment":{"body":body,
+                "payload":{"action":"created","issue":{"number":7,"title":"Old options",
+                    "body":"Nobody needs them.","user":{"login":"bob"}},"comment":{"body":body,
                     "author_association":right,"user":{"login":"ada","type":"User"},
                     "html_url":format!("https://github.com/o/r/issues/7#issuecomment-{id}")}}})
         };
@@ -311,7 +316,8 @@ fn a_question_says_how_much_of_a_request_it_leaves_out() {
         why.contains("The beginning of 304 words: “@spool make"),
         "{why}"
     );
-    assert!(why.ends_with("…” Read all of it there first."), "{why}");
+    let end = format!("…” Read all of it there first. {ISSUE}");
+    assert!(why.ends_with(&end), "{why}");
     assert!(!why.contains("the end"), "{why}");
 
     // Linear and Jira have a title, and the text below it.
@@ -323,7 +329,10 @@ fn a_question_says_how_much_of_a_request_it_leaves_out() {
     let why = f.asked()[0]["why"].as_str().unwrap().to_owned();
     assert_eq!(
         why,
-        "@ada asked for it in o/r#7. It also has 63 words of text. Read all of it there first."
+        format!(
+            "@ada asked for it in o/r#7. It also has 63 words of text. Read all of it there first. \
+             {ISSUE}"
+        )
     );
 }
 
@@ -361,7 +370,10 @@ fn a_mention_on_github_becomes_a_job_only_with_the_yes_of_a_person() {
         option["ask"],
         "Give “spool remove the old option” to an agent?"
     );
-    assert_eq!(option["why"], "@ada asked for it in o/r#7.");
+    assert_eq!(
+        option["why"],
+        format!("@ada asked for it in o/r#7. {ISSUE}")
+    );
     let link = "https://github.com/o/r/issues/7#issuecomment-4";
     assert_eq!(option["answers"][2]["open"], link);
     let jobs = |f: &Factory| f.json(&["queue", "status"])["jobs"].clone();
@@ -380,6 +392,7 @@ fn a_mention_on_github_becomes_a_job_only_with_the_yes_of_a_person() {
     let goal = job["goal"].as_str().unwrap();
     assert!(goal.starts_with("Do what is asked for below."), "{goal}");
     assert!(goal.contains("> spool remove the old option"), "{goal}");
+    assert!(goal.ends_with("> Title: Old options\n> Nobody needs them."));
 
     // Whoever is not signed in hears that, and nothing is forgotten.
     fs::write(f.root().join("signed-out"), "").unwrap();
