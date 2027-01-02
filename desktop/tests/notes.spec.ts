@@ -81,7 +81,8 @@ test('a queued job takes a note, and a refused one keeps the draft',async({page,
   createFleet(native.root)
   native.cli('queue','add','mission.json','--id','later-job')
   const {token}=await native.trust()
-  await native.load(page)
+  let ended=false
+  await native.load(page,async(op,said)=>{if(op.op==='snapshot'&&ended)await new Promise(()=>{});return said})
   await visit(page,'Queue')
   await page.locator('table.jobs button',{hasText:'later-job'}).click()
   const dialog=page.getByRole('dialog')
@@ -94,8 +95,10 @@ test('a queued job takes a note, and a refused one keeps the draft',async({page,
   await send.click()
   await expect(dialog.locator('.notes li')).toContainText('Waiting for the job to start')
 
-  // The job ends elsewhere while this dialog still offers the composer.
+  // The job ends elsewhere, and the app does not know it yet. So this dialog still offers the composer.
   await box.fill('Too late')
+  await expect(send).toBeEnabled()
+  ended=true
   native.cli('queue','cancel','later-job')
   await send.click()
   await expect(dialog).toContainText('no agent would read a note')
