@@ -216,6 +216,88 @@ fn a_portable_change_is_verified_once_and_exports_the_exact_diff() {
     t.clean();
 }
 
+impl Lab {
+    /// Another pool from now on, which has no team yet.
+    fn edit_pool(&self, change: impl FnOnce(&mut Value)) {
+        let pool = fs::read_to_string(self.path("pool.json")).unwrap();
+        let mut pool: Value = serde_json::from_str(&pool).unwrap();
+        change(&mut pool);
+        self.write("pool.json", pool.to_string());
+    }
+    /// The same command as a person gives it, without the pool that it is for.
+    fn own(&self, args: &[&str], code: i32) -> Value {
+        self.cmd(&[&["team", "proposal"][..], args].concat(), None, code)
+    }
+}
+
+/// Somebody can take days for an answer, and a pool changes more often than that.
+#[test]
+fn a_proposal_goes_on_after_an_edit_of_the_pool() {
+    let lab = Lab::new();
+    let body = lab.candidate("CASE_CORRECT\n");
+    lab.write("return.json", body.to_string());
+    lab.edit_pool(|pool| pool["groups"]["local"]["slots"] = json!(2));
+    let submit = [SUBMIT, &["--file", "return.json"]].concat();
+    assert_eq!(lab.own(&submit, 0)["status"], "submitted");
+    let list = || lab.own(&["list"], 0)["proposals"].clone();
+    assert_eq!(list()[0]["status"], "submitted");
+    // The new team has none of it, and its own proposals have other names.
+    let team = lab.cmd(&["team", "init", "--share-all"], None, 0);
+    let revision = team["revision"].to_string();
+    let peer = [
+        "team",
+        "add-client",
+        "--id",
+        "peer",
+        "--revision",
+        &revision,
+    ];
+    lab.cmd(&peer, None, 0);
+    assert!(lab.own(OFFER, 2).to_string().contains("new proposal ID"));
+    let review = lab.own(REVIEW, 0);
+    assert_eq!(review["pool_sha256"], team["pool_sha256"]);
+    let pin = review["review_sha256"].as_str().unwrap();
+    let step = |op: &str, code| lab.own(&[op, "--id", "sample", "--expect", pin], code);
+    // The check runs as the pool says now, and never without a sandbox that it got since.
+    lab.edit_pool(|pool| pool["check_inside"] = json!(["no-such-sandbox"]));
+    step("verify", 2);
+    assert_eq!(list()[0]["status"], "submitted");
+    lab.edit_pool(|pool| drop(pool.as_object_mut().unwrap().remove("check_inside")));
+    assert_eq!(step("verify", 0)["status"], "verified");
+    lab.edit_pool(|pool| pool["groups"]["local"]["slots"] = json!(3));
+    assert_eq!(step("patch", 0)["patch"], review["patch"]);
+    let close = list()[0]["close_sha256"].as_str().unwrap().to_owned();
+    lab.own(&["close", "--id", "sample", "--expect", &close], 0);
+    lab.own(REVIEW, 2);
+}
+
+#[test]
+fn sharing_that_ends_also_ends_what_was_offered_before_an_edit_of_the_pool() {
+    let lab = Lab::new();
+    lab.share();
+    lab.edit_pool(|pool| pool["groups"]["local"]["slots"] = json!(2));
+    lab.cmd(&["team", "init"], None, 0);
+    assert_eq!(lab.own(READ, 0)["id"], "sample");
+    lab.cmd(&["team", "sharing", "local", "--revision", "1"], None, 0);
+    lab.own(READ, 2);
+    assert_eq!(lab.own(&["list"], 0)["proposals"], json!([]));
+}
+
+#[test]
+fn a_team_of_an_older_spool_goes_on_once_its_pool_is_back() {
+    let lab = Lab::new();
+    lab.share();
+    // That did not keep the pool beside the team.
+    let kept = format!(".spool/team/{}/pool.json", lab.scope);
+    fs::remove_file(lab.path(&kept)).unwrap();
+    let pool = fs::read(lab.path("pool.json")).unwrap();
+    lab.edit_pool(|pool| pool["groups"]["local"]["slots"] = json!(2));
+    let why = lab.own(READ, 2).to_string();
+    assert!(why.contains("once that file is as it was"), "{why}");
+    lab.write("pool.json", pool);
+    assert_eq!(lab.own(READ, 0)["id"], "sample");
+}
+
 /// Git passes over a file that is not named from the top, and says nothing.
 #[test]
 fn the_patch_for_a_folder_of_a_larger_repository_changes_its_file() {

@@ -311,12 +311,19 @@ pub fn run(pool: &Pool, state: &Path, opts: Options, path: &Path) -> Result<Valu
         })),
         Action::Recover => respond::recover(pool, state),
         Action::Init { share_all } => edit(pool, state, Some(share_all), |_| Ok(true)),
-        Action::Sharing { mode, revision } => edit(pool, state, None, |team| {
-            reviewed(team, revision)?;
-            let updated = team.share_all != (mode == "all");
-            team.share_all = mode == "all";
-            Ok(updated)
-        }),
+        Action::Sharing { mode, revision } => {
+            let all = mode == "all";
+            let told = edit(pool, state, None, |team| {
+                reviewed(team, revision)?;
+                let updated = team.share_all != all;
+                team.share_all = all;
+                Ok(updated)
+            })?;
+            if !all {
+                proposal::end_earlier(pool, state)?;
+            }
+            Ok(told)
+        }
         Action::AddClient {
             id,
             provider,

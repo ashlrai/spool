@@ -11,7 +11,7 @@ use crate::{
     store::lock,
 };
 use anyhow::{Context, Result, ensure};
-pub(super) use lifecycle::{Record, revoke_changed, validate};
+pub(super) use lifecycle::{Record, end_earlier, revoke_changed, validate};
 pub(crate) use review::visible;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -366,8 +366,20 @@ pub(crate) fn validate_offer(pool: &Pool, state: &Path, agent: &str, id: &str) -
 }
 
 pub(super) fn run(pool: &Pool, state: &Path, pool_path: &Path, opts: Options) -> Result<Value> {
+    let id = match &opts.action {
+        // What an agent hands in by itself belongs to the team that it is connected to.
+        Action::List | Action::Offer { .. } | Action::Submit { mcp: true, .. } => None,
+        Action::Request { target } | Action::Submit { target, .. } => Some(&target.id),
+        Action::Review { id }
+        | Action::Verify { id, .. }
+        | Action::Patch { id, .. }
+        | Action::Close { id, .. } => Some(id),
+    };
+    let old = id.map_or(Ok(None), |id| lifecycle::holder(pool, state, id))?;
+    let of_team = old.as_ref().unwrap_or(pool);
     let hub = lifecycle::Hub {
         pool,
+        of_team,
         state,
         pool_path,
     };
@@ -379,7 +391,7 @@ pub(super) fn run(pool: &Pool, state: &Path, pool_path: &Path, opts: Options) ->
             expect,
         } => hub.offer(&mission, target, expect.as_deref()),
         Action::Request { target } => {
-            let t = get(pool, state)?;
+            let t = get(of_team, state)?;
             let offer = lifecycle::assigned(&t, &target.id, &target.agent)?;
             // The first answer counts. Do not let an agent write a second one.
             ensure!(
@@ -395,7 +407,7 @@ pub(super) fn run(pool: &Pool, state: &Path, pool_path: &Path, opts: Options) ->
             Ok(packet)
         }
         Action::Submit { target, file, mcp } => {
-            validate_offer(pool, state, &target.agent, &target.id)?;
+            validate_offer(of_team, state, &target.agent, &target.id)?;
             let submission = Submission::read(&target, file, mcp)?;
             hub.submit(&target, submission, mcp)
         }

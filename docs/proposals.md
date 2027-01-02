@@ -95,5 +95,8 @@ sha256** from the list. The first answer counts, and another one needs a new ID.
 files or the mission change, the next step is refused, so close it. `sharing local`
 closes all of them.
 
+An edit of `pool.json` [begins another team](team.md#limits). What you offered before goes on with the
+same commands, also without a new team. Its check runs as the pool says now.
+
 Up to 16 can be open. A request or answer has at most 256 KB and 128 files, an answer
 over MCP 64 KB. Spool knows whom you asked, not who really wrote the answer.

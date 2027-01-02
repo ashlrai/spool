@@ -133,7 +133,7 @@ fn diff(before: &Map<String>, after: &Map<String>) -> Result<String> {
 }
 
 pub(super) fn inspect(
-    pool: &Pool,
+    (pool, of_team): (&Pool, &str),
     state: &Path,
     path: &Path,
     offer: &Offer,
@@ -178,7 +178,7 @@ pub(super) fn inspect(
     let candidate_sha256 = hash(&candidate)?;
     let review_sha256 = hash(&(
         "team-proposal-review-v1",
-        hash(pool)?,
+        of_team,
         offer,
         submission,
         &verifier,
@@ -347,7 +347,7 @@ mod tests {
 
         fn inspect(&self) -> Result<Review> {
             inspect(
-                &self.pool,
+                (&self.pool, &hash(&self.pool)?),
                 &self.root.path().join(".spool"),
                 &self.offer.mission_path,
                 &self.offer,
@@ -397,7 +397,8 @@ mod tests {
         let review = f.inspect()?;
         let copy = f.root.path().join("copy.json");
         fs::copy(&f.offer.mission_path, &copy)?;
-        assert!(inspect(&f.pool, f.root.path(), &copy, &f.offer, &f.submission).is_err());
+        let pool = (&f.pool, &*hash(&f.pool)?);
+        assert!(inspect(pool, f.root.path(), &copy, &f.offer, &f.submission).is_err());
         for name in ["mission.json", TARGET, "readonly", "expected"] {
             let path = f.root.path().join(name);
             let original = fs::read(&path)?;
