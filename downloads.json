@@ -1,20 +1,20 @@
 {
  "repository": "ashlrai/spool",
  "kind": "github_release_assets",
- "observed_at": "2027-01-02T02:33:29Z",
- "total": 15144,
+ "observed_at": "2027-01-02T03:44:58Z",
+ "total": 15262,
  "platforms": {
   "macOS": {
-   "app": 628,
-   "cli": 4614
+   "app": 645,
+   "cli": 4619
   },
   "Linux": {
-   "app": 578,
-   "cli": 5916
+   "app": 580,
+   "cli": 6004
   },
   "Windows": {
-   "app": 507,
-   "cli": 2901
+   "app": 509,
+   "cli": 2905
   }
  },
  "assets": [
@@ -34,13 +34,13 @@
    "release_id": 492662799,
    "id": 921097207,
    "name": "Spool-v0.1.8-aarch64-apple-darwin.app.zip",
-   "download_count": 2
+   "download_count": 3
   },
   {
    "release_id": 492662799,
    "id": 921097250,
    "name": "Spool-v0.1.8-x86_64-apple-darwin.app.zip",
-   "download_count": 1
+   "download_count": 2
   },
   {
    "release_id": 492662799,
@@ -106,13 +106,13 @@
    "release_id": 493679571,
    "id": 924401512,
    "name": "Spool-v0.1.9-aarch64-apple-darwin.app.zip",
-   "download_count": 3
+   "download_count": 4
   },
   {
    "release_id": 493679571,
    "id": 924401556,
    "name": "Spool-v0.1.9-x86_64-apple-darwin.app.zip",
-   "download_count": 2
+   "download_count": 3
   },
   {
    "release_id": 493679571,
@@ -172,7 +172,7 @@
    "release_id": 493831892,
    "id": 924930934,
    "name": "Spool-v0.1.10-aarch64-apple-darwin.app.zip",
-   "download_count": 7
+   "download_count": 8
   },
   {
    "release_id": 493831892,
@@ -184,7 +184,7 @@
    "release_id": 493831892,
    "id": 924930993,
    "name": "Spool-v0.1.10-x86_64-apple-darwin.app.zip",
-   "download_count": 5
+   "download_count": 6
   },
   {
    "release_id": 493831892,
@@ -250,13 +250,13 @@
    "release_id": 494036607,
    "id": 925877646,
    "name": "Spool-v0.1.11-aarch64-apple-darwin.app.zip",
-   "download_count": 4
+   "download_count": 5
   },
   {
    "release_id": 494036607,
    "id": 925877699,
    "name": "Spool-v0.1.11-x86_64-apple-darwin.app.zip",
-   "download_count": 2
+   "download_count": 3
   },
   {
    "release_id": 494036607,
@@ -310,7 +310,7 @@
    "release_id": 494152964,
    "id": 926392180,
    "name": "Spool-v0.1.12-aarch64-apple-darwin.app.zip",
-   "download_count": 3
+   "download_count": 4
   },
   {
    "release_id": 494152964,
@@ -328,7 +328,7 @@
    "release_id": 494152964,
    "id": 926392254,
    "name": "Spool-v0.1.12-x86_64-apple-darwin.app.zip",
-   "download_count": 2
+   "download_count": 3
   },
   {
    "release_id": 494152964,
@@ -364,7 +364,7 @@
    "release_id": 494152964,
    "id": 926392406,
    "name": "spool-v0.1.12-aarch64-unknown-linux-gnu.gz",
-   "download_count": 6
+   "download_count": 7
   },
   {
    "release_id": 494152964,
@@ -388,13 +388,13 @@
    "release_id": 494152964,
    "id": 926392527,
    "name": "spool-v0.1.12-x86_64-unknown-linux-gnu.gz",
-   "download_count": 5
+   "download_count": 6
   },
   {
    "release_id": 494207030,
    "id": 926608314,
    "name": "Spool-v0.1.13-aarch64-apple-darwin.app.zip",
-   "download_count": 3
+   "download_count": 4
   },
   {
    "release_id": 494207030,
@@ -448,7 +448,7 @@
    "release_id": 494207030,
    "id": 926608508,
    "name": "spool-v0.1.13-aarch64-unknown-linux-gnu.gz",
-   "download_count": 6
+   "download_count": 7
   },
   {
    "release_id": 494207030,
@@ -472,7 +472,7 @@
    "release_id": 494207030,
    "id": 926608626,
    "name": "spool-v0.1.13-x86_64-unknown-linux-gnu.gz",
-   "download_count": 6
+   "download_count": 7
   },
   {
    "release_id": 494540662,
@@ -544,7 +544,7 @@
    "release_id": 494540662,
    "id": 927877414,
    "name": "spool-v0.1.18-aarch64-unknown-linux-gnu.gz",
-   "download_count": 18
+   "download_count": 19
   },
   {
    "release_id": 494540662,
@@ -568,7 +568,7 @@
    "release_id": 494540662,
    "id": 927877549,
    "name": "spool-v0.1.18-x86_64-unknown-linux-gnu.gz",
-   "download_count": 20
+   "download_count": 21
   },
   {
    "release_id": 495432807,
@@ -646,7 +646,7 @@
    "release_id": 495432807,
    "id": 931388432,
    "name": "spool-v0.1.19-aarch64-unknown-linux-gnu.gz",
-   "download_count": 8
+   "download_count": 9
   },
   {
    "release_id": 495432807,
@@ -664,7 +664,7 @@
    "release_id": 495432807,
    "id": 931388534,
    "name": "spool-v0.1.19-x86_64-unknown-linux-gnu.gz",
-   "download_count": 8
+   "download_count": 9
   },
   {
    "release_id": 495651555,
@@ -736,7 +736,7 @@
    "release_id": 495651555,
    "id": 932480214,
    "name": "spool-v0.1.20-aarch64-unknown-linux-gnu.gz",
-   "download_count": 8
+   "download_count": 9
   },
   {
    "release_id": 495651555,
@@ -760,7 +760,7 @@
    "release_id": 495651555,
    "id": 932480317,
    "name": "spool-v0.1.20-x86_64-unknown-linux-gnu.gz",
-   "download_count": 7
+   "download_count": 8
   },
   {
    "release_id": 495762132,
@@ -832,7 +832,7 @@
    "release_id": 495762132,
    "id": 933000467,
    "name": "spool-v0.1.21-aarch64-unknown-linux-gnu.gz",
-   "download_count": 8
+   "download_count": 9
   },
   {
    "release_id": 495762132,
@@ -856,7 +856,7 @@
    "release_id": 495762132,
    "id": 933001183,
    "name": "spool-v0.1.21-x86_64-unknown-linux-gnu.gz",
-   "download_count": 9
+   "download_count": 10
   },
   {
    "release_id": 495935255,
@@ -928,7 +928,7 @@
    "release_id": 495935255,
    "id": 933754812,
    "name": "spool-v0.1.22-aarch64-unknown-linux-gnu.gz",
-   "download_count": 15
+   "download_count": 16
   },
   {
    "release_id": 495935255,
@@ -952,7 +952,7 @@
    "release_id": 495935255,
    "id": 933755179,
    "name": "spool-v0.1.22-x86_64-unknown-linux-gnu.gz",
-   "download_count": 15
+   "download_count": 16
   },
   {
    "release_id": 497122876,
@@ -1024,7 +1024,7 @@
    "release_id": 497122876,
    "id": 939563171,
    "name": "spool-v0.1.23-aarch64-unknown-linux-gnu.gz",
-   "download_count": 14
+   "download_count": 15
   },
   {
    "release_id": 497122876,
@@ -1048,7 +1048,7 @@
    "release_id": 497122876,
    "id": 939563431,
    "name": "spool-v0.1.23-x86_64-unknown-linux-gnu.gz",
-   "download_count": 15
+   "download_count": 16
   },
   {
    "release_id": 497722508,
@@ -1120,7 +1120,7 @@
    "release_id": 497722508,
    "id": 942755856,
    "name": "spool-v0.1.24-aarch64-unknown-linux-gnu.gz",
-   "download_count": 6
+   "download_count": 7
   },
   {
    "release_id": 497722508,
@@ -1138,13 +1138,13 @@
    "release_id": 497722508,
    "id": 942756019,
    "name": "spool-v0.1.24-x86_64-unknown-linux-gnu",
-   "download_count": 152
+   "download_count": 153
   },
   {
    "release_id": 497722508,
    "id": 942756131,
    "name": "spool-v0.1.24-x86_64-unknown-linux-gnu.gz",
-   "download_count": 8
+   "download_count": 9
   },
   {
    "release_id": 498233044,
@@ -1216,7 +1216,7 @@
    "release_id": 498233044,
    "id": 945512088,
    "name": "spool-v0.1.25-aarch64-unknown-linux-gnu.gz",
-   "download_count": 15
+   "download_count": 16
   },
   {
    "release_id": 498233044,
@@ -1240,7 +1240,7 @@
    "release_id": 498233044,
    "id": 945512638,
    "name": "spool-v0.1.25-x86_64-unknown-linux-gnu.gz",
-   "download_count": 15
+   "download_count": 16
   },
   {
    "release_id": 498879488,
@@ -1312,7 +1312,7 @@
    "release_id": 498879488,
    "id": 948724862,
    "name": "spool-v0.1.26-aarch64-unknown-linux-gnu.gz",
-   "download_count": 8
+   "download_count": 9
   },
   {
    "release_id": 498879488,
@@ -1336,7 +1336,7 @@
    "release_id": 498879488,
    "id": 948725115,
    "name": "spool-v0.1.26-x86_64-unknown-linux-gnu.gz",
-   "download_count": 7
+   "download_count": 8
   },
   {
    "release_id": 499212921,
@@ -1408,7 +1408,7 @@
    "release_id": 499212921,
    "id": 950510996,
    "name": "spool-v0.1.27-aarch64-unknown-linux-gnu.gz",
-   "download_count": 8
+   "download_count": 9
   },
   {
    "release_id": 499212921,
@@ -1432,7 +1432,7 @@
    "release_id": 499212921,
    "id": 950511224,
    "name": "spool-v0.1.27-x86_64-unknown-linux-gnu.gz",
-   "download_count": 9
+   "download_count": 10
   },
   {
    "release_id": 499355985,
@@ -1504,7 +1504,7 @@
    "release_id": 499355985,
    "id": 951277023,
    "name": "spool-v0.1.28-aarch64-unknown-linux-gnu.gz",
-   "download_count": 6
+   "download_count": 7
   },
   {
    "release_id": 499355985,
@@ -1528,7 +1528,7 @@
    "release_id": 499355985,
    "id": 951277329,
    "name": "spool-v0.1.28-x86_64-unknown-linux-gnu.gz",
-   "download_count": 7
+   "download_count": 8
   },
   {
    "release_id": 499449378,
@@ -1600,7 +1600,7 @@
    "release_id": 499449378,
    "id": 951753161,
    "name": "spool-v0.1.29-aarch64-unknown-linux-gnu.gz",
-   "download_count": 8
+   "download_count": 9
   },
   {
    "release_id": 499449378,
@@ -1624,7 +1624,7 @@
    "release_id": 499449378,
    "id": 951753297,
    "name": "spool-v0.1.29-x86_64-unknown-linux-gnu.gz",
-   "download_count": 7
+   "download_count": 8
   },
   {
    "release_id": 499521922,
@@ -1696,7 +1696,7 @@
    "release_id": 499521922,
    "id": 952108463,
    "name": "spool-v0.1.30-aarch64-unknown-linux-gnu.gz",
-   "download_count": 15
+   "download_count": 16
   },
   {
    "release_id": 499521922,
@@ -1720,7 +1720,7 @@
    "release_id": 499521922,
    "id": 952108846,
    "name": "spool-v0.1.30-x86_64-unknown-linux-gnu.gz",
-   "download_count": 15
+   "download_count": 16
   },
   {
    "release_id": 499863534,
@@ -1792,7 +1792,7 @@
    "release_id": 499863534,
    "id": 953731450,
    "name": "spool-v0.1.31-aarch64-unknown-linux-gnu.gz",
-   "download_count": 8
+   "download_count": 9
   },
   {
    "release_id": 499863534,
@@ -1816,7 +1816,7 @@
    "release_id": 499863534,
    "id": 953731635,
    "name": "spool-v0.1.31-x86_64-unknown-linux-gnu.gz",
-   "download_count": 8
+   "download_count": 9
   },
   {
    "release_id": 500043588,
@@ -1888,7 +1888,7 @@
    "release_id": 500043588,
    "id": 954631214,
    "name": "spool-v0.1.32-aarch64-unknown-linux-gnu.gz",
-   "download_count": 8
+   "download_count": 9
   },
   {
    "release_id": 500043588,
@@ -1912,7 +1912,7 @@
    "release_id": 500043588,
    "id": 954631508,
    "name": "spool-v0.1.32-x86_64-unknown-linux-gnu.gz",
-   "download_count": 9
+   "download_count": 10
   },
   {
    "release_id": 500126493,
@@ -1984,7 +1984,7 @@
    "release_id": 500126493,
    "id": 955042909,
    "name": "spool-v0.1.33-aarch64-unknown-linux-gnu.gz",
-   "download_count": 9
+   "download_count": 10
   },
   {
    "release_id": 500126493,
@@ -2008,7 +2008,7 @@
    "release_id": 500126493,
    "id": 955043031,
    "name": "spool-v0.1.33-x86_64-unknown-linux-gnu.gz",
-   "download_count": 9
+   "download_count": 10
   },
   {
    "release_id": 500158909,
@@ -2080,7 +2080,7 @@
    "release_id": 500158909,
    "id": 955208619,
    "name": "spool-v0.1.34-aarch64-unknown-linux-gnu.gz",
-   "download_count": 8
+   "download_count": 9
   },
   {
    "release_id": 500158909,
@@ -2104,7 +2104,7 @@
    "release_id": 500158909,
    "id": 955208905,
    "name": "spool-v0.1.34-x86_64-unknown-linux-gnu.gz",
-   "download_count": 9
+   "download_count": 10
   },
   {
    "release_id": 500281609,
@@ -2176,7 +2176,7 @@
    "release_id": 500281609,
    "id": 955847166,
    "name": "spool-v0.1.35-aarch64-unknown-linux-gnu.gz",
-   "download_count": 7
+   "download_count": 8
   },
   {
    "release_id": 500281609,
@@ -2200,7 +2200,7 @@
    "release_id": 500281609,
    "id": 955847822,
    "name": "spool-v0.1.35-x86_64-unknown-linux-gnu.gz",
-   "download_count": 6
+   "download_count": 7
   },
   {
    "release_id": 500343049,
@@ -2272,7 +2272,7 @@
    "release_id": 500343049,
    "id": 956153955,
    "name": "spool-v0.1.36-aarch64-unknown-linux-gnu.gz",
-   "download_count": 9
+   "download_count": 10
   },
   {
    "release_id": 500343049,
@@ -2296,7 +2296,7 @@
    "release_id": 500343049,
    "id": 956154117,
    "name": "spool-v0.1.36-x86_64-unknown-linux-gnu.gz",
-   "download_count": 9
+   "download_count": 10
   },
   {
    "release_id": 500451859,
@@ -2368,7 +2368,7 @@
    "release_id": 500451859,
    "id": 956700652,
    "name": "spool-v0.1.37-aarch64-unknown-linux-gnu.gz",
-   "download_count": 9
+   "download_count": 10
   },
   {
    "release_id": 500451859,
@@ -2392,7 +2392,7 @@
    "release_id": 500451859,
    "id": 956700930,
    "name": "spool-v0.1.37-x86_64-unknown-linux-gnu.gz",
-   "download_count": 8
+   "download_count": 9
   },
   {
    "release_id": 500557934,
@@ -2464,7 +2464,7 @@
    "release_id": 500557934,
    "id": 957185114,
    "name": "spool-v0.1.38-aarch64-unknown-linux-gnu.gz",
-   "download_count": 9
+   "download_count": 10
   },
   {
    "release_id": 500557934,
@@ -2488,7 +2488,7 @@
    "release_id": 500557934,
    "id": 957185343,
    "name": "spool-v0.1.38-x86_64-unknown-linux-gnu.gz",
-   "download_count": 9
+   "download_count": 10
   },
   {
    "release_id": 500617378,
@@ -2560,7 +2560,7 @@
    "release_id": 500617378,
    "id": 957441516,
    "name": "spool-v0.1.39-aarch64-unknown-linux-gnu.gz",
-   "download_count": 8
+   "download_count": 9
   },
   {
    "release_id": 500617378,
@@ -2584,7 +2584,7 @@
    "release_id": 500617378,
    "id": 957441666,
    "name": "spool-v0.1.39-x86_64-unknown-linux-gnu.gz",
-   "download_count": 9
+   "download_count": 10
   },
   {
    "release_id": 500724401,
@@ -2656,7 +2656,7 @@
    "release_id": 500724401,
    "id": 957908475,
    "name": "spool-v0.1.40-aarch64-unknown-linux-gnu.gz",
-   "download_count": 9
+   "download_count": 10
   },
   {
    "release_id": 500724401,
@@ -2680,7 +2680,7 @@
    "release_id": 500724401,
    "id": 957908771,
    "name": "spool-v0.1.40-x86_64-unknown-linux-gnu.gz",
-   "download_count": 11
+   "download_count": 12
   },
   {
    "release_id": 501173243,
@@ -2752,7 +2752,7 @@
    "release_id": 501173243,
    "id": 959670695,
    "name": "spool-v0.1.41-aarch64-unknown-linux-gnu.gz",
-   "download_count": 15
+   "download_count": 16
   },
   {
    "release_id": 501173243,
@@ -2776,7 +2776,7 @@
    "release_id": 501173243,
    "id": 959670958,
    "name": "spool-v0.1.41-x86_64-unknown-linux-gnu.gz",
-   "download_count": 15
+   "download_count": 16
   },
   {
    "release_id": 501516854,
@@ -2848,7 +2848,7 @@
    "release_id": 501516854,
    "id": 961065411,
    "name": "spool-v0.1.42-aarch64-unknown-linux-gnu.gz",
-   "download_count": 9
+   "download_count": 10
   },
   {
    "release_id": 501516854,
@@ -2872,7 +2872,7 @@
    "release_id": 501516854,
    "id": 961065817,
    "name": "spool-v0.1.42-x86_64-unknown-linux-gnu.gz",
-   "download_count": 9
+   "download_count": 10
   },
   {
    "release_id": 501662776,
@@ -2944,7 +2944,7 @@
    "release_id": 501662776,
    "id": 961752996,
    "name": "spool-v0.1.43-aarch64-unknown-linux-gnu.gz",
-   "download_count": 7
+   "download_count": 8
   },
   {
    "release_id": 501662776,
@@ -2968,7 +2968,7 @@
    "release_id": 501662776,
    "id": 961754086,
    "name": "spool-v0.1.43-x86_64-unknown-linux-gnu.gz",
-   "download_count": 8
+   "download_count": 9
   },
   {
    "release_id": 501741376,
@@ -3040,7 +3040,7 @@
    "release_id": 501741376,
    "id": 962148192,
    "name": "spool-v0.1.44-aarch64-unknown-linux-gnu.gz",
-   "download_count": 8
+   "download_count": 9
   },
   {
    "release_id": 501741376,
@@ -3064,7 +3064,7 @@
    "release_id": 501741376,
    "id": 962148414,
    "name": "spool-v0.1.44-x86_64-unknown-linux-gnu.gz",
-   "download_count": 8
+   "download_count": 9
   },
   {
    "release_id": 501869510,
@@ -3136,7 +3136,7 @@
    "release_id": 501869510,
    "id": 962812438,
    "name": "spool-v0.1.45-aarch64-unknown-linux-gnu.gz",
-   "download_count": 9
+   "download_count": 10
   },
   {
    "release_id": 501869510,
@@ -3160,7 +3160,7 @@
    "release_id": 501869510,
    "id": 962812949,
    "name": "spool-v0.1.45-x86_64-unknown-linux-gnu.gz",
-   "download_count": 9
+   "download_count": 10
   },
   {
    "release_id": 501927147,
@@ -3232,7 +3232,7 @@
    "release_id": 501927147,
    "id": 963105461,
    "name": "spool-v0.1.46-aarch64-unknown-linux-gnu.gz",
-   "download_count": 9
+   "download_count": 10
   },
   {
    "release_id": 501927147,
@@ -3256,7 +3256,7 @@
    "release_id": 501927147,
    "id": 963105827,
    "name": "spool-v0.1.46-x86_64-unknown-linux-gnu.gz",
-   "download_count": 9
+   "download_count": 10
   },
   {
    "release_id": 502016410,
@@ -3328,7 +3328,7 @@
    "release_id": 502016410,
    "id": 963543105,
    "name": "spool-v0.1.47-aarch64-unknown-linux-gnu.gz",
-   "download_count": 8
+   "download_count": 9
   },
   {
    "release_id": 502016410,
@@ -3352,7 +3352,7 @@
    "release_id": 502016410,
    "id": 963543284,
    "name": "spool-v0.1.47-x86_64-unknown-linux-gnu.gz",
-   "download_count": 8
+   "download_count": 9
   },
   {
    "release_id": 502134946,
@@ -3424,7 +3424,7 @@
    "release_id": 502134946,
    "id": 964057615,
    "name": "spool-v0.1.48-aarch64-unknown-linux-gnu.gz",
-   "download_count": 15
+   "download_count": 16
   },
   {
    "release_id": 502134946,
@@ -3448,7 +3448,7 @@
    "release_id": 502134946,
    "id": 964058126,
    "name": "spool-v0.1.48-x86_64-unknown-linux-gnu.gz",
-   "download_count": 15
+   "download_count": 16
   },
   {
    "release_id": 502273842,
@@ -3520,7 +3520,7 @@
    "release_id": 502273842,
    "id": 964633464,
    "name": "spool-v0.1.49-aarch64-unknown-linux-gnu.gz",
-   "download_count": 8
+   "download_count": 9
   },
   {
    "release_id": 502273842,
@@ -3544,7 +3544,7 @@
    "release_id": 502273842,
    "id": 964633611,
    "name": "spool-v0.1.49-x86_64-unknown-linux-gnu.gz",
-   "download_count": 8
+   "download_count": 9
   },
   {
    "release_id": 502366049,
@@ -3616,7 +3616,7 @@
    "release_id": 502366049,
    "id": 965012566,
    "name": "spool-v0.1.50-aarch64-unknown-linux-gnu.gz",
-   "download_count": 8
+   "download_count": 9
   },
   {
    "release_id": 502366049,
@@ -3640,7 +3640,7 @@
    "release_id": 502366049,
    "id": 965013091,
    "name": "spool-v0.1.50-x86_64-unknown-linux-gnu.gz",
-   "download_count": 8
+   "download_count": 9
   },
   {
    "release_id": 502492380,
@@ -3712,7 +3712,7 @@
    "release_id": 502492380,
    "id": 965494902,
    "name": "spool-v0.1.51-aarch64-unknown-linux-gnu.gz",
-   "download_count": 7
+   "download_count": 8
   },
   {
    "release_id": 502492380,
@@ -3736,7 +3736,7 @@
    "release_id": 502492380,
    "id": 965495837,
    "name": "spool-v0.1.51-x86_64-unknown-linux-gnu.gz",
-   "download_count": 8
+   "download_count": 9
   },
   {
    "release_id": 502651709,
@@ -3808,7 +3808,7 @@
    "release_id": 502651709,
    "id": 966079598,
    "name": "spool-v0.1.52-aarch64-unknown-linux-gnu.gz",
-   "download_count": 14
+   "download_count": 15
   },
   {
    "release_id": 502651709,
@@ -3832,7 +3832,7 @@
    "release_id": 502651709,
    "id": 966080025,
    "name": "spool-v0.1.52-x86_64-unknown-linux-gnu.gz",
-   "download_count": 15
+   "download_count": 16
   },
   {
    "release_id": 502813042,
@@ -3904,7 +3904,7 @@
    "release_id": 502813042,
    "id": 966669212,
    "name": "spool-v0.1.53-aarch64-unknown-linux-gnu.gz",
-   "download_count": 9
+   "download_count": 10
   },
   {
    "release_id": 502813042,
@@ -3928,7 +3928,7 @@
    "release_id": 502813042,
    "id": 966669556,
    "name": "spool-v0.1.53-x86_64-unknown-linux-gnu.gz",
-   "download_count": 9
+   "download_count": 10
   },
   {
    "release_id": 503053095,
@@ -4000,7 +4000,7 @@
    "release_id": 503053095,
    "id": 967591711,
    "name": "spool-v0.1.54-aarch64-unknown-linux-gnu.gz",
-   "download_count": 8
+   "download_count": 9
   },
   {
    "release_id": 503053095,
@@ -4024,7 +4024,7 @@
    "release_id": 503053095,
    "id": 967592016,
    "name": "spool-v0.1.54-x86_64-unknown-linux-gnu.gz",
-   "download_count": 9
+   "download_count": 10
   },
   {
    "release_id": 503374920,
@@ -4096,7 +4096,7 @@
    "release_id": 503374920,
    "id": 969145636,
    "name": "spool-v0.1.55-aarch64-unknown-linux-gnu.gz",
-   "download_count": 7
+   "download_count": 8
   },
   {
    "release_id": 503374920,
@@ -4120,7 +4120,7 @@
    "release_id": 503374920,
    "id": 969145835,
    "name": "spool-v0.1.55-x86_64-unknown-linux-gnu.gz",
-   "download_count": 9
+   "download_count": 10
   },
   {
    "release_id": 503429392,
@@ -4192,7 +4192,7 @@
    "release_id": 503429392,
    "id": 969422600,
    "name": "spool-v0.1.56-aarch64-unknown-linux-gnu.gz",
-   "download_count": 9
+   "download_count": 10
   },
   {
    "release_id": 503429392,
@@ -4288,13 +4288,13 @@
    "release_id": 503514697,
    "id": 969852337,
    "name": "spool-v0.1.57-x86_64-apple-darwin",
-   "download_count": 3
+   "download_count": 4
   },
   {
    "release_id": 503514697,
    "id": 969852341,
    "name": "spool-v0.1.57-aarch64-unknown-linux-gnu.gz",
-   "download_count": 8
+   "download_count": 9
   },
   {
    "release_id": 503514697,
@@ -4384,7 +4384,7 @@
    "release_id": 503613185,
    "id": 970338648,
    "name": "spool-v0.1.58-aarch64-unknown-linux-gnu.gz",
-   "download_count": 9
+   "download_count": 10
   },
   {
    "release_id": 503613185,
@@ -4396,7 +4396,7 @@
    "release_id": 503613185,
    "id": 970339001,
    "name": "spool-v0.1.58-x86_64-pc-windows-msvc.exe",
-   "download_count": 10
+   "download_count": 11
   },
   {
    "release_id": 503613185,
@@ -4462,25 +4462,25 @@
    "release_id": 503825509,
    "id": 971258720,
    "name": "spool-v0.1.59-aarch64-apple-darwin",
-   "download_count": 28
+   "download_count": 29
   },
   {
    "release_id": 503825509,
    "id": 971258857,
    "name": "spool-v0.1.59-aarch64-pc-windows-msvc.exe",
-   "download_count": 6
+   "download_count": 7
   },
   {
    "release_id": 503825509,
    "id": 971258881,
    "name": "spool-v0.1.59-aarch64-unknown-linux-gnu",
-   "download_count": 2
+   "download_count": 3
   },
   {
    "release_id": 503825509,
    "id": 971259085,
    "name": "spool-v0.1.59-aarch64-unknown-linux-gnu.gz",
-   "download_count": 16
+   "download_count": 17
   },
   {
    "release_id": 503825509,
@@ -4558,7 +4558,7 @@
    "release_id": 505008419,
    "id": 976451485,
    "name": "spool-v0.1.60-aarch64-apple-darwin",
-   "download_count": 25
+   "download_count": 26
   },
   {
    "release_id": 505008419,
@@ -4630,7 +4630,7 @@
    "release_id": 506879824,
    "id": 985767507,
    "name": "Spool-v0.1.61-x86_64-apple-darwin.app.zip",
-   "download_count": 4
+   "download_count": 5
   },
   {
    "release_id": 506879824,
@@ -4642,7 +4642,7 @@
    "release_id": 506879824,
    "id": 985767548,
    "name": "Spool-v0.1.61-x86_64-pc-windows-msvc-setup.exe",
-   "download_count": 5
+   "download_count": 6
   },
   {
    "release_id": 506879824,
@@ -4696,31 +4696,31 @@
    "release_id": 506879824,
    "id": 985768255,
    "name": "spool-v0.1.61-x86_64-unknown-linux-gnu.gz",
-   "download_count": 12
+   "download_count": 13
   },
   {
    "release_id": 506933646,
    "id": 986034015,
    "name": "Spool-v0.1.62-aarch64-unknown-linux-gnu.deb",
-   "download_count": 10
+   "download_count": 11
   },
   {
    "release_id": 506933646,
    "id": 986034016,
    "name": "Spool-v0.1.62-aarch64-apple-darwin.app.zip",
-   "download_count": 9
+   "download_count": 11
   },
   {
    "release_id": 506933646,
    "id": 986034020,
    "name": "Spool-v0.1.62-aarch64-pc-windows-msvc-setup.exe",
-   "download_count": 8
+   "download_count": 9
   },
   {
    "release_id": 506933646,
    "id": 986034026,
    "name": "Spool-v0.1.62-aarch64-apple-darwin.dmg",
-   "download_count": 6
+   "download_count": 8
   },
   {
    "release_id": 506933646,
@@ -4732,7 +4732,7 @@
    "release_id": 506933646,
    "id": 986034134,
    "name": "Spool-v0.1.62-x86_64-apple-darwin.dmg",
-   "download_count": 6
+   "download_count": 7
   },
   {
    "release_id": 506933646,
@@ -4744,13 +4744,13 @@
    "release_id": 506933646,
    "id": 986034341,
    "name": "Spool-v0.1.62-x86_64-unknown-linux-gnu.deb",
-   "download_count": 10
+   "download_count": 11
   },
   {
    "release_id": 506933646,
    "id": 986034517,
    "name": "spool-v0.1.62-aarch64-apple-darwin",
-   "download_count": 13
+   "download_count": 15
   },
   {
    "release_id": 506933646,
@@ -4768,7 +4768,7 @@
    "release_id": 506933646,
    "id": 986034858,
    "name": "spool-v0.1.62-aarch64-unknown-linux-gnu.gz",
-   "download_count": 11
+   "download_count": 12
   },
   {
    "release_id": 506933646,
@@ -4780,7 +4780,7 @@
    "release_id": 506933646,
    "id": 986034991,
    "name": "spool-v0.1.62-x86_64-pc-windows-msvc.exe",
-   "download_count": 8
+   "download_count": 10
   },
   {
    "release_id": 506933646,
