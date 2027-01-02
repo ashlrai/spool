@@ -1070,6 +1070,63 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(page.locator('.step').nth(1).locator('h2')).toHaveCSS('opacity','1')
   },providerFrames))
 
+  for (const [width,height] of [[320,568],[390,844],[430,932]]) test(`Chapter captions soften and settle with reversible scroll at ${width}px`,()=>withPage({
+    viewport:{width,height},hasTouch:true,reducedMotion:'no-preference',
+  },async page=>{
+    const caption=page.locator('.stage-caption'),heading=caption.locator('h2')
+    await expect(page.locator('.story > .step .hole canvas')).toBeVisible()
+    const headings=await page.locator('.step').evaluateAll(steps=>steps.map(step=>step.querySelector('h1,h2').textContent))
+    const rail=await page.locator('.track').evaluate(el=>{
+      const head=document.querySelector('.top').getBoundingClientRect().bottom
+      return {start:el.getBoundingClientRect().top+scrollY-head,travel:el.clientHeight-el.querySelector('.stage').clientHeight}
+    })
+    const reading=()=>caption.evaluate(el=>{
+      const style=child=>{const s=getComputedStyle(child);return [Number(s.opacity),s.transform==='none'?0:new DOMMatrixReadOnly(s.transform).m42]}
+      const r=el.getBoundingClientRect(),v=el.previousElementSibling.getBoundingClientRect()
+      return {title:style(el.querySelector('h2')),copy:style(el.querySelector('p')),top:r.top,bottom:r.bottom,visual:v.top}
+    })
+    const go=async phase=>{
+      await page.evaluate(y=>scrollTo({top:y,behavior:'instant'}),rail.start+rail.travel*phase/3)
+      await expect(heading).toHaveText(headings[Math.round(phase)])
+      const offset=phase-Math.round(phase), v=Math.min(1,Math.max(0,(.5-Math.abs(offset))/.28)), settled=v*v*(3-2*v)
+      // Wait for the actual scroll sample, not the previous crossing's
+      // similar-but-different opacity while the next frame is pending.
+      await expect.poll(async()=>{
+        const [opacity,y]=(await reading()).title
+        return Math.abs(opacity-(.68+.32*settled))<.004&&Math.abs(y+Math.sign(offset)*(1-settled)*6)<.1
+      }).toBe(true)
+      const r=await reading()
+      assert.deepEqual(r.title,r.copy,'heading and support animate together')
+      assert.ok(r.title[0]>=.68&&r.bottom<=height+1)
+      assert.ok(await caption.evaluate(el=>el.querySelectorAll('h2,p').length===2&&el.closest('.track').getAttribute('aria-hidden')==='true'))
+      return r
+    }
+    const first=await go(0)
+    for (const chapter of [0,1,2]) {
+      const out=await go(chapter+.46)
+      await page.evaluate(y=>scrollTo({top:y,behavior:'instant'}),rail.start+rail.travel*(chapter+.5)/3)
+      await expect.poll(async()=> (await reading()).title[0]).toBeLessThan(.69)
+      const crossing=await reading()
+      assert.ok(crossing.title[0]>=.68&&[headings[chapter],headings[chapter+1]].includes(await heading.textContent()))
+      assert.deepEqual(crossing.title,crossing.copy)
+      const incoming=await go(chapter+.54)
+      assert.ok(out.title[0]<.9&&out.title[1]<-3&&incoming.title[0]<.9&&incoming.title[1]>3)
+      for (const value of [out,incoming]) {
+        assert.ok(Math.abs(value.top-first.top)<2&&Math.abs(value.bottom-first.bottom)<2&&Math.abs(value.visual-first.visual)<2)
+      }
+      const settled=await go(chapter+1)
+      assert.ok(settled.title[0]>.99&&Math.abs(settled.title[1])<.1)
+      assert.deepEqual((await go(chapter+.54)).title,incoming.title)
+      assert.deepEqual((await go(chapter+.46)).title,out.title)
+    }
+    // A fast jump directly to the last chapter has no pending transition.
+    await go(0);const last=await go(3);assert.equal(last.title[0],1)
+    await expect(page.locator('.top .button')).toBeInViewport({ratio:1})
+    await page.emulateMedia({reducedMotion:'reduce'})
+    await expect(caption).not.toBeVisible()
+    await expect(page.locator('.words .step h2').first()).toHaveCSS('opacity','1')
+  },providerFrames))
+
   test('The mobile rail still fits after the visible viewport changes', () => withPage({
     viewport:{width:320,height:568},reducedMotion:'no-preference',hasTouch:true,
   },async page=>{
