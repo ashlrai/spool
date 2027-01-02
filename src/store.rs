@@ -1354,6 +1354,10 @@ pub struct Record {
     /// What the map told a leader after each round. A resumed one reads the same.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub looked: std::collections::BTreeMap<u8, Value>,
+    /// What writers had changed when their plan or their time ran out, the last one at the end.
+    /// Whoever finishes the work empties this. No check saw it, and it is nobody's proposal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unfinished: Vec<crate::spec::Map<Option<String>>>,
 }
 
 /// A record up to its replies. They are most of it and come after all that a

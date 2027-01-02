@@ -813,6 +813,7 @@ fn finish(cx: &Cx, parent: &Entry, plan: &Plan, binding: &str) -> Result<()> {
             replies: Map::new(),
             hint_ids: Default::default(),
             looked: Default::default(),
+            unfinished: vec![],
         };
         // Saved with the last event alone, so nobody finds it without the files.
         rec.note(
