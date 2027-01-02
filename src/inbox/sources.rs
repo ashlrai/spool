@@ -1819,7 +1819,9 @@ impl<'a> See<'a> {
                 let checks = checks.or_else(|| listed(&d["red"]["ids"], ", "));
                 let checks = checks.unwrap_or_else(|| "A check".into());
                 let mut why = format!(
-                    "{checks} failed on GitHub. The loop {name} merges nothing before that is repaired."
+                    "Last recorded GitHub failures on this request: {checks}. \
+                     This does not establish the current state of its target branch. \
+                     The loop {name} merges nothing before that is repaired."
                 );
                 if let Some(ids) = listed(&row["repeats"], ",") {
                     write!(why, " Repeat it here with `spool check --only {ids}`.")
@@ -1836,7 +1838,7 @@ impl<'a> See<'a> {
                     ..Entry::new(
                         "red",
                         &format!("{name}-{since}"),
-                        format!("Look at why {request} fails."),
+                        format!("Review the recorded failure on {request}."),
                         why,
                     )
                 });

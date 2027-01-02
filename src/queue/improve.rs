@@ -36,7 +36,7 @@ pub(crate) use offer::TAKING;
 pub(crate) use offer::code;
 pub(super) use ship::shorten;
 pub(crate) use ship::verify as check_delivery;
-pub(crate) use ship::{Hub, called_test, check_lines};
+pub(crate) use ship::{Hub, called_test, check_lines, complete};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -3780,9 +3780,12 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     keep_reasons(&mut progress, &queue);
     remember_ideas(&mut progress, &queue);
     progress.repairs.begin(&program);
+    ship::complete(&repo, "HEAD")?;
     let mut tree = Tree::open(dir.join("tree"), &repo, &program.branch, "HEAD", true)?;
     tree.elsewhere = ship::checked(&program, &progress);
     tree.hosts = crate::fleet::checkers(pool);
+    let remote = program.ship.as_ref().map(|ship| &*ship.remote);
+    ship::goes_to(&tree.dir, remote.unwrap_or("origin"))?;
     tree.follow(&repo)?;
     look::missing(&tree, &mut progress.log, program.ship.is_none())?;
     let listed = program.areas.clone();

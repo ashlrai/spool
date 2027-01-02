@@ -2012,7 +2012,18 @@ fn the_inbox_says_when_a_pull_request_of_the_loop_fails_for_half_an_hour() {
     assert_eq!(first.len(), 1, "{first:?}");
     let text = format!("{} {}", first[0]["ask"], first[0]["why"]);
     // It is the request of the loop that fails, and `main` may be fine.
-    assert!(text.contains("pull request 12"), "{text}");
+    assert_eq!(
+        first[0]["ask"],
+        "Review the recorded failure on pull request 12."
+    );
+    assert!(
+        text.contains("Last recorded GitHub failures on this request"),
+        "{text}"
+    );
+    assert!(
+        text.contains("does not establish the current state of its target branch"),
+        "{text}"
+    );
     assert!(text.contains("Linux 1"), "{text}");
     assert!(
         !text.contains("is red") && !text.contains("been red"),
