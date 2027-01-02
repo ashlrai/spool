@@ -2733,6 +2733,10 @@ impl<'a> Hub<'a> {
             .as_str()
             .context("missing merge commit")?;
         self.fetch(&self.ship.into)?;
+        ensure!(
+            self.within(commit, &self.there())?,
+            "the reported merge is not on the delivery target"
+        );
         self.tree.take(&self.there())?;
         let passed = self.seen(now).is_ok_and(|seen| seen.passed(d.unchecked));
         _ = self.arrived(d, commit, passed);
@@ -2745,14 +2749,36 @@ impl<'a> Hub<'a> {
         Ok(true)
     }
 
+    fn request_state(&self, number: &str) -> Result<Value> {
+        let what = "state,url,headRefName,headRefOid,mergeCommit,mergeable,statusCheckRollup";
+        self.hub(&["gh", "pr", "view", number, "--json", what], &[])
+    }
+
+    /// An old failed request may already have merged while another repair was under way.
+    /// Check before sending again, without treating that merge as passing checks.
+    fn merged_before_resend(&self, d: &mut Delivery) -> Result<bool> {
+        let number = d.number.context("missing number")?.to_string();
+        let now = self.request_state(&number)?;
+        if self.foreign(d, &now) || now["state"] != "MERGED" {
+            return Ok(false);
+        }
+        let merge = now["mergeCommit"]["oid"]
+            .as_str()
+            .context("missing merge commit")?;
+        ensure!(
+            !d.commit.is_empty()
+                && (now["headRefOid"].as_str() == Some(d.commit.as_str())
+                    || self.within(&d.commit, merge)?),
+            "the reported merge does not match what was sent"
+        );
+        self.merged(d, &now)
+    }
+
     /// Look at the open pull request. Returns a check that fails there when no
     /// change is known to be the cause.
     fn look(&self, q: &Queue, d: &mut Delivery, watch: &mut Watch) -> Result<Option<Value>> {
         let number = d.number.context("missing number")?.to_string();
-        let view = || {
-            let what = "state,url,headRefName,headRefOid,mergeCommit,mergeable,statusCheckRollup";
-            self.hub(&["gh", "pr", "view", &number, "--json", what], &[])
-        };
+        let view = || self.request_state(&number);
         let now = view()?;
         if self.foreign(d, &now) {
             // What went out goes out again, as a request of our own there.
@@ -3316,6 +3342,13 @@ pub fn step(
             let new = !made.is_empty() && !hub.within(&head, &d.commit)?;
             let behind = !hub.within(&hub.there(), &head)?;
             let failing = d.stage == Stage::Failing;
+            if failing
+                && (new || behind)
+                && d.number.is_some()
+                && hub.merged_before_resend(&mut d)?
+            {
+                return Ok(None);
+            }
             let cured = failing && hub.cured(q, &mut d, &mut progress.granted)?;
             // Our branch began anew, and the open request still has the one before.
             let old = failing && !hub.brings_back(&d, &d.commit)?.is_empty();
