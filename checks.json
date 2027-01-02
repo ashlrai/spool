@@ -151,7 +151,7 @@
     {
       "id": "page",
       "run": ["node", "--test", "site/page.test.mjs"],
-      "needs": ["site/**", "brand/author-night-receipt.json", "brand/observed-local-spool-work.json", "docs/**", "adapters/*.json", "desktop/src/brands/catalog.ts", "desktop/public/brands/**", "desktop/src/markdown.mjs", "desktop/src/fonts.css", "desktop/package.json", "skills/spool/**", "README.md", "CHANGELOG.md"],
+      "needs": ["site/**", "brand/website-marks/**", "brand/author-night-receipt.json", "brand/observed-local-spool-work.json", "docs/**", "adapters/*.json", "desktop/src/brands/catalog.ts", "desktop/public/brands/**", "desktop/src/markdown.mjs", "desktop/src/fonts.css", "desktop/package.json", "skills/spool/**", "README.md", "CHANGELOG.md"],
       "from": "types",
       "env": ["SPOOL_TEST_CHROME"],
       "cores": 2
@@ -171,7 +171,7 @@
     {
       "id": "numbers",
       "run": ["node", "--test", "site/pace.test.mjs", "site/pricing.test.mjs", "site/pricing-usage.test.mjs", "site/stars.test.mjs"],
-      "needs": ["site/**", "docs/**", "adapters/*.json", "desktop/src/brands/catalog.ts", "desktop/public/brands/**", "desktop/src/markdown.mjs", "desktop/src/fonts.css", "desktop/package.json", "skills/spool/**", "README.md", "CHANGELOG.md"]
+      "needs": ["site/**", "brand/website-marks/**", "docs/**", "adapters/*.json", "desktop/src/brands/catalog.ts", "desktop/public/brands/**", "desktop/src/markdown.mjs", "desktop/src/fonts.css", "desktop/package.json", "skills/spool/**", "README.md", "CHANGELOG.md"]
     },
     {
       "id": "evidence",

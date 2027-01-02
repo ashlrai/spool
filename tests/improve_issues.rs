@@ -2308,6 +2308,110 @@ fn an_approval_that_is_taken_back_stops_what_was_begun_for_it() {
     }
 }
 
+/// How GitHub shows that an open request in the project has this text.
+#[cfg(unix)]
+fn named(text: &str, more: Value) -> Value {
+    let mut pull = json!({"number":30,"state":"OPEN","bodyText":text,"author":{"login":"ben"},
+        "authorAssociation":"MEMBER","isCrossRepository":false,"createdAt":"2026-01-02T12:00:00Z"});
+    for (key, value) in more.as_object().unwrap() {
+        pull[key] = value.clone();
+    }
+    json!({"nodes":[{"__typename":"CrossReferencedEvent","isCrossRepository":false,
+        "willCloseTarget":false,"source":pull}]})
+}
+
+#[cfg(unix)]
+#[test]
+fn an_issue_that_somebody_else_has_is_left_to_them() {
+    let of = |key: &str, value: Value| {
+        let mut first = issue(12, "An empty list fails", &["mean"]);
+        first[key] = value;
+        [first, issue(13, "Round the sums", &["mean"])]
+    };
+    let assigned = |who: &[&str]| {
+        let who: Vec<_> = who.iter().map(|who| json!({"login":who})).collect();
+        json!({"nodes":who})
+    };
+    let f = with_issues(&of("assignees", assigned(&["ben"])));
+    let done = f.round();
+    assert_eq!(done["recent"][0]["issue"], 13, "{done}");
+    let taken =
+        |by: &str| json!({"id":12,"status":"It is taken.","title":"An empty list fails","by":by});
+    assert_eq!(done["issues"]["open"][0], taken("@ben"), "{done}");
+    // A request says it too, and nobody has to be assigned.
+    for request in [
+        named("Closes: #12", json!({})),
+        // That is how another Spool begins with it.
+        named("Part of #12", json!({"author":{"login":"ann"}})),
+    ] {
+        f.issues(&of("named", request.clone()));
+        let by = request["nodes"][0]["source"]["author"]["login"].as_str();
+        let by = format!("@{}", by.unwrap());
+        assert_eq!(f.pass()["issues"]["open"][0], taken(&by));
+    }
+    assert_eq!(f.asked_for("An empty list fails"), 0);
+
+    // None of these takes it, nor does whoever asks for the loop to do it.
+    for (key, value) in [
+        ("assignees", assigned(&["ben", "OP"])),
+        ("named", named("Closes #12", json!({"state":"CLOSED"}))),
+        ("named", named("Closes #123, see #12", json!({}))),
+        (
+            "named",
+            named(
+                "Closes #12",
+                json!({"authorAssociation":"NONE","isCrossRepository":true}),
+            ),
+        ),
+    ] {
+        let f = with_issues(&of(key, value.clone()));
+        let done = f.round();
+        assert_eq!(done["recent"][0]["issue"], 12, "{value}: {done}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn what_somebody_else_has_an_open_request_for_is_not_finished_here() {
+    let free = issue(12, "An empty list fails", &["mean"]);
+    let mut theirs = free.clone();
+    theirs["named"] = named("Closes #12", json!({"isDraft":true}));
+    // Before an agent has it, once it is written, and while a judge reads it.
+    for begun in 0..3 {
+        let f = with_issues(std::slice::from_ref(&free));
+        f.pass();
+        if begun > 0 {
+            f.json(&["queue", "work", "--live"]);
+        }
+        if begun > 1 {
+            assert_eq!(f.pass()["open"][0]["state"], "judging");
+        }
+        // Nothing else begins meanwhile.
+        f.json(&["improve", "pause"]);
+        f.issues(std::slice::from_ref(&theirs));
+        f.pass();
+        let done = f.pass();
+        let row = done["recent"].as_array().unwrap().last().unwrap();
+        assert_eq!(row["state"], "overtaken", "{begun}: {done}");
+        assert_eq!(
+            row["why"], "An open request of somebody else closes its issue.",
+            "{done}"
+        );
+        assert_eq!(f.waits(12), "It is taken.");
+        // They give it up.
+        f.json(&["improve", "continue"]);
+        f.issues(std::slice::from_ref(&free));
+        f.round();
+        assert_eq!(f.waits(12), "Landed on the branch.");
+        // Its own request closes the issue, too.
+        let mut own = free.clone();
+        own["named"] = named("Closes #12", json!({"number":7,"author":{"login":"op"}}));
+        f.issues(&[own]);
+        f.until("merged", json!(1));
+        assert_eq!(f.still_open(), [0; 0]);
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_request_closes_no_issue_that_lost_its_label_before_the_merge() {

@@ -10,7 +10,7 @@
     {"name": "Qwen", "mark": "qwen", "how": "Local model example in Ollama: `qwen4`. Not separately tested in Spool.", "page": "docs/providers.md#local-models"},
     {"name": "Mistral", "mark": "mistral", "how": "Local model example in Ollama: `mistral-small3.2`. Not separately tested in Spool.", "page": "docs/providers.md#local-models"},
     {"name": "Gemma", "mark": "gemma", "how": "Local model example in Ollama: `gemma3`. Not separately tested in Spool.", "page": "docs/providers.md#local-models"},
-    {"name": "Nemotron", "badge": "NV", "how": "NVIDIA Nemotron example in Ollama: `nemotron-3.5-lightning`. Not separately tested in Spool.", "page": "docs/providers.md#local-models"},
+    {"name": "Nemotron", "mark": "nvidia", "how": "NVIDIA Nemotron example in Ollama: `nemotron-3.5-lightning`. Not separately tested in Spool.", "page": "docs/providers.md#local-models"},
     {"name": "OpenRouter", "mark": "openrouter", "how": "Pick a model by ID. OpenRouter routes the request. API charges may apply.", "page": "docs/providers.md#model-gateways"},
     {"name": "LiteLLM", "mark": "litellm", "how": "Use a model alias and virtual key on your local proxy. API charges may apply.", "page": "docs/providers.md#model-gateways"},
     {"name": "Ollama", "mark": "ollama", "how": "Any model you have at home. `spool init my-pool --model NAME`", "page": "docs/providers.md#local-models"},
@@ -36,14 +36,14 @@
     {"name": "Codex Cloud", "mark": "codex", "how": "Run in a published environment. Credits may apply.", "page": "docs/hosted.md#codex"},
     {"name": "Grok Cloud", "mark": "grok", "how": "Start a Grok Build API run. Credits may apply.", "page": "docs/hosted.md#grok"},
     {"name": "Devin Cloud", "mark": "devin", "how": "Set an ACU limit per API session. Credits may apply.", "page": "docs/hosted.md#devin"},
-    {"name": "Hosted agents", "badge": "HA", "how": "Authorize cloud workers for the improvement loop.", "page": "docs/hosted.md#sessions-in-the-cloud"},
+    {"name": "Hosted agents", "mark": "guide-hosted", "how": "Authorize cloud workers for the improvement loop.", "page": "docs/hosted.md#sessions-in-the-cloud"},
     {"name": "GitHub", "mark": "github", "how": "Offer issues and check incoming pull requests.", "page": "docs/hosted.md#what-it-merges"},
     {"name": "Mac", "mark": "apple", "how": "Run the app, CLI and local agents.", "page": "docs/three-macs.md"},
     {"name": "Linux", "mark": "linux", "how": "Run locally or add an SSH peer.", "page": "docs/three-macs.md#add-them"},
     {"name": "Windows", "mark": "microsoft", "how": "Use WSL2 for agents that work in a copy.", "page": "docs/providers.md#on-windows"},
-    {"name": "NVIDIA GPUs", "badge": "NV", "how": "Ollama runs on compatible GPUs. Hardware untested here.", "page": "docs/providers.md#local-models"},
+    {"name": "NVIDIA GPUs", "mark": "nvidia", "how": "Ollama runs on compatible GPUs. Hardware untested here.", "page": "docs/providers.md#local-models"},
     {"name": "Tailscale", "mark": "tailscale", "how": "Open Spool on your phone.", "page": "docs/phone.md#set-it-up"},
     {"name": "Devin GPUs", "mark": "devin", "how": "Select a 16 GB NVIDIA T4 in Devin on eligible paid plans.", "page": "docs/hosted.md#devin-gpus"},
-    {"name": "Colab GPUs", "badge": "Co", "how": "Google AI Ultra may include GPU access. Spool reads saved specs only.", "page": "docs/integrations.md#inspect-saved-google-colab-metadata"}
+    {"name": "Colab GPUs", "mark": "google-colab", "how": "Google AI Ultra may include GPU access. Spool reads saved specs only.", "page": "docs/integrations.md#inspect-saved-google-colab-metadata"}
   ]
 }

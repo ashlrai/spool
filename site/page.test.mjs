@@ -904,7 +904,7 @@ describe('site pages', { concurrency: 6 }, () => {
     // Regenerate from logos.svg with Inkscape at 512×512, quantize the RGBA sheet
     // to 256 colors without dithering, then encode the result as lossless WebP.
     // Keep the exact source and asset hashes and the content-addressed URL in sync.
-    assert.equal(digest(sheet), 'e603de830082ca3b39cc6d5808efdc8e60bee194ee3f8db150c2d03139e32707')
+    assert.equal(digest(sheet), 'e3f668196443961e4b0f584972afcd846634ad14bc14beb5b9503e36902eae3c')
     assert.equal(digest(raster), '67746f1c891b52fcbb2241b2107a569ba2118c11118685da964f8b8bcbcb6d5d')
     assert.ok(raster.length < 40000, 'keep the full-resolution sheet small on first load')
     assert.deepEqual([...sheet.toString().matchAll(/<view id="([\w-]+)"/g)].map(m => m[1]),
@@ -1452,21 +1452,16 @@ describe('site pages', { concurrency: 6 }, () => {
     const models = page.locator('.works section').filter({ has: page.getByRole('heading', { name: 'Models', exact: true }) })
     await expect(models.locator('p')).toHaveText('Model services, gateways, local and cloud compute.')
     const plain = readFileSync(join(out, 'llms.txt'), 'utf8')
-    for (const [name, mark, model] of [['DeepSeek','deepseek','deepseek-r1'], ['Qwen','qwen','qwen4'], ['Mistral','mistral','mistral-small3.2'], ['Gemma','gemma','gemma3'], ['Nemotron',null,'nemotron-3.5-lightning']]) {
+    for (const [name, mark, model] of [['DeepSeek','deepseek','deepseek-r1'], ['Qwen','qwen','qwen4'], ['Mistral','mistral','mistral-small3.2'], ['Gemma','gemma','gemma3'], ['Nemotron','nvidia','nemotron-3.5-lightning']]) {
       const row = models.getByRole('link', { name: new RegExp('^' + name) })
       await expect(row).toHaveCount(1)
       await expect(row).toHaveAttribute('href', '/docs/providers#local-models')
       await row.scrollIntoViewIfNeeded()
       const image = row.locator('img')
-      if(mark){
-        await expect(image).toHaveAttribute('src', '/marks/' + mark + '.svg')
-        await expect.poll(() => image.evaluate(img => img.naturalWidth)).toBeGreaterThan(0)
-        assert.deepEqual(readFileSync(join(out, 'marks', mark + '.svg')), readFileSync(at('../desktop/public/brands/' + mark + '.svg')))
-      }else{
-        await expect(image).toHaveCount(0)
-        await expect(row.locator('i')).toHaveAttribute('aria-hidden','true')
-        await expect(row.locator('i')).toHaveText('NV')
-      }
+      const file=mark+(mark==='nvidia'?'.png':'.svg')
+      await expect(image).toHaveAttribute('src', '/marks/' + file)
+      await expect.poll(() => image.evaluate(img => img.naturalWidth)).toBeGreaterThan(0)
+      assert.deepEqual(readFileSync(join(out, 'marks', file)), readFileSync(at((mark==='nvidia'?'../brand/website-marks/':'../desktop/public/brands/') + file)))
       assert.ok(await row.evaluate(el => {const r=el.getBoundingClientRect();return el.scrollWidth<=el.clientWidth&&r.left>=0&&r.right<=innerWidth+1}),name+' cannot fit at phone width')
       const evidence=plain.split('\n').find(line=>line.startsWith('- '+name+': '))
       assert.ok(evidence?.includes('Ollama: `'+model+'`. Not separately tested in Spool.'),name+' preserves local runtime and test evidence')
@@ -1793,8 +1788,9 @@ describe('site pages', { concurrency: 6 }, () => {
     const blob=readFileSync(at('story.js'),'utf8').match(/observedReceipt=observedWork\("([A-Za-z0-9+/=]+)"\)/)[1]
     const bytes=Buffer.from(blob,'base64');let i=0,p=0,l=0
     const v=()=>{let n=0,b,k=0;do{b=bytes[i++];n+=(b&127)*2**k;k+=7}while(b>127);return n}
-    const rows=[]
-    while(i<bytes.length){const h=v(),calls=[];p+=h>>1;l+=v();for(let j=0;j<1+(h&1);j++){const f=v(),end=p-v(),start=end-v();calls.push([Math.floor(f/3),f%3,start,end])}rows.push([p,l,calls])}
+    const headers=Array.from({length:362},v),lands=headers.map(v),families=Array.from({length:385},v),ends=families.map(v),durations=families.map(v)
+    let n=0;const rows=headers.map((h,k)=>{const calls=[];p+=h>>1;l+=lands[k];for(let j=0;j<1+(h&1);j++){const f=families[n],end=p-ends[n],start=end-durations[n++];calls.push([Math.floor(f/3),f%3,start,end])}return [p,l,calls]})
+    assert.equal(i,bytes.length);assert.equal(n,385)
     return rows
   })()
   test('The observed receipt preserves all exact call intervals and local outcomes',()=>{
@@ -1828,15 +1824,15 @@ describe('site pages', { concurrency: 6 }, () => {
     const proto=CanvasRenderingContext2D.prototype, frames=new WeakMap()
     window.authorFrame = el=>frames.get(el)
     const {clearRect,beginPath,moveTo,lineTo,bezierCurveTo,roundRect,arc,fill,fillText}=proto
-    proto.clearRect=function(...a){frames.set(this.canvas,{links:[],bars:[],dots:[],words:[]});return clearRect.apply(this,a)}
+    proto.clearRect=function(...a){frames.set(this.canvas,{links:[],bars:[],dots:[],words:[],labelColors:{}});return clearRect.apply(this,a)}
     proto.beginPath=function(...a){this.lastPoint=this.lastArc=this.lastLine=null;return beginPath.apply(this,a)}
     proto.moveTo=function(...a){this.lastPoint=a;return moveTo.apply(this,a)}
     proto.lineTo=function(...a){this.lastLine=this.lastPoint&&!this.lastLine?[...this.lastPoint,...a]:null;return lineTo.apply(this,a)}
     proto.roundRect=function(...a){frames.get(this.canvas)?.bars.push(a);return roundRect.apply(this,a)}
     proto.bezierCurveTo=function(...a){const f=frames.get(this.canvas);if(f&&this.lastPoint)f.links.push([this.lastPoint[0],this.lastPoint[1],a[4],a[5]]);return bezierCurveTo.apply(this,a)}
     proto.arc=function(...a){this.lastArc=a.slice(0,3);return arc.apply(this,a)}
-    proto.fill=function(...a){const f=frames.get(this.canvas);if(f&&this.lastArc)f.dots.push(this.lastArc);return fill.apply(this,a)}
-    proto.fillText=function(...a){frames.get(this.canvas)?.words.push(String(a[0]));return fillText.apply(this,a)}
+    proto.fill=function(...a){const f=frames.get(this.canvas);if(f&&this.lastArc)f.dots.push([...this.lastArc,this.globalAlpha]);return fill.apply(this,a)}
+    proto.fillText=function(...a){const f=frames.get(this.canvas);if(f){f.words.push(String(a[0]));f.labelColors[String(a[0])]=this.fillStyle}return fillText.apply(this,a)}
   `
   for (const width of [320,390,393,430]) test(`The portrait Spool graph follows actual writer intervals and local outcomes at ${width}px`,()=>withPage({
     viewport:{width,height:width===320?568:844},reducedMotion:'reduce',colorScheme:width===320?'light':'dark'
@@ -1860,6 +1856,8 @@ describe('site pages', { concurrency: 6 }, () => {
     const dots=frame.dots.filter(a=>a[1]>=97&&a[1]<=97+plot).map(a=>a[1]).sort((a,b)=>a-b)
     assert.equal(dots.length,marks.length);dots.forEach((n,i)=>assert.ok(Math.abs(n-marks[i])<.02))
     assert.ok(frame.words.includes('385 calls')&&frame.words.includes('Spool graph')&&frame.words.includes('Landed'))
+    const ink=await page.evaluate(()=>getComputedStyle(document.documentElement).getPropertyValue('--ink').trim())
+    for(const label of ['385 calls','Spool graph','Landed'])assert.equal(frame.labelColors[label],ink)
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
     const table=page.locator('details[aria-label="Spool graph"]');await table.locator('summary').press('Enter')
     await expect(table.locator('tbody tr')).toHaveCount(35)
@@ -1881,8 +1879,22 @@ describe('site pages', { concurrency: 6 }, () => {
     assert.ok(rail.travel>rail.extra&&rail.extra>0)
     const go=async u=>{await page.evaluate(y=>scrollTo({top:y,behavior:'instant'}),rail.start+u*rail.extra);await expect(page.locator('.stage-caption > h2')).toHaveText('A good night’s work');await page.waitForTimeout(80);return canvas.evaluate(el=>({frame:window.authorFrame(el),pixels:el.toDataURL(),scroll:scrollY}))}
     const full=await go(0);assert.equal(full.frame.links.length,747)
+    const otherMark=frame=>frame.dots.find(d=>d[1]>20&&d[1]<80&&d[2]>6)
+    assert.equal(otherMark(full.frame)?.[3],1,'the whole overview shows the real Other lane')
     const first=await go(.2),mid=await go(.51),last=await go(.82),reverse=await go(.51)
     assert.ok(first.frame.links.length<747&&mid.frame.links.length<747&&last.frame.links.length<747)
+    // The close-up follows the genuine continuous, dense 48-call hour without changing the clock.
+    const allCalls=observedRows.flatMap(j=>j[2]),span=41577/16
+    const hour=allCalls.filter(c=>c[3]>=5040&&c[2]<=8640)
+    assert.equal(hour.length,48);assert.deepEqual([...new Set(hour.map(c=>c[0]))].sort(),[0,1,2,3])
+    for(const [view,at] of [[first,5040],[mid,5040+(3600-span)/2],[last,8640-span]]){
+      const durations=allCalls.filter(c=>c[3]>=at&&c[2]<=at+span).map(c=>(c[3]-c[2])*rail.h/span).sort((a,b)=>a-b)
+      const rendered=view.frame.bars.map(b=>b[3]).sort((a,b)=>a-b)
+      assert.equal(rendered.length,durations.length)
+      rendered.forEach((v,i)=>assert.ok(Math.abs(v-durations[i])<.02,JSON.stringify([v,durations[i]])))
+      assert.ok(view.frame.words.includes(`${rendered.length} calls`))
+      assert.equal(otherMark(view.frame)?.[3],0,'the selected hour has no unidentified calls, so its empty lane is hidden')
+    }
     assert.notEqual(first.pixels,mid.pixels);assert.notEqual(mid.pixels,last.pixels)
     assert.equal(reverse.pixels,mid.pixels,'camera is reversible')
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
@@ -1894,19 +1906,22 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(page.locator('.stage canvas')).not.toBeVisible()
   },authorFrames))
 
-  test('The Spool graph keeps five logo headers apart when a phone turns or zooms in', () => withPage({
+  test('The Spool graph keeps five measured and two supporting logo headers apart when a phone turns or zooms in', () => withPage({
     viewport: { width: 320, height: 568 }, deviceScaleFactor: 2, reducedMotion: 'reduce',
   }, async page => {
     const graph = page.locator('.hole.night'), canvas = graph.locator('canvas')
     await graph.scrollIntoViewIfNeeded()
     for (const [width, height] of [[320, 568], [568, 320], [430, 390], [260, 480], [480, 260], [390, 844]]) {
       await page.setViewportSize({ width, height })
-      await expect.poll(() => canvas.evaluate(el => el.header?.width === el.clientWidth && el.header.marks.length)).toBe(5)
-      const { marks, words, width: room } = await canvas.evaluate(el => el.header)
+      await expect.poll(() => canvas.evaluate(el => el.header?.width === el.clientWidth && el.header.marks.length)).toBe(7)
+      const { marks, words, width: room, height: tall } = await canvas.evaluate(el => ({...el.header,height:el.clientHeight}))
+      const supporting=marks.filter(m=>Math.abs(m.y-16)<.02)
+      assert.equal(supporting.length,2,'two supporting title marks, not measured lanes')
+      assert.equal(marks.length-supporting.length,5,'five measured logo lanes in the whole graph')
       assert.ok(await canvas.evaluate(el => el.clientHeight <= innerHeight), 'the whole graph fits on screen')
       assert.equal(words.filter(s=>['CC','AG','DV','GB','CU','IN','AN','GLM','?'].includes(s)).length,0)
       for (const [i,m] of marks.entries()) {
-        assert.ok(m.x-m.r>=0&&m.x+m.r<=room,`logo ${i} fits in ${room}px`)
+        assert.ok(m.x-m.r>=0&&m.x+m.r<=room&&m.y-m.r>=0&&m.y+m.r<=tall,`logo ${i} fits in ${room} by ${tall}px`)
         for(const n of marks.slice(0,i))assert.ok(Math.hypot(m.x-n.x,m.y-n.y)>=m.r+n.r-1,'logo headers do not overlap')
       }
     }
@@ -2514,7 +2529,9 @@ describe('site pages', { concurrency: 6 }, () => {
     for(const name of names){
       const link=group.getByRole('link',{name,exact:true})
       await expect(link).toHaveAttribute('href','/docs/providers#tools-outside-the-catalog')
-      await expect(link.locator('i')).toHaveAttribute('aria-hidden','true')
+      await expect(link.locator('img')).toHaveAttribute('alt','')
+      await link.scrollIntoViewIfNeeded()
+      await expect.poll(()=>link.locator('img').evaluate(img=>img.naturalWidth)).toBeGreaterThan(0)
       const box=await link.boundingBox()
       assert.ok(box.height>=44&&box.width>=44&&box.x>=0&&box.x+box.width<=width+1,name)
       assert.ok(await link.evaluate(a=>a.scrollWidth<=a.clientWidth+1),name)
@@ -2539,8 +2556,8 @@ describe('site pages', { concurrency: 6 }, () => {
       return !!r&&r.top>=0&&r.bottom<=innerHeight
     })).toBe(true)
   }))
-  for (const reducedMotion of ['no-preference','reduce']) test(`Unlisted badges enter once with ${reducedMotion} motion`,()=>withPage({viewport:{width:390,height:844},reducedMotion},async page=>{
-    const badges=page.locator('.coding li i'),first=badges.first()
+  for (const reducedMotion of ['no-preference','reduce']) test(`Unlisted marks enter once with ${reducedMotion} motion`,()=>withPage({viewport:{width:390,height:844},reducedMotion},async page=>{
+    const badges=page.locator('.coding a[href="/docs/providers#tools-outside-the-catalog"] img'),first=badges.first()
     const show=()=>first.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}))
     await show();await expect(first).toBeInViewport()
     const count=await badges.count(), starts=()=>page.evaluate(()=>window.badgeStarts)
@@ -2552,7 +2569,7 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(first).toHaveCSS('opacity','1')
     await page.emulateMedia({reducedMotion:'reduce'})
     await expect.poll(()=>badges.evaluateAll(rows=>rows.every(el=>!el.getAnimations().length))).toBe(true)
-  },`window.badgeStarts=0;const animate=Element.prototype.animate;Element.prototype.animate=function(...args){const motion=animate.apply(this,args);if(this.matches('.coding li i')&&motion.id==='tool-in')window.badgeStarts++;return motion}`))
+  },`window.badgeStarts=0;const animate=Element.prototype.animate;Element.prototype.animate=function(...args){const motion=animate.apply(this,args);if(this.matches('.coding a[href="/docs/providers#tools-outside-the-catalog"] img')&&motion.id==='tool-in')window.badgeStarts++;return motion}`))
 
   for (const reducedMotion of ['no-preference', 'reduce']) test(`Logo grids enter once with ${reducedMotion} motion`, () => withPage({
     viewport: { width: 390, height: 844 }, reducedMotion,
@@ -2613,24 +2630,24 @@ describe('site pages', { concurrency: 6 }, () => {
       const links = section.getByRole('list').getByRole('link')
       const cards = await links.evaluateAll(rows => rows.map(a => {
         const tip = a.getAttribute('aria-description'), box = a.getBoundingClientRect()
-        const mark = a.querySelector('img,i'), icon = mark.getBoundingClientRect(), label = document.createRange()
+        const mark = a.querySelector('img'), icon = mark.getBoundingClientRect(), label = document.createRange()
         label.selectNodeContents([...a.childNodes].find(n => n.nodeType === Node.TEXT_NODE))
         return {
           name: label.toString(), left: icon.left, lines: label.getClientRects().length,
-          tip, mark: mark.getAttribute('src'), badge: mark.tagName==='I'&&mark.getAttribute('aria-hidden')==='true', target: a.getAttribute('href'),
+          tip, mark: mark.getAttribute('src'), target: a.getAttribute('href'),
           fits: a.scrollWidth <= a.clientWidth + 1 && box.height >= 44 && box.left >= 0 && box.right <= innerWidth + 1
             && box.width >= 44 && !!tip && !a.querySelector('.work-tip'),
         }
       }))
       assert.equal(cards[0].left, model.x, 'Marks line up with the model providers')
       assert.equal(new Set(cards.map(card => card.left)).size, columns)
-      for (const { name, tip, mark, badge, target, fits, lines } of cards) {
+      for (const { name, tip, mark, target, fits, lines } of cards) {
         assert.equal(lines, 1, name)
         assert.ok(fits, name + ' must fit a tap target without a visible caption')
         await expect(section.getByRole('link', { name, exact: true })).toHaveAccessibleDescription(tip)
         assert.ok(plain.includes('- ' + name + ': ' + tip), name)
-        if (mark) assert.deepEqual(readFileSync(join(out, mark)), readFileSync(at('../desktop/public/brands/' + mark.split('/').pop())))
-        else assert.ok(badge,name)
+        assert.ok(mark, name)
+        assert.deepEqual(readFileSync(join(out, mark)), readFileSync(at((mark.endsWith('.png')?'../brand/website-marks/':'../desktop/public/brands/') + mark.split('/').pop())))
         const [file, id] = target.split('#')
         assert.ok(file.startsWith('/docs/'))
         if (id) assert.ok(readFileSync(join(out, file + '.html'), 'utf8').includes('id="' + id + '"'), target)
@@ -2648,19 +2665,18 @@ describe('site pages', { concurrency: 6 }, () => {
         ['iMessage', 'apple', '/docs/bus#send-through-imessage', /Mac shortcut.*reviewed.*one way/],
       ] : [
         ['Spool Cloud', 'spool', '/docs/hosted#spool-cloud', /^Sign in with GitHub if invited\.$/],
-        ['NVIDIA GPUs', null, '/docs/providers#local-models', /Ollama.*compatible.*untested/],
-        ['Hosted agents', null, '/docs/hosted#sessions-in-the-cloud', /Authorize.*improvement loop/],
+        ['NVIDIA GPUs', 'nvidia', '/docs/providers#local-models', /Ollama.*compatible.*untested/],
+        ['Hosted agents', 'guide-hosted', '/docs/hosted#sessions-in-the-cloud', /Authorize.*improvement loop/],
         ['Claude Cloud', 'claude-code', '/docs/hosted#claude', /Claude Code.*subscription/],
         ['Codex Cloud', 'codex', '/docs/hosted#codex', /published environment.*[Cc]redits/],
         ['Grok Cloud', 'grok', '/docs/hosted#grok', /Grok Build API.*[Cc]redits/],
         ['Devin Cloud', 'devin', '/docs/hosted#devin', /ACU limit.*API session.*[Cc]redits/],
         ['Devin GPUs', 'devin', '/docs/hosted#devin-gpus', /16 GB NVIDIA T4.*in Devin.*eligible paid plans/],
-        ['Colab GPUs', null, '/docs/integrations#inspect-saved-google-colab-metadata', /Google AI Ultra.*saved specs only/],
+        ['Colab GPUs', 'google-colab', '/docs/integrations#inspect-saved-google-colab-metadata', /Google AI Ultra.*saved specs only/],
       ]) {
         const found = cards.filter(card => card.name === name)
         assert.equal(found.length, 1, name)
-        assert.equal(found[0].mark, mark ? '/marks/' + mark + '.svg' : null)
-        if (!mark) assert.ok(found[0].badge,name)
+        assert.equal(found[0].mark, '/marks/' + mark + (['google-colab','nvidia'].includes(mark) ? '.png' : '.svg'))
         assert.equal(found[0].target, target)
         assert.match(found[0].tip, how)
       }
@@ -2691,6 +2707,33 @@ describe('site pages', { concurrency: 6 }, () => {
     assert.ok(bounds.every(row => row.lines <= 2 && row.fits && row.height >=44))
     if (width <=390) assert.equal(await rows.evaluateAll(links=>new Set(links.map(a=>Math.round(a.getBoundingClientRect().left))).size),2)
     else assert.ok(bounds.slice(0,35).every(row=>row.lines===1))
+  }))
+
+  for (const colorScheme of ['light','dark']) test(`All catalog marks load and fit each width in ${colorScheme}`, () => withPage({viewport:{width:320,height:844},colorScheme,reducedMotion:colorScheme==='dark'?'reduce':'no-preference'}, async page => {
+    const links=page.locator('.works li a')
+    await expect(links).toHaveCount(108)
+    const images=links.locator('img')
+    await expect(images).toHaveCount(108)
+    await expect(links.locator('i')).toHaveCount(0)
+    for(let i=0;i<108;i+=6) await images.nth(i).evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}))
+    await images.last().evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}))
+    await expect.poll(()=>images.evaluateAll(imgs=>imgs.every(img=>img.naturalWidth>0))).toBe(true)
+    await expect.poll(()=>images.evaluateAll(imgs=>imgs.every(img=>!img.getAnimations().length))).toBe(true)
+    for (const width of [320,390,430,1280,1440]) {
+      await page.setViewportSize({width,height:844})
+      await expect.poll(()=>images.evaluateAll(imgs=>imgs.every(img=>img.naturalWidth>0&&!img.getAnimations().length))).toBe(true)
+      const bad=await links.evaluateAll(rows=>rows.flatMap(a=>{
+        const r=a.getBoundingClientRect(), img=a.querySelector('img'), mark=img.getBoundingClientRect()
+        const fits=r.width>=44&&r.height>=44&&r.left>=0&&r.right<=innerWidth+1&&a.scrollWidth<=a.clientWidth+1
+          &&img.alt===''&&mark.width>=23&&mark.height>=23&&a.contains(img)
+        return fits?[]:[a.textContent]
+      }))
+      assert.deepEqual(bad,[],`catalog at ${width}px in ${colorScheme}`)
+      const autohand=links.filter({hasText:'Autohand Code'}).locator('img')
+      await expect.poll(()=>autohand.evaluate(img=>img.currentSrc.split('/').at(-1))).toBe(colorScheme==='dark'?'autohand-dark.svg':'autohand.svg')
+      assert.ok(await autohand.evaluate(img=>img.clientWidth>=50&&img.clientHeight>=24&&Math.abs(img.clientWidth/img.clientHeight-img.naturalWidth/img.naturalHeight)<.03))
+    }
+    await expect(links.filter({hasText:'Colab GPUs'}).locator('img')).toHaveAttribute('src','/marks/google-colab.png')
   }))
 
   test('Every page fits into the window', async () => {

@@ -6,7 +6,6 @@ const mix = (a, b, p) => a + (b - a) * p
 // Safari 15 roundRect fallback.
 CanvasRenderingContext2D.prototype.roundRect ??= function (...box) { this.rect(...box.slice(0, 4)) }
 
-/* Morph one thread per tool. */
 function story(canvas) {
   const style = (el, values) => Object.assign(el.style, values)
   const root = one('.story'), steps = all('.step'), holes = all('.hole'), marks = all('[data-mark]')
@@ -92,7 +91,6 @@ function story(canvas) {
       flightKey=key
     }
     if(!flying) {wash.style.opacity=1;return}
-    // Visual only; dissolve before overlap.
     const p=clamp((fraction-.22)/.60), box=caption.getBoundingClientRect()
     const stageBottom=stage.getBoundingClientRect().bottom, headerBottom=header.getBoundingClientRect().bottom
     const rise=min(135,scene.clientHeight*.48)
@@ -125,12 +123,11 @@ function story(canvas) {
     canvas.style.top=`${-trim/2}px`
   }
 
-
   const random = () => (seed = seed * 16807 % 2147483647) / 2147483647
   const thread = at => Float64Array.from({length: POINTS * 2}, (_, j) => at((j >> 1) / (POINTS - 1))[j & 1])
   const type = (size, weight = 500) => { ctx.font = `${weight} ${size}px system-ui, sans-serif` }
 
-  /* Incremental atlas; retain last picture. */
+  /* Atlas retains last picture. */
   let round = 0, painted = 0, marksReady = false
   async function paint() {
     const style = getComputedStyle(document.documentElement), turn = ++round
@@ -200,7 +197,6 @@ function story(canvas) {
     style(caption,{textAlign:continuous?'center':'',position:continuous?'relative':'',zIndex:continuous?'0':'',background:continuous?'transparent':'var(--paper)',margin:continuous?'0 12px 8px':'',padding:continuous?'18px 14px':'0 20px 12px',borderRadius:continuous?'22px':'',minHeight:'',display:continuous?'grid':'',alignContent:continuous?'center':'',overflow:continuous?'visible':''})
     flightKey='';leaving.style.display='none';wash.style.opacity=1
     if (continuous) {
-      // Reserve tallest caption.
       let tallest=0
       for (const [heading,body] of words) {
         captionWords(heading,body)
@@ -303,7 +299,6 @@ function story(canvas) {
       }
       at.push(best)
     }
-    // Prefer nearby beads.
     const next = [], from = [], free = new Set(at.keys())
     const away = (a, b) => hypot(at[a][0] - at[b][0], at[a][1] - at[b][1])
     let here = 0
@@ -317,7 +312,6 @@ function story(canvas) {
     }
     next[here] = 0
     from[0] = here
-    // Bend without folding.
     const way = at.map((_, i) => Math.atan2(at[next[i]][1] - at[from[i]][1], at[next[i]][0] - at[from[i]][0]) + (random() - .5) * 2.6)
     const hold = (u, v) => [max(x + 8, min(x + w - 8, u)), max(y + 8, min(y + h - 8, v))]
     return {
@@ -332,7 +326,7 @@ function story(canvas) {
     }
   }
 
-  /* Map: workers and resources around Spool; transpose on phones. */
+  /* Transpose the map on phones. */
   function map(box) {
     const deep = whole ? 4 : 2, label = wide ? 34 : 18, gap = 12, at = [], line = []
     const rows = g => Math.ceil(g.mine.length / deep), long = side => side.reduce((n, g) => n + rows(g), 0)
@@ -367,18 +361,18 @@ function story(canvas) {
 function observedWork(encoded){
  const raw=atob(encoded),jobs=[];let i=0,p=0,l=0,n=0
  const v=()=>{let value=0;for(let k=0;k<28;k+=7){if(i===raw.length)throw Error('Invalid receipt');const b=raw.charCodeAt(i++);value+=(b&127)*2**k;if(b<128)return value}throw Error('Invalid receipt')}
- while(i<raw.length){
-  const h=v(),calls=[];p+=h>>1;l+=v()
+ const [headers,lands,flags,ends,durations]=[362,362,385,385,385].map(length=>Array.from({length},v))
+ headers.forEach((h,k)=>{const calls=[];p+=h>>1;l+=lands[k]
   for(let j=0;j<1+(h&1);j++){
-   const f=v(),end=p-v(),start=end-v();if(f>=15||start<0||start>=end||p>l)throw Error('Invalid receipt')
-   calls.push([floor(f/3),f%3,start,end]);n++
+   const f=flags[n],end=p-ends[n],start=end-durations[n++];if(f>=15||start<0||start>=end||p>l)throw Error('Invalid receipt')
+   calls.push([floor(f/3),f%3,start,end])
   }
   jobs.push([p,l,calls])
- }
- if(jobs.length!==362||n!==385||l!==41577)throw Error('Invalid receipt')
+ })
+ if(i!==raw.length||jobs.length!==362||n!==385||l!==41577)throw Error('Invalid receipt')
  return jobs
 }
-const observedReceipt=observedWork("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")
+const observedReceipt=observedWork("5gHoChpQTBQmbRIjGBAKZiA8CtoOZpIBiAR82AOiAURkugEgSjyWBEDUBSayAXCUAtoBAosB8wQqKtoCqAg2ai5YCFTIAqYDhgHKCkokrgFWpwOSBKYB+gIKWD4oYI0BOT4cVn2AA1gikAKmA1wGBghwEAYy6AnEBTwAViBQRFwUBiACGFqICPIPRARSCwAoKAISSgAOADQ4MAoaIi6YATaCB+YFqg1adgQYHAwODAwEcDQoIEwKPFpGpAHiBe8GQtcErgVIpgEmQkBOUmdKeiJDvAPKAUxN8AnsAZICjQGcJGKOEVhCBF4SOhYyFAwwFChqXAygAdwMhAFYwA8qUiBKQggqDiweGCgOGCy+Ab4BFr4MNIARNBAaFjwKGoIBGB4oMD8ERhJsmgG8AbQLlQGyDnBkEhJCAnJyEg4GEQZOjAEwIBgOKKwLQBJ+mAGiDzIWMh4UFh59FhBCBAgoHAQeqAKAArAFqgUImAGmAb4PNgRcDg5oAE4eVgIwEjiMA84DvgkBEv4B7BFgNjYcFjgM0AEQEAKaAVACAJQBqAGcC+gKLwg6+wK4DjrAAWIECgBiLgwaGAZMfHgWrAG2Bf4EiAnkAawB8AFYyweJC4gGAAAAAAAAAAAAAAAAAAAAmAkAAAAA8QgAAAAAAAAAAAAAAADXCQAAAAAAAAAA7ggAAAAAAAAAAADdCAAAAAAAAADcCAAAAAAAAAAAAAAAAAAAAIoKAAAAAAAAAAAAmQUAAAAAAAAAAAAAAAAAAPMI2AUAAAAAAAAAAAAAAAAAAAAAAAAAAAAA1QfACAAAAAAAAAAAAAAAAAAAAAAAAAAApwoAAAD9HgAAAAAAAAAAAAAAAAAAAAAAAAAAgwoA+QgAAAAAAAAAAAAAAAAAAAAAAOwJAAC/CAAAAAAAAAAAAAAAAAAAAAAAAPYJAIYIAAAAAAAAAAAAAAAAAAAAAAAAAO8JAL4IAAAAAAAAAAAAAAAAAAAAAAAAAACECgAAAADaCAAAAAAAAAAAAAAAAAAAAAAAAAAArAoAAADeCQAAAAAAAAAAAAAAAAAAAADACgAAAPwNAAAAAAAAAAAAAAAAAAAAAAAAvQwAAAAAgwsAAAAAAAAAAAAAAAAAAAAAAAAA9gUAAAAAAAMDAwMDAwMDAwMFAwMDAwMDBgMDAwYGBgAAAwMDAwMDBgYGBgYGAwYDBgYGBgYGBgMDAwYGAwYGAwYDBgYDBgYGCQkDCQYDAwMHCQYDAwYGBwkABgYGAAAAAAAABgMDBgAAAAAAAAAAAwMDAwADAAAAAAMAAAMAAAAAAAAAAAAAAwMDAwMDAAYAAAMAAwMAAAAABgADAwYDAwMGBgYGBgYGBgYGBgYDAwMDBgMGAwMDAwYMBgYGCAwGBgYHDAAAAAAAAAMAAAAAAAwDAwMDAwMDAAAMAAAAAAAAAAMAAAMAAwMDAwMDAAAAAAAAAAAAAAAAAAMDDAQDAwMDAwMDAAAMAAAAAAAAAwAAAwMDAAwAAwMDAwMDAwAAAAAAAAAAAAAAAAAADAADAwADAwMDAwMAAwAAAAAAAAAAAAAAAAMDAwMDAwMJAwAADAAAAAAAAAAAAAAAAAMDAwMDAwMDAAAADAAAAAwAAAAAAAAAAAMAAwMDAwADAwMACQkGCQYGCgwGAAQCAgYpeCEKdiQMFxZCJAUNGgE1BgEFCQkPFh0GCwcCBAIfBwc4C+sNMdMMBQsIBg4mDQICEwUXSAcBAgYaB54KCQYzJgclDQww0QEgNQUSAwTXAhMBAhcEAgMOCgUqQQIuBwMEBwQBHwYDLw9CDhURBQIPAxpCBAEGNgQHCQUUAhgFDhAKAyRBBiUBMwgUDBsXAjYlBwUlDQQRDAMCAgcGO7EDAwW6BwIEFQkCGigWBNsBBg9VFY4BYAIFCCAEAjYkVAcxCgQDFQYJNQE3FxoCIQcCDRImDgUlAgcGAwUEBAECMRYXNQYBCg0QEyEJAwE6BgcFAxQEMx8CChr8BWUHEBENJQwpRAMGAQIyAxUEIBcaDhBdATclWQ0dBhABAgYDAyQXFwU1BgQ1BhQBIxIJAiEPFCgBEAc8BAIDRA0WBQcEBjsIHwQODwsTBAYnAyQGAjsHFwIOBzIDFwg0GQUgRjUnEQkGAkoLBTGCAQULGwEJNRcFQQ0fBAgCJwcmCQ0LEwE5BgICngIFbTU5bHNmKEI+rgFHUYwBjgGdAXmjAegB9wFOkAHfAcAD5wQ4JDs9oAGCAcUB+QGSBYwF6wf9B60I+QhbtgG9Af4DoQ29B8sM0g2gBZEGeYsBwgGmAooD1gGBA9oD0wTSBfwB/wuqC4QDqQOABZQK5geSCFTgCd4JpQHBAacBowmxAe0CLb8CxAPTA9AFxAKJAZ4G4gXbDxVYJ1syIdgRalvXBRUvJyUcNDxdZGEre68BigGhBRovPU8sOW18YFEkXFc6Rya2AVc7ogKMAZIBlwHoAdcGHhxtIWptISx+R/QBY2935AKQAd4B5AHCAo8DiQPYA6AGH6sD3gqhBrUHSkiOAW57J44BkAG9AdUBiQLrAdgCywIS+QTmBoQHqwYc5wrQDIMNuA1MG2ooQilHTzMUQkFWcIEBnAG6AbkB6gHFAaICLCtxDxdJIVQlFWw1KVx4f5EBW33CAb0CzAITLCwWG1k+TzkkQ0J/kgF19ATMAcEBnQGZAvcBnAKrAyg9PB0vHUspMFUeV5EBhAFkkwFYenyFAf8BoQKXAo4C4AIdNBZRiAEZGS4pJhooNm0QKk6KAboBb3t8Wr4BjQKqA5UBLThIYhg6HiUSGzgjSnCKAXC6AXLAAasEsARKIRgfbRkvGRYnMThfpgFZVIMB1wGlAecB8AG/Ar4D3whDGDsrH50BeScqH2Fod1hla2VnsQGuAYEB6gGtAs0ChgMh9gLtAbABqwPDA8QE3AuZAg==")
 // Each sublane is a real non-overlapping interval, not an agent identity.
 function observedLayout(jobs,width,height,down){
  const time=down?height*6:width-150,cross=down?width:height,begin=down?39:48,land=cross-(down?17:30),pass=land-(down?10:12),p=t=>t/41577*time
@@ -389,10 +383,12 @@ function observedLayout(jobs,width,height,down){
  })
  const pitch=(pass-begin-9)/groups.reduce((sum,g)=>sum+g.size,0),centers=[],rails=[];let edge=begin
  const calls=groups.flatMap(g=>{const q=edge+g.size*pitch/2;edge+=g.size*pitch;centers.push(q)
-  const at=k=>q+(k-(g.n-1)/2)*pitch;for(let k=0;k<g.n;k++)rails.push(at(k))
+  const at=k=>q+(k-(g.n-1)/2)*pitch;g.rails=Array.from({length:g.n},(_,k)=>at(k));rails.push(...g.rails)
   return g.rows.map(a=>({...a,q:at(a.k),w:min(down?9:13,pitch*.82)}))})
+ const active=groups.map(g=>max(0,...g.rows.filter(a=>a.b>=p(5040)&&a.a<=p(8640)).map(a=>a.k+1))),total=active.reduce((a,b)=>a+b,0),focus=[],heads=[]
+ edge=begin;groups.forEach((g,i)=>{const n=active[i],w=n?30+(pass-begin-9-120)*n/total:0,d=(w-10)/max(1,n);heads.push(n?edge+w/2:null);g.rails.forEach((q,k)=>{if(k<n)focus[q]=[edge+5+(k+.5)*d,min(10,d*.8)]});edge+=w})
  const outcomes=at=>{const groups=new Map();for(const j of jobs)groups.set(j[at],(groups.get(j[at])||0)+1);return [...groups].map(([t,n])=>[p(t),n])}
- return {time,centers,rails,pass,land,calls,passed:outcomes(0),landed:outcomes(1)}
+ return {time,centers,rails,focus,heads,pass,land,calls,passed:outcomes(0),landed:outcomes(1)}
 }
 
 function nightScroll(distance, span, h) {
@@ -403,14 +399,19 @@ function nightScroll(distance, span, h) {
 }
 
 function nightCamera(t, h, u) {
-  const z = 8 ** (ease(clamp((u - .04) / .15)) - ease(clamp((u - .84) / .15)))
+  const z = 16 ** (ease(clamp((u - .04) / .15)) - ease(clamp((u - .84) / .15)))
   const v = clamp((u - .21) / .6)
   const pan = (v < .08 ? v * v / .16 : v > .92 ? .92 - (1 - v) ** 2 / .16 : v - .04) / .92
-  const y = (t - t / z) * pan, scale = h * z / t
+  // Dense 48-call hour: Jan 1 20:16:49–21:16:49 UTC; overview is whole.
+  const focus=(5040+pan*(3600-41577/16))/(41577*15/16)
+  const y = (t - t / z) * focus, scale = h * z / t
   return {y, scale, at: p => (p - y) * scale}
 }
+  // Grok Bot source-derived 24×24 mask.
+  const grok=atob("AAAAAAAAAP8AA//AB/9gD/8wH+eYH+PIP+HsP/H8P/n8P//8P//8P//8P//8P//8H//4H//4D//wB//gA//AAP8AAAAAAAAA"),grokPath=new Path2D()
+  for(let i=0;i<576;i++)if(grok.charCodeAt(i>>3)&(128>>(i%8)))grokPath.rect(i%24,floor(i/24),1,1)
   const laneMarks = ['antigravity','codex','devin','zai','']
-  const laneNames = ['Antigravity','Codex','Devin','GLM','Unidentified']
+  const laneNames = ['Antigravity','Codex','Devin','GLM','Other']
   const laneTotals=[151,143,68,10,13]
   function night(box) {
     const down = !wide && (continuous || box.h > box.w)
@@ -433,7 +434,6 @@ function nightCamera(t, h, u) {
       width:1,alpha:.09,own:0}
   }
 
-  /* Start behind crossing. */
   function loop(box) {
     const upright = !wide && !continuous && box.h > box.w, long = upright ? min(box.h, box.w * 1.9) : min(box.w, box.h * 1.9)
     const r = long / 205 * 39, half = r * 47 / 39, lean = Math.acos(r / half), reach = Math.sqrt(half * half - r * r)
@@ -451,10 +451,8 @@ function nightCamera(t, h, u) {
       const [a, b] = p.at(min(1, s / p.long))
       return upright ? [x - b, y + a] : [x + a, y + b]
     }
-    // One side of the color split per tool.
     const behind = upto(3), few = Math.round(behind * n)
     const cut = j => j <= few ? behind * j / few : behind + (1 - behind) * (j - few) / (n - few)
-    // Alternate crossing beads.
     const cross = (upto(4) + upto(5)) / 2, most = floor(n / 2) + .5, size = min(wide ? 52 : 34, total / (most + 2) * .47)
     const reel = (i, m) => (i + 1 + Math.tanh(i / .7) + Math.tanh((i - m) / .7)) / (m + 2) / 2
     const spot = u => {
@@ -468,7 +466,6 @@ function nightCamera(t, h, u) {
       width: 3, alpha: 1, own: 0,
     }
   }
-
 
   function where() {
     const regions = steps.map(el => el.getBoundingClientRect())
@@ -555,7 +552,6 @@ function nightCamera(t, h, u) {
     if (alive) ask()
   }
 
-
   function show(film, s, t) {
 
     ;({W, H, tools} = film)
@@ -601,7 +597,7 @@ function nightCamera(t, h, u) {
       }
       pieces.filter(o => o.u >= ring.behind).forEach(pull)
     } else {
-      pieces.forEach(pull)
+      if(shown('night')<.98||!continuous||!scan)pieces.forEach(pull)
       if (shown('map') > .98) jobs(t, pieces)
       const label = v => continuous ? clamp((v-.5)*2) : v
       if (label(shown('map'))) center(hub, label(shown('map')) ** 3)
@@ -612,7 +608,6 @@ function nightCamera(t, h, u) {
     return shown('night') < .98
   }
 
-  // Wait for settled labels.
   function labelText(...args) {
     const alpha=ctx.globalAlpha
     if (continuous && alpha<.65) return
@@ -630,8 +625,6 @@ function nightCamera(t, h, u) {
     ctx.globalAlpha = 1
   }
 
-
-  /* Illustrative work in the map. */
   function jobs(t, pieces) {
     const left = tools.findIndex(o => o.group === 3)
     for (let j = 0; j < 9; j++) {
@@ -644,8 +637,10 @@ function nightCamera(t, h, u) {
 
   function hours({layout,down,h,top,bottom,x0,x1,cross,lanes,pass,land,box,sx,sy},alpha) {
     const lens=nightCamera(layout.time,h,down&&continuous?scan:0)
-    const position=(p,q)=>down?[cross(q),top+lens.at(p)]:[mix(x0,x1,p/layout.time),cross(q)]
     const start=down?lens.y:0, stop=start+(down?h/lens.scale:layout.time),scale=down?sx:sy
+    const compact=down?clamp((lens.scale*layout.time/h-1)/4):0
+    const movedCross=q=>cross(mix(q,layout.focus[q]?.[0]??q,compact))
+    const position=(p,q)=>down?[movedCross(q),top+lens.at(p)]:[mix(x0,x1,p/layout.time),cross(q)]
     const line=(a,b,c,d,tone=color.line,width=1)=>{ctx.beginPath();ctx.moveTo(a,b);ctx.lineTo(c,d);stroke(width,tone)}
     const curve=(a,b,c,d)=>{const m=max(0,(down?d-b:c-a)*.45);ctx.beginPath();ctx.moveTo(a,b);down?ctx.bezierCurveTo(a,b+m,c,d-m,c,d):ctx.bezierCurveTo(a+m,b,c-m,d,c,d);stroke(1.2,color.behind)}
     ctx.globalAlpha=alpha;ctx.fillStyle=color.soft;type(11)
@@ -656,19 +651,19 @@ function nightCamera(t, h, u) {
       else{const x=mix(x0,x1,p/layout.time);line(x,box.y+15,x,land+10);ctx.textAlign='center';labelText(clock(t),x,land+min(24,30*sy));ctx.textAlign='left'}
     }
     const active=new Set(layout.calls.filter(a=>a.b>=start&&a.a<=stop).map(a=>a.q))
-    for(const rail of layout.rails){const q=cross(rail);ctx.globalAlpha=alpha*(active.has(rail)?.48:.12);down?line(q,top,q,bottom):line(x0,q,x1,q)}
+    for(const rail of layout.rails){const q=movedCross(rail);ctx.globalAlpha=alpha*(active.has(rail)?.42:.12*(1-compact));down?line(q,top,q,bottom):line(x0,q,x1,q)}
     ctx.globalAlpha=alpha;down?line(land,top,land,bottom,color.behind,1.5):line(x0,land,x1,land,color.behind,1.5)
     ctx.save();ctx.beginPath();down?ctx.rect(0,top,W,h):ctx.rect(x0,box.y,x1-x0,box.h);ctx.clip()
     ctx.globalAlpha=alpha*.7
     for(const [passed,landed] of observedReceipt){const p=passed/41577*layout.time,l=landed/41577*layout.time;if(l<start||p>stop)continue;curve(...position(p,layout.pass),...position(l,layout.land))}
     let count=0
     for(const a of layout.calls){
-      if(a.p<start||a.a>stop)continue
+      if(a.p<start||a.a>stop||compact>.5&&a.b<start)continue
       const from=position(a.a,a.q),to=position(a.b,a.q)
       ctx.globalAlpha=alpha*.83;curve(...to,...position(a.p,layout.pass))
       if(a.b<start||a.a>stop)continue
       count++;ctx.globalAlpha=alpha
-      const thick=a.w*scale,x=from[0],y=from[1],length=down?to[1]-y:to[0]-x
+      const thick=mix(a.w,layout.focus[a.q]?.[1]??a.w,compact)*scale,x=from[0],y=from[1],length=down?to[1]-y:to[0]-x
       ctx.beginPath();down?ctx.roundRect(x-thick/2,y,thick,length,min(thick,length)/2):ctx.roundRect(x,y-thick/2,length,thick,min(thick,length)/2)
       ctx.fillStyle=a.out?color.paper:color.dye;ctx.fill();stroke(1,a.out===1?color.ink:a.out?color.behind:color.dye)
     }
@@ -676,10 +671,12 @@ function nightCamera(t, h, u) {
     for(const [rows,q,tone] of [[layout.passed,layout.pass,'#52b79c'],[layout.landed,layout.land,color.ink]])for(const [p,n] of rows){if(p>=start&&p<=stop)dot(...position(p,q),min(5,1.4+sqrt(n)*.7),tone)}
     ctx.restore();ctx.fillStyle=color.ink;type(wide?13:10,600)
     for(let i=0;i<lanes.length;i++){
-      const cell=marks.findIndex(el=>el.dataset.mark===laneMarks[i]),inTools=tools.some(t=>t.mark===laneMarks[i]),d=down?min(28,W/12):29*sx,x=down?lanes[i]:box.x+18*sx,y=down?box.y+34:lanes[i]
-      if(!inTools){if(cell>=0)bead(cell,x,y,d,0,alpha);else{dot(x,y,d/2,color.bead);dot(x,y,3,color.soft)}}
+      const cell=marks.findIndex(el=>el.dataset.mark===laneMarks[i]),inTools=tools.some(t=>t.mark===laneMarks[i]),d=down?min(28,W/12):29*sx,x=down?cross(mix(layout.centers[i],layout.heads[i]??layout.centers[i],compact)):box.x+18*sx,y=down?box.y+34:lanes[i]
+      if(compact&&inTools){const spot=spots.find(o=>o.tool.mark===laneMarks[i]);if(spot)spot.x=x}
+      if(!inTools){if(cell>=0)bead(cell,x,y,d,0,alpha);else{ctx.globalAlpha=alpha*(1-compact);dot(x,y,d/2,color.bead);dot(x,y,3,color.soft);ctx.globalAlpha=alpha}}
       if(wide){labelText(laneNames[i],box.x+38*sx,y-2);type(9);labelText(String(laneTotals[i]),box.x+38*sx,y+9);type(13,600)}
     }
+    const markX=box.x+(down?96:18*sx),markY=box.y+8;bead(marks.findIndex(el=>el.dataset.mark==='claude-code'),markX,markY,24,0,alpha);dot(markX+26,markY,12,color.bead);ctx.save();ctx.translate(markX+19,markY-7);ctx.scale(7/12,7/12);ctx.fillStyle=color.ink;ctx.beginPath();ctx.fill(grokPath);ctx.restore();ctx.fillStyle=color.ink
     if(down){ctx.textAlign='left';type(12,600);labelText('Spool graph',box.x,box.y+12);ctx.textAlign='right';labelText(count+' calls',W-6,box.y+12);type(10,600);if(logo.naturalWidth)ctx.drawImage(logo,min(land,W-16)-12,box.y+22,24,24);labelText('Landed',W-6,box.y+64)}
     else{labelText('Local land',box.x+38*sx,land+4)}
     ctx.textAlign='left';ctx.globalAlpha=1
@@ -826,10 +823,10 @@ function revealSections() {
       }
 
       if (target === tools) {
-        for (const mark of all('li img,li i', tools)) entering.observe(mark)
+        for (const mark of all('li img', tools)) entering.observe(mark)
         continue
       }
-      target.animate([{ opacity: .5, transform: 'translateY(10px) scale(.92)' }, { opacity: 1, transform: 'none' }],
+      target.animate(target.closest('picture') ? [{ opacity: .5 }, { opacity: 1 }] : [{ opacity: .5, transform: 'translateY(10px) scale(.92)' }, { opacity: 1, transform: 'none' }],
         { id: 'tool-in', duration: 460, delay: order++ % 6 * 55, easing, fill: 'backwards' })
     }
   })

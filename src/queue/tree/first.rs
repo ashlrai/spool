@@ -23,7 +23,14 @@ pub(in crate::queue) struct Line {
 impl Line {
     /// `whole` has the branch up to `end`, or most of it, and the project's commits in `base`.
     pub(in crate::queue) fn new(tree: &Tree, base: &str, end: &str, whole: &str) -> Result<Self> {
-        let own = tree.text(&["rev-list", &format!("{base}..{end}")])?;
+        let range = format!("{base}..{end}");
+        let arrived = tree.arrivals(&range)?;
+        // What has arrived is the project's, and so is the merge that says so.
+        let heads = arrived.iter().map(|one| &*one.head);
+        let known: Vec<_> = [base].into_iter().chain(heads).collect();
+        let own = tree.text(&[&["rev-list", end, "--not"], &*known].concat())?;
+        let mut own: BTreeSet<_> = own.lines().collect();
+        own.retain(|id| !arrived.iter().any(|one| one.commit == *id));
         let first = Anchor {
             end: end.into(),
             up: None,
@@ -34,9 +41,9 @@ impl Line {
             steps: vec![],
             start: (0, end.into()),
         };
-        line.walk(tree, 0, &[base], &own.lines().collect())?;
+        line.walk(tree, 0, &known, &own)?;
         // What a merge left out makes no difference to any of the states.
-        let left = tree.left_out(&format!("{base}..{end}"))?;
+        let left = tree.left_out(&range)?;
         line.skip(&left.lines().map(str::to_owned).collect::<Vec<_>>());
         Ok(line)
     }
