@@ -32,6 +32,19 @@ pub(in crate::queue) fn back(base: &str, one: &str, two: &str) -> Result<Option<
     Ok(together(base, one, two, less)?.map(|(all, _)| all))
 }
 
+/// The same where all of it still is there. None if something was built on it since.
+pub(in crate::queue) fn off(base: &str, one: &str, two: &str) -> Result<Option<String>> {
+    let whole = |was: &str, one: &str, old: &str| {
+        let (there, old) = (pieces(one), pieces(old));
+        let has = |all: &[&str], part: &str| all.iter().any(|one| one.trim() == part.trim());
+        let all = pieces(was)
+            .iter()
+            .all(|part| has(&old, part) || has(&there, part));
+        all.then(|| less(was, one, &old.concat()))?
+    };
+    Ok(together(base, one, two, whole)?.map(|(all, _)| all))
+}
+
 /// Both changes of one text. Where they clash, `settle` says what stands there, from what was
 /// there before and what each of them made of it.
 fn together(
