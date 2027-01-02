@@ -52,8 +52,8 @@ cannot write to the project. It says that nobody has read the change yet. Read i
 because your name is on it. If nothing comes of a job, the comment goes away again, also when
 you end it with Ctrl-C. If GitHub does not answer then, or the computer loses its power, the next
 run takes it back first and gives that issue one more try. A change that is ready and that GitHub
-does not take is not done again: for a day, each run tries to send it, and no other issue of that
-project gets an agent before.
+does not take is not done again: for a day, each run for that project tries to send it, and no
+other issue of that project gets an agent before.
 
 Below that stand the agent, its model and effort, the minutes, the tokens, the tries and the
 check. They help everybody to pick the right agent for a job. There is no path, no command and

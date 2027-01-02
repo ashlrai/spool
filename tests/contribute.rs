@@ -1370,6 +1370,47 @@ fn a_change_that_passed_its_check_is_sent_later_if_github_does_not_take_it_now()
     assert_eq!(lab.kept()[0]["state"], "failed");
 }
 
+/// The yes of another run is for other projects, and says nothing about this change.
+#[test]
+fn a_ready_change_waits_for_a_yes_to_its_own_project() {
+    let lab = Lab::new();
+    let other = |lab: &Lab| {
+        let works = json!({"issues":{"owner/project":[1]}});
+        lab.invoke(works, &["ashlrai/spool"], &["--yes"], "", true);
+    };
+    let refused = json!({"mode":"refused","issues":[1]});
+    lab.run(refused.clone(), &["--yes"], "");
+    other(&lab);
+    lab.yes(&["ashlrai/spool"]);
+    lab.round(json!({"issues":{"owner/project":[1]}}));
+    assert_eq!(
+        (&lab.kept()[0]["state"], lab.released()),
+        (&json!("sending"), 0)
+    );
+    let result = report(&lab.run(json!({"issues":[1]}), &["--yes"], ""));
+    assert_eq!(result["finished"][0]["issue"], 1, "{result}");
+    assert_eq!(lab.records("workers").len(), 1);
+
+    // It ends at once if the person leaves that project, and for everybody after a day.
+    for leave in [true, false] {
+        let lab = Lab::new();
+        lab.run(refused.clone(), &["--yes"], "");
+        if leave {
+            lab.spool(&["contribute", "owner/project", "--leave"]);
+        } else {
+            let mut kept = lab.kept();
+            kept[0]["at"] = json!(kept[0]["at"].as_u64().unwrap() - 86_401);
+            let path = lab.dir().join(".spool/contributions.json");
+            fs::write(path, kept.to_string()).unwrap();
+        }
+        other(&lab);
+        assert_eq!(
+            (&lab.kept()[0]["state"], lab.released()),
+            (&json!("failed"), 1)
+        );
+    }
+}
+
 #[test]
 fn a_request_whose_answer_was_lost_is_known_and_is_not_sent_twice() {
     let lab = Lab::new();
