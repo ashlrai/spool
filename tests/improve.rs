@@ -1498,10 +1498,16 @@ fn a_running_loop_sees_what_is_committed_meanwhile() {
 
 #[cfg(unix)]
 #[test]
-fn the_loop_asks_git_once_what_others_changed_and_not_for_each_part() {
+fn the_loop_asks_git_for_all_parts_and_commits_at_once() {
     use std::os::unix::fs::PermissionsExt;
     let f = four_parts("");
     edit(&f.root().join("improve.json"), |p| p["at_once"] = json!(1));
+    let first = f.root().join("app/a.py");
+    for line in 0..6 {
+        let text = fs::read_to_string(&first).unwrap() + &format!("# {line}\n");
+        fs::write(&first, text).unwrap();
+        f.commit("One more line");
+    }
     f.fails("Nothing here helps.");
     f.turns(4);
     // As after a landing in each of them, so nobody knows whether their tests still pass.
@@ -1548,14 +1554,18 @@ fn the_loop_asks_git_once_what_others_changed_and_not_for_each_part() {
     running.wait().unwrap();
     assert_eq!((open.len(), &open[1]["area"]), (2, &json!("d")), "{open:?}");
     let calls = fs::read_to_string(calls).unwrap();
-    let asked = calls
+    let calls = calls
         .lines()
+        .filter_map(|call| Some(call.split_once(" log ")?.1));
+    let calls: Vec<_> = calls.collect();
+    // What the commits said that wrote a part, once for each of the two requests.
+    let said = calls.iter().filter(|call| call.contains("%B"));
+    assert_eq!(said.count(), 2, "{calls:#?}");
+    // What others changed: for each part once, and then once after each commit.
+    let asked = calls
+        .iter()
         .filter(|call| call.contains("Spool-Job") && call.contains("..HEAD"));
-    let asked: Vec<_> = asked
-        .map(|call| call.split(" log ").last().unwrap())
-        .collect();
-    // Each of the four parts once, and then once after each commit.
-    assert!(asked.len() <= 6, "{asked:#?}");
+    assert_eq!(asked.count(), 6, "{calls:#?}");
 }
 
 /// The part that each open job is for.
