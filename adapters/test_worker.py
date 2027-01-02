@@ -329,6 +329,20 @@ class AdapterTests(unittest.TestCase):
                 )
 
     @unittest.skipIf(worker.WINDOWS, "fake CLIs are scripts")
+    def test_an_agent_hears_of_the_proxy_and_the_certificates_of_this_computer(self):
+        network = {"HTTPS_PROXY": "http://proxy.example:3128", "no_proxy": "localhost", "NODE_EXTRA_CA_CERTS": "/etc/company.pem"}
+        self.env.update(network, HTTP_PROXY="http://proxy.example:3128", SSL_CERT_FILE="")
+        for name in ("codex", "claude"):
+            with self.subTest(name):
+                self.fake_cli(name, """
+import json, os, pathlib
+seen = {name: value for name, value in os.environ.items() if "PROXY" in name.upper() or "CERT" in name}
+pathlib.Path(os.environ["HOME"], "network").write_text(json.dumps(seen))
+""" + FAKE_CLI)
+                self.expect_ok(self.invoke(name, "--allow-remote", "--model", "test"))
+                self.assertEqual(json.loads((self.home / "network").read_text()), network)
+
+    @unittest.skipIf(worker.WINDOWS, "fake CLIs are scripts")
     def test_a_second_account_in_a_folder_that_the_pool_names_is_used(self):
         folders = dict(codex="CODEX_HOME", claude="CLAUDE_CONFIG_DIR", grok="GROK_HOME")
         self.env.update({name: f"/accounts/{tool}" for tool, name in folders.items()}, ZAI_CODING_PLAN_KEY="KEY_STUB")

@@ -783,6 +783,28 @@ fn two_changes_that_fail_the_same_check_are_both_found() {
     assert_eq!((&done["landed"], &done["broke"]), (&json!(2), &json!(2)));
 }
 
+/// The check fails with `a` until `c` comes, and with `d`. So it begins to fail with `a`, which is
+/// innocent once all of them are there.
+#[cfg(unix)]
+#[test]
+fn a_change_that_a_later_one_mends_is_not_left_out_with_the_one_that_breaks_the_check() {
+    let end = "FAIL: case_of_b\n  File \"check_b.py\", line 3";
+    let report = json!({"failed":[{"id":"slow","end":end}]});
+    let innocent = serde_json::to_string_pretty(&report).unwrap();
+    // One log points at `b`, and the other one at nobody.
+    for log in [innocent, "✗ slow 1.0 s\n✓ whole 0.1 s\nKeyError: 'nt'".into()] {
+        let f = four_are_ready("d.py", "return 1", &log);
+        f.slow("import a, c, d\nassert d.value() == 0\nassert a.value() <= c.value()\n");
+        assert_eq!(f.pass()["landed"], 4);
+        let done = f.until("merged", json!(1));
+        for name in ["a", "b", "c", "d"] {
+            let code = f.git(&["show", &format!("origin/main:{name}.py")]);
+            assert_eq!(code.contains("return 1"), name != "d", "{name}: {done}");
+        }
+        assert_eq!(count(&done), [3, 0, 1], "{done}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn what_fails_on_github_and_here_too_is_found_here() {

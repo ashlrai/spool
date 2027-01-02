@@ -215,6 +215,9 @@ enum Stage {
 #[derive(Clone, Serialize, Deserialize)]
 struct Search {
     checks: Vec<String>,
+    /// Those of ours, if the search was on this computer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    here: Vec<String>,
     /// How the log of the first one ends.
     said: String,
     /// What they had there before all of it.
@@ -253,6 +256,7 @@ impl Search {
         };
         let mut search = Self {
             checks: vec![],
+            here: vec![],
             said: String::new(),
             base: base.into(),
             steps: vec![],
@@ -302,6 +306,12 @@ struct Out {
     /// The one of our checks that it is blamed for, if that is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     check: Option<String>,
+    /// The checks that began to fail with it on this computer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    here: Vec<String>,
+    /// They fail with it beside all that goes out, too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    proven: bool,
 }
 
 impl Out {
@@ -310,6 +320,23 @@ impl Out {
         // Before `check` was written down, only the reason named it.
         let named = || self.why.starts_with(&still_fails(id));
         self.guess && self.check.as_ref().map_or_else(named, |check| check == id)
+    }
+
+    /// The first change with which this check fails here.
+    fn found(change: String, id: &str, said: &str) -> Self {
+        Self {
+            change,
+            why: format!("{id} fails here with it and not without it: {said}"),
+            guess: false,
+            check: Some(id.to_owned()),
+            here: vec![id.to_owned()],
+            proven: false,
+        }
+    }
+
+    /// Whether the same check began to fail with another one.
+    fn shares(&self, other: &Self) -> bool {
+        self.change != other.change && self.here.iter().any(|id| other.here.contains(id))
     }
 }
 
@@ -576,7 +603,8 @@ impl Delivery {
         };
         let (waits, sent) = std::thread::scope(|scope| {
             let sent = self.last.as_ref();
-            let sent = sent.map(|(last, _)| scope.spawn(|| titles(&before(last), last)));
+            let sent = sent
+                .map(|(last, _)| crate::transport::beside(scope, || titles(&before(last), last)));
             let waits = titles(&from, "HEAD");
             (waits, sent.map(|sent| sent.join().expect("titles")))
         });
@@ -1131,7 +1159,13 @@ impl<'a> Hub<'a> {
             guarded.extend(full[at + 1..].iter().cloned());
             full = guarded;
         }
-        let mut command = transport::command(&full, dir, &keep.map(str::to_owned))?;
+        // GitHub too can be reached through a proxy alone.
+        let keep: Vec<_> = keep
+            .map(str::to_owned)
+            .into_iter()
+            .chain(transport::network())
+            .collect();
+        let mut command = transport::command(&full, dir, &keep)?;
         command
             .envs(transport::GUARD_ENV)
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -1673,6 +1707,10 @@ impl<'a> Hub<'a> {
         loop {
             let failing = self.tree.delivery_checks(&head, ids)?;
             if failing.is_empty() {
+                if self.brought_back(d)? {
+                    head = self.rest(d)?;
+                    continue;
+                }
                 return Ok(Some(head));
             }
             let fixes = failing.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
@@ -1713,12 +1751,7 @@ impl<'a> Hub<'a> {
                 let whole = self.tree.without(&base, &out)?;
                 if let Some(change) = self.culprit(&base, &whole, id)? {
                     d.out.retain(with);
-                    d.exclude(Out {
-                        change,
-                        why: format!("{id} fails here with it and not without it: {said}"),
-                        guess: false,
-                        check: Some(id.clone()),
-                    });
+                    d.exclude(Out::found(change, id, said));
                     head = self.rest(d)?;
                     continue;
                 }
@@ -1742,6 +1775,8 @@ impl<'a> Hub<'a> {
                         why: format!("{}: {said}", still_fails(id)),
                         guess: true,
                         check: Some(id.clone()),
+                        here: vec![],
+                        proven: false,
                     });
                 }
             }
@@ -1759,12 +1794,7 @@ impl<'a> Hub<'a> {
                     }
                 }
                 if let Some((id, said, change)) = hidden {
-                    d.exclude(Out {
-                        change,
-                        why: format!("{id} fails here with it and not without it: {said}"),
-                        guess: false,
-                        check: Some(id.clone()),
-                    });
+                    d.exclude(Out::found(change, id, said));
                 }
             }
             if d.out.len() == n {
@@ -1786,6 +1816,34 @@ impl<'a> Hub<'a> {
             }
             head = self.rest(d)?;
         }
+    }
+
+    /// A change that broke a check when it came can have been mended by a later one, and then
+    /// only something else breaks it now. So where several had to go for one check, each of
+    /// them has to fail it beside all that goes out. Says whether one of them came back.
+    fn brought_back(&self, d: &mut Delivery) -> Result<bool> {
+        for at in 0..d.out.len() {
+            let one = d.out[at].clone();
+            if one.here.is_empty() || one.proven {
+                continue;
+            }
+            if d.out.iter().any(|other| one.shares(other)) {
+                let others = d.out.iter().map(|out| &out.change);
+                let others: Vec<_> = others.filter(|c| **c != one.change).cloned().collect();
+                let with = self.tree.without(&self.there(), &others)?;
+                if self.tree.delivery_checks(&with, &one.here)?.is_empty() {
+                    d.out.remove(at);
+                    // They proved it without this one.
+                    for other in d.out.iter_mut().filter(|other| one.shares(other)) {
+                        other.proven = false;
+                    }
+                    return Ok(true);
+                }
+            }
+            // The only one for its check failed it when all the rest was there.
+            d.out[at].proven = true;
+        }
+        Ok(false)
     }
 
     /// The first change with which a check fails on this computer. None if it fails
@@ -2033,7 +2091,7 @@ impl<'a> Hub<'a> {
             ..self.tree.clone()
         };
         let head = d.commit.clone();
-        Ok(Some(std::thread::spawn(move || {
+        Ok(Some(crate::transport::apart(move || {
             let mut line = search.line(&tree, &head)?;
             let mut fails = |search: &mut Search, n: usize| {
                 let state = search.state(&tree, &mut line, n)?;
@@ -2052,6 +2110,7 @@ impl<'a> Hub<'a> {
                     search.low = at + 1;
                 }
             }
+            search.here = ids;
             // Without any change it can be this computer that is to blame.
             Ok((search.high > 0).then_some(search))
         })))
@@ -2125,6 +2184,8 @@ impl<'a> Hub<'a> {
                         why: why(named(check), &said),
                         guess: true,
                         check: id,
+                        here: vec![],
+                        proven: false,
                     });
                 }
             }
@@ -2144,8 +2205,8 @@ impl<'a> Hub<'a> {
             let ids = d.red.as_ref().map(|r| r.ids.as_slice()).unwrap_or_default();
             let ids = checks::mends(&self.tree.dir, ids)?;
             let (tree, commit) = (self.tree.clone(), d.commit.clone());
-            let run =
-                (!ids.is_empty()).then(|| std::thread::spawn(move || tree.mended(&commit, &ids)));
+            let run = (!ids.is_empty())
+                .then(|| crate::transport::apart(move || tree.mended(&commit, &ids)));
             watch.mend = Some((d.commit.clone(), run));
         }
         let run = watch.mend.as_mut().and_then(|(_, run)| run.take());
@@ -2266,7 +2327,7 @@ impl<'a> Hub<'a> {
             return Ok(());
         }
         let why = why(&failed, &search.said);
-        let base = search.base.clone();
+        let (base, here) = (search.base.clone(), search.here.clone());
         let made = self.tree.every(&format!("{base}..{}", d.commit))?;
         // What was put on last to get there, or nothing.
         let mut line = search.line(self.tree, &d.commit)?;
@@ -2286,6 +2347,8 @@ impl<'a> Hub<'a> {
             why,
             guess: false,
             check: None,
+            here,
+            proven: false,
         };
         self.leave(d, vec![out])
     }
@@ -2855,7 +2918,7 @@ impl<'a> Hub<'a> {
                 watch.all.get_or_insert_with(|| {
                     let sent = d.commit.clone();
                     let run = move || Ok(tree.failing(&sent, &[])?.is_empty());
-                    (d.commit.clone(), std::thread::spawn(run))
+                    (d.commit.clone(), crate::transport::apart(run))
                 });
             }
             return Ok(None);
@@ -3009,7 +3072,7 @@ impl<'a> Hub<'a> {
         // It can hand a job to this factory, whatever `spool` its path has.
         command.env("SPOOL_BIN", crate::upkeep::spool()?);
         let log = fs::File::create(dir.join("shipped.log"))?;
-        Ok(std::thread::spawn(move || {
+        Ok(crate::transport::apart(move || {
             transport::run_logged(command, THEN_MS, log)
         }))
     }

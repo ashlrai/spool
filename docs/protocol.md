@@ -86,7 +86,8 @@ The check has to fail before anyone starts. If it already passes, the job ends a
 
 A check is a program with your rights. It gets `PATH`, a temp folder and fresh files
 it must not change, no other variables, and no sandbox unless
-[your pool names one](sandbox.md).
+[your pool names one](sandbox.md). In [a loop of improvements](improve.md#checks) the tests
+also get what the project's `checks.json` names.
 
 ## The pool
 
@@ -115,7 +116,8 @@ Who can do the work, and whose account pays. `spool init`
   `"shared": true` marks an account whose [maker keeps what it
   gets](providers.md#an-account-that-shares-its-traffic).
 - A **resource** is one worker. It gets `PATH`, [a temp folder of its
-  own](storage.md#what-no-longer-piles-up) and the variables that `env` lists by name. All
+  own](storage.md#what-no-longer-piles-up), [the way to the
+  internet](providers.md#behind-a-web-proxy) and the variables that `env` lists by name. All
   others are withheld. `host` runs it on [another computer](three-macs.md). `apps`
   lists the [Mac apps](hands.md) it may use.
   `disabled` switches it off. `spool pool --off WORKER` only gives it no new jobs,

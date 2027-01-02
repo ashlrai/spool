@@ -118,6 +118,32 @@ afterwards, because until then no agent can start. Did you begin with one accoun
 factory, `spool pool --connect codex --track codex` adds the next one.
 [Accounts and models](providers.md) has every other choice.
 
+### Optional permissions on a Mac
+
+You can do the offline demo and use the command-line coding agents without
+turning on these optional permissions. Choose only those for a feature you use.
+Check the app that actually runs that feature: permission for Terminal does
+not prove that the Spool desktop app has it, or the other way round.
+
+- **Read teammate replies in Messages:** if you enable reply reading and macOS
+  blocks it, see [Read what it answers](persistent-agents.md#read-what-it-answers).
+  Full Disk Access lets an app access private files outside Messages as well.
+  You can leave it off and choose **GitHub is enough** in Spool's inbox instead.
+- **Read usage pages in Chrome:** in **Resources → Usage**, check permissions
+  before enabling the Chrome reader. Accessibility allows control of your Mac;
+  Automation lets an app control other apps, including Chrome. These are for
+  the selected Chrome reader, not a requirement for every model or usage source.
+  See [the Chrome reader](browser.md#on-a-mac-without-an-extension).
+- **Update the desktop app:** if macOS blocks an app replacement and asks for
+  App Management, that permission allows an app to update or delete other apps.
+  It is not needed to run your coding jobs. You can decline and use the
+  [manual update instructions](releases.md#keep-spool-up-to-date) instead.
+
+Review or remove the permissions yourself in **System Settings → Privacy &
+Security** ([Apple's guide](https://support.apple.com/guide/mac-help/mchl211c911f/mac)).
+After a change, check again from the app that needs the feature. A sign-in or
+a working coding agent does not establish these permissions.
+
 ## 4. Take a project
 
 Any Git repository with a test will do. This makes a small one next to

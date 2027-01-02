@@ -259,9 +259,10 @@ pub(crate) fn refused(event: &str, stage: Option<&str>) -> bool {
     matches!(event, "quota_paused" | "dispatch_declined") || unasked(stage)
 }
 
-/// Whether somebody has to sign in first or name another model, so that no model worked.
+/// Whether somebody has to sign in first, name another model or start Spool where it finds the
+/// agent, so that no model worked.
 pub(crate) fn unasked(stage: Option<&str>) -> bool {
-    matches!(stage, Some("signed_out" | "no_model"))
+    matches!(stage, Some("signed_out" | "no_model" | "not_started"))
 }
 
 /// What a call cost, from the event that says how it ended.

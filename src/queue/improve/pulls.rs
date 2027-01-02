@@ -952,7 +952,7 @@ impl Desk<'_, '_> {
         let most = 1000 * (4 * seconds + 600);
         let run = spawn(move || {
             sandbox::prove(&pool)?;
-            let out = sandbox::run(&pool, &command, &with, most)?;
+            let out = sandbox::run(&pool, &command, &with, most, &[])?;
             // Its files have to stay until here.
             drop(folder);
             if out.success {

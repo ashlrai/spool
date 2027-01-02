@@ -135,6 +135,16 @@ then while `queue work` runs. Where nobody is signed in, no more calls go until 
 has signed in, and the jobs that wait for it say so. A key that its provider refuses
 gets one more call after a minute, and then one each hour.
 
+## Behind a web proxy
+
+Where a computer reaches the internet only through a proxy, or with certificates of a
+company, your terminal says so in variables. Spool passes these on to the agents on this
+computer, to what reads their usage, and to `git` and `gh`: `HTTPS_PROXY`, `ALL_PROXY`,
+`NO_PROXY`, `SSL_CERT_FILE`, `SSL_CERT_DIR` and `NODE_EXTRA_CA_CERTS`. `HTTP_PROXY` is not
+among them, because a model on this computer would be asked through it too. An agent that
+needs it gets it when `env` of its worker in `pool.json` names it. What Spool asks by itself,
+such as OpenAI's and Anthropic's APIs or a page of news, does not go through a proxy.
+
 ## When a tool updates itself
 
 Agents update themselves, and a new version may write its answers in another way. So
@@ -688,8 +698,15 @@ Spool puts [a fence](../adapters/fence.py) of its own around them:
 `spool init` writes `worker.py` and `fence.py`, and `spool peer` does so on another
 computer. An update [renews them](releases.md#what-an-update-brings-to-your-pool).
 
-Gemini CLI 0.74.1 started here but did no work, because Google turned down the personal account
-it was signed in to.
+Copilot CLI 1.0.129, Gemini CLI 0.74.1, Crush 1.2.1, Mistral Vibe 3.2.10 and Qwen Code 0.36.0 did
+a small job here with a stand-in for their models. Each of them tells Spool when its plan is used
+up, when nobody is signed in and when there is no such model. Nobody has tried them here with an
+account of their makers yet. Two things to know:
+
+- Gemini CLI reads a key in `~/.gemini/.env` only in a folder that you trust, and Spool works in a
+  new copy each time. A key in `~/.env` works, and so does its own sign-in.
+- Cline works this way only with an account of Cline or ChatGPT. It says that nobody is signed in
+  if you gave it a key of another provider.
 
 ### Tools outside the catalog
 
