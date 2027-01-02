@@ -652,7 +652,9 @@ fn workers(call: &Value) -> impl Iterator<Item = &str> {
 
 /// A call on another computer whose shift is gone, and whose workers end once
 /// the connection does. The `ssh` here can live on after a SIGKILL, so whoever
-/// first sees the call ends that group, then gives the worker a minute.
+/// first sees the call ends that group, then gives the worker a minute. One that
+/// is gone already says nothing: after a power cut nobody told the worker, and
+/// it goes on. Then the call keeps its time.
 fn left(state: &Path, ledger: &mut Ledger) {
     let runs: Vec<String> = ledger.pending.keys().cloned().collect();
     for run in runs {
@@ -684,9 +686,11 @@ fn left(state: &Path, ledger: &mut Ledger) {
         {
             continue;
         }
-        // While one may still be open, the worker behind it goes on.
-        let open = |steps: &&PathBuf| !crate::transport::end(&steps.with_extension("link"));
-        if there.iter().filter(open).count() > 0 {
+        let goes_on = |steps: &&PathBuf| {
+            let link = steps.with_extension("link");
+            crate::transport::ended(&link) || !crate::transport::end(&link)
+        };
+        if there.iter().filter(goes_on).count() > 0 {
             continue;
         }
         if let Some(pending) = ledger.pending.get_mut(&run) {
@@ -1462,6 +1466,13 @@ impl Record {
         let last = self.events.iter().rposition(kind)?;
         let open = self.status != "abandoned" && self.events[last]["event"] == "dispatch";
         open.then_some(last)
+    }
+
+    /// Whether it has an open call with a worker on another computer than the one that asked.
+    pub(crate) fn elsewhere(&self, pool: &Pool) -> bool {
+        let far = |id: &str| pool.resources.get(id).is_none_or(|r| r.host.is_some());
+        self.open_end()
+            .is_some_and(|call| workers(&self.events[call]).any(far))
     }
 
     /// The units of the calls that a provider refused at once because a limit was used up, and of

@@ -240,7 +240,8 @@ spool service start queue work --all-in --live
 
 - The laptop works as long as it is there. Close it, and 25 seconds later the other computer
   takes over its queue and goes on. What the laptop had under way is asked for again a minute
-  after that.
+  after that. Only a call on a third computer keeps its place until its
+  [time is over](protocol.md#settle-an-uncertain-call), as that one can go on without the laptop.
 - Open it again, and after half a minute the other computer finishes what it began and gives the
   queue back. Until then the laptop starts no job.
 - `spool service status` and the app say who works now, and why this computer waits.

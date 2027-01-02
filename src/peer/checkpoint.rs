@@ -11,7 +11,7 @@ use super::common::{self, Common};
 use crate::{
     queue::{ELSEWHERE, Queue, after::GIVEN},
     spec::{Pool, digest, hash},
-    store::{self, Ledger},
+    store::{self, Ledger, Record},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -297,8 +297,8 @@ pub fn restore(state: &Path, pool: &Path, file: &Path, expect: Option<&str>) -> 
 }
 
 /// The same for a checkpoint that is not in a file. With `over`, the calls that the other
-/// computer had open are over in so many seconds, and not only when their time is. With `last`,
-/// somebody knows that it is the newest, whatever the clock of that computer said.
+/// computer had open on itself are over in so many seconds, and not only when their time is. With
+/// `last`, somebody knows that it is the newest, whatever the clock of that computer said.
 pub(crate) fn take(
     state: &Path,
     pool: &Path,
@@ -435,9 +435,16 @@ pub(crate) fn take(
     if let Some(mut spent) = spent {
         if let Some(seconds) = over {
             let end = store::now() + seconds;
-            let open = spent.pending.iter_mut();
-            for (_, call) in open.filter(|(run, _)| runs.contains(run)) {
-                call.until = Some(call.until.map_or(end, |until| until.min(end)));
+            let pool: Pool = crate::spec::read(pool)?;
+            for run in checkpoint.runs.iter().filter(|run| runs.contains(&run.id)) {
+                let record = run.files.get("record.json");
+                let record = record.and_then(|text| serde_json::from_str::<Record>(text).ok());
+                // A worker on a third computer can go on without the one that asked it.
+                if record.is_none_or(|record| !record.elsewhere(&pool))
+                    && let Some(call) = spent.pending.get_mut(&run.id)
+                {
+                    call.until = Some(call.until.map_or(end, |until| until.min(end)));
+                }
             }
         }
         store::change(&root, |here| {
