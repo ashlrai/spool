@@ -1112,6 +1112,22 @@ fn an_agent_that_changes_nothing_is_no_failure() {
 }
 
 #[test]
+fn whoever_looks_last_and_changes_nothing_has_the_last_word() {
+    let f = Factory::new();
+    f.program(json!({"attempts":2}));
+    f.fails("Nothing here helps.");
+    // The second try finds that the first one had nothing to repair.
+    let nothing = json!({"brief": NOTHING, "edits": {}});
+    fs::write(f.root().join("then"), nothing.to_string()).unwrap();
+    f.turns(1);
+    assert!(!f.root().join("then").exists());
+    let told = f.pass();
+    let first = told["recent"].as_array().unwrap().last().unwrap();
+    assert_eq!(first["why"], "Its agent changed nothing.", "{told}");
+    assert_eq!(first["said"], NOTHING, "{told}");
+}
+
+#[test]
 fn what_broke_the_tests_of_a_part_becomes_its_next_job() {
     let f = Factory::new();
     // They pass, so somebody is asked about something else.
@@ -1390,6 +1406,30 @@ fn nobody_repairs_what_nobody_broke() {
     let done = f.pass();
     assert!(done["areas"][0]["failing"].is_string(), "{done}");
     assert_eq!(done["open"], json!([]), "{done}");
+}
+
+#[test]
+fn tests_that_took_too_long_before_they_failed_are_repaired_too() {
+    let f = Factory::new();
+    f.fails("Nothing here helps.");
+    f.turns(1);
+    let was = f.asked(false).len();
+    let limit = |ms: u64| {
+        edit(&f.root().join("improve.json"), |p| {
+            p["timeout_ms"] = json!(ms)
+        })
+    };
+    limit(1000);
+    let code = f.root().join("app/code_.py");
+    fs::write(&code, format!("import time\ntime.sleep(9)\n{CODE}")).unwrap();
+    f.commit("Wait before the first sum");
+    assert_eq!(f.pass()["open"], json!([]));
+    limit(30_000);
+    f.breaks();
+    f.mends();
+    let done = f.round();
+    assert_eq!(done["recent"][0]["state"], "landed", "{done}");
+    assert_eq!(f.asked(false).len(), was + 1);
 }
 
 #[test]

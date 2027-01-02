@@ -96,6 +96,9 @@ struct Issue {
     /// The job of its change, and how far that got.
     change: Option<String>,
     state: Option<State>,
+    /// The job that was under way for the text before this one. It may not close the issue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before: Option<String>,
     /// Whether one job for it already ended without a usable answer.
     #[serde(default, skip_serializing_if = "crate::spec::is_false")]
     unheard: bool,
@@ -657,6 +660,7 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
                 text,
                 sorted: std::mem::take(&mut issue.sorted),
                 taken: issue.taken.take(),
+                before: issue.change.take().or(issue.before.take()),
                 ..Issue::default()
             };
         }
@@ -730,8 +734,13 @@ pub fn line_up(p: &mut Round, watch: &mut Watch) -> Result<Option<u64>> {
                 let track = areas.entry(area.clone()).or_default();
                 let repair = found.title == REPAIR;
                 // The loop saw it first and is at work on it.
+                let before = issue.before.clone();
                 let mends = |c: &&mut Change| {
-                    c.broke && c.area == *area && c.state.open() && c.issue.is_none()
+                    c.broke
+                        && c.area == *area
+                        && c.state.open()
+                        && c.issue.is_none()
+                        && Some(&c.job) != before.as_ref()
                 };
                 if repair && let Some(change) = log.iter_mut().find(mends) {
                     change.issue = Some(number);

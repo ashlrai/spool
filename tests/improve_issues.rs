@@ -45,6 +45,35 @@ fn an_issue_about_a_break_gets_a_try_of_its_own_after_the_one_of_the_loop() {
     assert!(goal.as_str().unwrap().contains("Repair main"), "{goal}");
 }
 
+#[test]
+#[cfg(unix)]
+fn a_repair_for_the_old_text_of_an_issue_does_not_close_the_new_one() {
+    let f = with_issues(&[]);
+    f.fails("Nothing here helps.");
+    f.turns(1);
+    f.breaks();
+    f.git(&["push", "-q", "origin", "main"]);
+    f.issues(&[issue(14, "Repair main", &["mean"])]);
+    f.mends();
+    let done = f.pass();
+    assert_eq!(done["open"][0]["issue"], 14, "{done}");
+
+    // Somebody wants more now, and sets the label again.
+    let mut more = issue(14, "Repair main", &["mean"]);
+    more["bodyText"] = json!("Also say in the test why it broke.");
+    f.issues(&[more]);
+    for _ in 0..2 {
+        let done = f.pass();
+        assert!(
+            done["open"][0].get("issue").is_none_or(Value::is_null),
+            "{done}"
+        );
+    }
+    f.round();
+    f.until("merged", json!(1));
+    assert_eq!(f.still_open(), [14]);
+}
+
 /// The project divides by zero, and its own test says so.
 #[cfg(unix)]
 const RED: &str = "from code_ import mean\nassert mean([1, 3]) == 2\nassert mean([]) == 0\n";

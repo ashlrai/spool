@@ -394,6 +394,12 @@ impl Entry {
         self.resumable() && !matches!(self.status, Status::Running | Status::Uncertain)
     }
 
+    /// Whether it has a place in line and no agent has begun it. One that only heard that a plan
+    /// is used up has not.
+    fn unbegun(&self) -> bool {
+        self.waits() && self.counted() == 0
+    }
+
     /// Whether it was approved for one version of the pool: a step of a plan, a find or
     /// a message of a team. Any other job outlives an edit of the pool.
     fn pinned(&self) -> bool {
@@ -1727,8 +1733,24 @@ impl Queue<'_> {
         Ok(())
     }
 
+    /// Cancel a job that no agent has begun. Returns whether it was one, because a worker can
+    /// take it after whoever asks for this has looked.
+    fn take_back(&self, id: &str) -> Result<bool> {
+        let _lock = self.edit()?;
+        let entry = self.get(id)?;
+        let waits = entry.unbegun() && self.idle(&entry)?;
+        if waits {
+            self.controlled(id, false)?;
+        }
+        Ok(waits)
+    }
+
     fn control(&self, id: &str, retry: bool) -> Result<Value> {
         let _lock = self.edit()?;
+        self.controlled(id, retry)
+    }
+
+    fn controlled(&self, id: &str, retry: bool) -> Result<Value> {
         let mut told = self.control_one(id, retry)?;
         let parts = split::control(self, id, retry)?;
         if !parts.is_empty() {
@@ -2514,6 +2536,33 @@ mod tests {
         next.team_sha256 = None;
         entry.grant_sha256 = Some("grant".into());
         assert!(entry.matches_submission(&next, 10));
+    }
+
+    /// Between a look at a job and the lock a worker can take it.
+    #[test]
+    fn only_a_job_that_no_agent_has_begun_is_taken_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let q = Queue::new(dir.path());
+        for (status, units, refused, waits) in [
+            ("queued", 0, 0, true),
+            // It only heard that a plan is used up.
+            ("paused", 1, 1, true),
+            ("queued", 1, 0, false),
+            ("running", 0, 0, false),
+        ] {
+            let job = q.path("job");
+            fs::create_dir_all(&job).unwrap();
+            let receipt = json!({
+                "version":1,"input_sha256":"input","pool_sha256":"pool",
+                "definition_sha256":"mission","id":"job","run":"q-job","priority":0,
+                "submitted_ns":1,"updated_at":1,"status":status,"units":units,
+                "refused":refused,"handoffs":0
+            });
+            save(&job.join("receipt.json"), &receipt).unwrap();
+            assert_eq!(q.take_back("job").unwrap(), waits, "{status} {units}");
+            let cancelled = q.get("job").unwrap().status == Status::Cancelled;
+            assert_eq!(cancelled, waits, "{status} {units}");
+        }
     }
 
     #[test]
