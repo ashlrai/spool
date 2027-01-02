@@ -908,6 +908,8 @@ impl<'a> Project<'a> {
         };
         if let Some(from) = all("py").find(found)
             && !all("py").any(test)
+            // Django starts its tests in another way.
+            && !self.has("manage.py")
             && of("a.py")
         {
             lines.push((format!("{SH}python3 -m unittest{NOT_YET}"), from));
