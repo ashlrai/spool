@@ -119,14 +119,14 @@ mod tests {
 pub fn file(_: &str, _: &str) -> Option<PathBuf> {
     None
 }
-/// A test names the file that a person would choose.
+/// A test names the file or folder that a person would choose.
 #[cfg(not(feature = "window"))]
 pub fn any_file(_: &str) -> Option<PathBuf> {
     std::env::var_os("SPOOL_TEST_FILE").map(PathBuf::from)
 }
 #[cfg(not(feature = "window"))]
 pub fn folder(_: &str) -> Option<PathBuf> {
-    None
+    std::env::var_os("SPOOL_TEST_FOLDER").map(PathBuf::from)
 }
 #[cfg(not(feature = "window"))]
 pub fn save(_: &str, _: &str) -> Option<PathBuf> {

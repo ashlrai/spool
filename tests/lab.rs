@@ -671,6 +671,47 @@ fn an_experiment_that_broke_off_goes_on_and_pays_for_nothing_twice() {
     );
 }
 
+/// Somebody threw the results away, and wants to know how the agents are now.
+#[test]
+fn a_new_experiment_in_a_folder_of_the_same_name_asks_again() {
+    let panel = Panel::new(100);
+    let args = ["experiment", "spec.json", "--out", "trial"];
+    for calls in [8, 16] {
+        let (code, report) = panel.spool(&args);
+        assert_eq!(code, Some(0), "{report}");
+        assert_eq!(panel.calls().len(), calls);
+        fs::remove_dir_all(panel.path("trial")).unwrap();
+    }
+}
+
+#[test]
+fn each_kind_of_job_goes_to_whoever_wins_there() {
+    let panel = Panel::new(100);
+    let worker = r#"
+import json, sys
+goal = json.load(sys.stdin)["goal"]
+solves = (goal == "test1") == (sys.argv[1] == "first")
+print(json.dumps(dict(brief="done", edits=dict(answer="pass" if solves else "wrong"))))
+"#;
+    fs::write(panel.path("worker.py"), worker).unwrap();
+    for name in ["train1", "test1"] {
+        let at = panel.path(&format!("{name}.json"));
+        let mut mission: Value = serde_json::from_slice(&fs::read(at).unwrap()).unwrap();
+        mission["family"] = json!("docs");
+        panel.save(&format!("{name}.json"), mission);
+    }
+    let (code, report) = panel.spool(&["experiment", "spec.json", "--out", "trial"]);
+    assert_eq!(code, Some(0), "{report}");
+    // `second` won both in the training. In the test it gained with one and lost with the other.
+    assert_eq!((&report["wins"], &report["losses"]), (&json!(1), &json!(1)));
+    assert_eq!(report["promoted"], true);
+    assert_eq!(report["by_family"]["words"]["promoted"], true);
+    assert_eq!(report["by_family"]["docs"]["promoted"], Value::Null);
+    let active = fs::read(panel.path("trial/active.json")).unwrap();
+    let active: Value = serde_json::from_slice(&active).unwrap();
+    assert_eq!(active["routes"], json!({"words":"b"}));
+}
+
 #[test]
 fn a_cycle_says_that_its_work_waits_and_goes_on_with_it() {
     for (spec, stop, done) in [("one.json", 9, 1), ("two.json", 10, 2)] {

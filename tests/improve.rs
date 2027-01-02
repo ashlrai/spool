@@ -564,6 +564,30 @@ fn nobody_is_asked_while_the_project_fails_its_own_checks() {
 }
 
 #[test]
+fn a_change_that_took_several_smaller_jobs_lands_like_any_other() {
+    let f = Factory::new();
+    // Each file fits into one call, and both together do not.
+    let long = |text: &str| format!("{text}#{}\n", "x".repeat(40_000));
+    let (code, test) = (long(CODE), long(TEST));
+    fs::write(f.root().join("app/code_.py"), &code).unwrap();
+    fs::write(f.root().join("app/check.py"), &test).unwrap();
+    f.commit("Longer");
+    f.program(json!({"judge":"after"}));
+    let edits = json!({"code_.py":long(FIXED),"check.py":format!("{test}assert mean([]) == 0\n")});
+    let answer = json!({"brief":"Return zero for an empty list.","edits":edits});
+    fs::write(f.root().join("change"), answer.to_string()).unwrap();
+    let done = f.round();
+    assert_eq!(done["landed"], 1, "{done:#}");
+    assert_eq!(f.asked(false).len(), 2);
+    let said = f.git(&["log", "-1", "--format=%B", "spool/improve"]);
+    assert!(said.contains("Return zero for an empty list"), "{said}");
+    assert!(
+        said.contains("Written-By: ann") || said.contains("Written-By: bob"),
+        "{said}"
+    );
+}
+
+#[test]
 fn the_tests_of_a_job_get_the_variables_that_the_checks_name() {
     let f = Factory::new();
     // Go needs such a variable to find what it has built. The terminal has both of these.
@@ -2485,13 +2509,14 @@ fn without_a_change_only_its_own_tests_are_built_and_run() {
     let new = |word: &str| format!("{OLD}#[test]\nfn new() {{ {word} }}\n");
     for (code, test, text, said, built) in [
         // The rest of the project has nothing to say about the new test. Only that one has to
-        // fail twice. The tests as they were run once more with all others.
+        // pass with the change when it is asked for by its name, and then to fail twice without
+        // it. The tests as they were run once more with all others.
         (
             "sum mean",
             "tests/one.rs",
             new("mean"),
             "proven",
-            vec![alone, alone, whole],
+            vec![alone, alone, alone, whole],
         ),
         // A test inside the crate is in none of the named test programs.
         (
@@ -2499,7 +2524,7 @@ fn without_a_change_only_its_own_tests_are_built_and_run() {
             "src/inner.rs",
             new("mean"),
             "proven",
-            vec![&within, &within],
+            vec![&within, &within, &within],
         ),
         // It passes without the change, and so does everything else.
         (
@@ -2507,7 +2532,7 @@ fn without_a_change_only_its_own_tests_are_built_and_run() {
             "tests/one.rs",
             new("sum"),
             "test-proves-nothing",
-            vec![alone, whole],
+            vec![alone, alone, whole],
         ),
         // It passes, but an older test that uses a changed helper does not.
         (
@@ -2515,7 +2540,7 @@ fn without_a_change_only_its_own_tests_are_built_and_run() {
             "tests/one.rs",
             new("sum").replace("helper() { sum", "helper() { mean"),
             "proven",
-            vec![alone, whole, whole, whole],
+            vec![alone, alone, whole, whole, whole],
         ),
         (
             "sum more",

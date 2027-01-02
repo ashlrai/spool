@@ -399,7 +399,14 @@ impl<'a> GitHub<'a> {
             if !there.contains_key(&name) {
                 keep(&head)?;
                 let refs = format!("{branch}:refs/heads/{name}");
-                let push = ["push", &to.clone_url, &refs];
+                // Only this branch, whatever the person's own settings add.
+                let push = [
+                    "push",
+                    "--no-follow-tags",
+                    "--recurse-submodules=no",
+                    &to.clone_url,
+                    &refs,
+                ];
                 self.git(clone, &push, "could not send the branch")?;
             }
             Ok(head)
@@ -1220,6 +1227,31 @@ fn write(dir: &Path, edits: &Map<String>) -> Result<()> {
     Ok(())
 }
 
+/// Stage these files and no others. In a project that began on Windows, Git would store many
+/// files with other line ends now, and `add -u` takes all of them along.
+fn stage(clone: &Path, edits: &Map<String>) -> Result<()> {
+    let failed = "could not stage the change";
+    for (name, text) in edits {
+        let kept = ["cat-file", "blob", &format!("HEAD:{name}")];
+        let kept = transport::project_git(clone, &kept, &[], None)?;
+        let windows = |text: &[u8]| text.windows(2).any(|two| two == b"\r\n");
+        if !(kept.success && windows(&kept.stdout) && windows(text.as_bytes())) {
+            git(clone, &["add", "--", name], failed)?;
+            continue;
+        }
+        // It stays as it is stored, or every line of it would be another one.
+        let args = ["hash-object", "-w", "--no-filters", "--stdin"];
+        let new = transport::project_git(clone, &args, text.as_bytes(), None)?;
+        ensure!(new.success, failed);
+        let new = std::str::from_utf8(&new.stdout)?.trim();
+        let listed = git(clone, &["ls-files", "--stage", "--", name], failed)?;
+        let mode = std::str::from_utf8(&listed)?.split(' ').next();
+        let row = format!("{},{new},{name}", mode.context(failed)?);
+        git(clone, &["update-index", "--cacheinfo", &row], failed)?;
+    }
+    Ok(())
+}
+
 /// Whether the project's check passes on a fresh copy with these edits. Code of
 /// strangers runs here, so it always has the sandbox of the pool around it.
 fn passes(
@@ -1547,10 +1579,7 @@ impl<'a> Site<'a> {
             return Ok(Err("check_failed".into()));
         }
         write(clone, edits)?;
-        git(clone, &["add", "-u"], "could not stage the change")?;
-        for name in new {
-            git(clone, &["add", "--", name], "could not stage the change")?;
-        }
+        stage(clone, edits)?;
         let changed = git(
             clone,
             &["diff", "--cached", "--name-only"],
@@ -2159,6 +2188,42 @@ mod tests {
         let least = least.context("no room is enough")?;
         assert_eq!(least.0, ["AGENTS.md", "src/c.py"]);
         assert_eq!(least.1, ["src/c.py"]);
+        Ok(())
+    }
+
+    /// Git would store many files of a project that began on Windows in another way now.
+    #[test]
+    fn only_the_files_of_a_change_are_staged_and_their_line_ends_stay() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let clone = dir.path();
+        let git = |args: &[&str]| -> Result<String> {
+            let out = transport::project_git(clone, args, &[], None)?;
+            ensure!(out.success, "git {args:?}");
+            Ok(String::from_utf8(out.stdout)?)
+        };
+        git(&["init", "-q"])?;
+        fs::write(clone.join("code"), "one\r\ntwo\r\n")?;
+        fs::write(clone.join("notes"), "x\r\n")?;
+        fs::write(clone.join("unix"), "y\n")?;
+        git(&["add", "-A"])?;
+        git(&["commit", "-qm", "From Windows"])?;
+        fs::write(clone.join(".git/info/attributes"), "* text\n")?;
+        fs::remove_file(clone.join("notes"))?;
+        git(&["checkout", "--", "notes"])?;
+
+        let edits: Map<String> = [
+            ("code", "one\r\nthree\r\n"),
+            ("new", "z\r\n"),
+            ("unix", "w\n"),
+        ]
+        .map(|(name, text)| (name.to_owned(), text.to_owned()))
+        .into();
+        write(clone, &edits)?;
+        stage(clone, &edits)?;
+        assert_eq!(
+            git(&["diff", "--cached", "--numstat", "HEAD"])?,
+            "1\t1\tcode\n1\t0\tnew\n1\t1\tunix\n"
+        );
         Ok(())
     }
 

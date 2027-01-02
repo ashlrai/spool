@@ -4,7 +4,7 @@
 //! tests run there. The rest is for a person to say: what matters, and how much may be spent.
 use crate::{
     checks::{self, aside, begins, language, one_of},
-    spec::source_path,
+    spec::{Pool, read, source_path},
     transport,
 };
 use anyhow::{Context, Result, ensure};
@@ -34,7 +34,8 @@ const TOO_MANY: &str = "A program has at most 256 areas, and these were changed 
 
 #[derive(clap::Args)]
 pub struct Options {
-    /// The project: the top folder of a Git repository with a checks.json.
+    /// The project: the top folder of a Git repository with a checks.json. The file is written
+    /// beside the pool.
     repo: PathBuf,
     /// What it is for and what matters in it, in your words.
     #[arg(long, default_value = "")]
@@ -378,8 +379,26 @@ pub(super) fn more(
     Ok(found.collect())
 }
 
-pub(crate) fn write(opts: &Options) -> Result<Value> {
-    let file = Path::new(FILE);
+/// What the program beside this pool says, and why it cannot begin, if it cannot.
+pub(super) fn known(at: &Path, pool: &Pool) -> Option<Value> {
+    let file = at.join(FILE);
+    let program: super::Program = read(&file).ok()?;
+    let repo = at.join(&program.repo);
+    let mut said = json!({"file":file, "repo":repo.canonicalize().unwrap_or(repo),
+        "aim":program.aim, "areas":program.areas.len(), "find_areas":program.find_areas,
+        "budget":program.budget});
+    if let Err(why) = super::Program::load(&file, pool) {
+        said["why"] = json!(format!("{why:#}"));
+    }
+    Some(said)
+}
+
+/// Write it beside this pool.
+pub(crate) fn write(opts: &Options, pool: &Path) -> Result<Value> {
+    // Empty for the folder that this is called in.
+    let folder = pool.parent().unwrap_or(Path::new(""));
+    let here = folder.as_os_str().is_empty();
+    let file = &folder.join(FILE);
     ensure!(
         fs::symlink_metadata(file).is_err(),
         "{FILE} is already here, and stays as it is"
@@ -402,17 +421,18 @@ pub(crate) fn write(opts: &Options) -> Result<Value> {
     let left = left
         .iter()
         .map(|(why, files)| json!({"why":why,"files":files}));
-    let mut out = json!({"version":1,"file":FILE,"left_out":left.collect::<Vec<_>>()});
+    let mut out = json!({"version":1,"file":file,"left_out":left.collect::<Vec<_>>()});
     if areas.is_empty() {
         out["status"] = json!("nothing found");
         out["note"] =
             json!("No test here has the name of a source. Write it by hand: spool docs improve");
         return Ok(out);
     }
-    let mut new = tempfile::NamedTempFile::new_in(".")?;
+    let mut new = tempfile::NamedTempFile::new_in(if here { Path::new(".") } else { folder })?;
     let draft = Draft {
         version: 1,
-        repo: &opts.repo,
+        // As it was typed, if it means the same there.
+        repo: if here { &opts.repo } else { &repo },
         aim: &opts.aim,
         areas,
         budget: opts.budget,
