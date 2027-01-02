@@ -1041,6 +1041,7 @@ impl<'a> Desk<'a> {
             writable: &[VERDICT.into()],
             briefs: &[],
             feedback: "",
+            attempts: &[],
             timeout_ms: super::CALL_MS,
         })?;
         let ledger = Ledger::load(self.state)?;

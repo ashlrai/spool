@@ -1,5 +1,5 @@
 import {useEffect,useId,useState} from 'react'
-import {blank,blankBalance,describeBalance,uniqueIdentity,key,read,summary,write,type Facts,type ReportedBalance} from './reportedAccountFacts'
+import {blank,blankBalance,describeBalance,previewReport,uniqueIdentity,key,read,summary,write,type Facts,type ReportedBalance} from './reportedAccountFacts'
 import type {Account} from './types'
 import type {App} from './useSpool'
 const changed='spool-reported-facts-changed'
@@ -46,6 +46,7 @@ export function ReportedFacts({app}:{app:App}){
     <label><span id={label}>Account</span><select aria-labelledby={label} value={at<0?'':option(at)} onChange={e=>setSelected(choices.find((_,i)=>option(i)===e.target.value)?.id??'')}><option value="">Choose an account</option>{choices.map(({a},i)=><option key={i} value={option(i)}>{a.name} ({a.kind})</option>)}</select></label>
     {a&&unavailable&&<p role="status">This computer could not prepare a secure identity for the reported details. Nothing was changed.</p>}
     {a&&k&&<Editor key={k} facts={facts} save={save} usable={usable}/>}
+    {a&&k&&['grok','claude-code','claude-duet'].includes(a.mark??'')&&<ReportPreview key={'preview:'+k} account={a} usable={usable} now={app.now}/>}
   </section>
 }
 function Editor({facts,save,usable}:{facts:Facts|null;save:(f:Facts|null)=>boolean;usable:boolean}){
@@ -77,4 +78,25 @@ function Editor({facts,save,usable}:{facts:Facts|null;save:(f:Facts|null)=>boole
     </fieldset></form>
     <p aria-live="polite">{notice}</p>
   </>
+}
+
+function ReportPreview({account,usable,now}:{account:Account;usable:boolean;now:number}){
+  const [expectedAccount,setExpectedAccount]=useState(''),[expectedWorkspace,setExpectedWorkspace]=useState(''),[text,setText]=useState(''),[requested,setRequested]=useState(false)
+  const change=(setter:(s:string)=>void,value:string)=>{setter(value);setRequested(false)}
+  // Compute freshness from the receipt time on each render, never from the preview click.
+  const report=requested&&usable?previewReport(text,account,expectedAccount,expectedWorkspace,now):null
+  return <section aria-label="Preview a provider report">
+    <p>Preview supplied JSON for this account only. Match the visible provider account and workspace before previewing. Nothing is saved, verified with the provider or made available to Spool.</p>
+    <fieldset className="reportedFacts" disabled={!usable}>
+      <label>Expected provider account <input value={expectedAccount} maxLength={120} onChange={e=>change(setExpectedAccount,e.target.value)}/></label>
+      <label>Expected provider workspace <input value={expectedWorkspace} maxLength={120} onChange={e=>change(setExpectedWorkspace,e.target.value)}/></label>
+      <label>Provider report JSON <textarea value={text} maxLength={16384} onChange={e=>change(setText,e.target.value)}/></label>
+      <button type="button" className="btn" onClick={()=>setRequested(true)}>Preview report</button>
+    </fieldset>
+    {requested&&usable&&(report?<section aria-label="Provider report preview">
+      <h4>{report.source}</h4><ul>{report.rows.map((r,i)=><li key={i}>{r}</li>)}</ul>
+      {report.missing.length>0&&<p>Not reported: {report.missing.join(', ')}.</p>}
+      <p>Not a usable limit or proof of sign-in.</p>
+    </section>:<p role="status">Report rejected. Check source, exact account and workspace, meter names and values.</p>)}
+  </section>
 }

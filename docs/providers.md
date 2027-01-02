@@ -465,6 +465,9 @@ them.
 
 - The copy shares the original's history but cannot change it, has no remote and
   is deleted afterwards.
+- When the checks turn its work down, the next attempt gets a new copy with the original files.
+  What each attempt before it changed is there on a branch, such as `attempt-1`, whoever
+  wrote it. So the agent can take over what was right.
 - The agent's own sandbox keeps its writes inside the copy and `/tmp`. It can still
   **read** what your account can read, and its provider sees what it reads. Use an
   account or a computer that holds only what it may see.
