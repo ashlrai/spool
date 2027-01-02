@@ -96,7 +96,7 @@ test('a project that is chosen here improves without a command',async({page,nati
   rmSync(join(native.root,'improve.json'))
   const app=join(native.root,'app'), unit='import unittest\nfrom code_ import mean\nclass Mean(unittest.TestCase):\n    def test_two(self):\n        self.assertEqual(mean([1, 3]), 2)\n'
   writeFileSync(join(app,'test_code_.py'),unit)
-  writeFileSync(join(app,'alone.py'),'one = 1\n')
+  writeFileSync(join(app,'names.py'),'from code_ import mean\n')
   writeFileSync(join(app,'checks.json'),JSON.stringify({version:1,groups:[{id:'units',run:[python,'-B','-m','unittest'],needs:['*.py']}]}))
   git(app,'add','-A')
   git(app,'commit','-qm','A test with the name of its source')
