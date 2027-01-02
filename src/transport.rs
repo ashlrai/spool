@@ -1275,6 +1275,21 @@ pub(crate) fn run_wanted(
     Ok(ends_with_spool(run)?.success)
 }
 
+/// The same for what may take all memory there is. It has to end once all that it started takes
+/// more than `most` bytes.
+pub(crate) fn run_small(
+    mut command: Command,
+    timeout_ms: u64,
+    log: std::fs::File,
+    most: u64,
+) -> Result<bool> {
+    command
+        .stdin(Stdio::piped())
+        .stdout(log.try_clone()?)
+        .stderr(log);
+    Ok(supervise(command, &[], timeout_ms, 0, Some(Look::Memory(most)))?.success)
+}
+
 /// One of `spool check`. It has failed when it prints without end, or its log would fill
 /// the disk before its time is up.
 pub(crate) fn run_check(mut command: Command, timeout_ms: u64, log: std::fs::File) -> Result<bool> {
@@ -1319,8 +1334,11 @@ enum Look<'a> {
     Log(std::fs::File),
     /// Whether nobody wants it any more.
     Over(&'a dyn Fn() -> bool),
+    /// How many bytes of memory all of it takes. Each system counts that in its own way.
+    Memory(u64),
 }
 
+pub(crate) const HUGE: &str = "it took too much memory";
 pub(crate) const ENDLESS: &str = "it printed more than 100 MB";
 
 impl Look<'_> {
@@ -1338,6 +1356,7 @@ impl Look<'_> {
                 ensure!(!over(), "stopped");
                 Ok(())
             }
+            Self::Memory(_) => Ok(()),
         }
     }
 }
@@ -1439,6 +1458,25 @@ mod tests {
         };
         assert_eq!(said(&short).trim_end(), "5 #  kept");
         assert_eq!(said(&short), said(script));
+    }
+
+    #[test]
+    fn what_takes_too_much_memory_ends_with_all_that_it_started() {
+        // What takes it is not the program that Spool started itself.
+        let run = |script: &str, most: u64| {
+            let mut sh = Command::new("sh");
+            sh.args(["-c", "python3 -c \"$1\" & wait $!", "sh", script]);
+            let log = std::fs::File::options().write(true).open("/dev/null");
+            run_small(sh, PATIENT, log.unwrap(), most)
+        };
+        let began = Instant::now();
+        let error = run("a = []\nwhile True: a.append(b'x' * 10**6)", 200 << 20);
+        assert_eq!(error.unwrap_err().to_string(), HUGE);
+        assert!(began.elapsed() < Duration::from_millis(PATIENT / 2));
+        let small = "import time\na = b'x' * 10**7\ntime.sleep(0.5)";
+        assert!(run(small, 200 << 20).unwrap());
+        // It does count this one.
+        assert!(run(small, 1 << 20).is_err());
     }
 
     #[test]

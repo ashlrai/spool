@@ -345,14 +345,32 @@ fn tests(command: &[String], dir: &Path, share: Option<usize>) -> Command {
     run
 }
 
+/// The same for code that is broken on purpose. What it starts can go on for ever and take more
+/// memory all the time. Then there is nothing either.
+fn passes_within(most: u64, seconds: u64, command: &[String], dir: &Path) -> Result<Option<bool>> {
+    let run = tests(command, dir, None);
+    in_time(transport::run_small(
+        run,
+        seconds.saturating_mul(1000),
+        nowhere()?,
+        most,
+    ))
+}
+
+/// Output could carry text from the change.
+fn nowhere() -> Result<fs::File> {
+    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    tagged("setup", fs::File::options().write(true).open(null))
+}
+
 /// Whether they passed, or nothing when their time was up.
 fn in_time(done: Result<bool>) -> Result<Option<bool>> {
     match done {
         Ok(success) => Ok(Some(success)),
         Err(err)
-            if err
-                .chain()
-                .any(|cause| cause.to_string() == "command timed out") =>
+            if err.chain().any(|cause| {
+                ["command timed out", transport::HUGE].contains(&&*cause.to_string())
+            }) =>
         {
             Ok(None)
         }
@@ -371,18 +389,12 @@ fn passes(
     share: Option<usize>,
 ) -> Result<Option<bool>> {
     let limit = seconds.or(last.map(|last| 4 * last + SPARE));
-    // Output could carry text from the change.
     let mut run = tests(command, dir, share);
     // With --seconds the shared runner puts the test in a group of its own and
     // stops that group at the limit, including what a finished test left behind.
     if let Some(seconds) = seconds {
-        let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
-        let log = tagged("setup", fs::File::options().write(true).open(null))?;
-        return in_time(transport::run_logged(
-            run,
-            seconds.saturating_mul(1000),
-            log,
-        ));
+        let most = seconds.saturating_mul(1000);
+        return in_time(transport::run_logged(run, most, nowhere()?));
     }
     // Without --seconds the test stays in the group of whoever began the proof,
     // so a job that ends takes a hanging test with it. The first proof of a
@@ -889,7 +901,7 @@ impl Proof {
             };
             tagged("source", lay(files))?;
             // One that makes a loop go on for ever is found, too.
-            match passes(Some(most), command, dir, None, None)? {
+            match passes_within(cores::share(), most, command, dir)? {
                 Some(true) => missed += 1,
                 _ => found += 1,
             }
