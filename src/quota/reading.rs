@@ -341,13 +341,14 @@ impl Usage {
                 // the deadline on the first provider-visible use. Never extend
                 // a full reading over local debits or after the old deadline.
                 let idle = counter.used == 0 && old.last_charge_at.is_none();
-                let sliding = !credit
+                // A session in the cloud with a credit of its own does not make a plan one.
+                let plan = planned(pool, id);
+                let sliding = (plan || !credit)
                     && grant.is_none()
                     && old.full_since_reset
                     && at < old.reset_at
                     && reset_at > old.reset_at
                     && (idle || remaining_bps < 10_000);
-                let plan = planned(pool, id);
                 let close = if plan { CLOSE } else { 0 };
                 let moved = reset_at.abs_diff(old.reset_at) > close && !sliding;
                 ensure!(!moved || plan, "conflicting reset for {id}");
