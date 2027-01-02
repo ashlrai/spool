@@ -686,4 +686,12 @@ pub enum Request {
     ImproveHold {
         paused: bool,
     },
+    ImproveDraft {
+        aim: String,
+    },
+    ImproveStart {
+        seconds: u64,
+        #[serde(default)]
+        keep: bool,
+    },
 }

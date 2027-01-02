@@ -604,7 +604,7 @@ fn app(cli: Cli) -> Result<Value> {
         } => return queue::improve::repairs::run(&program),
         Command::Improve {
             action: queue::improve::Action::Draft(options),
-        } => return queue::improve::draft::write(&options),
+        } => return queue::improve::draft::write(&options, &cli.pool),
         other => other,
     };
     if matches!(cmd, Command::CheckVerdict) {
