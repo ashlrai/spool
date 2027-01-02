@@ -55,7 +55,7 @@ elif argv[0] == "api" and verb.startswith("repos/"):
     started = json.loads((root / "ci").read_text()) != []
     print(runs.read_text() if runs.exists() else json.dumps([["1", "completed"]] if started else []))
 elif argv[0] == "api" and "isInMergeQueue" in argv[-3]:
-    print(json.dumps(dict(isInMergeQueue=now["queued"], autoMergeRequest=None)))
+    print(json.dumps(dict(isInMergeQueue=bool(now.get("queued")), autoMergeRequest=None)))
 elif argv[0] == "api" and any("isDraft" in a for a in argv):
     print(json.dumps(dict(data=dict(repository=json.loads((root / "pulls").read_text())))))
 elif argv[0] == "api":
@@ -103,8 +103,8 @@ elif verb == "edit":
     now.update(title=argv[argv.index("--title") + 1], body=sys.stdin.read())
 elif verb == "close":
     now.update(state="CLOSED", said=argv[argv.index("--comment") + 1])
-elif verb == "merge" and (root / "queue").exists():
-    now.update(queued=True)
+elif verb == "merge" and (root / "queue").exists() and "--from-queue" not in argv:
+    now.update(queued=argv[argv.index("--match-head-commit") + 1])
 elif verb == "merge" and behind():
     sys.exit((root / "strict").read_text())
 elif verb == "merge":

@@ -45,12 +45,12 @@ class Faults(unittest.TestCase):
         self.assertEqual(self.faults(log=[out, landed(TWO)], main={TWO: 1}), [])
 
     def test_an_issue_is_closed_only_with_its_change(self):
-        did = [{"number": 7, "what": "open", "name": ONE}]
+        did = [{"number": 7, "what": "open", "names": [ONE]}]
         self.assertEqual(self.faults(people=did), [])
         without = {"log": [landed(TWO)], "main": {TWO: 1}}
         self.assertEqual(self.faults(**without, people=did), [f"issue 7 is closed without g_{ONE}"])
         self.assertEqual(self.faults(**without, people=did, still={7}), [])
-        self.assertEqual(self.faults(**without, people=[*did, {"number": 7, "what": "close", "name": ONE}]), [])
+        self.assertEqual(self.faults(**without, people=[*did, {"number": 7, "what": "close", "names": [ONE]}]), [])
 
     def test_a_loop_that_finds_no_rest_is_a_fault(self):
         rest = "The loop is not at rest after 9 seconds: checking"
