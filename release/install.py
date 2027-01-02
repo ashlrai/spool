@@ -1150,7 +1150,7 @@ class Installer:
     def transaction(self, slot):
         return self.destination.parent / (".spool-update-" + slot)
 
-    def recover(self):
+    def recover(self, undo=False):
         pending = self.state["pending"]
         active = self.state["installed"]
         if pending is None:
@@ -1160,7 +1160,12 @@ class Installer:
         folder = self.transaction(pending["slot"])
         old = active["payload"] if active else None
         actual = fingerprint(path)
-        if actual != old:
+        left, done = active, {}
+        back = self.state["previous"] if pending.get("back") and not undo else None
+        if back and actual == back["payload"]:
+            # A person went back, and that version is in its place and whole. Only the note is missing.
+            active, done = back, {"installed": back, "previous": None}
+        elif actual != old:
             # An interrupted journal write can leave no folder, but then
             # the destination never changed and needs nothing from it.
             require(actual == pending["payload"] and exists(folder), "recovery_conflict")
@@ -1180,8 +1185,9 @@ class Installer:
                 else:
                     os.replace(backup, path)
             sync_dir(path.parent)
-        require(fingerprint(path) == old, "recovery_conflict")
-        self.save(pending=None)
+        require(fingerprint(path) == (active["payload"] if active else None), "recovery_conflict")
+        self.save(pending=None, **done)
+        self.discard(left)
         self.managed = active is not None
         if "local_slot" in pending:
             self.discard({"adopted": True, "slot": pending["local_slot"], "asset": pending["local_asset"]})
@@ -1264,6 +1270,8 @@ class Installer:
             # The old receipt stays active until the replacement passes at
             # its final path. Interruption always recovers the prior state.
             pending = {"slot": slot, "payload": payload}
+            if rollback:
+                pending["back"] = True
             if adopted and not rollback:
                 pending.update(local_slot=row["slot"], local_asset=row["asset"])
             self.save(pending=pending)
@@ -1304,7 +1312,7 @@ class Installer:
             return self.result(status, installed, path, verified=True)
         except Exception:
             if self.state["pending"]:
-                self.recover()
+                self.recover(undo=True)
             raise
         finally:
             if not self.state["pending"]:

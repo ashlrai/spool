@@ -1012,6 +1012,31 @@ class KeepTests(unittest.TestCase):
         self.now += 7 * 3600
         self.assertEqual(self.row(self.keep("due"), tool)["version"], "1.2.0")
 
+    def test_a_way_back_that_was_cut_off_is_finished_and_one_that_failed_is_undone(self):
+        paths = {"cli": self.tool(), "desktop": self.bundle()}
+        self.github.publish("v1.1.0")
+        real = updater.probe
+        for error, version, state in ((PowerLoss(), "1.0.0", "held"), (updater.Stop("version_mismatch"), "1.1.0", "current")):
+            for kind, path in paths.items():
+                self.keep()
+                place = updater.Installer(self.home, kind, self.target, "1.1.0", path)
+
+                def fault(tried, *args, **options):
+                    if tried == path:
+                        raise error
+                    return real(tried, *args, **options)
+
+                with patch.object(updater, "probe", side_effect=fault), self.assertRaises(type(error)):
+                    place.run("rollback", None)
+                self.assertEqual(updater.here(kind, path, self.target), version)
+                # The next pass keeps to what the person chose, and nothing is left beside it.
+                row = self.row(self.keep("due"), path)
+                self.assertEqual((row["version"], row["state"]), (version, state), kind)
+                self.assertEqual(updater.here(kind, path, self.target), version)
+                place.load()
+                self.assertEqual((place.managed, place.state["pending"]), (True, None))
+                self.assertFalse(list(path.parent.glob(".spool-update-*")))
+
     def test_an_app_that_did_not_open_is_tried_again_when_somebody_asks(self):
         app = self.bundle()
         self.github.publish("v1.1.0")
