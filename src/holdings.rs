@@ -630,10 +630,9 @@ impl View<'_> {
             None if windows.iter().any(|id| is_credit(pool, id)) => "API credit",
             _ => "Subscription",
         };
-        // An agent that is started as its own settings have it, with nothing to read.
-        let theirs = |r: &Resource| matches!(r.tool(), Some("acp" | "command"));
+        // With nothing to read either.
         let unseen = windows.is_empty() && !members.is_empty();
-        let unseen = unseen && members.iter().all(|(_, r)| theirs(r));
+        let unseen = unseen && members.iter().all(|(_, r)| r.own_settings());
         let about = match (kind, mark) {
             ("Subscription" | "API key", _) if unseen => UNSEEN,
             (_, Some("chatgpt-dot")) => {
