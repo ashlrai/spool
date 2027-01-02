@@ -135,6 +135,7 @@ pub fn run(options: &Options, state: &Path) -> Result<Value> {
     if let Some((file, settings)) = &ask.settings {
         save(file, settings)?;
     }
+    let mut good = false;
     loop {
         let began = Instant::now();
         let out = ask.once();
@@ -142,6 +143,12 @@ pub fn run(options: &Options, state: &Path) -> Result<Value> {
         if over() {
             return out;
         }
+        // Nobody reads what a kept one prints. It ends when a look fails and the last one did not
+        // go well either, so that its status and the inbox say why. The service starts it again.
+        if out.is_err() && !good && crate::service::kept() {
+            return out;
+        }
+        good = out.is_ok();
         // The other side or the network can be gone for a while.
         match out {
             Err(error) => eprintln!("{error:#}"),

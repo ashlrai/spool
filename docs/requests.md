@@ -126,5 +126,7 @@ spool service stop github
 ```
 
 [`spool service`](queue.md#keep-it-running) looks again every five minutes, also after a restart.
+When two looks in a row fail, or the first one does, `spool service status` and your inbox say why.
+Spool then tries again after 10 seconds, later after up to ten minutes, until a look goes well.
 Give each place and label a name, so that several can go on side by side. After a restart no variable of your
 terminal is there, so keep the keys in the vault then.

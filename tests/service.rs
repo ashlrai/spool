@@ -406,11 +406,14 @@ impl Place {
     }
     /// Lets the time pass that a command has to wait.
     fn hurry(&self) {
+        self.long_ago("next_at");
+    }
+    fn long_ago(&self, what: &str) {
         let lock = File::open(self.at(".spool/service-edit.lock")).unwrap();
         lock.lock().unwrap();
         let mut book = self.record();
         for kept in book["commands"].as_object_mut().unwrap().values_mut() {
-            kept["next_at"] = json!(1);
+            kept[what] = json!(1);
         }
         // The supervisor reads it at any moment, and half of it says nothing.
         let (new, file) = (self.at(".spool/new.json"), self.at(".spool/service.json"));
@@ -1554,6 +1557,41 @@ fn what_people_ask_for_elsewhere_is_looked_for_again() {
         row["command"], "spool requests github o/r --mention m.json",
         "{row}"
     );
+    place.json(&["service", "stop"]);
+}
+
+/// It is said where a person looks, and only for as long as it is so.
+#[test]
+fn a_kept_reader_that_cannot_look_says_so_until_it_can() {
+    let place = Place::new();
+    let open = place.0.path().join("open");
+    let gh =
+        "#!/bin/sh\n[ -e \"$HOME/../open\" ] || { echo 'no such host' >&2; exit 1; }\necho '[]'\n";
+    executable(&place.0.path().join("bin/gh"), gh);
+    let args = "service start --name wishes requests github o/r --mention m.json";
+    let out = place.run(&args.split(' ').collect::<Vec<_>>());
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let asks = || {
+        let inbox = place.json(&["inbox"]);
+        let asks = inbox["entries"].as_array().unwrap().iter();
+        asks.filter(|entry| entry["ask"] == "Look at why wishes cannot run.")
+            .count()
+    };
+    place.hurry();
+    place.until("a second failure", || {
+        place.status()["commands"]["wishes"]["failed_in_a_row"] == 2
+    });
+    let row = place.status()["commands"]["wishes"].take();
+    let why = row["error"].as_str().unwrap();
+    assert!(why.contains("could not read the repository"), "{row}");
+    assert_eq!(asks(), 1);
+
+    fs::write(&open, "").unwrap();
+    place.hurry();
+    place.until_status("wishes", "running");
+    // A look ends within this minute.
+    place.long_ago("since");
+    assert_eq!(asks(), 0);
     place.json(&["service", "stop"]);
 }
 
