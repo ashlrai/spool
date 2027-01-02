@@ -106,7 +106,7 @@ test('an unchanged pricing file is parsed once; a replaced, missing or repriced 
   }
   const env = {
     SESSION_SECRET: secret, GITHUB_CLIENT_ID: 'github-client', GITHUB_CLIENT_SECRET: 'github-secret',
-    STRIPE_SECRET_KEY: 'sk_test_aaaaaaaa', SPOOL_TEST_STORE: 'memory',
+    SPOOL_CLOUD_CHECKOUT: 'open', STRIPE_SECRET_KEY: 'sk_test_aaaaaaaa', SPOOL_TEST_STORE: 'memory',
     STRIPE_PRICE_PRO_MONTHLY: 'price_pro_month', STRIPE_PRICE_CLOUD_MONTHLY: 'price_cloud_one',
     SPOOL_PRICING_FILE: path,
   }
