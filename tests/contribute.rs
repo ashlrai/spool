@@ -899,6 +899,12 @@ with (root / "detected").open("a") as log:
     }
 }
 
+/// What a lock file of npm says of a package: where it lies, and the hash of it.
+fn left(version: &str) -> Value {
+    json!({"version":version,"integrity":format!("sha512-{}==", "A".repeat(86)),
+        "resolved":format!("https://registry.npmjs.org/left/-/left-{version}.tgz")})
+}
+
 /// A stand-in for Cargo, Go and npm. Each loads one package, outside of the project, and no test passes
 /// without it. A test takes it away afterwards, and the next one has to get its own.
 const PACKAGES: &str = r#"#!/usr/bin/env python3
@@ -925,6 +931,9 @@ if args[0] in ("fetch", "mod", "ci"):
     kept.mkdir(parents=True)
     (kept / "left").write_text("1")
     (kept / "own").symlink_to("../libs/a")
+    # What a package manager should not do.
+    for name, to in json.loads((root / "odd").read_text() if (root / "odd").exists() else "[]"):
+        Path(name).symlink_to(to) if to else Path(name).write_text("x")
 else:
     assert kept.is_relative_to(Path.cwd())
     assert tool != "cargo" or Path("Cargo.lock").is_file()
@@ -941,15 +950,10 @@ fn the_packages_of_a_project_are_there_before_its_check() {
         "registry+https://github.com/rust-lang/crates.io-index",
         "git+https://x",
     );
-    let npm = |from: &str| {
-        json!({"packages":{"":{},"libs/a":{},"node_modules/a":{"resolved":"libs/a","link":true},
-            "node_modules/left":{"resolved":from}}})
-        .to_string()
-    };
-    let (npm, foreign) = (
-        npm("https://registry.npmjs.org/left/-/left-1.0.0.tgz"),
-        npm("git+https://x"),
-    );
+    let npm = json!({"lockfileVersion":3,"packages":{"":{},"libs/a":{},
+        "node_modules/a":{"resolved":"libs/a","link":true},"node_modules/left":left("1.0.0")}})
+    .to_string();
+    let foreign = npm.replace("https://registry.npmjs.org", "git+https://x");
     let script = r#"{"scripts":{"test":"node --test"}}"#;
     let ci = "npm ci --ignore-scripts --no-audit --no-fund";
     let (locked, test) = (
@@ -1047,9 +1051,14 @@ fn a_prior_package_approval_does_not_load_node_dependencies() {
             r#"{"name":"fixture","version":"1.0.0","dependencies":{"left":"1.0.0"}}"#,
         )
         .unwrap();
-        fs::write(source.join("package-lock.json"), json!({"name":"fixture","version":"1.0.0","lockfileVersion":3,
+        fs::write(
+            source.join("package-lock.json"),
+            json!({"name":"fixture","version":"1.0.0","lockfileVersion":3,
             "packages":{"":{"name":"fixture","version":"1.0.0","dependencies":{"left":"1.0.0"}},
-            "node_modules/left":{"version":"1.0.0","resolved":"https://registry.npmjs.org/left/-/left-1.0.0.tgz"}}}).to_string()).unwrap();
+            "node_modules/left":left("1.0.0")}})
+            .to_string(),
+        )
+        .unwrap();
         git(&source, &["add", "--all"]);
         lab.rules("Run the tests.\n");
         // Every possible Node entry point is a local stub; no real package program runs.
@@ -1084,9 +1093,8 @@ sys.exit(1)
 #[test]
 fn the_packages_of_npm_have_a_yes_of_their_own_and_fit_the_change() {
     let lock = |version: &str| {
-        json!({"packages":{"":{},"node_modules/left":{"version":version,
-            "resolved":format!("https://registry.npmjs.org/left/-/left-{version}.tgz")}}})
-        .to_string()
+        json!({"lockfileVersion":3,"packages":{"":{},"libs/a":{},"node_modules/left":left(version)}})
+            .to_string()
     };
     let round = |loads: Value, change: Value| {
         let lab = Lab::new();
@@ -1129,6 +1137,93 @@ fn the_packages_of_npm_have_a_yes_of_their_own_and_fit_the_change() {
     ] {
         let (ran, opened, out) = round(json!(["npm"]), change);
         assert_eq!((&ran, opened), (&all, 0), "{out}");
+    }
+}
+
+/// Each of these projects passes its check as soon as its packages are there.
+#[test]
+fn npm_loads_what_its_lock_file_proves_and_nothing_leads_out_of_the_project() {
+    let (ci, test) = ("npm ci --ignore-scripts --no-audit --no-fund", "npm test");
+    let round = |change: &dyn Fn(&mut Value, &mut Value, &mut Value), odd: Value| {
+        let mut lock = json!({"lockfileVersion":3,"packages":{"":{"workspaces":["libs/*"]},
+            "libs/a":{"version":"1.0.0"},"node_modules/a":{"resolved":"libs/a","link":true},
+            "node_modules/left":left("1.0.0")}});
+        let mut top = json!({"workspaces":["libs/*"],"scripts":{"test":"node --test"}});
+        let mut member = json!({"name":"a","dependencies":{"left":"^1.0.0"}});
+        change(&mut lock, &mut top, &mut member);
+        let files = [
+            ("libs/a/package.json", member),
+            ("package-lock.json", lock),
+            ("package.json", top),
+        ];
+        let lab = Lab::new();
+        fs::create_dir_all(lab.dir().join("source/libs/a")).unwrap();
+        for (name, text) in &files {
+            fs::write(lab.dir().join("source").join(name), text.to_string()).unwrap();
+        }
+        lab.rules("Run the tests.\n");
+        fs::write(lab.dir().join("odd"), odd.to_string()).unwrap();
+        let npm = lab.dir().join("npm");
+        fs::write(&npm, PACKAGES).unwrap();
+        fs::set_permissions(npm, fs::Permissions::from_mode(0o700)).unwrap();
+        let scenario = json!({"issues":[1],"manifests":files.map(|(name, _)| name)});
+        let out = report(&lab.invoke(scenario, &["owner/project"], &["--yes"], "", false));
+        let opened = out["opened"].as_array().unwrap().len();
+        (lab.records("detected"), opened, out)
+    };
+    let as_is = |_: &mut Value, _: &mut Value, _: &mut Value| {};
+    let bin = json!([["node_modules/.bin", "a/bin"]]);
+    for odd in [json!([]), bin] {
+        let (ran, opened, out) = round(&as_is, odd);
+        assert_eq!(
+            (ran, opened),
+            ([ci, test, test].map(str::to_owned).to_vec(), 1),
+            "{out}"
+        );
+    }
+    // npm is not even asked for these.
+    type Change = fn(&mut Value, &mut Value, &mut Value);
+    let faults: [(&str, Change); 6] = [
+        ("nothing proves what came", |lock, _, _| {
+            lock["packages"]["node_modules/left"]["integrity"].take();
+        }),
+        ("from elsewhere", |lock, _, _| {
+            lock["packages"]["node_modules/left"]["resolved"] = json!("https://x/left-1.0.0.tgz");
+        }),
+        ("under the name of another", |lock, _, _| {
+            lock["packages"]["node_modules/left"]["resolved"] =
+                json!("https://registry.npmjs.org/right/-/right-1.0.0.tgz");
+        }),
+        ("a member outside", |lock, _, _| {
+            lock["packages"]["../a"] = json!({"version":"1.0.0"});
+            lock["packages"]["node_modules/a"]["resolved"] = json!("../a");
+        }),
+        (
+            "what the lock file leaves out is in a repository",
+            |_, top, _| {
+                top["devDependencies"] = json!({"right":"owner/right"});
+            },
+        ),
+        ("the same in a member", |_, _, member| {
+            member["dependencies"]["right"] = json!("git+ssh://git@x/right.git");
+        }),
+    ];
+    for (why, change) in faults {
+        let (ran, opened, out) = round(&change, json!([]));
+        assert_eq!((ran, opened), (vec![test.to_owned()], 0), "{why}: {out}");
+    }
+    // What it made there is not used.
+    for odd in [
+        json!([["node_modules/out", "../../out"]]),
+        json!([["node_modules/out", "/usr"]]),
+        json!([["libs/a/index.js", null]]),
+    ] {
+        let (ran, opened, out) = round(&as_is, odd.clone());
+        assert_eq!(
+            (ran, opened),
+            ([ci, test].map(str::to_owned).to_vec(), 0),
+            "{odd}: {out}"
+        );
     }
 }
 

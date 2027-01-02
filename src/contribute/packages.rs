@@ -8,6 +8,8 @@
 use super::*;
 use crate::prove;
 
+mod npm;
+
 /// Where it lies in a copy. Cargo, Go and pytest look into no folder with a dot before its name.
 const FOLDER: &str = ".spool-packages";
 const GET_MS: u64 = 10 * 60_000;
@@ -20,14 +22,12 @@ const CRATES: [&str; 2] = [
 /// The tools beside Cargo and Go whose packages Spool can load. A yes names each of them, and
 /// one from before Spool knew a tool does not cover it.
 pub(super) const MORE: [&str; 1] = ["npm"];
-/// What says which packages npm loads. Cargo and Go read theirs again in the check, and end if
-/// one is not there. Node takes what lies there.
-const NPM: [&str; 3] = ["package.json", "package-lock.json", "npm-shrinkwrap.json"];
 
 pub(super) struct Packages {
     dir: tempfile::TempDir,
-    /// The files that they were loaded for, by their names alone.
-    of: &'static [&'static str],
+    /// Whether a file of this name says which ones they are. Cargo and Go read theirs again in
+    /// the check, and end if one is not there. Node takes what lies there.
+    of: fn(&str) -> bool,
     /// What tells its tool where they are, in the words of a shell.
     env: &'static str,
 }
@@ -52,19 +52,20 @@ impl Packages {
             return Ok(None);
         }
         let dir = tempfile::tempdir()?;
-        let (of, env) = match tool {
-            "cargo" => (&[][..], cargo(dir.path(), clone, names)?),
-            "go" => (&[][..], go(dir.path(), clone, names)?),
-            "npm" => (&NPM[..], npm(dir.path(), clone, names)?),
+        let (of, env): (fn(&str) -> bool, _) = match tool {
+            "cargo" => (|_| false, cargo(dir.path(), clone, names)?),
+            "go" => (|_| false, go(dir.path(), clone, names)?),
+            "npm" => (npm::says, npm::load(dir.path(), clone, names)?),
             _ => return Ok(None),
         };
-        Ok(env.map(|env| Self { dir, of, env }))
+        let fine = env.is_some() && stays(&dir.path().join(OVER), names)?;
+        Ok(env.filter(|_| fine).map(|env| Self { dir, of, env }))
     }
 
     /// Whether they are also the ones of the project with this change.
     pub(super) fn fit(&self, edits: &Map<Option<String>>) -> bool {
-        let file = |name: &String| name.rsplit('/').next().unwrap_or(name).to_owned();
-        !edits.keys().any(|name| self.of.contains(&&*file(name)))
+        let file = |name: &str| (self.of)(name.rsplit('/').next().unwrap_or(name));
+        !edits.keys().any(|name| file(name))
     }
 
     /// Put them into a copy of the project. Returns the command that has the check use them.
@@ -84,6 +85,49 @@ pub(super) fn never(cargo_and_go: bool, loads: &[String]) -> Vec<&'static str> {
     let more = more.filter(|tool| !loads.iter().any(|one| one == tool));
     let first = ["cargo", "go"].into_iter().filter(|_| !cargo_and_go);
     first.chain(more).collect()
+}
+
+/// Whether all that was loaded lies in folders of its own, in which the project has nothing, and
+/// each link there stays in the project.
+fn stays(over: &Path, names: &[String]) -> Result<bool> {
+    let mut look = vec![(PathBuf::new(), false)];
+    while let Some((folder, own)) = look.pop() {
+        for item in fs::read_dir(over.join(&folder))? {
+            let item = item?;
+            let (kind, at) = (item.file_type()?, folder.join(item.file_name()));
+            let first = !own && (at.ends_with("node_modules") || at == Path::new(FOLDER));
+            let fine = if kind.is_dir() {
+                look.push((at.clone(), own || first));
+                !first || !names.iter().any(|name| Path::new(name).starts_with(&at))
+            } else if kind.is_symlink() {
+                own && leads_inside(&folder, &fs::read_link(item.path())?)
+            } else {
+                own || at == Path::new("Cargo.lock")
+            };
+            if !fine {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Whether a link in this folder of the project leads to something in the project. The way up
+/// has to come first: behind the name of another link, nobody knows where it goes.
+fn leads_inside(folder: &Path, to: &Path) -> bool {
+    use std::path::Component;
+    let (mut above, mut down) = (folder.components().count(), false);
+    to.components().all(|part| match part {
+        Component::ParentDir if !down && above > 0 => {
+            above -= 1;
+            true
+        }
+        Component::Normal(_) => {
+            down = true;
+            true
+        }
+        _ => false,
+    })
 }
 
 /// Each file of the project with such a name, and what is in it.
@@ -178,61 +222,6 @@ fn go(dir: &Path, clone: &Path, names: &[String]) -> Result<Found> {
     Ok(got.then_some("export GOMODCACHE=\"$PWD/.spool-packages/go\" GOPROXY=off"))
 }
 
-/// Whether all that this lock file of npm names comes from its registry or from the project.
-fn only_npm(lock: &Value) -> bool {
-    let all = lock["packages"].as_object();
-    all.is_some_and(|all| {
-        all.iter().all(|(name, about)| {
-            let own = about["link"] == true || !name.contains("node_modules/");
-            match about["resolved"].as_str() {
-                _ if own => true,
-                Some(from) => from.starts_with("https://registry.npmjs.org/"),
-                // It came inside of another one.
-                None => about["inBundle"] == true,
-            }
-        })
-    })
-}
-
-fn npm(dir: &Path, clone: &Path, names: &[String]) -> Result<Found> {
-    let has = |file: &&str| names.iter().any(|name| name == file);
-    let Some(lock) = ["npm-shrinkwrap.json", "package-lock.json"]
-        .into_iter()
-        .find(has)
-    else {
-        return Ok(None);
-    };
-    let text: Value = spec::read(&clone.join(lock)).unwrap_or_default();
-    let mut needs = text["packages"].as_object().into_iter().flatten();
-    if !needs.any(|(name, _)| name.contains("node_modules/")) || !only_npm(&text) {
-        return Ok(None);
-    }
-    // The members of a workspace have one each. Nothing else of the project says how npm works.
-    let own = |name: &&String| {
-        let file = name.rsplit('/').next().unwrap_or(name);
-        *name == lock || file == "package.json" && !name.contains("node_modules/")
-    };
-    let own: Vec<_> = names.iter().filter(own).cloned().collect();
-    let over = dir.join(OVER);
-    lay(clone, &own, &over)?;
-    // npm takes no file for both of these.
-    let [user, all, cache] = ["user", "all", "npm"].map(|name| dir.join(name));
-    let env = [
-        ("npm_config_userconfig", user.as_os_str()),
-        ("npm_config_globalconfig", all.as_os_str()),
-        ("npm_config_cache", cache.as_os_str()),
-        ("npm_config_ignore_scripts", "true".as_ref()),
-        ("npm_config_update_notifier", "false".as_ref()),
-    ];
-    let run = ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"];
-    let got = load(&over, &run, &env)?;
-    // An agent may have changed these in the copy.
-    for name in own {
-        fs::remove_file(over.join(name))?;
-    }
-    Ok(got.then_some("export npm_config_offline=true"))
-}
-
 /// Run a package manager there. Whether it got everything.
 fn load(at: &Path, run: &[&str], env: &[(&str, &std::ffi::OsStr)]) -> Result<bool> {
     let run: Vec<_> = run.iter().map(|&word| word.to_owned()).collect();
@@ -263,20 +252,37 @@ mod tests {
         for other in ["git+https://x#1", "registry+https://x/index"] {
             assert!(!only_crates(&(lock(CRATES[0]) + &lock(other))), "{other}");
         }
-        let lock = |about: Value| {
-            json!({"packages":{"":{"name":"own"},"libs/a":{"version":"1.0.0"},
-                "node_modules/a":{"resolved":"libs/a","link":true},
-                "node_modules/b":{"resolved":"https://registry.npmjs.org/b/-/b-1.0.0.tgz"},
-                "node_modules/b/node_modules/c":about}})
-        };
-        assert!(only_npm(&lock(json!({"inBundle":true}))));
-        for other in [
-            json!({"resolved":"git+ssh://git@x/c.git#1"}),
-            json!({"resolved":"https://registry.npmjs.org.x/c.tgz"}),
-            json!({"version":"1.0.0"}),
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_was_loaded_stays_in_its_own_folders() {
+        use std::os::unix::fs::symlink;
+        let names = ["libs/a/package.json", "libs/b/node_modules/own.js"].map(str::to_owned);
+        for (at, to, fine) in [
+            ("node_modules/left/index.js", "", true),
+            ("libs/a/node_modules/left/index.js", "", true),
+            (".spool-packages/go/left", "", true),
+            ("Cargo.lock", "", true),
+            ("node_modules/a", "../libs/a", true),
+            ("node_modules/.bin/a", "../a/cli.js", true),
+            ("libs/a/index.js", "", false),
+            ("index.js", "", false),
+            ("libs/b/node_modules/left.js", "", false),
+            ("a", "libs/a", false),
+            ("node_modules/a", "../../a", false),
+            ("node_modules/a", "/usr", false),
+            ("node_modules/.bin/a", "../a/../../x", false),
         ] {
-            assert!(!only_npm(&lock(other.clone())), "{other}");
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join(at);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            if to.is_empty() {
+                fs::write(file, "").unwrap();
+            } else {
+                symlink(to, file).unwrap();
+            }
+            assert_eq!(stays(dir.path(), &names).unwrap(), fine, "{at} {to}");
         }
-        assert!(!only_npm(&json!({"lockfileVersion":1,"dependencies":{}})));
     }
 }
