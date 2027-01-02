@@ -1304,6 +1304,44 @@ fn a_way_back_that_was_cut_off_goes_on_and_counts_nothing_twice() {
     assert_eq!((calls(laptop), spent(laptop)), (1, json!(2)));
 }
 
+/// All jobs are there then, and only the last note of them is missing.
+#[test]
+fn a_first_takeover_that_was_cut_off_at_its_end_is_known_the_next_time() {
+    let (laptop, standby) = limited(20);
+    let (laptop, standby) = (laptop.path(), standby.path());
+    add(laptop, "done", 10);
+    work(laptop);
+    add(laptop, "next", 10);
+    let first = export(laptop);
+    // This ends the first try right before the jobs come.
+    let rest = state(standby).join("queue/jobs/.rest");
+    write(&rest, "");
+    assert!(!restore(standby, &first).status.success());
+    let common = state(standby).join("queue/common.json");
+    let cut = fs::read_to_string(&common).unwrap();
+    fs::remove_file(rest).unwrap();
+    assert!(restore(standby, &first).status.success());
+    work(laptop);
+    let back = export(laptop);
+    // An older program noted no job before they all were there.
+    let mut older: Value = serde_json::from_str(&cut).unwrap();
+    let marks = older["marks"].as_object_mut().unwrap();
+    marks.retain(|key, _| !key.starts_with("jobs/"));
+    let (stood, other) = (state(standby), standby.join("other"));
+    copy(&stood, &other);
+    for cut in [cut, older.to_string()] {
+        fs::remove_dir_all(&stood).unwrap();
+        copy(&other, &stood);
+        fs::write(&common, cut).unwrap();
+        let out = restore(standby, &back);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{said}");
+        assert_eq!((spent(standby), used(standby)), (json!(2), json!(2)));
+        assert_eq!(work(standby)["counts"], json!({"verified":2}));
+        assert_eq!(calls(standby), 0);
+    }
+}
+
 /// As when the disk is full or the power goes in the middle of it.
 #[test]
 fn a_run_comes_as_a_whole_and_a_part_of_one_stops_nothing() {

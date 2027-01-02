@@ -325,7 +325,12 @@ pub(crate) fn take(state: &Path, pool: &Path, bytes: &[u8], over: Option<u64>) -
     copied
         .marks
         .retain(|key, mark| key.starts_with("jobs/") && marks.marks.get(key) == Some(mark));
-    if known.is_empty() && !copied.marks.is_empty() {
+    if before.is_some() {
+        // An older program was cut off in its first takeover. It noted only what was counted.
+        copied.spent.clear();
+        copied.usage = <_>::default();
+    }
+    if !copied.marks.is_empty() && !known.iter().any(|common| common.jobs()) {
         known.push(&copied);
     }
     if let Some(before) = &before {
@@ -458,8 +463,12 @@ pub(crate) fn take(state: &Path, pool: &Path, bytes: &[u8], over: Option<u64>) -
         gone(fs::remove_file(paused))?;
     }
     // From here on the same checkpoint counts nothing twice. What was in common before still
-    // tells which jobs to take, until all of them are here.
-    let mut before = before.unwrap_or_default().marks;
+    // tells which jobs to take, until all of them are here. Into a factory without jobs they all
+    // come at once, and right after that they have to be known.
+    let mut before = match alone {
+        true => marks.marks.clone(),
+        false => before.unwrap_or_default().marks,
+    };
     before.extend(marks.switches());
     let halfway = Common {
         made_at: marks.made_at,

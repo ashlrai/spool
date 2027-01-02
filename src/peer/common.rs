@@ -62,6 +62,11 @@ impl Common {
         })
     }
 
+    /// Whether it has a job.
+    pub fn jobs(&self) -> bool {
+        self.marks.keys().any(|key| key.starts_with("jobs/"))
+    }
+
     fn on(&self, switch: &str) -> bool {
         self.marks.get(switch).is_some_and(|mark| mark == "true")
     }
