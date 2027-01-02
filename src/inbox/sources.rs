@@ -1259,7 +1259,7 @@ impl<'a> See<'a> {
                 ],
                 ..Entry::new(
                     "credit",
-                    &format!("{id}-{}", self.at / (24 * HOUR)),
+                    &format!("{id}-{}", crate::leftover::wall(self.at) / (24 * HOUR)),
                     format!("Is {} there again?", holdings::called(self.pool, id)),
                     "The last one is over, so its agents rest. The billing page says it.",
                 )
@@ -1587,12 +1587,17 @@ impl<'a> See<'a> {
         let all = row["sessions"].as_array().into_iter().flatten();
         all.map(|session| {
             let (issue, worker) = (&session["issue"], said(session, "worker"));
+            let (loop_id, number) = (said(row, "id"), issue.to_string());
             let mut answers = vec![Answer::go("")];
+            if said(session, "need") != "answer" {
+                let over = ["improve", "ended", &number, "--id", loop_id];
+                answers.insert(0, Answer::new("ended", "", &over));
+            }
             if let Some(url) = session["url"]
                 .as_str()
                 .filter(|url| url.starts_with("https://"))
             {
-                let run = ["improve", "status", "--id", said(row, "id")];
+                let run = ["improve", "status", "--id", loop_id];
                 answers.insert(0, Answer::open("", url, &run));
             }
             let (what, ask, why) = match said(session, "need") {
@@ -1625,7 +1630,7 @@ impl<'a> See<'a> {
                 answers,
                 ..Entry::new(
                     "session",
-                    &format!("{}-{issue}-{}", said(row, "id"), said(session, "need")),
+                    &format!("{loop_id}-{issue}-{}", said(session, "need")),
                     ask,
                     why,
                 )
@@ -1633,9 +1638,56 @@ impl<'a> See<'a> {
         })
     }
 
+    /// Ideas of the person that no agent can begin with, or not with all of it.
+    fn ideas(&self, row: &Value) -> impl Iterator<Item = Entry> {
+        // More than a few names are a list that nobody reads on a phone.
+        const FEW: usize = 6;
+        let name = said(row, "id");
+        let areas = row["areas"].as_array().filter(|all| all.len() <= FEW);
+        let areas: Vec<_> = areas
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let all = row["ideas"].as_array().into_iter().flatten();
+        all.filter(|idea| idea["asks"] == true).map(move |idea| {
+            let (of, text, why) = (said(idea, "of"), said(idea, "text"), said(idea, "status"));
+            let run = ["improve", "idea", "--id", name, "--of", of];
+            let lost = idea["split"] != true;
+            let mut answers: Vec<_> = match lost {
+                true => areas
+                    .iter()
+                    .map(|area| Answer::new(area, area, &[&run[..], &[area]].concat()))
+                    .collect(),
+                false => vec![Answer::open(
+                    "",
+                    "improve",
+                    &["improve", "status", "--id", name],
+                )],
+            };
+            answers.push(Answer::new("drop", "", &[&run[..], &["--drop"]].concat()));
+            let ask = match lost {
+                true => format!("Where does your idea belong? “{text}”"),
+                false => format!("Not all of your idea could be done. “{text}”"),
+            };
+            Entry {
+                case: if lost { "idea" } else { "idea.part" },
+                since: idea["at"].as_u64(),
+                answers,
+                text: lost.then(|| Field {
+                    label: "",
+                    then: "",
+                    run: words(&run),
+                }),
+                ..Entry::new("idea", &format!("{name}-{of}"), ask, why)
+            }
+        })
+    }
+
     fn deliveries(&self) -> Vec<Entry> {
         let mut out = vec![];
         for row in &self.loops {
+            out.extend(self.ideas(row));
             out.extend(self.sessions(row));
             let (name, d) = (said(row, "id"), &row["delivery"]);
             let run = ["improve", "status", "--id", name];
@@ -1928,18 +1980,27 @@ impl<'a> See<'a> {
     fn strangers(&self) -> Vec<Entry> {
         let asks = receive::asking(self.state);
         let entry = |row: &Value| {
-            let (repo, head) = (said(row, "repo"), said(row, "head"));
-            let key = digest(format!("{repo}#{}@{head}", row["number"]).as_bytes());
+            let (repo, head, title) = (said(row, "repo"), said(row, "head"), said(row, "title"));
+            // Where it landed is news, also to somebody who answered before.
+            let (case, more, ask) = if row["stage"] == "astray" {
+                let ask = format!("Take back “{title}”, a change from outside.");
+                ("stranger.astray", " astray", ask)
+            } else {
+                let ask = format!("Look at “{title}”, a change from outside.");
+                ("stranger", "", ask)
+            };
+            let key = digest(format!("{repo}#{}@{head}{more}", row["number"]).as_bytes());
             let url = Some(said(row, "url")).filter(|url| url.starts_with("https://"))?;
             let run = ["receive", repo, "--list"];
             Some(Entry {
+                case,
                 since: row["at"].as_u64(),
                 from: Some(said(row, "by").into()).filter(|by: &String| !by.is_empty()),
                 answers: vec![Answer::open("Open it", url, &run), Answer::go("Leave it")],
                 ..Entry::new(
                     "stranger",
                     &key[..12],
-                    format!("Look at “{}”, a change from outside.", said(row, "title")),
+                    ask,
                     said(row, "why").replace('\n', " "),
                 )
             })

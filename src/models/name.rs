@@ -459,7 +459,11 @@ pub fn id(said: &str) -> Option<String> {
 /// model's fast mode.
 pub fn key(id: &str) -> (String, bool) {
     let name = read(id);
-    let text = name.text.replace(" Preview", "");
+    // Gemini CLI asks for the same model at another address, `-customtools`, for the same price.
+    let text = name
+        .text
+        .replace(" Preview", "")
+        .replace(" Customtools", "");
     ((text + " " + &name.packed).trim_end().to_owned(), name.fast)
 }
 
@@ -687,6 +691,7 @@ mod tests {
             ("claude-opus-5-6[1m]", "anthropic/Claude-Opus-5.6-high"),
             ("gpt-6-3-astra-xhigh-fast", "gpt-6.3-astra-fast"),
             ("gemini-3.1-pro-preview", "gemini-3.1-pro"),
+            ("gemini-3.1-pro-preview-customtools", "gemini-3.1-pro"),
         ] {
             assert_eq!(key(id), key(other));
         }

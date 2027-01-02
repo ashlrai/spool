@@ -50,6 +50,21 @@ class ByoAvailabilityTests(unittest.TestCase):
         after_midnight = self.ask(unix(2026, 1, 10, 1, 0), [computer])[0]
         self.assertEqual(after_midnight["state"], "available")
 
+    def test_a_window_in_the_hour_that_the_clocks_leave_out_is_no_window(self):
+        # In New York it is 3:00 right after 1:59 on March 14, 2027, a Sunday.
+        def computer(end):
+            window = {"weekday": 6, "start": "02:30", "end": end}
+            return {"id": "mac", "tz": "America/New_York", "paused": False, "jobs": [],
+                    "windows": [window]}
+
+        noon = unix(2027, 3, 14, 12, 0)
+        for end, hour, state in [
+            ("03:00", 12, "unavailable"), ("13:00", 12, "available"), ("13:00", 14, "unavailable"),
+        ]:
+            with self.subTest(end=end, hour=hour):
+                now = noon + (hour - 12) * 3600
+                self.assertEqual(self.ask(now, [computer(end)])[0]["state"], state)
+
     def test_a_paused_computer_is_unavailable(self):
         computer = {
             "id": "mac",

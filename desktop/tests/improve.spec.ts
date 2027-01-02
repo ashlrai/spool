@@ -487,6 +487,12 @@ test('a scripted loop shows what landed, what was refused, and takes an idea',as
   native.cli('queue','work','--live')
   const asked=readFileSync(join(native.root,'asked'),'utf8').trim().split('\n').map(line=>JSON.parse(line)).filter(row=>!row.judging)
   expect(asked.at(-1).goal).toContain('Skip rows that are empty instead of failing.')
+  // Somebody who does not know the areas leaves it to an agent.
+  await page.getByRole('combobox',{name:/^Area/}).selectOption('')
+  await page.getByLabel('Idea').fill('Say sum in place of total.')
+  await page.getByRole('button',{name:'Put this idea first'}).click()
+  await expect(page.getByText('An agent finds first where it belongs.')).toBeVisible()
+  expect(native.cli('improve','status').waiting).toBe(1)
 })
 
 test('an idea that is not sent yet stays while somebody looks at another page, and through a restart',async({page})=>{

@@ -1,4 +1,7 @@
-"""The plans have the shape of `site/pricing.json`. Their prices and the customers are made up."""
+"""The relevant plan fields match `site/pricing.json`; the customers are made up.
+
+Keep these here so the isolated adapter check needs no site files.
+"""
 
 import copy
 import json
@@ -11,7 +14,7 @@ COMMAND = Path(__file__).resolve().with_name("plan_cost_compare.py")
 
 
 def plan(name, price, included, repos, seats=1, each=False, buy=True, fee=True):
-    return {"id": name, "monthly_usd": price, "per_seat": each, "min_seats": seats, "checkout": buy, "billing": {"plan": fee, "usage": True, "outcome": False},
+    return {"id": name, "monthly_usd": price, "per_seat": each, "min_seats": seats, "checkout": buy, "hosted_factory": name != "local", "contact": name == "enterprise", "billing": {"plan": fee, "usage": True, "outcome": False},
             "included": {"hosted_factory_hours": included[0], "agent_runs": included[1], "compute_minutes": included[2], "linked_repos": repos, "seats": seats}}
 
 
@@ -19,7 +22,7 @@ PRICING = {
     "overage_usd": {"hosted_factory_hour": 0.08, "agent_run": 0.12, "compute_minute": 0.01},
     "payg_usd": {"hosted_factory_hour": 0.1, "agent_run": 0.15, "compute_minute": 0.012},
     "outcome": {"price_usd": 2, "monthly_cap": 50},
-    "plans": [plan("local", 0, (0, 0, 0), 0, buy=False, fee=False), plan("payg", 0, (0, 0, 0), 3, fee=False), plan("pro", 29, (730, 200, 4000), 5),
+    "plans": [plan("local", 0, (0, 0, 0), 0, buy=False, fee=False), plan("payg", 0, (0, 0, 0), 3, buy=False, fee=False), plan("pro", 29, (730, 200, 4000), 5),
               plan("team", 39, (730, 400, 8000), 20, seats=2, each=True), plan("enterprise", None, (None, None, None), None, seats=1, each=True, buy=False)],
 }
 RATES = PRICING["overage_usd"]
@@ -54,6 +57,28 @@ class PlanCostTests(unittest.TestCase):
         total = round(20 * SINGLE["hosted_factory_hour"] + 10 * SINGLE["agent_run"] + 100 * SINGLE["compute_minute"], 2)
         self.assertEqual(found["estimates"][0], {"plan": "payg", "seats": 1, "plan_usd": 0, "usage_usd": total, "outcome_usd": 0, "total_usd": total})
         self.assertEqual(found["skipped"], [])
+
+    def test_public_catalog_shape_compares_payg_without_subscription_checkout(self):
+        pricing = copy.deepcopy(PRICING)
+        payg = next(row for row in pricing["plans"] if row["id"] == "payg")
+        self.assertIs(payg["checkout"], False)
+        found = self.read(hours=20, runs=10, minutes=100, pricing=pricing)
+        self.assertEqual([row["plan"] for row in found["estimates"]], ["payg", "pro", "team"])
+        self.assertEqual(found["estimates"][0], {"plan": "payg", "seats": 1, "plan_usd": 0,
+                         "usage_usd": 4.7, "outcome_usd": 0, "total_usd": 4.7})
+        self.assertEqual(self.read(hours=730, runs=200, minutes=4000, pricing=pricing)["estimates"][0]["plan"], "pro")
+        self.assertEqual(self.read(repos=4, pricing=pricing)["skipped"],
+                         [{"plan": "payg", "reason": "linked_repos"}])
+
+    def test_noncheckout_plans_are_not_mistaken_for_metered_payg(self):
+        catalog = PRICING
+        for changes in ({"hosted_factory": False}, {"contact": True}, {"monthly_usd": 29},
+                        {"billing": {"plan": True, "usage": True, "outcome": False}},
+                        {"billing": {"plan": False, "usage": False, "outcome": False}}):
+            with self.subTest(changes=changes):
+                pricing = copy.deepcopy(catalog)
+                next(row for row in pricing["plans"] if row["id"] == "payg").update(changes)
+                self.assertEqual(set(self.totals(pricing=pricing)), {"pro", "team"})
 
     def test_who_runs_all_month_pays_least_with_pro(self):
         found = self.totals(hours=730, runs=200, minutes=4000)

@@ -1568,7 +1568,7 @@ impl<'a> Hub<'a> {
         // The same fails the same way. It is tried again now and then, but not each time.
         let known = d.unsent.as_ref().map(|(_, state)| state.clone());
         if let Some((at, had)) = &d.unsent
-            && store::now() < at + RETRY.as_secs()
+            && !store::went_by(*at, RETRY.as_secs(), store::now())
             && *had == state(&head)?
         {
             d.stage = Stage::Failing;
@@ -1790,8 +1790,13 @@ impl<'a> Hub<'a> {
                 .find(|c| c.commit.as_deref() == Some(commit));
             // Taken back since then, also if that only goes out with the next request.
             let kept = |c: &&Change| !self.log.iter().any(|other| other.takes_back(&c.job));
-            if let Some(issue) = change.filter(kept).and_then(|c| c.issue) {
-                body.push_str(&format!("\n\nCloses #{issue}"));
+            if let Some((issue, more)) = change.filter(kept).and_then(|c| Some((c.issue?, c.more)))
+            {
+                let word = if more { "Part of" } else { "Closes" };
+                let says = format!("\n\n{word} #{issue}");
+                if !body.contains(&says) {
+                    body.push_str(&says);
+                }
             }
         }
         for (_, text) in made {
@@ -1897,7 +1902,7 @@ impl<'a> Hub<'a> {
             } else {
                 NO_CHECKS_AFTER
             };
-            return Ok(store::now() >= since + wait);
+            return Ok(store::went_by(since, wait, store::now()));
         }
         let excused = |run: &Value| seen.excused.iter().any(|id| run[0] == *id);
         Ok(runs.iter().all(|run| run[1] == "completed" || excused(run)))
@@ -3146,7 +3151,7 @@ pub fn step(
                 || old
                 || failing && (new || behind)
                 || new && d.theirs.as_ref().is_some_and(Red::mended)
-                || new && store::now() >= d.at + ship.every_minutes * 60
+                || new && store::went_by(d.at, ship.every_minutes * 60, store::now())
             {
                 hub.send(&mut d)?;
             } else if failing {
@@ -3179,7 +3184,7 @@ pub fn step(
                 // Whoever has a file that the log names is asked to make it right,
                 // and without a name whoever changed the project last.
                 let told = program.areas.iter().filter(|a| {
-                    let mut files = a.files.iter().chain(&a.tests);
+                    let mut files = a.own();
                     files.any(|f| mentions(&log, f))
                 });
                 let landed = |a: &&super::Area| {

@@ -589,3 +589,167 @@ fn a_job_that_waited_takes_the_pool_of_now_and_says_when_its_check_changed() {
     let work = shop.work();
     assert_eq!(work["counts"], json!({"verified":2}), "{work}");
 }
+
+/// The same five jobs as one plan, and what it may use.
+fn plan() -> [Value; 2] {
+    let goal = |name: &str, file: &str, from: &str, to: &str| {
+        json!({"name":name,"file":file,"from":from,"to":to}).to_string()
+    };
+    let has = |words: &[&str]| json!([&[PYTHON, "-c", HAS], words].concat());
+    let caller = |name: &str| {
+        let file = format!("{name}.txt");
+        json!({"id":name,"family":"code","goal":goal(name, &file, "cents", "units"),
+            "files":[file,"money.txt"],"writable":[file],"check":name,"budget":1,"after":["new"]})
+    };
+    let plan = json!({"version":1,"jobs":[
+        {"id":"new","family":"code","goal":goal("new", "money.txt", "cents\n", "cents\nminor\n"),
+            "files":["money.txt"],"writable":["money.txt"],"check":"new","budget":1},
+        caller("stock"), caller("orders"), caller("bills"),
+        {"id":"old","family":"code","goal":goal("old", "money.txt", "cents\nminor", "only-minor"),
+            "writable":["money.txt"],"check":"all","budget":1,"after":["stock","orders","bills"]}]});
+    let check = |name: &str| has(&[&format!("{name}.txt"), "units", "money.txt", "minor"]);
+    let all = has(&[
+        "money.txt",
+        "only-minor",
+        "stock.txt",
+        "units",
+        "orders.txt",
+        "units",
+        "bills.txt",
+        "units",
+    ]);
+    let limits = json!({"version":1,"root":"project","budget":5,"full_check":"all","files":FILES,
+        "writable":FILES,"checks":{"new":has(&["money.txt", "minor"]),"stock":check("stock"),
+            "orders":check("orders"),"bills":check("bills"),"all":all}});
+    [plan, limits]
+}
+
+const ADD: [&str; 7] = [
+    "queue",
+    "add",
+    "plan.json",
+    "--limits",
+    "limits.json",
+    "--id",
+    "big",
+];
+
+impl Shop {
+    fn planned([plan, limits]: &[Value; 2]) -> Self {
+        let shop = Self::new();
+        shop.mark("plan.json", &plan.to_string());
+        shop.mark("limits.json", &limits.to_string());
+        shop
+    }
+
+    fn queued(&self) -> usize {
+        let jobs = fs::read_dir(self.root().join(".spool/queue/jobs"));
+        jobs.map_or(0, Iterator::count)
+    }
+}
+
+#[test]
+fn a_whole_plan_is_added_with_one_command_and_lands_with_one() {
+    let shop = Shop::planned(&plan());
+    for args in [
+        &["init", "-q"][..],
+        &["add", "."],
+        &["commit", "-qm", "start"],
+    ] {
+        shop.git(args);
+    }
+    let look = shop.run(&["queue", "inspect", "plan.json", "--limits", "limits.json"]);
+    assert_eq!((&look["planned"], &look["allowed"]), (&json!(5), &json!(5)));
+    assert_eq!(shop.queued(), 0);
+    let all = ALL.map(|name| format!("big-{name}"));
+    let all = all.each_ref().map(String::as_str);
+    let said = shop.run(&ADD);
+    assert_eq!(said["added"], json!(all));
+    shop.mark("together", "stock orders bills");
+    shop.work();
+    assert_eq!(shop.states(&all), ["verified"; 5]);
+    assert_eq!(shop.calls(), ["bills", "new", "old", "orders", "stock"]);
+    assert_eq!(said["land"], "spool queue land big-old");
+    let landed = shop.run(&["queue", "land", "big-old"]);
+    assert_eq!(landed["landed"].as_array().unwrap().len(), 5, "{landed}");
+}
+
+#[test]
+fn a_plan_that_was_added_in_part_gets_the_rest_and_nothing_twice() {
+    let shop = Shop::planned(&plan());
+    shop.run(&ADD);
+    assert_eq!(shop.run(&ADD)["added"], json!([]));
+    // Whoever added it was cut off before the last one.
+    fs::remove_dir_all(shop.job("big-old")).unwrap();
+    let _ = fs::remove_file(shop.root().join(".spool/queue/active/big-old"));
+    assert_eq!(shop.run(&ADD)["added"], json!(["big-old"]));
+    assert_eq!(shop.queued(), 5);
+    // Another plan under the same name adds nothing, also not what it has beside that.
+    let [mut other, limits] = plan();
+    other["jobs"][0]["goal"] = json!("Something else.");
+    let other = Shop::planned(&[other, limits]);
+    fs::write(other.root().join("first.json"), "").unwrap();
+    other.mission("taken", &["bills.txt"], ["cents", "units"], &[]);
+    other.run(&["queue", "add", "taken.json", "--id", "big-bills"]);
+    assert!(other.refused(&ADD).contains("another --id"));
+    assert_eq!(other.queued(), 1);
+}
+
+#[test]
+fn a_plan_can_use_only_what_the_limits_allow() {
+    type Change = fn(&mut [Value; 2]);
+    let cases: [(&str, Change); 15] = [
+        ("new reads secret.txt", |p| {
+            p[0]["jobs"][0]["files"] = json!(["money.txt", "secret.txt"])
+        }),
+        ("new writes stock.txt", |p| {
+            p[0]["jobs"][0]["writable"] = json!(["stock.txt"]);
+            p[1]["writable"] = json!(["money.txt", "orders.txt", "bills.txt"]);
+        }),
+        ("the check rm", |p| p[0]["jobs"][0]["check"] = json!("rm")),
+        ("6 units together, and the limits allow 5", |p| {
+            p[0]["jobs"][0]["budget"] = json!(2)
+        }),
+        ("does not know `verify`", |p| {
+            p[0]["jobs"][0]["verify"] = json!(["true"])
+        }),
+        ("two jobs called stock", |p| {
+            p[0]["jobs"][2]["id"] = json!("stock")
+        }),
+        ("waits for nobody", |p| {
+            p[0]["jobs"][0]["after"] = json!(["nobody"])
+        }),
+        ("wait for each other: new, stock", |p| {
+            p[0]["jobs"][0]["after"] = json!(["old"])
+        }),
+        ("stock and orders both write bills.txt", |p| {
+            for at in [1, 2] {
+                p[0]["jobs"][at]["files"] = json!(["bills.txt", "money.txt"]);
+                p[0]["jobs"][at]["writable"] = json!(["bills.txt"]);
+            }
+            p[0]["jobs"][3]["after"] = json!(["stock", "orders"]);
+        }),
+        ("old does not wait for bills", |p| {
+            p[0]["jobs"][4]["after"] = json!(["stock", "orders"])
+        }),
+        ("has to run your full check, all", |p| {
+            p[0]["jobs"][4]["check"] = json!("new")
+        }),
+        ("old does not get stock.txt", |p| {
+            p[0]["jobs"][4]["files"] = json!(["money.txt", "orders.txt", "bills.txt"]);
+        }),
+        ("1 to 32 jobs", |p| p[0]["jobs"] = json!([])),
+        ("`full_check`", |p| p[1]["full_check"] = json!("none")),
+        ("`writable` of the limits names other.txt", |p| {
+            p[1]["writable"] = json!(["other.txt"])
+        }),
+    ];
+    for (word, change) in cases {
+        let mut both = plan();
+        change(&mut both);
+        let shop = Shop::planned(&both);
+        let said = shop.refused(&ADD);
+        assert!(said.contains(word), "{word}: {said}");
+        assert_eq!(shop.queued(), 0, "{word}");
+    }
+}
