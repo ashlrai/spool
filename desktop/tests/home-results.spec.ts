@@ -62,6 +62,26 @@ test('a job that was split is one change, and only its own check can pass or fai
     .filter((j:Job)=>j.piece).length)).toBe(4)
 })
 
+test('the queue hides earlier jobs again after a look at what failed',async({page})=>{
+  const before={pool_sha256:'9'.repeat(64)}
+  const jobs=[result('new-pass','verified',now-600),result('old-fail','failed',now-400,before),result('older-pass','verified',now-9*86400,before)]
+  await demo(page,{snapshot:{...s,queue:{...s.queue,jobs,away:[],counts:{verified:1}}}})
+  const nav=(name:string)=>page.getByRole('navigation',{name:'Factory'}).getByRole('button',{name,exact:true})
+  const rows=page.locator('table.jobs tbody tr'),earlier=page.getByLabel('Earlier jobs')
+  await page.locator('.summary').getByRole('button',{name:'Failed'}).click()
+  await expect(earlier).toBeChecked()
+  await expect(rows).toHaveText([/old-fail/])
+  await nav('Work').click()
+  await expect(earlier).not.toBeChecked()
+  await expect(rows).toHaveText([/new-pass/])
+  // All jobs are what this one asks for.
+  await nav('Home').click()
+  await page.locator('.summary').getByRole('button',{name:'Failed'}).click()
+  await page.getByRole('button',{name:'Show all jobs',exact:true}).click()
+  await expect(earlier).toBeChecked()
+  await expect(rows).toHaveCount(3)
+})
+
 test('an empty Home count offers the wider list without suggesting that the queue is empty',async({page})=>{
   const jobs=[result('older-error','failed',now-86401)]
   await demo(page,{snapshot:{...s,queue:{...s.queue,jobs,away:[],counts:{failed:1}}}})

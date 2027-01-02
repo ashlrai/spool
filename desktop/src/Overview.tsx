@@ -250,8 +250,10 @@ function queueSays(s:Snapshot,stale=false):[string,string?]{
 export function Work({app,changes=false}:{app:App;changes?:boolean}){
   const s=app.snapshot!, q=s.queue, {results}=app
   const [saved,setFilter]=useLasting('queue.filter','All'), filter=results?'All':saved
-  const [earlier,setEarlier]=useLasting(results?'home.earlier':'queue.earlier',!!results)
-  function showAll(){setFilter('All');setEarlier(true);app.navigate(changes?'changes':'queue')}
+  // What Home counted can be from before the pool changed. The whole queue hides that until somebody asks for it.
+  const [inQueue,setInQueue]=useLasting('queue.earlier',false),[inResults,setInResults]=useLasting('home.earlier',true)
+  const [earlier,setEarlier]=results?[inResults,setInResults]:[inQueue,setInQueue]
+  function showAll(){setFilter('All');setInQueue(true);app.navigate(changes?'changes':'queue')}
   const old=q.jobs.length-currentJobs(s).length
   // The full queue always includes a pending review, even from an earlier pool.
   const list=useMemo(()=>recent(allWork(s).filter(j=>(earlier||j.away||ofPool(s,j)||toReview(s,j))&&
