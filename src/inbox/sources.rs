@@ -624,6 +624,9 @@ impl<'a> See<'a> {
                 let words = many(draft.more as u64, "word");
                 write!(why, " It also has {words} of text. {rest}").expect("a string");
             }
+            if !draft.note.is_empty() {
+                write!(why, " {}", draft.note).expect("a string");
+            }
             let mission = draft.mission.to_str()?;
             let add = ["queue", "add", mission, "--id", &draft.id];
             let mut answers = vec![Answer::new("yes", "", &add), Answer::go("")];

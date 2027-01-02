@@ -450,6 +450,8 @@ pub(crate) struct Draft {
     pub request: String,
     /// How many words the job gets besides these.
     pub more: usize,
+    /// What the job gets of a pull request.
+    pub note: String,
 }
 
 pub(crate) fn waiting(state: &Path) -> Vec<Draft> {

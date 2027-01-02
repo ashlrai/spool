@@ -16,7 +16,7 @@ echo "$*" >> "$root/asked"
 for word; do path=$word; done
 case "$path" in
   *events*) [ -e "$root/signed-out" ] && exit 4; cat "$root/events" ;;
-  *) echo '{}' ;;
+  *) at="$root/$(echo "$path" | tr '/?=' '---')"; cat "$at" 2>/dev/null || echo '{}' ;;
 esac
 "#;
 
@@ -257,6 +257,41 @@ fn a_request_that_waits_gets_the_mission_as_it_is_now() {
     let job = f.json(&["queue", "describe", "mention-7-4"]);
     let goal = job["goal"].as_str().unwrap();
     assert!(goal.contains("> spool keep the last row"), "{job}");
+}
+
+/// Whoever pays for a review knows how much of the change its agent sees.
+#[test]
+fn a_question_about_a_pull_request_says_what_the_job_gets_of_it() {
+    let f = Factory::new();
+    let look = [
+        "requests",
+        "github",
+        "o/r",
+        "--pull-request",
+        "project/fix.json",
+    ];
+    f.json(&look);
+    f.write(
+        "events",
+        &json!([{"id":"9","type":"PullRequestEvent","created_at":"2099-12-30T01:00:00Z",
+            "payload":{"action":"opened","pull_request":{"number":9}}}]),
+    );
+    let pull = json!({"number":9,"title":"Faster","user":{"login":"ada"},"changed_files":1,
+        "head":{"repo":{"full_name":"o/r"}}});
+    f.write("repos-o-r-pulls-9", &pull);
+    let file =
+        json!([{"filename":"code","status":"modified","patch":"@@ -1 +1 @@\n-broken\n+fixed"}]);
+    f.write("repos-o-r-pulls-9-files-per_page-100", &file);
+    f.json(&look);
+    let why = "@ada asked for it in o/r#9. The job gets its change in 1 file as a quotation.";
+    assert_eq!(f.asked()[0]["why"], why);
+    f.json(&["inbox", "answer", "request-pull_request-9-9", "yes"]);
+    let goal = f.json(&["queue", "describe", "pull_request-9-9"])["goal"].take();
+    let goal = goal.as_str().unwrap();
+    assert!(
+        goal.ends_with("> code (modified)\n> @@ -1 +1 @@\n> -broken\n> +fixed"),
+        "{goal}"
+    );
 }
 
 /// A yes is for all of the words.
