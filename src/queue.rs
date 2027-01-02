@@ -1793,12 +1793,11 @@ impl Queue<'_> {
         let mut e = self.get(id)?;
         if retry {
             let back = e.status == Status::Cancelled && can_return(self.state, id);
+            let large = |why| crate::engine::compact_input_size(why).is_some();
+            // One that was split and tried again says only that it is split.
             let size_blocked = e.status == Status::Blocked
                 && e.reason.as_deref() == Some("no_eligible_route")
-                && e.why
-                    .as_deref()
-                    .and_then(crate::engine::compact_input_size)
-                    .is_some();
+                && (split::marked(&e) || e.why.as_deref().is_some_and(large));
             ensure!(
                 e.status == Status::Held || back || size_blocked,
                 "only a held job can be tried again, a cancelled one that had not begun, or one \
@@ -2466,7 +2465,8 @@ pub fn run(command: Command, state: &Path, pool_path: &Path) -> Result<Value> {
                     "candidate_sha256":e.candidate_sha256, "edits":edits
                 }));
             }
-            patch::emit(state, &mission, &e.run)?;
+            let root = queue.stored_snapshot(&e)?.root;
+            patch::emit(state, &mission, &e.run, &root)?;
             Ok(Value::Null)
         }
         cmd => {

@@ -28,6 +28,7 @@ LIMIT = 2 * 1024 * 1024
 BRIEF = 4096  # Bytes of an answer that Spool keeps.
 MAX_REPLACEMENTS = 32
 LOCAL = {"local": 8000, "ollama": 11434}
+CONTEXT = 65536  # Tokens, for the Ollama that is started here.
 # A proxy on this computer can send the job away and incur charges.
 LOOPBACK = {**LOCAL, "litellm": 4000}
 HTTPS = {
@@ -805,6 +806,10 @@ def expand_replacements(request, operations):
 def bare(text):
     """An answer without the lines of three backticks around it and without what is said
     beside them. With more than one block nobody can tell which of them it is."""
+    # Some servers leave what the model thought in front, often without its first mark.
+    thought, end, answer = text.partition("</think>")
+    if end and not thought.lstrip().startswith(("{", "```")):
+        text = answer
     parts = re.split(r"(?m)^[ \t]*```[\w-]*[ \t]*$", text)
     return parts[1] if len(parts) == 3 else text
 
@@ -1044,7 +1049,7 @@ def serve(args):
         # Another server may use the same folder, so this one tidies nothing in it.
         OLLAMA_NOPRUNE="1", OLLAMA_NUM_PARALLEL="1", OLLAMA_MAX_LOADED_MODELS="1", OLLAMA_KEEP_ALIVE="5m",
         # Room for a task of 128 KB and its answer. Its own choice can take several times the memory.
-        OLLAMA_CONTEXT_LENGTH="65536",
+        OLLAMA_CONTEXT_LENGTH=str(CONTEXT),
     )
     quiet = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.DEVNULL)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
@@ -1060,18 +1065,38 @@ def serve(args):
         server.wait()
 
 
-def holds_model(port):
-    """Whether Ollama has a model in memory. When it does not say, it is busy."""
+def loaded(port):
+    """The models that Ollama has in memory, or None when it does not say."""
     import http.client
 
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
     try:
         conn.request("GET", "/api/ps")
-        return bool(decode(conn.getresponse().read(LIMIT))["models"])
+        models = decode(conn.getresponse().read(LIMIT))["models"]
+        require(isinstance(models, list) and all(isinstance(model, dict) for model in models))
+        return models
     except (OSError, ValueError, KeyError, TypeError, Refusal, http.client.HTTPException):
-        return True
+        return None
     finally:
         conn.close()
+
+
+def holds_model(port):
+    """Whether Ollama has a model in memory. When it does not say, it is busy."""
+    return loaded(port) != []
+
+
+def context(args, text):
+    """The context that Ollama needs for this request and its answer. By itself it often takes
+    4,096 tokens and drops what is longer. Another number loads the model again, so it grows
+    in large steps, and a model that is in memory with more stays as it is."""
+    # Nobody tells how many tokens a text has. This is a little more than the usual ones count.
+    need = len(re.findall(r"\s?[A-Za-z]{1,6}|\s+|\S", text)) + args.max_tokens
+    room = max(-(-need // 8192) * 8192, CONTEXT if args.models_in else 0)
+    name = args.model if ":" in args.model.rsplit("/", 1)[-1] else args.model + ":latest"
+    held = [model.get("context_length") for model in loaded(args.port or LOOPBACK["ollama"]) or ()
+            if name in (model.get("name"), model.get("model"))]
+    return max([room, *(length for length in held if type(length) is int)])
 
 
 def on_disk(args):
@@ -1113,7 +1138,8 @@ def api_request(args, task, role):
         payload["max_tokens"] = args.max_tokens
     elif provider == "ollama":
         path = "/api/chat"
-        payload.update(format="json", options={"num_predict": args.max_tokens})
+        # A newer Ollama then says that a request is too long, in place of cutting it.
+        payload.update(format="json", truncate=False, shift=False, options={"num_predict": args.max_tokens})
         if args.no_think:
             payload["think"] = False
         if args.response_schema:
@@ -1135,6 +1161,8 @@ def api_request(args, task, role):
 
     if provider in LOCAL:
         wake(args)
+    if provider == "ollama":
+        payload["options"]["num_ctx"] = context(args, "".join(said["content"] for said in payload["messages"]))
     if provider in LOOPBACK:
         conn = http.client.HTTPConnection(
             "127.0.0.1", args.port or LOOPBACK[provider], timeout=args.timeout
@@ -1154,11 +1182,13 @@ def api_request(args, task, role):
             raise SignedOut("the provider does not take this key")
         if provider in HTTPS and response.status == 404:  # The path is fixed, so it means the model.
             raise NoModel("the provider does not offer this model to this account")
-        if provider == "anthropic" and response.status == 400:
-            with suppress(ValueError, KeyError, TypeError, RecursionError):
-                until = spending_limit(json.loads(response.read(LIMIT))["error"]["message"])
-                if until is not None:
-                    raise QuotaPaused(until or None)
+        if response.status in (400, 413):
+            said = turned_down(response.read(LIMIT))
+            until = spending_limit(said) if provider == "anthropic" else None
+            if until is not None:
+                raise QuotaPaused(until or None)
+            if response.status == 413 or too_long(said):
+                raise ProposalRejected("context")
         require(response.status == 200, f"provider HTTP {response.status}")
         raw = response.read(LIMIT + 1)
         require(len(raw) <= LIMIT, "provider output too large")
@@ -1167,9 +1197,26 @@ def api_request(args, task, role):
         # Before the answer is checked. A useless one costs as much.
         usage, tier = data if provider == "ollama" else data.get("usage"), data.get("service_tier")
         args.steps.record(0, counts(usage, model=data.get("model"), fast=tier in ("priority", "fast"), requests=1))
-        return api_result(provider, data, strict=provider in GATEWAYS or args.replace and role == "writer")
+        strict = provider in GATEWAYS or args.replace and role == "writer"
+        return api_result(provider, data, strict=strict, most=args.max_tokens)
     finally:
         conn.close()
+
+
+def turned_down(raw):
+    """Why a server turned a request down, in its own words."""
+    with suppress(ValueError, RecursionError):
+        event = json.loads(raw)
+        if isinstance(event, dict):
+            said = event.get("error")
+            return said if isinstance(said, str) else own_words(event)
+    return ""
+
+
+def too_long(said):
+    """Whether it is because the model cannot hold that much. The same request would never pass."""
+    # The start is enough, and some repeat the request behind it.
+    return bool(re.search(r"\bcontext (?:length|size|window|limit)\b|\btoo long\b", said[:500]))
 
 
 def usage_total(usage, a, b):
@@ -1192,16 +1239,20 @@ def validate_usage(usage):
             require(type(usage[key]) is int and 0 <= usage[key] < 2**64, "invalid token usage")
 
 
-def ended_early(end, refused=None):
+def ended_early(end, refused=None, used=None, most=None):
     """Whether its provider says that the answer was cut at its limit or refused. That is no
-    broken connection: it was paid, and the same question would end the same way."""
+    broken connection: it was paid, and the same question would end the same way. An answer
+    that was cut long before the `most` tokens it may have shares a context that is full."""
     if end in ("length", "max_tokens"):
-        raise ProposalRejected("reply_size")
+        full = type(used) is int and most and used < most * 9 // 10
+        raise ProposalRejected("context" if full else "reply_size")
+    if end == "model_context_window_exceeded":
+        raise ProposalRejected("context")
     if refused or end in ("refusal", "content_filter"):
         raise ProposalRejected("refused")
 
 
-def api_result(provider, data, *, strict=False):
+def api_result(provider, data, *, strict=False, most=None):
     require("error" not in data)
     if strict:
         validate_usage(data if provider == "ollama" else data.get("usage", {}))
@@ -1223,7 +1274,7 @@ def api_result(provider, data, *, strict=False):
         return content, tokens
     if provider == "ollama":
         require(data["done"] is True)
-        ended_early(data.get("done_reason"))
+        ended_early(data.get("done_reason"), used=data.get("eval_count"), most=most)
         require(data.get("done_reason", "stop") == "stop")
         message = data["message"]
         tokens = usage_total(data, "prompt_eval_count", "eval_count")
@@ -1232,7 +1283,9 @@ def api_result(provider, data, *, strict=False):
         if strict:
             require("error" not in choice)
         message = choice["message"]
-        ended_early(choice["finish_reason"], message.get("refusal"))
+        ended_early(
+            choice["finish_reason"], message.get("refusal"), (data.get("usage") or {}).get("completion_tokens"), most
+        )
         require(choice["finish_reason"] == "stop")
         tokens = (data.get("usage") or {}).get("total_tokens")
     require(not message.get("tool_calls") and not message.get("refusal"))
@@ -2464,6 +2517,10 @@ def project_copy(args, request, room, agent_env):
     git(args.project, "clone", "--quiet", "--shared", "--no-checkout", *source, str(room))
     git(room, "remote", "remove", "origin")
     git(room, "checkout", "--quiet", "--detach", commit)
+    # A clone made with --filter has not all files. Git leaves out what it cannot get here, and ends well.
+    if git(room, "ls-files", "-z", "--deleted"):
+        raise Refusal("The project is a clone without all of its files, as after git clone --filter. This brings them: "
+                      f"git -C {shlex.quote(str(args.project))} archive {commit} > {os.devnull}")
     if args.carry:
         # Cargo and make build again what is newer than their last build. So a file
         # that is the same in the original gets its time, and a carried build counts.

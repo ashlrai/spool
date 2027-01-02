@@ -213,9 +213,11 @@ fn git_sees_only_the_changed_files() {
     let log = bin.path().join("log");
     let fake = bin.path().join("git");
     let path = std::env::var("PATH").unwrap();
-    // List the files that each Git call is given, then run the real Git.
+    // List the files that each Git call is given, then run the real Git. Two calls only ask
+    // where the project lies in its repository.
     let script = format!(
-        "#!/bin/sh\nPATH='{path}'\nexport PATH\nfind . -type f >> '{}'\nexec git \"$@\"\n",
+        "#!/bin/sh\nPATH='{path}'\nexport PATH\ncase \" $* \" in *' rev-parse '*|*' config '*) ;;\n\
+         *) find . -type f >> '{}' ;; esac\nexec git \"$@\"\n",
         log.display()
     );
     fs::write(&fake, script).unwrap();

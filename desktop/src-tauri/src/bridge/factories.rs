@@ -281,20 +281,26 @@ impl Bridge {
     /// while all rest the one that was last. One that this Spool cannot read
     /// has no number of jobs, and there would be nothing to see.
     pub(super) fn restore(&self) -> Result<Value> {
-        let open = self.current()?.pool.clone();
+        let (open, held) = {
+            let state = self.current()?;
+            (state.pool.clone(), state.held)
+        };
         if let Some(ws) = open {
             if ws.validate(&ws.token).is_ok() {
                 if !ws.access.trusted
                     && self
                         .allowed_version(&ws.file)
-                        .is_some_and(|token| token != ws.token)
+                        .is_some_and(|token| held || token != ws.token)
                 {
                     let next = self.open(&ws.file)?;
                     if next.token == ws.token && next.access.trusted {
-                        return self.show(Workspace {
+                        let shown = self.show(Workspace {
                             found: ws.found,
                             ..next
                         });
+                        if shown.is_ok() || !held {
+                            return shown;
+                        }
                     }
                 }
                 return Ok(self.view(&ws));
@@ -308,7 +314,10 @@ impl Bridge {
             });
         }
         let nothing = match self.choice() {
-            Ok(Some(ws)) => return self.show(ws),
+            Ok(Some(ws)) => {
+                let file = ws.file.clone();
+                return self.show(ws).or_else(|why| self.hold(&file).ok_or(why));
+            }
             // It is there, and a person can let Spool in.
             Err(error) if error.is::<Barred>() => return Err(error),
             other => other.map(|_| Value::Null),
@@ -326,6 +335,18 @@ impl Bridge {
             found: true,
             ..self.open(pool(row))?
         })
+    }
+
+    /// Open the last choice although its file has a mistake, as if that had come while it
+    /// was open: whoever allowed it before can stop what runs in it, and nothing else.
+    fn hold(&self, file: &Path) -> Option<Value> {
+        let ws = Workspace::open(file).ok()?;
+        self.allowed(&ws.file)?;
+        let mut state = self.current().ok()?;
+        (state.pool, state.held) = (Some(ws.clone()), true);
+        drop(state);
+        self.look_again();
+        Some(self.view(&ws))
     }
 
     /// What the window gets to know of the open factory: also its name, and what
