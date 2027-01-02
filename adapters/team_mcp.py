@@ -213,9 +213,9 @@ def arguments(name, fields, actor, proposal=None):
     for key in ("id", "to", "reply_to", "expect", "offset", "revision"):
         if key in fields:
             argv.extend(["--" + key.replace("_", "-"), str(fields[key])])
-    # Only its words, so nothing in it becomes an option. The engine takes 512 bytes.
-    if asked := " ".join(re.findall(r"\w+", fields.get("query", ""))).encode()[:512]:
-        argv.extend(["--query", asked.decode(errors="ignore")])
+    # In one piece, so nothing in it becomes an option. The engine takes 512 bytes.
+    if "query" in fields:
+        argv.append("--query=" + fields["query"].encode()[:512].decode(errors="ignore"))
     body = encode({"text": fields["text"]}) if "text" in fields else b""
     return argv, body
 
