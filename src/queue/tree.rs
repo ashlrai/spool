@@ -34,7 +34,9 @@ fn keep_both(dir: &Path, index: &Path) -> Result<bool> {
         ensure!(out.success, "cannot read both sides of a conflict");
         Ok(out.stdout)
     };
-    let listed = String::from_utf8(said(&["ls-files", "--unmerged", "-z"], &[])?)?;
+    let Ok(listed) = String::from_utf8(said(&["ls-files", "--unmerged", "-z"], &[])?) else {
+        return Ok(false);
+    };
     let mut clash: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
     for row in listed.split_terminator('\0') {
         let (what, name) = row.split_once('\t').context("a file that clashes")?;
@@ -43,8 +45,10 @@ fn keep_both(dir: &Path, index: &Path) -> Result<bool> {
         clash.entry(name).or_default().push(side);
     }
     for (name, sides) in &clash {
-        // Where one side made it or took it away, there are only two.
-        let [(_, base), (mode, one), (_, two)] = sides[..] else {
+        // Where one side made it or took it away, there are only two. A link or another
+        // repository has no lines.
+        let file = sides.iter().all(|(mode, _)| mode.starts_with("100"));
+        let ([(_, base), (mode, one), (_, two)], true) = (&sides[..], file) else {
             return Ok(false);
         };
         let text = |blob| said(&["cat-file", "blob", blob], &[]).map(String::from_utf8);
