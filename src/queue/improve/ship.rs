@@ -3342,10 +3342,25 @@ pub fn step(
             let new = !made.is_empty() && !hub.within(&head, &d.commit)?;
             let behind = !hub.within(&hub.there(), &head)?;
             let failing = d.stage == Stage::Failing;
+            // A pending repair still owns its retry and timeout path. If a
+            // finished failed repair cannot be reconciled, retain its reason
+            // along with the new read error and do not send blindly.
+            let ended = d
+                .red
+                .as_ref()
+                .and_then(|red| red.repair.as_ref())
+                .filter(|repair| repair.done && repair.landed.is_none())
+                .and_then(|repair| repair.why.clone());
             if failing
                 && (new || behind)
                 && d.number.is_some()
-                && hub.merged_before_resend(&mut d)?
+                && let Some(why) = ended
+                && hub.merged_before_resend(&mut d).map_err(|error| {
+                    anyhow::anyhow!(
+                        "{}; prior request could not be reconciled: {error:#}",
+                        line(&why, 180)
+                    )
+                })?
             {
                 return Ok(None);
             }
