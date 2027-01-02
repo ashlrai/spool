@@ -140,6 +140,9 @@ elif args[:2] == ["issue", "list"]:
 elif args[:2] == ["issue", "comment"] and int(args[2]) in state.get("locked", []):
     sys.exit("GraphQL: Unable to create comment because issue is locked. (addComment)")
 elif args[:2] == ["issue", "comment"]:
+    (root / f"taken-{args[2]}").touch()
+    if mode == "cut-line":
+        sys.exit('Post "https://api.github.com/graphql": EOF')
     print(comment("operator", int(args[2]), 70)["url"])
 elif args[:2] == ["issue", "view"] and "state" in args[-1].split(","):
     now = dict(state="OPEN", title="A\u200b title @not-a-person", body=state.get("body", "PRIVATE_TASK #999"),
@@ -150,7 +153,7 @@ elif args[:2] == ["issue", "view"] and "state" in args[-1].split(","):
     print(json.dumps(now))
 elif args[:2] == ["issue", "view"]:
     number = int(args[2])
-    comments = [comment("operator", number, 70)]
+    comments = [comment("operator", number, 70)] if (root / f"taken-{number}").exists() else []
     if mode == "race" and number == 1:
         comments.append(comment("first", number, 69))
     print(json.dumps(issue(number, comments)))
@@ -1155,6 +1158,18 @@ fn the_first_claim_counts_and_the_other_one_is_taken_back() {
     assert_eq!(result["opened"][0]["issue"], 2);
     assert_eq!(lab.records("workers").len(), 1);
     assert_eq!((lab.published().len(), lab.released()), (1, 1));
+}
+
+/// GitHub had the comment, and the line broke before its answer. Before, it stood under three
+/// issues in a row, and nobody worked on them.
+#[test]
+fn a_claim_whose_answer_was_lost_is_known() {
+    let lab = Lab::new();
+    let scenario = json!({"mode":"cut-line","issues":[1, 2]});
+    let result = report(&lab.run(scenario, &["--yes", "--limit", "1"], ""));
+    assert_eq!(result["opened"][0]["issue"], 1, "{result}");
+    assert_eq!(lab.calls("issue", "comment").len(), 1);
+    assert_eq!((lab.published().len(), lab.released()), (1, 0));
 }
 
 #[test]
