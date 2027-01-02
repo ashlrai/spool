@@ -141,7 +141,7 @@ impl Options {
                 .ok()
                 .and_then(|item| item.to_str())
                 .context("expected a UTF-8 path")?;
-            *name = rel.replace('\\', "/");
+            *name = rel.replace(std::path::MAIN_SEPARATOR, "/");
         }
         // Option order has no meaning and must not fund the same repair twice.
         self.write.sort();
@@ -342,6 +342,8 @@ impl Options {
             allow_resources: self.resource,
             public: false,
             piece_of: None,
+            began: None,
+            gone: vec![],
             last_time: String::new(),
             limits: Map::new(),
             revision: None,

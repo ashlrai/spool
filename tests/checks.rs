@@ -437,6 +437,41 @@ fn what_git_keeps_in_another_form_is_checked_as_it_lies_in_the_folder() {
 }
 
 #[test]
+fn a_file_with_line_ends_or_an_encoding_of_its_own_is_checked_as_it_lies_there() {
+    let run = json!([
+        "python3",
+        "-c",
+        "assert open('run.bat', 'rb').read() == b'echo hi\\r\\n'\n\
+         assert open('app.strings', 'rb').read() == 'hallo\\n'.encode('utf-16-le')\n\
+         assert b'$Id: ' in open('version', 'rb').read()"
+    ]);
+    let repo = Repo::new(
+        json!([{"id":"t","run":run,"needs":["run.bat","app.strings","version"]}]),
+        &[(
+            ".gitattributes",
+            "*.bat text eol=crlf\n*.strings text working-tree-encoding=UTF-16LE\nversion ident\n",
+        )],
+    );
+    repo.write("run.bat", "echo hi\r\n");
+    repo.write("app.strings", "h\0a\0l\0l\0o\0\n\0");
+    repo.write("version", "$Id$\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "Three of a kind"]);
+    assert_eq!(repo.git(&["show", "HEAD:run.bat"]), "echo hi\n");
+    fs::remove_file(repo.root().join("version")).unwrap();
+    repo.git(&["checkout", "--", "version"]);
+
+    let (ok, said) = repo.check(&[]);
+    assert!(ok && said["ran"] == 1, "{said}");
+    // The same files of the commit need no second run, also where none of them lies there.
+    for name in ["run.bat", "app.strings", "version"] {
+        fs::remove_file(repo.root().join(name)).unwrap();
+    }
+    let (ok, said) = repo.check(&["--commit", "HEAD"]);
+    assert!(ok && said["known"] == 1, "{said}");
+}
+
+#[test]
 fn a_commit_is_checked_with_what_git_lfs_has_for_it() {
     // The name that Git LFS has for "a real picture".
     let name = "175359bd0398bb9d16f917ccf0821d644ff97c836d6a7d5697dd4da46e136650";
@@ -2823,6 +2858,145 @@ fn drafted(repo: &Repo) -> Option<Value> {
     // Linux can be told not to. The disks of a Mac always do.
     assert!(noted || !cfg!(target_os = "macos"));
     noted.then_some(said)
+}
+
+/// Here are stand-ins for the tools. Each wants `HOME`, as the real ones do for their packages, and
+/// reads the code.
+#[test]
+fn a_first_plan_has_the_usual_tests_of_each_language() {
+    let java = [
+        ("src/main/java/Mean.java", "\n"),
+        ("src/test/java/MeanTest.java", "\n"),
+    ];
+    let phpunit = r#"{"require-dev":{"phpunit/phpunit":"^11"}}"#;
+    let rake = "require \"rake/testtask\"\nRake::TestTask.new\n";
+    type Row<'a> = (&'a [(&'a str, &'a str)], &'a str, &'a str);
+    let cmake = "project(sums CXX)\nenable_testing()\n";
+    let rows: [Row; 15] = [
+        (
+            &[("CMakeLists.txt", cmake), ("src/mean.cpp", "\n")],
+            "sh -c cmake -S . -B build && cmake --build build --parallel 4 && \
+             ctest --test-dir build --output-on-failure",
+            "",
+        ),
+        (
+            &[("meson.build", "\n"), ("build/mean.c", "\n")],
+            "sh -c meson setup build-tests && meson test -C build-tests --print-errorlogs",
+            "",
+        ),
+        (
+            &[("deno.json", "{}"), ("src/mean.ts", "\n")],
+            "deno test",
+            "",
+        ),
+        (
+            &[
+                ("deno.json", r#"{"tasks":{"test":"deno test -A"}}"#),
+                ("src/mean.ts", "\n"),
+            ],
+            "deno task test",
+            "",
+        ),
+        (
+            &[
+                (
+                    "pubspec.yaml",
+                    "dependencies:\n  flutter:\n    sdk: flutter\n",
+                ),
+                ("lib/mean.dart", "\n"),
+            ],
+            "flutter test",
+            "flutter pub get",
+        ),
+        (&[("pom.xml", "\n")], "mvn -B test", ""),
+        (&[("pom.xml", "\n"), ("mvnw", "")], "./mvnw -B test", ""),
+        (&[("build.gradle.kts", "\n")], "gradle test --no-daemon", ""),
+        (
+            &[("settings.gradle", "\n"), ("gradlew", "")],
+            "./gradlew test --no-daemon",
+            "",
+        ),
+        (
+            &[("Sums.sln", "\n"), ("src/Mean.cs", "\n")],
+            "dotnet test",
+            "",
+        ),
+        (
+            &[("Package.swift", "\n"), ("Sources/Mean.swift", "\n")],
+            "swift test",
+            "",
+        ),
+        (
+            &[("mix.exs", "\n"), ("lib/mean.ex", "\n")],
+            "mix test",
+            "mix deps.get",
+        ),
+        (
+            &[("composer.json", phpunit), ("src/Mean.php", "\n")],
+            "php vendor/bin/phpunit",
+            "composer install --no-interaction --no-progress",
+        ),
+        (
+            &[
+                ("Gemfile", "\n"),
+                ("lib/mean.rb", "\n"),
+                ("spec/mean_spec.rb", "\n"),
+            ],
+            "bundle exec rspec",
+            "",
+        ),
+        (
+            &[
+                ("Rakefile", rake),
+                ("lib/mean.rb", "\n"),
+                ("test/mean_test.rb", "\n"),
+            ],
+            "rake test",
+            "",
+        ),
+    ];
+    let tool = "#!/bin/sh\ntest \"$*\" = --version && exit\ntest -n \"$HOME\" || exit 3\n\
+        case $* in *deps.get) mkdir -p deps _build ;; install*) mkdir -p vendor/bin ;;\n\
+        *) find . -type f -exec cat {} + > /dev/null ;; esac\n";
+    for (files, run, first) in rows {
+        let more = if files[0].0.contains(['p', 'g']) && first.is_empty() {
+            &java[..]
+        } else {
+            &[]
+        };
+        let repo = Repo::plain(&[files, more].concat());
+        for (name, text) in files.iter().filter(|(_, text)| text.is_empty()) {
+            assert!(text.is_empty());
+            repo.write(name, tool);
+            let at = repo.root().join(name);
+            fs::set_permissions(at, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        repo.git(&["add", "-A"]);
+        for name in [
+            "mvn", "gradle", "dotnet", "swift", "mix", "php", "composer", "bundle", "rake",
+            "cmake", "ctest", "meson", "deno", "flutter",
+        ] {
+            repo.program(name, tool);
+        }
+        let home = [("HOME", repo.0.path().to_str().unwrap())];
+        let (ok, said) = repo.check_with(&home, &repo.root(), &["--write"]);
+        assert!(ok && said["status"] == "written", "{run}: {said}");
+        let plan = fs::read(repo.root().join("checks.json")).unwrap();
+        let plan: Value = serde_json::from_slice(&plan).unwrap();
+        let words = |key: &str| {
+            let words = plan["groups"][0][key].as_array().into_iter().flatten();
+            words
+                .map(|word| word.as_str().unwrap())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert_eq!(
+            (words("run"), words("first")),
+            (run.into(), first.into()),
+            "{said}"
+        );
+        assert_eq!(plan["groups"].as_array().unwrap().len(), 1, "{said}");
+    }
 }
 
 fn ids(said: &Value) -> Vec<&str> {

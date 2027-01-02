@@ -155,7 +155,7 @@ test('usage follows file and inline pricing overrides, including at the start of
 })
 
 test('the database retries only rows still missing after a competing insert', async () => {
-  const env = { DATABASE_URL: 'postgres://example.neon.tech/test' }
+  const env = { DATABASE_URL: 'postgres://ep-fixture.eu-central-1.aws.neon.tech/test' }
   const inserts = []
   const store = openStore({ env, fetcher: async (_, { body }) => {
     const { query, params } = JSON.parse(body)

@@ -331,6 +331,7 @@ pub(super) const WORDS: &[Words] = &[
         ask: "", why: "",
         answers: &[
             way("open", "", "You see who may work, and what that can cost.", ""),
+            way("*", "", "It works until its provider refuses it, and that can cost money.", "It takes this work next."),
             NOT_NOW,
         ],
         best: "It comes first because work waits.",
@@ -361,6 +362,14 @@ pub(super) const WORDS: &[Words] = &[
         ],
         best: "",
         nothing: "If you do nothing, Spool keeps trying." },
+    Words { of: "blind", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "What it does now, and since when.", ""),
+            NOT_NOW,
+        ],
+        best: "",
+        nothing: "If you do nothing, no agent that it does not find gets work." },
     Words { of: "unreadable", several: "",
         ask: "", why: "",
         answers: &[
@@ -498,6 +507,23 @@ pub(super) const WORDS: &[Words] = &[
         ],
         best: "It comes first because somebody closed it on purpose.",
         nothing: "If you do nothing, it stays closed." },
+    Words { of: "idea", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("*", "", "It goes first there.", "It goes first in that area."),
+            way("text", "Name another area", "It goes first there.", "It goes first in that area."),
+            way("drop", "Drop it", "Nobody does it.", "You dropped your idea."),
+        ],
+        best: "",
+        nothing: "If you do nothing, nobody begins with it. All else goes on." },
+    Words { of: "idea.part", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "See what came of it", "Each change that was tried, and why it did not land.", ""),
+            way("drop", "Drop the rest", "What has landed stays.", "You dropped the rest of your idea."),
+        ],
+        best: "",
+        nothing: "If you do nothing, what has landed stays, and the rest waits." },
     Words { of: "session", several: "",
         ask: "", why: "",
         answers: &[
@@ -510,6 +536,7 @@ pub(super) const WORDS: &[Words] = &[
         ask: "", why: "",
         answers: &[
             way("open", "Open it", "The page of its maker, where you can stop it.", ""),
+            way("ended", "It has ended", "Its place is free for the next one.", "Spool gives its place to the next one."),
             way("go", "Leave it", "It can go on until it ends by itself.", "You left it as it is."),
         ],
         best: "",
@@ -618,6 +645,14 @@ pub(super) const WORDS: &[Words] = &[
         ],
         best: "",
         nothing: "If you do nothing, it stays open and does not land." },
+    Words { of: "stranger.astray", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "The change on GitHub. Revert is at the end of its page.", ""),
+            way("go", "", "It stays in that branch.", "You left it where it landed."),
+        ],
+        best: "",
+        nothing: "If you do nothing, it stays in that branch." },
     Words { of: "maintainer", several: "",
         ask: "", why: "",
         answers: &[

@@ -28,6 +28,11 @@ import worker  # noqa: E402
 def clean(text, *folders):
     for path in sorted({str(p) for folder in folders for p in (folder, Path(folder).resolve())}, key=len, reverse=True):
         text = text.replace(path, "~")
+    # The copy that it worked in, and a program in a home that is not this one.
+    temps = tempfile.gettempdir(), "/tmp"
+    for folder in sorted({str(p) for temp in temps for p in (temp, Path(temp).resolve())}, key=len, reverse=True):
+        text = re.sub(rf"{re.escape(folder)}/spool-\w+", "~", text)
+    text = re.sub(r"(?<![\w.~-])/(?:home|Users)/[\w.-]+", "~", text)
     text = re.sub(r"[\w.+-]+@[\w-]+(\.[\w-]+)+", "someone", text)
     return re.sub(rf"\b{re.escape(getpass.getuser())}\b", "someone", text)
 
@@ -39,14 +44,15 @@ def replay(row, kept):
     with tempfile.TemporaryFile() as output:
         output.write(kept["stdout"].encode())
         output.seek(0)
+        steps = worker.Steps()
+        steps.on, steps.write = True, lambda line: models.append(line.get("model"))
         if row["kind"] == "acp":
             (said, _), tokens = worker.acp_reply(io.BytesIO(), iter(output.readlines()), "", Path("/"), Path("/")), None
         else:
-            said, tokens = worker.stream_reply(row["kind"], output) or (None, None)
-        steps = worker.Steps()
-        steps.on, steps.write = True, lambda line: models.append(line.get("model"))
+            said, tokens = worker.one_object(output, steps) or worker.stream_reply(row["kind"], output) or (None, None)
         with steps.follow(output, "/"):
             pass
+    tokens = tokens or worker.total(steps.used())
     return dict(model=([model for model in models if model] or [None])[-1], said=said, tokens=tokens)
 
 

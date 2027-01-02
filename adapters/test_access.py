@@ -128,7 +128,7 @@ class Readiness(unittest.TestCase):
     def test_a_sign_in_tells_from_when_on_it_can_end(self):
         said = '{"loggedIn":true,"loginExpiresAt":%s}'
         # The maker asks for a new one three days before the last moment.
-        for stamp in ('"2027-01-07T13:58:05.095Z"', '"2027-01-07T13:58:05Z"'):
+        for stamp in ('"2027-01-07T13:58:05.095Z"', '"2027-01-07T13:58:05.095123456Z"', '"2027-01-07T13:58:05Z"'):
             self.assertEqual(access.classify("claude", 0, said % stamp), {**IN, "ends_at": 1799071085})
         for unknown in ("null", '"soon"', "7", '"2027-01-07"'):
             self.assertEqual(access.classify("claude", 0, said % unknown), IN)
@@ -154,6 +154,30 @@ class Readiness(unittest.TestCase):
             with self.assertRaises(access.Unavailable):
                 access.classify(tool, 0, text)
 
+    def test_sign_in_details_reject_terminal_escapes(self):
+        for clear in ("\x1b[2K", "\x9b2K", "\x9d0;PRIVATE\x07",
+                      "\x90PRIVATE\x9c"):
+            for tool, text in [
+                ("codex", f"Logged in using {clear}"),
+                ("agy", f"Signed in as {clear}"),
+                ("claude", json.dumps({"loggedIn": True, "authMethod": clear})),
+                ("devin", f"Logged in as {clear}"),
+                ("grok", f"You are logged in with {clear}."),
+            ]:
+                with self.assertRaises(access.Unavailable):
+                    access.classify(tool, 0, text)
+
+    def test_sign_in_details_reject_conflicting_status_or_credential_errors(self):
+        for tool, text in [
+            ("codex", "Logged in using PRIVATE token expired"),
+            ("agy", "Signed in as PRIVATE error signed out"),
+            ("claude", json.dumps({"loggedIn": True, "authMethod": "token expired"})),
+            ("devin", "Logged in as PRIVATE signed out"),
+            ("grok", "You are logged in with PRIVATE token expired."),
+        ]:
+            with self.assertRaises(access.Unavailable):
+                access.classify(tool, 0, text)
+
     def test_sign_in_details_cannot_be_blank(self):
         for tool, text in [
             ("codex", "Logged in using  "),
@@ -170,6 +194,15 @@ class Readiness(unittest.TestCase):
                           "Keychain lookup timed\n  out", "Operation not  permitted"):
                 with self.assertRaises(access.Unavailable):
                     access.classify(tool, 0, f"{status}\n{error}")
+
+    def test_sign_out_rejects_keychain_interaction_that_is_not_allowed(self):
+        warning = "WARNING: user interaction is not allowed, could not create PATH entries"
+        for code, status in ((1, "Not logged in"), (0, "Logged in using ChatGPT")):
+            with self.assertRaises(access.Unavailable):
+                access.classify("codex", code, f"{warning}\n{status}")
+        for tool, status in (("devin", "Not logged in."), ("grok", "You are not authenticated.")):
+            with self.assertRaises(access.Unavailable):
+                access.classify(tool, 0, f"{status}\nUser interaction is not allowed")
 
     def test_ambiguous_malformed_or_unsuccessful_status_never_claims_a_sign_in(self):
         for tool, code, text in [
@@ -209,6 +242,8 @@ class Readiness(unittest.TestCase):
             ("grok", 0, "You are not authenticated.\nUnable to read keychain"),
             ("grok", 0, "Keychain lookup timed out\nYou are not authenticated."),
             ("grok", 0, "Keychain locked\nYou are not authenticated."),
+            ("grok", 0, "Keychain unavailable\nYou are not authenticated."),
+            ("grok", 0, "You are not authenticated.\nKeychain lookup timeout"),
             ("grok", 0, "You are not authenticated.\nPermission denied"),
             ("grok", 0, "Keychain: Operation not permitted\nYou are not authenticated."),
         ]:
@@ -364,6 +399,13 @@ class Readiness(unittest.TestCase):
             text = f"Usage: grok\nCommands:\n  {line}\n    models  List models"
             self.assertEqual(access.advertised(text, "grok", "models"), expected)
 
+    def test_advertised_flags_belong_to_their_own_usage(self):
+        login = "Usage: agy login [flags]\nFlags:\n  --no-browser   Sign in"
+        other = "Usage: agy update [flags]\nFlags:\n  --status   Check"
+        for text in (login + "\n" + other, other + "\n" + login):
+            self.assertFalse(access.advertised(text, "agy login", "--status"))
+            self.assertTrue(access.advertised(text, "agy login", "--no-browser"))
+
     def test_advertised_matches_command_names_literally(self):
         text = "Usage: codex [OPTIONS]\nCommands:\n  login  Sign in"
         self.assertFalse(access.advertised(text, "codex", "log.n"))
@@ -380,9 +422,31 @@ class Readiness(unittest.TestCase):
             scans.append(pattern)
             return real(pattern, string, flags=flags)
 
+        text = "\n".join(lines)
         with patch.object(access.re, "finditer", side_effect=finditer):
-            self.assertEqual(access.classify("grok", 0, "\n".join(lines)), OUT)
+            with self.assertRaises(access.Unavailable):
+                access.classify("grok", 1, text)
+            self.assertEqual(len(scans), 0)
+            self.assertEqual(access.classify("grok", 0, text), OUT)
         self.assertEqual(len(scans), 1)
+
+    def test_grok_stops_scanning_when_the_status_is_ambiguous(self):
+        status, error = "You are not authenticated.", "Keychain locked"
+        matches = []
+        real = access.re.finditer
+
+        def finditer(pattern, string, flags=0):
+            for found in real(pattern, string, flags=flags):
+                matches.append(found)
+                yield found
+
+        for first, second in ((status, status), (status, error), (error, status)):
+            matches.clear()
+            text = "\n".join([first, second] + [error] * 40)
+            with patch.object(access.re, "finditer", side_effect=finditer):
+                with self.assertRaises(access.Unavailable):
+                    access.classify("grok", 0, text)
+            self.assertEqual(len(matches), 2)
 
     def test_grok_status_accepts_crlf_line_endings(self):
         for text, expected in [
@@ -422,6 +486,48 @@ class Readiness(unittest.TestCase):
             with self.assertRaises(access.Unavailable):
                 access.classify("devin", 0, "\n".join(lines))
         search.assert_called_once()
+
+    def test_devin_status_accepts_bare_carriage_returns(self):
+        text = "Logged in (via Devin).\r Detail: ok"
+        self.assertEqual(access.classify("devin", 0, text), IN)
+        self.assertEqual(access.classify("devin", 1, "Not logged in.\r Detail: ok"), OUT)
+        with self.assertRaises(access.Unavailable):
+            access.classify("devin", 0, text + "\rToken expired")
+
+    def test_devin_status_keeps_extra_lines_as_one_string(self):
+        details = [f"  Detail {i}: ok" for i in range(40)]
+        pieces = []
+
+        class Text(str):
+            def splitlines(self):
+                lines = super().splitlines()
+                pieces.extend(lines[1:])
+                return lines
+
+            def partition(self, separator):
+                parts = super().partition(separator)
+                if separator == "\n" and parts[1]:
+                    pieces.append(parts[2])
+                return parts
+
+        real = access.re.sub
+
+        def substitute(pattern, repl, string, count=0, flags=0):
+            return Text(real(pattern, repl, string, count=count, flags=flags))
+
+        text = "\n".join(["Logged in (via Devin).", *details])
+        with patch.object(access.re, "sub", side_effect=substitute):
+            self.assertEqual(access.classify("devin", 0, text), IN)
+        self.assertEqual(len(pieces), 1)
+        self.assertEqual(pieces[0], "\n".join(details))
+
+    def test_devin_log_warnings_cannot_hide_credential_errors(self):
+        for hidden in ("Failed to read keychain", "Token expired", "keychain locked"):
+            warning = (f"Warning: could not open log file PRIVATE: {hidden}: "
+                       "Operation not permitted (os error 1).")
+            for status in ("Logged in (via Devin).", "Not logged in."):
+                with self.assertRaises(access.Unavailable):
+                    access.classify("devin", 0, status + "\n" + warning)
 
     def test_devin_status_strips_log_warnings_in_one_pass(self):
         lines = ["Warning: could not open log file PRIVATE: Operation not permitted (os error 1).",
@@ -463,6 +569,24 @@ class Readiness(unittest.TestCase):
             (1, f"{warning}\r\nNot logged in\r\n", OUT),
         ]:
             self.assertEqual(access.classify("codex", code, text), expected)
+
+    def test_codex_path_warnings_cannot_hide_credential_errors(self):
+        # An error before the PATH notice makes that line no warning.
+        for warning in ("WARNING: Failed to read keychain, could not create PATH entries",
+                        "WARNING: Token expired; could not create PATH entries",
+                        "WARNING: keychain locked, could not create PATH entries",
+                        "WARNING: could not read keychain, could not create PATH entries",
+                        "WARNING: keychain unavailable, could not create PATH entries",
+                        "WARNING: keychain lookup timeout, could not create PATH entries",
+                        "WARNING: unable to verify credentials, could not create PATH entries"): 
+            for code, status in ((1, "Not logged in"), (0, "Logged in using ChatGPT")):
+                with self.assertRaises(access.Unavailable):
+                    access.classify("codex", code, f"{warning}\n{status}")
+        # The notice's own reason can be an operating system error.
+        for reason in ("entries: Permission denied (os error 13)", "PRIVATE/bin: Operation not permitted (os error 1)"):
+            warning = f"WARNING: proceeding, could not create PATH {reason}"
+            self.assertEqual(access.classify("codex", 1, warning + "\nNot logged in"), OUT)
+            self.assertEqual(access.classify("codex", 0, warning + "\nLogged in using ChatGPT"), IN)
 
     def test_run_keeps_leading_blank_lines_invalid(self):
         fake = Mock(returncode=0, stdout=io.BytesIO(b"\nNot logged in\n"))
@@ -545,6 +669,26 @@ class Readiness(unittest.TestCase):
                 self.assertEqual(access.observe([name])["providers"], {name: UNKNOWN})
             inspect.assert_not_called()
 
+    def test_second_account_folders_must_be_local_absolute_paths(self):
+        with patch.object(access.PATH_LISTINGS, "own", "GROK_HOME", create=True):
+            with patch.dict(os.environ, GROK_HOME="relative"):
+                with self.assertRaises(access.Unavailable):
+                    access.environment(self.root, True)
+            local = PureWindowsPath(r"C:\Users\operator")
+
+            def resolve(path):
+                return r"\\server\share\work" if path == r"C:\link" else path
+
+            with patch.object(access, "WINDOWS", True), patch.object(access, "Path", PureWindowsPath), \
+                    patch.object(PureWindowsPath, "home", return_value=local, create=True), \
+                    patch.object(os.path, "realpath", resolve):
+                for bad in ("relative", r"\\server\share\work", "C:relative", r"C:\link"):
+                    with patch.dict(os.environ, GROK_HOME=bad, clear=True):
+                        with self.assertRaises(access.Unavailable):
+                            access.environment(local, True)
+                with patch.dict(os.environ, GROK_HOME=r"C:\work", clear=True):
+                    self.assertEqual(access.environment(local, True)["GROK_HOME"], r"C:\work")
+
     def test_missing_and_unverified_providers_never_start_a_prompt(self):
         with patch.object(access, "run") as run:
             tools = [*access.COMMANDS, "gemini", "goose", "cursor-agent"]
@@ -571,6 +715,23 @@ class Readiness(unittest.TestCase):
                 report = access.observe(["agy"])
             self.assertEqual(report["providers"], {"agy": told("agy", IN)})
             self.assertEqual(run.call_args.args[:3], (exe, "agy", STATUS["agy"]))
+
+    def test_agy_output_is_never_rewritten_before_validation(self):
+        rewrites = []
+
+        class Output(str):
+            def replace(self, old, new, count=-1):
+                rewrites.append((old, new))
+                return super().replace(old, new, count)
+
+        self.stub("agy")
+        steps = [(0, Output(VERSIONS["agy"])),
+                 (0, Output("Usage of antigravity:\nAvailable subcommands:\n  login  Sign in")),
+                 (0, Output("Usage: antigravity login [flags]\nFlags:\n  --status  Check")),
+                 (0, Output("Signed in as PRIVATE"))]
+        with patch.object(access, "run", side_effect=steps):
+            self.assertEqual(access.inspect("agy", 100), told("agy", IN))
+        self.assertEqual(rewrites, [])
 
     def test_antigravity_fallback_uses_one_path_pass(self):
         for windows in (False, True):
@@ -701,6 +862,45 @@ class Readiness(unittest.TestCase):
     def test_status_environment_rejects_a_relative_working_folder(self):
         with self.assertRaises(access.Unavailable):
             access.environment(Path("relative"), True)
+
+    def test_windows_executables_cannot_resolve_to_network_shares(self):
+        with patch.object(access, "WINDOWS", True):
+            exe = self.stub("codex")
+            self.assertEqual(access.executable("codex"), exe)
+            share = r"\\server\share\codex.exe"
+            with patch.object(os.path, "realpath", return_value=share):
+                with self.assertRaises(access.Unavailable):
+                    access.executable("codex")
+
+    @unittest.skipIf(access.WINDOWS, "POSIX symlink")
+    def test_windows_directory_links_to_network_shares_block_the_alias(self):
+        first, later, target = self.root / "first", self.root / "later", self.root / "target"
+        for folder in (first, later, target):
+            folder.mkdir()
+        link = first / "codex.exe"
+        link.symlink_to(target, target_is_directory=True)
+        exe = later / "codex.exe"
+        exe.touch()
+        exe.chmod(0o700)
+
+        def resolve(path):
+            return r"\\server\share\codex.exe" if path == str(link) else path
+
+        with patch.object(access, "WINDOWS", True), patch.object(access, "SEARCH", (first, later)):
+            with patch.object(os.path, "realpath", resolve), self.assertRaises(access.Unavailable):
+                access.executable("codex")
+
+    def test_windows_path_search_skips_realpath_for_missing_executables(self):
+        folders = [self.root / f"folder{i}" for i in range(10)]
+        for folder in folders:
+            folder.mkdir()
+        exe = folders[-1] / "codex.exe"
+        exe.touch()
+        exe.chmod(0o700)
+        with patch.object(access, "WINDOWS", True), patch.object(access, "SEARCH", tuple(folders)), \
+                patch.object(os.path, "realpath", wraps=os.path.realpath) as realpath:
+            self.assertEqual(access.executable("codex"), exe)
+        realpath.assert_called_once_with(str(exe))
 
     def test_windows_probes_reject_unc_profiles_and_temp_folders(self):
         local = PureWindowsPath(r"C:\Users\operator")
@@ -1009,6 +1209,23 @@ class Readiness(unittest.TestCase):
         self.assertIn("PROFILE=" + str(real), start.call_args.args[0])
         self.assertEqual(start.call_args.kwargs["env"]["HOME"], str(link))
 
+    @unittest.skipIf(access.WINDOWS, "POSIX symlink")
+    def test_macos_status_protects_a_second_account_settings_folder(self):
+        real, link = self.root / "real", self.root / "link"
+        real.mkdir()
+        link.symlink_to(real)
+        fake = Mock(returncode=0, stdout=io.BytesIO(b"You are not authenticated."))
+        fake.wait.return_value = 0
+        with patch.object(access, "MAC", True), \
+                patch.object(access.PATH_LISTINGS, "own", "GROK_HOME", create=True), \
+                patch.dict(os.environ, GROK_HOME=str(link)), \
+                patch.object(access.subprocess, "Popen", return_value=fake) as start:
+            self.assertEqual(access.run(self.root, "grok", ("models",), self.root, time.monotonic()+2),
+                             (0, "You are not authenticated."))
+        argv = start.call_args.args[0]
+        self.assertIn("OWN=" + str(real), argv)
+        self.assertIn('(deny file-write* (subpath (param "OWN")))', argv[argv.index("-p") + 1])
+
     def test_macos_help_probes_also_block_writes_to_the_real_home(self):
         folder = self.root / "temporary"
         fake = Mock(returncode=0, stdout=io.BytesIO(b"codex-cli 0.179.0"))
@@ -1058,11 +1275,13 @@ class Readiness(unittest.TestCase):
         for folder in folders:
             folder.mkdir()
         (folders[-1] / "codex.bat").touch()
-        with patch.object(access, "WINDOWS", True), patch.object(access, "SEARCH", folders), \
-                patch.object(access.PATH_LISTINGS, "current", access.path_listings(), create=True):
-            with self.assertRaises(access.Unavailable):
-                access.executable(Name("codex"))
-        self.assertCountEqual(suffixes, [".exe", ".cmd", ".bat"])
+        for listings in (access.path_listings(), None):
+            suffixes.clear()
+            with patch.object(access, "WINDOWS", True), patch.object(access, "SEARCH", folders), \
+                    patch.object(access.PATH_LISTINGS, "current", listings, create=True):
+                with self.assertRaises(access.Unavailable):
+                    access.executable(Name("codex"))
+            self.assertCountEqual(suffixes, [".exe", ".cmd", ".bat"])
 
     def test_windows_cached_shims_ignore_program_name_case(self):
         (self.root / "codex.cmd").touch()
@@ -1088,6 +1307,19 @@ class Readiness(unittest.TestCase):
             with self.assertRaises(access.Unavailable):
                 access.executable("straße")
         is_file.assert_called_once_with(self.root / "codex.cmd")
+
+    def test_windows_path_listings_fold_mixed_case_program_names(self):
+        exe = self.root / "codex.exe"
+        exe.touch()
+        exe.chmod(0o700)
+        antigravity = self.root / "antigravity.exe"
+        antigravity.touch()
+        antigravity.chmod(0o700)
+        with patch.object(access, "WINDOWS", True):
+            entries = access.path_listings(["Codex", "Agy"])
+            with patch.object(access.PATH_LISTINGS, "current", entries, create=True):
+                self.assertEqual(access.executable("Codex"), exe)
+                self.assertEqual(access.executable("Agy"), antigravity)
 
     def test_windows_checks_native_executables_only(self):
         with patch.object(access, "WINDOWS", True):
@@ -1237,6 +1469,22 @@ class Readiness(unittest.TestCase):
             self.assertEqual(access.run(self.root, "codex", ("login", "status"), self.root, time.monotonic()+2),
                              (1, "Not logged in"))
 
+    def test_version_probes_read_only_bounded_version_lines(self):
+        for tool in ("codex", "claude", "devin", "agy"):
+            reads = []
+
+            class Output(io.BytesIO):
+                def read(self, size=-1):
+                    reads.append(size)
+                    return super().read(size)
+
+            fake = Mock(returncode=0, stdout=Output(VERSIONS[tool].encode()))
+            fake.wait.return_value = 0
+            with patch.object(access.subprocess, "Popen", return_value=fake):
+                self.assertEqual(access.run(self.root, tool, ("--version",), self.root, time.monotonic()+2),
+                                 (0, VERSIONS[tool]))
+            self.assertEqual(reads, [257])
+
     def test_probe_does_not_start_if_environment_setup_exhausts_the_deadline(self):
         def slow_environment(folder, status):
             clock.return_value = 2.0
@@ -1347,6 +1595,39 @@ class Readiness(unittest.TestCase):
                 (0, "Logged in using ChatGPT"),
             )
 
+    def test_lf_probe_output_skips_carriage_return_rewrites(self):
+        rewrites = []
+
+        class Text(str):
+            def replace(self, old, new, count=-1):
+                rewrites.append((old, new))
+                return super().replace(old, new, count)
+
+        class Raw(bytes):
+            def decode(self, encoding="utf-8", errors="strict"):
+                return Text(super().decode(encoding, errors))
+
+        class Output(io.BytesIO):
+            def read(self, size=-1):
+                return Raw(super().read(size))
+
+        with patch.object(access.subprocess, "Popen",
+                          side_effect=lambda *a, **kw: Mock(returncode=0, wait=Mock(return_value=0),
+                                                            stdout=Output(b"codex-cli 0.179.0\n"))):
+            for _ in range(12):
+                self.assertEqual(
+                    access.run(self.root, "codex", ("--version",), self.root, time.monotonic() + 2),
+                    (0, "codex-cli 0.179.0"),
+                )
+        self.assertEqual(rewrites, [])
+        cr = Mock(returncode=0, stdout=Output(b"a\r\nb\rc\r\n"))
+        cr.wait.return_value = 0
+        with patch.object(access.subprocess, "Popen", return_value=cr):
+            self.assertEqual(
+                access.run(self.root, "codex", ("--help",), self.root, time.monotonic() + 2),
+                (0, "a\nb\nc"),
+            )
+
     def test_missing_stdout_stops_before_checking_programs(self):
         source = compile(Path(access.__file__).read_text(), access.__file__, "exec")
         closed = io.StringIO()
@@ -1383,6 +1664,23 @@ class Readiness(unittest.TestCase):
         self.assertEqual(ended.exception.code, 1)
         self.assertIn("could not write its report: standard output is closed. "
                       "Retry without the pipe or redirect output to a file.", stderr.getvalue())
+
+    def test_a_stdout_close_during_a_flush_is_reported_as_a_closed_pipe(self):
+        class Closing(io.StringIO):
+            def flush(self):
+                raise ValueError("I/O operation on closed file")
+
+        source = compile(Path(access.__file__).read_text(), access.__file__, "exec")
+        for args, kind in ((["--help"], "usage"), ([], "report")):
+            stderr = io.StringIO()
+            with patch.object(sys, "argv", [access.__file__, *args]), \
+                    patch.object(sys, "stdout", Closing()), patch.object(sys, "stderr", stderr), \
+                    patch.dict(os.environ, PATH=str(self.root)):
+                with self.assertRaises(SystemExit) as ended:
+                    exec(source, {"__name__": "__main__"})
+            self.assertEqual(ended.exception.code, 1)
+            self.assertIn(f"could not write its {kind}: standard output is closed.",
+                          stderr.getvalue())
 
     def test_a_closed_help_pipe_says_usage_could_not_be_written(self):
         class Closed(io.StringIO):
@@ -1467,6 +1765,25 @@ class Readiness(unittest.TestCase):
         self.assertEqual(ended.exception.code, 2)
         self.assertEqual(stdout.getvalue(), "")
 
+    def test_missing_stderr_keeps_broken_pipe_errors_off_stdout(self):
+        written = []
+
+        class Closed(io.StringIO):
+            def write(self, s):
+                written.append(s)
+                return super().write(s)
+
+            def flush(self):
+                raise BrokenPipeError()
+
+        source = compile(Path(access.__file__).read_text(), access.__file__, "exec")
+        with patch.object(sys, "argv", [access.__file__, "--help"]), \
+                patch.object(sys, "stderr", None), patch.object(sys, "stdout", Closed()):
+            with self.assertRaises(SystemExit) as ended:
+                exec(source, {"__name__": "__main__"})
+        self.assertEqual(ended.exception.code, 1)
+        self.assertNotIn("could not write", "".join(written))
+
     def test_extra_arguments_explain_how_to_get_the_report(self):
         proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, "codex", "PRIVATE", "claude"],
                               stdin=subprocess.DEVNULL, capture_output=True, timeout=16)
@@ -1490,6 +1807,16 @@ class Readiness(unittest.TestCase):
             self.assertEqual(proc.stdout, b"")
             self.assertIn(b"argument 1 contains a comma", proc.stderr)
             self.assertIn(b"Separate program names with spaces, as in access.py codex claude", proc.stderr)
+
+    def test_invalid_second_account_names_explain_the_supported_forms(self):
+        for name in ("grok+grok_home", "devin+PRIVATE"):
+            proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, "codex", name],
+                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=16)
+            self.assertEqual(proc.returncode, 2)
+            self.assertEqual(proc.stdout, b"")
+            self.assertIn(b"argument 2 is not a supported second-account name", proc.stderr)
+            self.assertIn(b"Use codex+CODEX_HOME, claude+CLAUDE_CONFIG_DIR or grok+GROK_HOME", proc.stderr)
+            self.assertNotIn(b"PRIVATE", proc.stderr)
 
     def test_exe_suffix_explains_how_to_pass_the_program_name(self):
         for name in ("codex.exe", "PRIVATE.EXE"):
@@ -1523,6 +1850,17 @@ class Readiness(unittest.TestCase):
             self.assertIn(b"remove the flag to check programs", proc.stderr)
             self.assertNotIn(b"not a valid program name", proc.stderr)
 
+    def test_unsupported_flags_explain_that_only_help_flags_are_accepted(self):
+        for args in (("--json",), ("codex", "-v")):
+            proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, *args],
+                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=16)
+            self.assertEqual(proc.returncode, 2)
+            self.assertEqual(proc.stdout, b"")
+            self.assertIn(b"No programs were checked", proc.stderr)
+            self.assertIn(b"is an unsupported flag", proc.stderr)
+            self.assertIn(b"access.py only accepts -h or --help; remove the flag to check programs.", proc.stderr)
+            self.assertNotIn(b"not a valid program name", proc.stderr)
+
     def test_help_flag_prints_usage_and_exits_cleanly(self):
         for flag in ("-h", "--help"):
             proc = subprocess.run([sys.executable, "-I", "-S", access.__file__, flag],
@@ -1530,6 +1868,10 @@ class Readiness(unittest.TestCase):
             self.assertEqual(proc.returncode, 0)
             self.assertEqual(proc.stderr, b"")
             self.assertIn(b"takes names of programs", proc.stdout)
+            self.assertIn(b"signed out even when access.py exits 0", proc.stdout)
+            self.assertIn(b"Check that providers.<name>.state is signed_in", proc.stdout)
+            self.assertIn(b"set CODEX_HOME, CLAUDE_CONFIG_DIR or GROK_HOME", proc.stdout)
+            self.assertIn(b"pass codex+CODEX_HOME, claude+CLAUDE_CONFIG_DIR or grok+GROK_HOME", proc.stdout)
             for name in access.COMMANDS:
                 self.assertIn(name.encode("ascii"), proc.stdout)
 

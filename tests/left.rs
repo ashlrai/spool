@@ -18,7 +18,7 @@ trap '' HUP
 while [ "$1" != "--" ]; do shift; done
 shift
 shift
-exec "$@"
+exec /bin/sh -c "$*"
 "#;
 
 const WORKER: &str = r#"

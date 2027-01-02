@@ -27,6 +27,12 @@ pub fn now() -> u64 {
         .as_secs()
 }
 
+/// Whether so many seconds went by since then. A time later than now was written while the
+/// clock was wrong, so nothing waits for it.
+pub(crate) fn went_by(since: u64, seconds: u64, at: u64) -> bool {
+    !(since..since.saturating_add(seconds)).contains(&at)
+}
+
 /// How long until `now` changes. Windows reset on whole seconds, so nothing
 /// that waits for one needs to look in between.
 pub(crate) fn next_second() -> Duration {
@@ -74,13 +80,18 @@ pub(crate) fn spread<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Syn
 }
 
 fn user_dir(xdg: &str, win: &str, fallback: &str) -> Result<PathBuf> {
-    use std::env::var_os;
-    let base = if let Some(dir) = var_os(xdg) {
-        PathBuf::from(dir)
+    // What is empty or begins nowhere would mean the folder that somebody is in, such as a
+    // project. The rules for these names say that it counts as not set.
+    let set = |name: &str| {
+        let dir = std::env::var_os(name).map(PathBuf::from);
+        dir.filter(|dir| dir.is_absolute())
+    };
+    let base = if let Some(dir) = set(xdg) {
+        dir
     } else if cfg!(windows) {
-        PathBuf::from(var_os(win).with_context(|| format!("{win} is not set"))?)
+        set(win).with_context(|| format!("{win} is not set"))?
     } else {
-        PathBuf::from(var_os("HOME").context("HOME is not set")?).join(fallback)
+        set("HOME").context("HOME is not set")?.join(fallback)
     };
     Ok(base.join("spool"))
 }
@@ -412,6 +423,9 @@ pub struct Ledger {
     pub grant_checks: Map<GrantCheck>,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub cooldowns: Map<u64>,
+    /// When each of them was written down.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub cooled: Map<u64>,
     // Kept here and not in the pool, whose hash binds queued jobs and trust.
     /// Workers the operator turned off. A call that already runs finishes.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
@@ -571,8 +585,8 @@ impl Reservation {
             crate::activity::alive(&dir)
         };
         let late = self.until.is_some_and(|end| end <= now());
-        if works != late {
-            return works;
+        if works && !late {
+            return true;
         }
         match own_record(&dir, run) {
             // While a computer sleeps its calls stand still, so the Spool that
@@ -591,15 +605,16 @@ impl Reservation {
             // It has joined, or nothing was sent.
             return true;
         };
+        let mut notes = workers(&rec.events[call])
+            .map(|id| crate::trace::path(dir, call, id).with_extension("group"));
+        // Nobody else ends one here that goes on, and the next one would work beside it.
+        if self.end(rec) <= now() {
+            return notes.all(|note| crate::transport::overdue(&note));
+        }
         // An agent on this computer can be looked for, unless somebody waited
         // for its answer and still could not tell how it went.
         let mut since = rec.events[call..].iter();
-        self.end(rec) <= now()
-            || since.all(|e| e["event"] != "unknown")
-                && workers(&rec.events[call]).all(|id| {
-                    let steps = crate::trace::path(dir, call, id);
-                    crate::transport::ended(&steps.with_extension("group"))
-                })
+        since.all(|e| e["event"] != "unknown") && notes.all(|note| crate::transport::ended(&note))
     }
 
     pub(crate) fn wait(&self, rec: &Record) -> String {
@@ -682,7 +697,7 @@ impl Ledger {
         self.cooldowns
             .get(group)
             .copied()
-            .filter(|end| *end > at)
+            .filter(|end| *end > at && !self.cooled.get(group).is_some_and(|said| *said > at))
             .max(claim)
     }
 
@@ -757,7 +772,12 @@ impl Ledger {
             .min();
         let until = named.or(until).unwrap_or(fallback);
         let pause = self.cooldowns.entry(group.clone()).or_default();
-        *pause = (*pause).max(until);
+        // One from a clock that was ahead says nothing.
+        let ahead = self.cooled.insert(group.clone(), at);
+        *pause = match ahead.is_some_and(|said| said > at) {
+            true => until,
+            false => (*pause).max(until),
+        };
     }
 
     pub fn block_window(&mut self, id: &str, failure: MeterFailure) {
@@ -1185,13 +1205,48 @@ pub(crate) fn patient(state: &Path, seconds: u64) {
     PATIENT.fetch_max(now().saturating_add(seconds), Ordering::AcqRel);
 }
 
+/// How many calls of this process are open, and when the last one that is over ended.
+static OPEN: AtomicU64 = AtomicU64::new(0);
+static ANSWERED: AtomicU64 = AtomicU64::new(0);
+
+/// An agent works for this process as long as this is there.
+pub(crate) struct Call;
+
+impl Call {
+    pub(crate) fn begin() -> Self {
+        OPEN.fetch_add(1, Ordering::AcqRel);
+        Self
+    }
+}
+
+impl Drop for Call {
+    fn drop(&mut self) {
+        ANSWERED.store(now(), Ordering::Release);
+        OPEN.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Whether an agent still works for this shift, or answered so lately that its answer may not
+/// be written down yet. What it did is paid, so whatever asked the shift to end waits for
+/// that. Only a further `stop` does not.
+fn answers_come(queue: &Path) -> bool {
+    const RECEIPT: u64 = 300;
+    static STOPPED: OnceLock<Option<u64>> = OnceLock::new();
+    let stops = || read::<u64>(&queue.join("stop-generation.json")).ok();
+    let again = queue.join("stop").exists() && *STOPPED.get_or_init(stops) != stops();
+    let open = OPEN.load(Ordering::Acquire) > 0;
+    OWN.get().is_some()
+        && !again
+        && (open || !went_by(ANSWERED.load(Ordering::Acquire), RECEIPT, now()))
+}
+
 fn waits(state: &Path, err: &anyhow::Error) -> bool {
     static SAID: AtomicU64 = AtomicU64::new(0);
     let queue = state.join("queue");
-    if now() >= PATIENT.load(Ordering::Acquire)
+    let ends = now() >= PATIENT.load(Ordering::Acquire)
         || crate::queue::ENDED.load(Ordering::Acquire) > 0
-        || queue.join("stop").exists()
-    {
+        || queue.join("stop").exists();
+    if ends && !answers_come(&queue) {
         return false;
     }
     // Every thread comes here every few seconds.
@@ -1251,6 +1306,7 @@ pub(crate) fn change_authorized(
     };
     crate::io_counts::locked();
     left(state, &mut ledger);
+    ledger.usage.by_clock(now());
     let known = ledger.usage.credited();
     f(&mut ledger)?;
     // A shift of 0.1.12 or older refuses the whole file for one new field, and ends.
@@ -1299,6 +1355,10 @@ pub struct Record {
     /// What the map told a leader after each round. A resumed one reads the same.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub looked: std::collections::BTreeMap<u8, Value>,
+    /// What writers had changed when their plan or their time ran out, the last one at the end.
+    /// Whoever finishes the work empties this. No check saw it, and it is nobody's proposal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unfinished: Vec<crate::spec::Map<Option<String>>>,
 }
 
 /// A record up to its replies. They are most of it and come after all that a
@@ -1367,6 +1427,7 @@ pub fn valid_stage(stage: &str) -> bool {
             | "proposal_json"
             | "proposal_shape"
             | "reply_size"
+            | "context"
             | "refused"
     )
 }
@@ -1400,7 +1461,8 @@ impl Record {
         open.then_some(last)
     }
 
-    /// The units of the calls that a provider refused at once because a limit was used up.
+    /// The units of the calls that a provider refused at once because a limit was used up, and of
+    /// those whose program did not start.
     /// Nobody worked on them. An agent that came to the limit in the middle of its work used
     /// that much of the plan, and each further try from the start would do so again.
     pub(crate) fn refused(&self) -> u64 {
@@ -1510,6 +1572,20 @@ impl Record {
         self.worker_answers(ledger) || self.again_at().is_some_and(|at| at <= now())
     }
 
+    /// When it stopped last because a program did not start, and for which worker that was.
+    pub(crate) fn not_started(&self) -> Option<(u64, &str)> {
+        let over = |e: &&Value| {
+            let what = e["event"].as_str();
+            what.is_some_and(|what| ["held", "joined", "pool_changed"].contains(&what))
+        };
+        let last = self.events.iter().rev().find(|e| !over(e))?;
+        let detail = (last["event"] == "worker_stopped").then_some(&last["detail"])?;
+        let worker = detail["worker"]
+            .as_str()
+            .filter(|_| detail["stage"] == "not_started")?;
+        Some((last["at"].as_u64()?, worker))
+    }
+
     /// Who was signed out or out of reach when they were asked last, if nobody has gone on
     /// with the run since.
     pub(crate) fn away(&self) -> BTreeSet<String> {
@@ -1560,7 +1636,12 @@ impl Record {
         let mut held = self.holds();
         let last = held.next().filter(|_| self.status == "held")?;
         let waited = last["detail"]["waited"].as_u64().unwrap_or(0);
-        Some((last["at"].as_u64()? + crate::rests::pause(held.count())).saturating_sub(waited))
+        let at = last["at"].as_u64()?;
+        // It was held while the clock was ahead, and nobody knows for how long by now.
+        if at > now() {
+            return Some(now());
+        }
+        Some((at + crate::rests::pause(held.count())).saturating_sub(waited))
     }
 
     /// What became of it, given whether a Spool works on it.
@@ -1583,14 +1664,26 @@ impl Record {
 
     pub(crate) fn check_candidate(&self, dir: &Path) -> Result<()> {
         if self.candidate_sha256.is_some() {
-            holds(&dir.join("candidate"), self.checked()?)
-                .context("verified candidate has changed")?;
+            let candidate = dir.join("candidate");
+            let (mut there, mut gone) = (Map::new(), vec![]);
+            for (name, text) in self.checked()? {
+                match text {
+                    Some(text) => _ = there.insert(name.clone(), text.clone()),
+                    None => gone.push(name),
+                }
+            }
+            let back = |name: &&String| candidate.join(name).symlink_metadata().is_ok();
+            let all = holds(&candidate, &there).and_then(|()| match gone.into_iter().find(back) {
+                Some(name) => bail!("{name} is there again"),
+                None => Ok(()),
+            });
+            all.context("verified candidate has changed")?;
         }
         Ok(())
     }
 
-    /// The files that the answer wrote which the last check saw.
-    pub(crate) fn checked(&self) -> Result<&Map<String>> {
+    /// What the answer changed that the last check saw.
+    pub(crate) fn checked(&self) -> Result<&Map<Option<String>>> {
         let check = self.events.iter().rev().find(|e| e["event"] == "check");
         let step = check.context("missing check")?["detail"]["step"].as_u64();
         let prefix = format!("{}-writer-", step.context("missing attempt")?);
@@ -2305,6 +2398,24 @@ mod tests {
         early.usage.observe(&p, "week", 10_000, 200, 100, 100)?;
         early.pause_group(&p, "primary", None, 100);
         assert_eq!(early.paused_until("account", 100), Some(200));
+        Ok(())
+    }
+
+    /// The clock was a month ahead for one refused call.
+    #[test]
+    fn a_pause_from_a_clock_that_was_ahead_is_over() -> Result<()> {
+        let p = two_window_pool();
+        let (at, ahead) = (1_000_000, 4_000_000);
+        let mut l = Ledger::default();
+        l.pause_group(&p, "alias", Some(ahead + 9000), ahead);
+        assert_eq!(l.paused_until("account", ahead + 1), Some(ahead + 9000));
+        let mut l: Ledger = serde_json::from_slice(&serde_json::to_vec(&l)?)?;
+        assert_eq!(l.paused_until("account", at), None);
+        // The next one counts by the clock of now, and a shorter one does not end it.
+        l.pause_group(&p, "alias", Some(at + 900), at);
+        assert_eq!(l.paused_until("account", at), Some(at + 900));
+        l.pause_group(&p, "alias", Some(at + 600), at + 1);
+        assert_eq!(l.paused_until("account", at + 1), Some(at + 900));
         Ok(())
     }
 

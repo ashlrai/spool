@@ -5,7 +5,13 @@ mod repair;
 
 use super::{Change, Idea, Program, Queue, State, Tree, code, line, look, unlinked};
 use crate::queue::tree::{Landing, Line, ORDER, mentions};
-use crate::{accounts::Whose, checks, flow::Sent, report::countdown, store, transport};
+use crate::{
+    accounts::{self, Whose},
+    checks,
+    flow::Sent,
+    report::countdown,
+    store, transport,
+};
 use anyhow::{Context, Result, bail, ensure};
 pub(super) use repair::advance_repair;
 pub(crate) use repair::{called_test, verify};
@@ -29,6 +35,91 @@ const RETRY: Duration = Duration::from_secs(300);
 /// loop has one thread, so each of those who ask would hold up all other work once more.
 static SILENT: Mutex<BTreeMap<PathBuf, Instant>> = Mutex::new(BTreeMap::new());
 const NO_ANSWER: &str = "GitHub gives no answer.";
+/// The project on GitHub that a loop is about, for the folder with all its worktrees. In a clone
+/// of a fork, `gh` takes the project that it was forked from unless somebody names one.
+static ABOUT: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
+
+/// Bring what this commit has and a clone made with `--filter` lacks. Git gets it only when it
+/// needs it, and then as Spool, whom a private project does not know. Here it asks as the person.
+pub(crate) fn complete(dir: &Path, commit: &str) -> Result<()> {
+    let ask = [
+        "config",
+        "--name-only",
+        "--get-regexp",
+        r"^remote\..*\.promisor$",
+    ];
+    let named = transport::project_git(dir, &ask, &[], None)?.stdout;
+    let named = String::from_utf8(named)?;
+    let from = named.lines().next().and_then(|name| {
+        let name = name.strip_prefix("remote.")?;
+        name.strip_suffix(".promisor")
+    });
+    let Some(from) = from else {
+        return Ok(());
+    };
+    // Without its folders too, each round only shows the next level of them.
+    for _ in 0..64 {
+        let list = [
+            "rev-list",
+            "--objects",
+            "--missing=print",
+            "--no-object-names",
+        ];
+        let list = [&list[..], &["--no-walk", commit]].concat();
+        let all = transport::project_git(dir, &list, &[], None)?;
+        ensure!(all.success, "git rev-list failed in {}", dir.display());
+        let all = String::from_utf8(all.stdout)?;
+        let lacks = all.lines().filter_map(|line| line.strip_prefix('?'));
+        let lacks: String = lacks.map(|id| format!("{id}\n")).collect();
+        if lacks.is_empty() {
+            return Ok(());
+        }
+        // As Git itself does. It must not say what is here, because the other side would take
+        // it that all of that is whole.
+        let get = [
+            "git",
+            "-c",
+            "fetch.negotiationAlgorithm=noop",
+            "fetch",
+            "--quiet",
+        ];
+        let more = [
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--recurse-submodules=no",
+        ];
+        let get = [
+            &get[..],
+            &more,
+            &["--filter=blob:none", "--stdin", "--", from],
+        ]
+        .concat();
+        let got = Hub::call(dir, &get, lacks.as_bytes())?;
+        ensure!(
+            got.success,
+            "this clone lacks files of the project, as after `git clone --filter`, and Git cannot get them. \
+             `git archive {commit} > {}` in {} brings them",
+            transport::git_null(),
+            dir.display()
+        );
+    }
+    Ok(())
+}
+
+/// From now on, all that `gh` is asked in this worktree and beside it is about the repository
+/// behind `remote`.
+pub(super) fn goes_to(tree: &Path, remote: &str) -> Result<()> {
+    let dir = tree.parent().context("a worktree without a folder")?;
+    let ask = ["remote", "get-url", remote];
+    let url = transport::project_git(tree, &ask, &[], None)?;
+    let name = accounts::on_github(&String::from_utf8_lossy(&url.stdout));
+    let mut all = ABOUT.lock().unwrap_or_else(PoisonError::into_inner);
+    match name.filter(|_| url.success) {
+        Some(name) => all.insert(dir.into(), name),
+        None => all.remove(dir),
+    };
+    Ok(())
+}
 const STUCK_AFTER: u64 = 3600;
 /// The same where these checks fail on the branch it goes to as well. Then it is no change of
 /// the loop, and nothing gets through until somebody repairs it.
@@ -124,6 +215,9 @@ enum Stage {
 #[derive(Clone, Serialize, Deserialize)]
 struct Search {
     checks: Vec<String>,
+    /// Those of ours, if the search was on this computer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    here: Vec<String>,
     /// How the log of the first one ends.
     said: String,
     /// What they had there before all of it.
@@ -162,6 +256,7 @@ impl Search {
         };
         let mut search = Self {
             checks: vec![],
+            here: vec![],
             said: String::new(),
             base: base.into(),
             steps: vec![],
@@ -211,6 +306,12 @@ struct Out {
     /// The one of our checks that it is blamed for, if that is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     check: Option<String>,
+    /// The checks that began to fail with it on this computer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    here: Vec<String>,
+    /// They fail with it beside all that goes out, too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    proven: bool,
 }
 
 impl Out {
@@ -219,6 +320,23 @@ impl Out {
         // Before `check` was written down, only the reason named it.
         let named = || self.why.starts_with(&still_fails(id));
         self.guess && self.check.as_ref().map_or_else(named, |check| check == id)
+    }
+
+    /// The first change with which this check fails here.
+    fn found(change: String, id: &str, said: &str) -> Self {
+        Self {
+            change,
+            why: format!("{id} fails here with it and not without it: {said}"),
+            guess: false,
+            check: Some(id.to_owned()),
+            here: vec![id.to_owned()],
+            proven: false,
+        }
+    }
+
+    /// Whether the same check began to fail with another one.
+    fn shares(&self, other: &Self) -> bool {
+        self.change != other.change && self.here.iter().any(|id| other.here.contains(id))
     }
 }
 
@@ -485,7 +603,8 @@ impl Delivery {
         };
         let (waits, sent) = std::thread::scope(|scope| {
             let sent = self.last.as_ref();
-            let sent = sent.map(|(last, _)| scope.spawn(|| titles(&before(last), last)));
+            let sent = sent
+                .map(|(last, _)| crate::transport::beside(scope, || titles(&before(last), last)));
             let waits = titles(&from, "HEAD");
             (waits, sent.map(|sent| sent.join().expect("titles")))
         });
@@ -574,11 +693,11 @@ fn withdraw(q: &Queue, red: &mut Red, granted: &mut u64) -> Result<bool> {
         let Ok(entry) = q.get(job) else {
             return Ok(false);
         };
-        if !entry.waits() || entry.counted() > 0 {
+        if !entry.unbegun() {
             return Ok(false);
         }
         let budget = q.stored_snapshot(&entry)?.mission.budget;
-        if q.control(job, false).is_err() {
+        if !q.take_back(job).unwrap_or(false) {
             return Ok(false);
         }
         *granted = granted.saturating_sub(budget.into());
@@ -1040,13 +1159,25 @@ impl<'a> Hub<'a> {
             guarded.extend(full[at + 1..].iter().cloned());
             full = guarded;
         }
-        let mut command = transport::command(&full, dir, &keep.map(str::to_owned))?;
+        // GitHub too can be reached through a proxy alone.
+        let keep: Vec<_> = keep
+            .map(str::to_owned)
+            .into_iter()
+            .chain(transport::network())
+            .collect();
+        let mut command = transport::command(&full, dir, &keep)?;
         command
             .envs(transport::GUARD_ENV)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GH_PROMPT_DISABLED", "1")
             .env("NO_COLOR", "1")
             .env("GIT_ATTR_NOSYSTEM", "1");
+        let all = ABOUT.lock().unwrap_or_else(PoisonError::into_inner);
+        if argv.first() == Some(&"gh")
+            && let Some(name) = dir.ancestors().find_map(|dir| all.get(dir))
+        {
+            command.env("GH_REPO", name);
+        }
         Ok(command)
     }
     fn run(&self, argv: &[&str], input: &[u8]) -> Result<transport::Output> {
@@ -1128,6 +1259,7 @@ impl<'a> Hub<'a> {
             &["git", "fetch", "--quiet", "--no-tags", remote, &spec],
             &[],
         )?;
+        complete(&self.tree.dir, there)?;
         Ok(Some(there.into()))
     }
 
@@ -1137,8 +1269,11 @@ impl<'a> Hub<'a> {
         let name = format!("refs/heads/{branch}");
         let lease = format!("--force-with-lease={name}:{}", seen.unwrap_or_default());
         let spec = format!("{commit}:{name}");
+        // `push.followTags` and `push.recurseSubmodules` of the person would send more along.
+        let alone = ["--no-follow-tags", "--recurse-submodules=no"];
         let argv = [
             &["git", "push", "--quiet"][..],
+            &alone,
             options,
             &[&lease, &self.ship.remote, &spec],
         ];
@@ -1561,7 +1696,7 @@ impl<'a> Hub<'a> {
         // The same fails the same way. It is tried again now and then, but not each time.
         let known = d.unsent.as_ref().map(|(_, state)| state.clone());
         if let Some((at, had)) = &d.unsent
-            && store::now() < at + RETRY.as_secs()
+            && !store::went_by(*at, RETRY.as_secs(), store::now())
             && *had == state(&head)?
         {
             d.stage = Stage::Failing;
@@ -1572,6 +1707,10 @@ impl<'a> Hub<'a> {
         loop {
             let failing = self.tree.delivery_checks(&head, ids)?;
             if failing.is_empty() {
+                if self.brought_back(d)? {
+                    head = self.rest(d)?;
+                    continue;
+                }
                 return Ok(Some(head));
             }
             let fixes = failing.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
@@ -1612,12 +1751,7 @@ impl<'a> Hub<'a> {
                 let whole = self.tree.without(&base, &out)?;
                 if let Some(change) = self.culprit(&base, &whole, id)? {
                     d.out.retain(with);
-                    d.exclude(Out {
-                        change,
-                        why: format!("{id} fails here with it and not without it: {said}"),
-                        guess: false,
-                        check: Some(id.clone()),
-                    });
+                    d.exclude(Out::found(change, id, said));
                     head = self.rest(d)?;
                     continue;
                 }
@@ -1641,6 +1775,8 @@ impl<'a> Hub<'a> {
                         why: format!("{}: {said}", still_fails(id)),
                         guess: true,
                         check: Some(id.clone()),
+                        here: vec![],
+                        proven: false,
                     });
                 }
             }
@@ -1658,12 +1794,7 @@ impl<'a> Hub<'a> {
                     }
                 }
                 if let Some((id, said, change)) = hidden {
-                    d.exclude(Out {
-                        change,
-                        why: format!("{id} fails here with it and not without it: {said}"),
-                        guess: false,
-                        check: Some(id.clone()),
-                    });
+                    d.exclude(Out::found(change, id, said));
                 }
             }
             if d.out.len() == n {
@@ -1685,6 +1816,34 @@ impl<'a> Hub<'a> {
             }
             head = self.rest(d)?;
         }
+    }
+
+    /// A change that broke a check when it came can have been mended by a later one, and then
+    /// only something else breaks it now. So where several had to go for one check, each of
+    /// them has to fail it beside all that goes out. Says whether one of them came back.
+    fn brought_back(&self, d: &mut Delivery) -> Result<bool> {
+        for at in 0..d.out.len() {
+            let one = d.out[at].clone();
+            if one.here.is_empty() || one.proven {
+                continue;
+            }
+            if d.out.iter().any(|other| one.shares(other)) {
+                let others = d.out.iter().map(|out| &out.change);
+                let others: Vec<_> = others.filter(|c| **c != one.change).cloned().collect();
+                let with = self.tree.without(&self.there(), &others)?;
+                if self.tree.delivery_checks(&with, &one.here)?.is_empty() {
+                    d.out.remove(at);
+                    // They proved it without this one.
+                    for other in d.out.iter_mut().filter(|other| one.shares(other)) {
+                        other.proven = false;
+                    }
+                    return Ok(true);
+                }
+            }
+            // The only one for its check failed it when all the rest was there.
+            d.out[at].proven = true;
+        }
+        Ok(false)
     }
 
     /// The first change with which a check fails on this computer. None if it fails
@@ -1783,8 +1942,13 @@ impl<'a> Hub<'a> {
                 .find(|c| c.commit.as_deref() == Some(commit));
             // Taken back since then, also if that only goes out with the next request.
             let kept = |c: &&Change| !self.log.iter().any(|other| other.takes_back(&c.job));
-            if let Some(issue) = change.filter(kept).and_then(|c| c.issue) {
-                body.push_str(&format!("\n\nCloses #{issue}"));
+            if let Some((issue, more)) = change.filter(kept).and_then(|c| Some((c.issue?, c.more)))
+            {
+                let word = if more { "Part of" } else { "Closes" };
+                let says = format!("\n\n{word} #{issue}");
+                if !body.contains(&says) {
+                    body.push_str(&says);
+                }
             }
         }
         for (_, text) in made {
@@ -1890,7 +2054,7 @@ impl<'a> Hub<'a> {
             } else {
                 NO_CHECKS_AFTER
             };
-            return Ok(store::now() >= since + wait);
+            return Ok(store::went_by(since, wait, store::now()));
         }
         let excused = |run: &Value| seen.excused.iter().any(|id| run[0] == *id);
         Ok(runs.iter().all(|run| run[1] == "completed" || excused(run)))
@@ -1927,7 +2091,7 @@ impl<'a> Hub<'a> {
             ..self.tree.clone()
         };
         let head = d.commit.clone();
-        Ok(Some(std::thread::spawn(move || {
+        Ok(Some(crate::transport::apart(move || {
             let mut line = search.line(&tree, &head)?;
             let mut fails = |search: &mut Search, n: usize| {
                 let state = search.state(&tree, &mut line, n)?;
@@ -1946,6 +2110,7 @@ impl<'a> Hub<'a> {
                     search.low = at + 1;
                 }
             }
+            search.here = ids;
             // Without any change it can be this computer that is to blame.
             Ok((search.high > 0).then_some(search))
         })))
@@ -1965,11 +2130,16 @@ impl<'a> Hub<'a> {
         Ok((base, bad))
     }
 
-    /// The names of the checks that failed on this commit, one in each line.
+    /// The names of the checks that failed on this commit, one in each line. Some say so as a
+    /// status of the commit.
     pub(super) fn fails_on(&self, commit: &str) -> Result<String> {
-        let path = format!("repos/{{owner}}/{{repo}}/commits/{commit}/check-runs?per_page=100");
-        let red = ".check_runs[] | select(.conclusion == \"failure\") | .name";
-        self.text(&["gh", "api", &path, "--paginate", "--jq", red], &[])
+        let failed = |what: &str, red: &str| {
+            let path = format!("repos/{{owner}}/{{repo}}/commits/{commit}/{what}?per_page=100");
+            self.text(&["gh", "api", &path, "--paginate", "--jq", red], &[])
+        };
+        let runs = ".check_runs[] | select(.conclusion == \"failure\") | .name";
+        let said = ".statuses[] | select(.state == \"failure\" or .state == \"error\") | .context";
+        Ok(failed("check-runs", runs)? + "\n" + &failed("status", said)?)
     }
 
     /// Whether the open request failed for so long that one repair of all of it is due.
@@ -2014,6 +2184,8 @@ impl<'a> Hub<'a> {
                         why: why(named(check), &said),
                         guess: true,
                         check: id,
+                        here: vec![],
+                        proven: false,
                     });
                 }
             }
@@ -2033,8 +2205,8 @@ impl<'a> Hub<'a> {
             let ids = d.red.as_ref().map(|r| r.ids.as_slice()).unwrap_or_default();
             let ids = checks::mends(&self.tree.dir, ids)?;
             let (tree, commit) = (self.tree.clone(), d.commit.clone());
-            let run =
-                (!ids.is_empty()).then(|| std::thread::spawn(move || tree.mended(&commit, &ids)));
+            let run = (!ids.is_empty())
+                .then(|| crate::transport::apart(move || tree.mended(&commit, &ids)));
             watch.mend = Some((d.commit.clone(), run));
         }
         let run = watch.mend.as_mut().and_then(|(_, run)| run.take());
@@ -2155,7 +2327,7 @@ impl<'a> Hub<'a> {
             return Ok(());
         }
         let why = why(&failed, &search.said);
-        let base = search.base.clone();
+        let (base, here) = (search.base.clone(), search.here.clone());
         let made = self.tree.every(&format!("{base}..{}", d.commit))?;
         // What was put on last to get there, or nothing.
         let mut line = search.line(self.tree, &d.commit)?;
@@ -2175,6 +2347,8 @@ impl<'a> Hub<'a> {
             why,
             guess: false,
             check: None,
+            here,
+            proven: false,
         };
         self.leave(d, vec![out])
     }
@@ -2240,6 +2414,11 @@ impl<'a> Hub<'a> {
 
     /// What the checks say about the branch that requests go to. None while they say nothing.
     pub(super) fn checked_there(&self) -> Result<Option<There>> {
+        Ok(self.answers_there()?.0)
+    }
+
+    /// The same, and the checks that run there now and never ended on one of these commits.
+    pub(super) fn answers_there(&self) -> Result<(Option<There>, BTreeSet<String>)> {
         let range = ["rev-list", "--first-parent", "--max-count=10"];
         let made = self.tree.text(&[&range[..], &[&self.there()]].concat())?;
         let made: Vec<_> = made.lines().collect();
@@ -2282,19 +2461,22 @@ impl<'a> Hub<'a> {
                 break;
             }
         }
+        let mut open = waits.clone();
+        open.retain(|name| !last.contains_key(name));
         if last.is_empty() {
-            return Ok(None);
+            return Ok((None, open));
         }
         last.retain(|_, (_, run)| failed(run));
         let Some(head) = last.values().map(|(at, _)| *at).min() else {
-            return Ok(Some(There::Passes));
+            return Ok((Some(There::Passes), open));
         };
-        Ok(Some(There::Fails {
+        let fails = There::Fails {
             head: made[head].into(),
             base: made[base].into(),
             waits: last.keys().any(|name| waits.contains(name)),
             bad: last.into_values().map(|(_, run)| run).collect(),
-        }))
+        };
+        Ok((Some(fails), open))
     }
 
     /// Look whether what they have there fails its checks. Often a part repairs that, or a
@@ -2736,7 +2918,7 @@ impl<'a> Hub<'a> {
                 watch.all.get_or_insert_with(|| {
                     let sent = d.commit.clone();
                     let run = move || Ok(tree.failing(&sent, &[])?.is_empty());
-                    (d.commit.clone(), std::thread::spawn(run))
+                    (d.commit.clone(), crate::transport::apart(run))
                 });
             }
             return Ok(None);
@@ -2890,7 +3072,7 @@ impl<'a> Hub<'a> {
         // It can hand a job to this factory, whatever `spool` its path has.
         command.env("SPOOL_BIN", crate::upkeep::spool()?);
         let log = fs::File::create(dir.join("shipped.log"))?;
-        Ok(std::thread::spawn(move || {
+        Ok(crate::transport::apart(move || {
             transport::run_logged(command, THEN_MS, log)
         }))
     }
@@ -2906,7 +3088,9 @@ fn ended(d: &mut Delivery, dir: &Path, watch: &mut Watch) {
         d.then = d.then.take().filter(|next| *next != commit);
         d.released = Some(commit.clone());
         d.last = Some((commit, store::now()));
-        d.why = None;
+        // A step of the delivery can have failed meanwhile, and that stands.
+        let failed = d.failed.as_ref().filter(|_| d.stuck);
+        d.why = failed.map(|(_, said)| said.clone());
         d.fails = false;
     } else {
         let log = dir.join("shipped.log");
@@ -3055,8 +3239,12 @@ pub fn anew(
 /// Look again right when an agent is due for it, and not up to five minutes later.
 fn sooner(next: &mut Option<Instant>, red: Option<&Red>) {
     let red = red.filter(|red| red.repair.is_none());
-    let left = red.map(|red| (red.since + STUCK_THERE_TOO + 1).saturating_sub(store::now()));
-    if let Some(left) = left.filter(|left| *left > 0) {
+    let left = |red: &Red| {
+        let due = [STUCK_THERE_TOO, STUCK_AFTER].map(|after| red.since + after + 1);
+        let now = store::now();
+        due.into_iter().find(|due| *due > now).map(|due| due - now)
+    };
+    if let Some(left) = red.and_then(left) {
         let due = Instant::now() + Duration::from_secs(left);
         *next = next.map(|next| next.min(due));
     }
@@ -3139,7 +3327,7 @@ pub fn step(
                 || old
                 || failing && (new || behind)
                 || new && d.theirs.as_ref().is_some_and(Red::mended)
-                || new && store::now() >= d.at + ship.every_minutes * 60
+                || new && store::went_by(d.at, ship.every_minutes * 60, store::now())
             {
                 hub.send(&mut d)?;
             } else if failing {
@@ -3172,7 +3360,7 @@ pub fn step(
                 // Whoever has a file that the log names is asked to make it right,
                 // and without a name whoever changed the project last.
                 let told = program.areas.iter().filter(|a| {
-                    let mut files = a.files.iter().chain(&a.tests);
+                    let mut files = a.own();
                     files.any(|f| mentions(&log, f))
                 });
                 let landed = |a: &&super::Area| {
@@ -3258,6 +3446,38 @@ pub fn step(
 mod tests {
     use super::*;
 
+    /// `gh` would take the project that the fork came from.
+    #[test]
+    fn what_gh_is_asked_in_a_fork_is_about_the_fork() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let tree = dir.path().join("tree");
+        fs::create_dir(&tree)?;
+        let git = |args: &[&str]| transport::project_git(&tree, args, &[], None);
+        git(&["init", "-q"])?;
+        git(&["remote", "add", "origin", "git@github.com:ann/app.git"])?;
+        git(&["remote", "add", "upstream", "https://github.com/acme/app"])?;
+        let told = |dir: &Path, tool: &str| -> Result<Option<String>> {
+            let command = Hub::command(dir, &[tool, "--version"])?;
+            let mut all = command.get_envs();
+            let name = all.find(|(name, _)| *name == "GH_REPO");
+            Ok(name.and_then(|(_, value)| Some(value?.to_str()?.to_owned())))
+        };
+        assert_eq!(told(&tree, "gh")?, None);
+        goes_to(&tree, "origin")?;
+        assert_eq!(told(&tree, "gh")?.as_deref(), Some("ann/app"));
+        // Other worktrees of the loop lie beside it.
+        let beside = told(&dir.path().join("other"), "gh")?;
+        assert_eq!(beside.as_deref(), Some("ann/app"));
+        assert_eq!(told(&tree, "git")?, None);
+        goes_to(&tree, "upstream")?;
+        assert_eq!(told(&tree, "gh")?.as_deref(), Some("acme/app"));
+        // Nobody knows what another host stands for.
+        git(&["remote", "set-url", "origin", "hub:ann/app"])?;
+        goes_to(&tree, "origin")?;
+        assert_eq!(told(&tree, "gh")?, None);
+        Ok(())
+    }
+
     #[test]
     fn a_pass_in_another_failed_job_does_not_erase_a_failure() {
         let linux = "Linux 1\tcheck\t2026-01-01T12:00:00.1Z ✗ engine/a 1.0 s\n\
@@ -3278,6 +3498,20 @@ mod tests {
     }
 
     #[test]
+    fn a_release_that_ends_well_keeps_what_a_failed_step_said() {
+        let mut watch = Watch::default();
+        let mut d = Delivery::default();
+        for stuck in [true, false] {
+            d.failed(&anyhow::anyhow!("GitHub gives no answer"));
+            d.stuck = stuck;
+            let run = thread::spawn(|| Ok(true));
+            watch.then = Some(("commit".into(), run));
+            ended(&mut d, Path::new("."), &mut watch);
+            assert_eq!(d.why.is_some(), stuck);
+        }
+    }
+
+    #[test]
     fn a_failure_is_looked_at_again_right_when_an_agent_is_due_for_it() {
         let next = |ago: u64, asked: bool| {
             let mut next = Some(Instant::now() + RETRY);
@@ -3292,6 +3526,8 @@ mod tests {
         };
         assert!(next(590, false) <= 11);
         assert!(next(400, false) >= 199);
+        // Without the same failure there, it is due after an hour.
+        assert!(next(3590, false) <= 11);
         // It is too early, over already, or somebody is asked.
         for (ago, asked) in [(10, false), (700, false), (590, true)] {
             assert!(next(ago, asked) >= RETRY.as_secs() - 1);

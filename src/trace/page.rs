@@ -164,6 +164,7 @@ fn says(event: &Value) -> Option<String> {
             "Nobody is left to ask. It can go on when an agent answers again, or after a while"
                 .into()
         }
+        crate::store::RETRY if detail["found"] == true => "Its agent is there again".into(),
         crate::store::RETRY => "Somebody wants it tried again".into(),
         "worker_recovered" => "It goes on".into(),
         "unavailable" => {

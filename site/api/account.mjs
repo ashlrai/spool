@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fail, json } from '../lib/cloud.mjs'
-import { checkQuota, currentSession, pricingOf, readEntitlement, subscribed, withinGrace } from '../lib/account.mjs'
+import { checkQuota, currentSession, graceSeconds, mayBuy, pricingOf, readEntitlement, subscribed, withinGrace } from '../lib/account.mjs'
 import { guard, runtime } from '../lib/runtime.mjs'
 import { leaseOf } from './cloud/state.mjs'
 
@@ -48,21 +48,23 @@ function includedOf(plan) {
 // Match adapters/cloud_onboarding_state.py. The API stores no repository installation, so that step is left out.
 const STARTED = new Set(['running', 'done', 'verified'])
 
-// The default grace a failed payment keeps before a factory is cut off, matching site/api/cloud/lease.mjs.
-const PAST_DUE_GRACE = 259200
 // A paid period ending inside this window is worth warning about.
 const PERIOD_ENDING = 72 * 3600
 
 /** Payment and renewal warnings from the stored entitlement. `at` is the moment that matters; Stripe ids stay out. */
-function billingNotices(row, now) {
+function billingNotices(row, now, env) {
   if (!row) return []
   const until = Number(row.until_at) || 0
   switch (row.status) {
     case 'past_due': {
-      const graceEnd = until > 0 ? until + PAST_DUE_GRACE : null
+      const graceEnd = until > 0 ? until + graceSeconds(env) : null
       const kind = graceEnd !== null && now >= graceEnd ? 'payment_grace_ended' : 'payment_failed'
       return [{ kind, action: 'payment_method', at: graceEnd }]
     }
+    case 'unpaid':
+      return [{ kind: 'payment_grace_ended', action: 'payment_method', at: null }]
+    case 'paused':
+      return [{ kind: 'subscription_paused', action: 'manage', at: null }]
     case 'incomplete':
       return [{ kind: 'payment_incomplete', action: 'manage', at: null }]
     case 'canceled':
@@ -90,7 +92,7 @@ function jobStarted(body) {
   } catch { return false }
 }
 
-async function onboardingState(store, userId, entitlement, factories, hosted, row, env) {
+async function onboardingState(store, userId, entitlement, factories, hosted, row, env, open) {
   const completed = ['sign_in']
   // A failed payment inside its grace period keeps the lease, so it keeps the setup steps too.
   const eligible = entitlement.status === 'active' || entitlement.status === 'trialing'
@@ -102,13 +104,14 @@ async function onboardingState(store, userId, entitlement, factories, hosted, ro
       next: waiting ? 'waiting_for_payment' : 'choose_plan',
       explanation: waiting
         ? 'Your payment is not confirmed yet. This usually takes a minute, and you need not pay again.'
-        : 'Choose a plan with a hosted factory. It keeps working when your computer is off.',
+        : open ? 'Choose a plan with a hosted factory. It keeps working when your computer is off.'
+          : 'Spool Cloud is a private beta, and you cannot buy a plan yet.',
     }
   }
   completed.push('choose_plan')
   if (!factories.length) return {
     completed, next: 'create_factory',
-    explanation: 'Create a hosted factory, or link the one on your computer. You need no computer for a hosted one.',
+    explanation: 'Link the factory on your computer. Run spool cloud login there, then spool cloud link in its folder.',
   }
   completed.push('create_factory')
   const rows = await Promise.all(factories.map(({ factory_id }) => store.checkpointOf(userId, factory_id)))
@@ -144,6 +147,7 @@ export function handler(options = {}) {
     const config = options.pricing ?? rawConfig({ env: ctx.env, read: options.read })
     const byId = new Map((config?.plans ?? []).map(item => [item.id, item]))
     const billed = Boolean(config?.byo_compute_billed)
+    const open = mayBuy(current.user, ctx.env)
     // The catalog flag wins; without a catalog the adapter rule holds: every plan but local hosts one.
     const hosted = byId.get(entitlement.planId)?.hosted_factory ?? plan?.hosted_factory
       ?? (entitlement.planId != null && entitlement.planId !== 'local')
@@ -157,7 +161,7 @@ export function handler(options = {}) {
           id: item.id,
           name: item.name,
           price: item.price,
-          paid: Boolean(item.stripePriceId),
+          paid: open && Boolean(item.stripePriceId),
           monthly: priceText(source, 'monthly'),
           annual: priceText(source, 'annual'),
           per_seat: Boolean(source.per_seat ?? source.perSeat),
@@ -166,8 +170,8 @@ export function handler(options = {}) {
           included: includedOf(source),
           failover: Boolean(source.failover),
           checkout_available: {
-            month: Boolean(item.checkout) && Boolean(item.prices?.month),
-            year: Boolean(item.checkout) && Boolean(item.prices?.year),
+            month: open && Boolean(item.checkout) && Boolean(item.prices?.month),
+            year: open && Boolean(item.checkout) && Boolean(item.prices?.year),
           },
           byo_compute_billed: billed,
         }
@@ -175,8 +179,8 @@ export function handler(options = {}) {
       byo_compute_billed: billed,
       factories: factories.map(({ factory_id }) => ({ id: factory_id, name: factory_id })),
       quotas,
-      billing_notices: billingNotices(row, Math.floor(ctx.now() / 1000)),
-      onboarding: await onboardingState(ctx.store, userId, entitlement, factories, hosted, row, ctx.env),
+      billing_notices: billingNotices(row, Math.floor(ctx.now() / 1000), ctx.env),
+      onboarding: await onboardingState(ctx.store, userId, entitlement, factories, hosted, row, ctx.env, open),
     })
   }
 }

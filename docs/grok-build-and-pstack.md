@@ -53,6 +53,46 @@ The current [persistent-agent table](persistent-agents.md#what-each-one-needs)
 has no attributed public contribution for Grok Bot. That is not proof that it has
 never been used.
 
+## Keep account balances separate
+
+Grok Build and Grok Bot can show different limits. Check which plan and account
+the reading belongs to before giving any of it to Spool.
+
+| Plan or meter | What the provider reports |
+| --- | --- |
+| Legacy Grok Build Team | A first-party model pool and an Other Models pool for each paid seat. Both reset with the monthly team billing cycle, not with the Bot's week. |
+| Legacy Grok Bot | Its own weekly allowance on the Grok Build account, shown under **Settings → Usage & billing**. Linking an eligible personal plan grants the larger allowance, not the sum of both plans. |
+| The X Subscription | A single weekly first-party allowance for each paid seat, shared across the eligible Grok apps, Build and Bot. Third-party model costs are separate. |
+| Additional usage or credit | The provider may show extra charges, a cap, or a prepaid balance and its expiry. None is another included allowance. A credit balance does not say it may be used with additional usage disabled. |
+
+See [legacy plans](https://docs.grok.com/build/agents-window/account/pricing/legacy-cursor-plans),
+[team pricing](https://docs.grok.com/build/agents-window/account/teams/pricing),
+[usage and limits](https://docs.grok.com/build/agents-window/help/models-and-usage/usage-limits)
+and the [Bot FAQ](https://docs.grok.com/grok-bot/faq). The
+[Bot account menu](https://docs.grok.com/grok-bot/settings-and-notifications)
+can switch between saved accounts; that does not change which account the CLI
+or another connected app uses.
+
+Use the [second-account setup](providers.md#see-who-is-signed-in) for truly
+independent subscriptions. Spool's current [terminal reader](usage.md#grok-and-devin-max)
+expects a weekly limit with a reset time. Its [browser reading](browser.md)
+expects the weekly included meter and the named account on the exact usage page.
+Neither reads every legacy Team balance, Bot allowance or promotional credit.
+The CLI inventory can discover a usage JSON option, but does not interpret an
+unknown schema as a plan balance. Leave unrecognized or missing readings unknown.
+Keep the provider's reset date as a date when no time is given; don't make up an
+exact reset hour or assume a window has refreshed.
+
+The official [Team Admin API](https://docs.grok.com/build/agents-window/account/teams/admin-api)
+documents per-member spend and current-cycle percentage fields, with historical
+or custom windows omitting the live percentages. Its usage events can report
+spend by product; those are not Bot weekly allowance readings or proof of a
+remaining promotional grant. They also do not establish that a particular CLI
+or Bot uses the member whose spend appears in the report. Spool does not have
+a Team Admin API allowance collector here. Do not treat a team spend report,
+a free-looking model, or a saved account label as permission to spend.
+Keep additional usage off unless you explicitly intend to pay for it.
+
 ## What pstack teaches
 
 Lauren Tan's [upstream pstack guide](https://github.com/cursor/plugins/blob/main/pstack/docs/guide/README.md)

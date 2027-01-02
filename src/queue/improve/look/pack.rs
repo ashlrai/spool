@@ -36,6 +36,8 @@ pub(in crate::queue::improve) fn request_bytes(
         writable,
         briefs: &[],
         feedback: feedback_text,
+        attempts: &[],
+        unfinished: None,
         timeout_ms,
     };
     let mut count = ByteCount(0);
@@ -202,6 +204,8 @@ mod tests {
             writable: &writable,
             briefs: &[],
             feedback: &feedback,
+            attempts: &[],
+            unfinished: None,
             timeout_ms: 1000,
         })?;
         assert!(BUILT_VECTOR.replace(false));
@@ -230,6 +234,8 @@ mod tests {
                 writable: &writable,
                 briefs: &[],
                 feedback: "",
+                attempts: &[],
+                unfinished: None,
                 timeout_ms: 1000,
             })?;
             assert_eq!(bytes, wire.len());

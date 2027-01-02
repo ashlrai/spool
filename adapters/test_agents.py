@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -221,6 +222,54 @@ class LinesTests(Desk):
                 self.assertLessEqual(len(reply["brief"].encode()), 4096)
 
 
+class OpenClawTests(Desk):
+    """It prints one object when it is done, over many lines."""
+
+    def told(self, do=FIX, code=0, indent=2, **said):
+        end = dict(dict(ok=True, status="ok", final="Fixed the sum.", payloads=[dict(text="Fixed the sum.", mediaUrl=None)], model="gpt-9", provider="openai",
+                        usage=dict(usageReport=dict(state="available"), input=6100, output=80, cacheTelemetry=dict(state="available"), cacheRead=4000, cacheWrite=0, total=10180)), **said)
+        self.program("openclaw", f"#!PYTHON\nimport json, pathlib, sys\n{do}\nprint({json.dumps(end, indent=indent)!r})\nsys.exit({code})\n")
+        row = TABLE["openclaw"]
+        return self.worker(do="", provider=row["kind"], program=(row["program"], *row["args"]))
+
+    def test_its_model_and_its_tokens_are_read(self):
+        for indent in 2, None:
+            done = self.told(indent=indent)
+            self.assertEqual(json.loads(done.stdout), dict(brief="Fixed the sum.", edits={"sum.py": "a + b\n"}, tokens=10180))
+            rows = [json.loads(line) for line in done.stderr.splitlines()]
+            self.assertEqual([row["used"] for row in rows if "used" in row], [[dict(model="gpt-9", input=6100, cached=4000, written=0, output=80)]])
+            self.assertIn("gpt-9", [row["model"] for row in rows if "model" in row])
+        # It can leave them out.
+        for left_out in dict(usage=None), dict(usage=dict(usageReport=dict(state="missing"))), dict(model=None, provider=None, usage={}):
+            done = self.told(**left_out)
+            self.assertEqual(json.loads(done.stdout), dict(brief="Fixed the sum.", edits={"sum.py": "a + b\n"}), left_out)
+
+    def test_why_it_ended_without_an_answer(self):
+        bill = "\u26a0\ufe0f openai (gpt-9) returned a billing error \u2014 check your account's balance and usage limits before trying again.\n\nError details: PRIVATE"
+        slow = "\u26a0\ufe0f openai (gpt-9) is rate-limited. The provider says to retry in 60 minutes (Jan 2, 2027, 6:36 AM UTC).\n\nError details: PRIVATE; Retry-After: 3600 seconds"
+        for message, code, stage in (
+            (bill, 75, None), (slow, 75, None),
+            ("The model provider rejected your API key. Check or replace the key OpenClaw uses.", 68, "signed_out"),
+            ("This model was not found. Choose another model in the OpenClaw app.", 68, "no_model"),
+            ("The run broke. PRIVATE", 68, "transport"),
+        ):
+            with self.subTest(message):
+                before = int(time.time())
+                done = self.told("", 1, ok=False, status="error", final="", payloads=[], model=None, provider=None, usage=None,
+                                 error=dict(message=message, kind="exception"))
+                said = json.loads(done.stdout)
+                self.assertEqual((done.returncode, said.get("stage")), (code, stage), done.stderr)
+                self.assertEqual(said.get("resets_at", before + 3600) - before - 3600 in range(60), True)
+                self.assertEqual("resets_at" in said, message == slow)
+                self.assertNotIn("PRIVATE", done.stdout + done.stderr)
+
+    def test_an_answer_that_is_an_object_of_its_own_stays_an_answer(self):
+        said = '{\n  "final": 4\n}'
+        self.program("openclaw", f"#!PYTHON\nimport pathlib\n{FIX}\nprint({said!r})\n")
+        code, reply = self.work("", provider="command", program=("openclaw", "{prompt}"))
+        self.assertEqual((code, reply["brief"]), (0, said))
+
+
 class MuseTests(Desk):
     def muse(self, do, *words):
         self.program("muse", MUSE)
@@ -271,7 +320,7 @@ say("something/new", more=1)
         self.program("muse", """#!/bin/sh
 [ "$1" = --version ] && echo "Muse Code 1.5.2 (abc)" && exit
 echo OK > answer.txt
-echo '{"method":"item/completed","params":{"item":{"kind":"agentMessage","text":"Done in '$HOME'/x for me@example.com."}}}'
+echo '{"method":"item/completed","params":{"item":{"kind":"agentMessage","text":"Done in '$HOME'/x, /Users/ann/bin, /home/ben/lib and '$PWD' for me@example.com."}}}'
 echo '{"method":"session/tokenUsage","params":{"modelId":"muse-spark-1.3","viewCursor":"1","promptTokens":7,"usage":{"cachedTokens":0,"outputTokens":2,"reasoningTokens":0}}}'
 echo '{"method":"turn/completed","params":{"terminal":"completed"}}'
 """)
@@ -279,11 +328,12 @@ echo '{"method":"turn/completed","params":{"terminal":"completed"}}'
             (self.home / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / name, self.home / name)
         (self.home / ".config" / "muse").mkdir(parents=True)
-        env = dict(HOME=str(self.home), PATH=f"{self.kept}:{self.path}")
+        # With a temporary folder of its own, as on a Mac, the worker still works below /tmp.
+        env = dict(HOME=str(self.home), PATH=f"{self.kept}:{self.path}", TMPDIR="/var/tmp")
         done = subprocess.run([sys.executable, self.home / "adapters/agents/record.py", "muse"], env=env, capture_output=True, text=True)
         self.assertIn("Muse Code 1.5.2 did it", done.stdout, done.stderr)
         kept = json.loads((self.home / "adapters/agents/muse.json").read_text())
-        self.assertEqual(kept["expect"], {"model": "muse-spark-1.3", "said": "Done in ~/x for someone.", "tokens": 9})
+        self.assertEqual(kept["expect"], {"model": "muse-spark-1.3", "said": "Done in ~/x, ~/bin, ~/lib and ~/t/project for someone.", "tokens": 9})
         table = (self.home / "adapters/agents.json").read_text()
         self.assertEqual({row["id"]: row for row in json.loads(table)}["muse"], {**TABLE["muse"], "tried": "1.5.2"})
         self.assertEqual(len(table.splitlines()), len((ROOT / "adapters/agents.json").read_text().splitlines()))

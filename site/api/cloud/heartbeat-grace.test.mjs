@@ -48,6 +48,12 @@ test('a factory that asks is told when its payment grace period ends', async t =
   const stopped = {ok: true, factory_id, control: {action: 'checkpoint_and_stop', reason: 'past_due'}}
   assert.deepEqual(await respond({factory_id, epoch: 2, warn: true}), [200, stopped])
 
+  // The lease is refused for these two, so the factory hears to stop.
+  for (const status of ['unpaid', 'paused']) {
+    await store.saveEntitlement({user_id, plan: 'pro', status, until_at: now + 86400})
+    assert.deepEqual(await respond({factory_id, epoch: 2, warn: true}), [200, stopped], status)
+  }
+
   // Asking does not warn for other states.
   await store.saveEntitlement({user_id, plan: 'pro', status: 'active'})
   assert.deepEqual(await respond({factory_id, epoch: 2, warn: true}), [200, {ok: true, factory_id}])

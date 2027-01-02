@@ -382,12 +382,18 @@ spool prove --original ../before --test-file test_app.py -- python3 -m unittest
 In Rust, tests often stand in the source file. Name that file. Of what is in it, only the
 items under `#[cfg(test)]` stay, and its code is put back as it was.
 
-The folder before the change needs its packages too. If it lacks some that the changed one
-has, and the tests fail there even with the change in it, Spool says so and calls nothing
-proven. `--failing` is for tests that fail before the change already: it needs no new one
-then. `--shorter` in place of the test files asks for less code. It counts neither what a
-tool put into the folder nor what a link names, and it refuses a change to a test, also to
-one that stands beside the code.
+The tests run without the change in a copy, so they can also fail for want of packages, of a
+submodule or of something beside the folder. Spool puts the change into that copy as well. If
+they fail even then, it says so and calls nothing proven.
+
+`--failing` is for tests that fail before the change already: it needs no new one then.
+`--planted` is for the first tests of code that stays as it is. Spool puts small faults into
+the files of the folder, one at a time, such as a comparison turned round, and the tests have
+to fail for at least half of them. In Rust you can name the source, if only its tests are new.
+It needs `--project`.
+`--shorter` in place of the test files asks for less code. It counts neither what a tool put
+into the folder, nor what Git leaves out, nor what a link names. It refuses a change to a
+test, also to one that stands beside the code, and a file of the tests that lost a line.
 
 If the folder holds only a few files of a larger project, `--part` runs the tests without the
 change on the same few, because another test of the project can fail for reasons of its own. A job
@@ -423,10 +429,11 @@ a job, one at a time. If you edit the mission, you have to approve it again.
 With the same permission, an [offer](offers.md) whose page no longer shows the same amounts
 becomes a job too. An agent gets the text of that page and may change only the row of that
 offer in `docs/offers.md`. A program checks that no other line changed, that no link came in
-and that the page shows each new number. Whether the words under For and You give are right, no
-program can tell, so read the change before you take it. The same change is tried once, and what an agent
-could not solve stays in `spool offers` for you, until the day under Until has passed. Look at
-that day yourself, because no job may change it.
+and that the page shows each new word and number. Whether they are put together rightly, no
+program can tell, so read the change before you take it. The same change is tried once, and what
+an agent could not solve stays in `spool offers` for you, until the day under Until has passed.
+Look at that day and at what the offer takes from you, under You give, yourself. No job may
+change these two.
 
 ## Why this is safe
 

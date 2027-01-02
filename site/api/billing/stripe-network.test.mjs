@@ -7,7 +7,7 @@ import { handler as checkout } from './checkout.mjs'
 
 const env = {
   SESSION_SECRET: 'test'.repeat(8), SPOOL_TEST_STORE: 'memory',
-  STRIPE_SECRET_KEY: 'test', STRIPE_PRICE_PRO_ANNUAL: 'price_pro_year',
+  SPOOL_CLOUD_CHECKOUT: 'open', STRIPE_SECRET_KEY: 'test', STRIPE_PRICE_PRO_ANNUAL: 'price_pro_year',
 }
 const pricing = {
   defaultPlan: 'free',

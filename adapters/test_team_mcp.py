@@ -170,6 +170,14 @@ class Wire(unittest.TestCase):
         self.native.call.assert_not_called()
         m.source_map({"src/git.txt": "", "git~10": ""})
 
+    def test_proposal_paths_cannot_hide_git_on_hfs(self):
+        for mark in "\u200c\u200d\u206a\u206b\u206c\u206d\u206e\u206f\ufeff":
+            with self.subTest(mark=mark), self.assertRaises(ValueError):
+                m.source_map({f"src/.g{mark}it/config": "new"})
+        edits = {"src/a\u200db.txt": "\ufeffnew"}
+        _, body = m.arguments("spool_proposal_submit", dict(request_sha256=SCOPE, edits=edits), "alice", "repair")
+        self.assertEqual(m.decode(body)["edits"], edits)
+
     def test_proposal_paths_reject_equivalent_unicode_spellings(self):
         self.native.proposal, self.native.contribute = "repair", True
         edits = {"src/caf\u00e9": "one", "src/cafe\u0301": "two"}
@@ -177,6 +185,15 @@ class Wire(unittest.TestCase):
         self.assertTrue(refused["result"]["isError"])
         self.native.call.assert_not_called()
         m.source_map({"src/cafe": "", "src/cafe\u0301": ""})
+
+    def test_proposal_paths_cannot_use_a_file_as_a_directory(self):
+        self.native.proposal, self.native.contribute = "repair", True
+        for paths in (("src", "src/main.py"), ("src/main.py", "src-old", "SRC")):
+            edits = dict.fromkeys(paths, "new")
+            [refused] = self.exchange(proposal(1, "submit", request_sha256=SCOPE, edits=edits))
+            self.assertTrue(refused["result"]["isError"])
+        self.native.call.assert_not_called()
+        m.source_map({"src": "", "src-old/a": "", "src-old/b": ""})
 
     def test_each_edit_path_is_lowercased_once(self):
         class Counted(str):
@@ -192,6 +209,18 @@ class Wire(unittest.TestCase):
         path = Counted("src/MixedCase.txt")
         m.source_map({path: "edited"})
         self.assertEqual(path.scans, 1)
+
+    def test_ascii_proposal_paths_skip_unicode_normalization(self):
+        edits = {f"src/file{i}.py": "edited" for i in range(16)}
+        with patch.object(m.unicodedata, "normalize", wraps=m.unicodedata.normalize) as norm, \
+                patch.object(m.re, "sub", wraps=m.re.sub) as sub:
+            m.source_map(edits)
+        self.assertEqual(norm.call_count, 0)
+        self.assertEqual(sub.call_count, 0)
+        with self.assertRaises(ValueError):
+            m.source_map({"src/caf\u00e9": "a", "src/cafe\u0301": "b"})
+        with self.assertRaises(ValueError):
+            m.source_map({"src/.g\u200cit/config": "a"})
 
     def test_deep_paths_use_a_constant_number_of_regex_scans(self):
         path = "src/" + "/".join(f"part{i}" for i in range(32))
@@ -299,6 +328,21 @@ class Wire(unittest.TestCase):
                 native.call(op, {}, threading.Event())
             run.assert_not_called()
 
+    def test_native_calls_reuse_the_allowed_tool_names(self):
+        options = SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=False,
+                                  spool=sys.executable, pool=str(Path(__file__).resolve()))
+        with patch.object(m, "tools", wraps=m.tools) as catalog, patch.object(subprocess, "Popen") as run:
+            child = run.return_value
+            child.stdout.read.return_value = b"docs"
+            child.wait.return_value = child.poll.return_value = 0
+            native = m.Native(options)
+            for _ in range(12):
+                self.assertEqual(native.call("spool_docs", {}, threading.Event()), "docs")
+            with self.assertRaises(ValueError):
+                native.call("spool_team_send", {}, threading.Event())
+        self.assertEqual(catalog.call_count, 1)
+        self.assertEqual(run.call_count, 12)
+
     @unittest.skipIf(os.name == "nt", "POSIX executable fixtures")
     def test_standalone_proposal_session_rejects_misdirected_private_receipts(self):
         with tempfile.TemporaryDirectory() as td:
@@ -345,6 +389,29 @@ print(json.dumps(packet))
             self.assertTrue(failed["result"]["isError"])
             self.assertNotIn("structuredContent", failed["result"])
 
+    def test_native_finishes_writing_proposal_input_after_short_writes(self):
+        self.native = m.Native(SimpleNamespace(actor="alice", proposal="repair", expect_pool=SCOPE, contribute=True,
+                                               spool=sys.executable, pool=str(Path(__file__).resolve())))
+        fields = dict(request_sha256=SCOPE, edits={"src/a": "new"})
+        body = m.encode(dict(version=1, **fields))
+        receipt = dict(version=1, id="repair", agent="alice", request_sha256=SCOPE,
+                       submission_sha256="b" * 64, status="submitted", replayed=False)
+        written = []
+
+        def short_write(data):
+            part = bytes(data[:7])
+            written.append(part)
+            return len(part)
+
+        with patch.object(subprocess, "Popen") as run:
+            child = run.return_value
+            child.stdin.write.side_effect = short_write
+            child.stdout.read.return_value = m.encode(receipt)
+            child.wait.return_value = child.poll.return_value = 0
+            view = self.native.call("spool_proposal_submit", fields, threading.Event())
+        self.assertEqual(view, receipt)
+        self.assertEqual(b"".join(written), body)
+
     def test_each_submission_scans_its_edits_once(self):
         self.native = m.Native(SimpleNamespace(actor="alice", proposal="repair", expect_pool=SCOPE, contribute=True,
                                                spool=sys.executable, pool=str(Path(__file__).resolve())))
@@ -367,12 +434,23 @@ print(json.dumps(packet))
         # With its quotes. Windows takes 32,767 letters, so this leaves 3,000 for the paths
         # of Python, Spool and the pool, and for the options.
         lines = Path(m.__file__).read_text(encoding="utf-8").splitlines()
-        # As src/mcp.rs passes it on.
+        # src/mcp.rs leaves the comments out too, and most of the space in front of a line.
         script = "\n".join(line for line in lines if not line.lstrip().startswith("#"))
         self.assertLess(len(subprocess.list2cmdline([script]).encode("utf-16-le")) // 2, 29500)
         argv = ["python.exe", "-B", "-I", "-S", "-c", script, "--spool", "spool.exe", "--pool", "pool.json",
                 "--expect-pool", SCOPE, "--actor", "alice", "--proposal", "repair", "--contribute", "--structured"]
         self.assertLess(len(subprocess.list2cmdline(argv).encode("utf-16-le")) // 2, 32767)
+
+    def test_legacy_errors_name_the_missing_message(self):
+        initialized = dict(jsonrpc="2.0", method="notifications/initialized")
+        first, hello, pending, ready = self.exchange(
+            initialized, request(1, "tools/list", False),
+            request(2, "initialize", False, protocolVersion=m.LEGACY[0], clientInfo=CLIENT, capabilities={}),
+            request(3, "tools/list", False), initialized, request(4, "tools/list", False))
+        self.assertEqual(first, m.error(1, -32002, "Send initialize to continue."))
+        self.assertIn("result", hello)
+        self.assertEqual(pending, m.error(3, -32002, "Send notifications/initialized to continue."))
+        self.assertIn("tools", ready["result"])
 
     def test_legacy_requires_completed_initialization(self):
         for version in m.LEGACY:
@@ -490,6 +568,96 @@ print(json.dumps(packet))
         server.serve(io.BytesIO(frames(request(1, "ping"))))
         self.assertTrue(server.disconnected)
 
+    def test_public_replies_cannot_carry_control_or_bidi_marks(self):
+        self.native = m.Native(SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=False,
+                                               spool=sys.executable, pool=str(Path(__file__).resolve())))
+        for text in ("PRIVATE\x1b[0m", "PRIVATE\u202e"):
+            with patch.object(subprocess, "Popen") as run:
+                child = run.return_value
+                child.stdout.read.return_value = text.encode()
+                child.wait.return_value = child.poll.return_value = 0
+                [reply] = self.exchange(request(1, "tools/call", name="spool_docs", arguments={}))
+            self.assertTrue(reply["result"]["isError"])
+            self.assertNotIn("PRIVATE", str(reply))
+
+    def test_native_tell_errors_cannot_carry_control_or_bidi_marks(self):
+        self.native = m.Native(SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=False,
+                                               spool=sys.executable, pool=str(Path(__file__).resolve())))
+        for told in ("PRIVATE\x1b[0m", "PRIVATE\u202e", "PRIVATE\rreset", ["PRIVATE"]):
+            with patch.object(subprocess, "Popen") as run:
+                child = run.return_value
+                child.stdout.read.return_value = b""
+                child.returncode = child.wait.return_value = child.poll.return_value = 1
+
+                def fail(*args, stderr, told=told, child=child, **kwargs):
+                    stderr.write(m.encode({"tell": told}))
+                    return child
+
+                run.side_effect = fail
+                [reply] = self.exchange(call(1, "inbox"))
+            self.assertTrue(reply["result"]["isError"])
+            self.assertNotIn("PRIVATE", str(reply))
+        with patch.object(subprocess, "Popen") as run:
+            child = run.return_value
+            child.stdout.read.return_value = b""
+            child.returncode = child.wait.return_value = child.poll.return_value = 1
+            run.side_effect = lambda *args, stderr, **kwargs: (stderr.write(m.encode({"tell": "Inbox is locked."})), child)[1]
+            [reply] = self.exchange(call(1, "inbox"))
+        self.assertTrue(reply["result"]["isError"])
+        self.assertEqual(reply["result"]["content"][0]["text"], "Inbox is locked.")
+
+    def test_native_tell_errors_reject_unpaired_surrogates(self):
+        self.native = m.Native(SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=False,
+                                               spool=sys.executable, pool=str(Path(__file__).resolve())))
+        with patch.object(subprocess, "Popen") as run:
+            child = run.return_value
+            child.stdout.read.return_value = b""
+            child.returncode = child.wait.return_value = child.poll.return_value = 1
+            run.side_effect = lambda *args, stderr, **kwargs: (stderr.write(b'{"tell":"\\ud800"}'), child)[1]
+            with self.assertRaises(ValueError) as failure:
+                self.native.call("spool_team_inbox", {}, threading.Event())
+        self.assertNotIsInstance(failure.exception, m.Told)
+
+    def test_non_object_native_stderr_raises_value_error(self):
+        self.native = m.Native(SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=False,
+                                               spool=sys.executable, pool=str(Path(__file__).resolve())))
+        for payload in ([], None, "PRIVATE", 1):
+            with self.subTest(payload=payload), patch.object(subprocess, "Popen") as run:
+                child = run.return_value
+                child.stdout.read.return_value = b""
+                child.returncode = child.wait.return_value = child.poll.return_value = 1
+
+                def fail(*args, stderr, payload=payload, child=child, **kwargs):
+                    stderr.write(m.encode(payload))
+                    return child
+
+                run.side_effect = fail
+                with self.assertRaises(ValueError):
+                    self.native.call("spool_team_inbox", {}, threading.Event())
+
+    def test_missing_launch_options_name_what_is_missing(self):
+        errors = io.StringIO()
+        argv = ["team_mcp.py", "--spool", "spool"]
+        with patch.multiple(sys, argv=argv, stderr=errors), self.assertRaises(SystemExit) as exited:
+            m.main()
+        self.assertEqual(exited.exception.code, 2)
+        self.assertIn("--pool", errors.getvalue())
+        self.assertIn("required", errors.getvalue())
+
+    def test_exit_status_requires_a_flushed_reply(self):
+        argv = ["team_mcp.py", "--spool", "spool", "--pool", "pool", "--actor", "alice", "--expect-pool", SCOPE]
+        for problem in (None, BrokenPipeError("PRIVATE")):
+            source = io.BytesIO(frames(call(1, "inbox")))
+            stream, errors = Mock(), io.StringIO()
+            stream.write.side_effect = len
+            stream.flush.side_effect = problem
+            with patch.object(m, "Native", return_value=self.native), patch.multiple(
+                    sys, argv=argv, stdin=SimpleNamespace(buffer=source), stdout=SimpleNamespace(buffer=stream),
+                    stderr=errors):
+                self.assertEqual(m.main(), 1 if problem else 0)
+            stream.flush.assert_called_once_with()
+            self.assertEqual(errors.getvalue(), "Cannot write MCP output.\n" if problem else "")
+
     def test_input_failure_drains_calls_and_keeps_exception_details_private(self):
         argv = ["team_mcp.py", "--spool", "spool", "--pool", "pool", "--actor", "alice", "--expect-pool", SCOPE]
         for problem in (ConnectionResetError("PRIVATE"), ValueError("PRIVATE")):
@@ -526,6 +694,46 @@ print(json.dumps(packet))
         self.assertTrue(all(packet["result"]["isError"] for packet in replies))
         self.native.call.assert_not_called()
 
+    def test_native_closes_stderr_tempfile_when_popen_fails(self):
+        self.native = m.Native(SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=False,
+                                               spool=sys.executable, pool=str(Path(__file__).resolve())))
+        opened = []
+        real_temp = tempfile.TemporaryFile
+
+        def track_temp(*args, **kwargs):
+            handle = real_temp(*args, **kwargs)
+            opened.append(handle)
+            return handle
+
+        with patch.object(tempfile, "TemporaryFile", track_temp), \
+                patch.object(subprocess, "Popen", side_effect=OSError("boom")), \
+                self.assertRaises(OSError):
+            self.native.call("spool_docs", {}, threading.Event())
+        self.assertEqual(len(opened), 1)
+        self.assertTrue(opened[0].closed)
+
+    def test_native_timeout_starts_after_spool_starts(self):
+        self.native = m.Native(SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=False,
+                                               spool=sys.executable, pool=str(Path(__file__).resolve())))
+        events = []
+
+        def clock():
+            events.append("clock")
+            return 0.0
+
+        def start(*args, **kwargs):
+            events.append("start")
+            return child
+
+        clocked = SimpleNamespace(monotonic=clock)
+        with patch.object(m, "time", clocked), patch.object(subprocess, "Popen") as run:
+            child = run.return_value
+            child.stdout.read.return_value = b"docs"
+            child.wait.return_value = child.poll.return_value = 0
+            run.side_effect = start
+            self.assertEqual(self.native.call("spool_docs", {}, threading.Event()), "docs")
+        self.assertEqual(events[:2], ["start", "clock"])
+
     def test_a_program_that_cannot_start_does_not_mean_a_missing_page(self):
         self.native = m.Native(SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=False,
                                                spool=sys.executable, pool=str(Path(__file__).resolve())))
@@ -552,10 +760,28 @@ print(json.dumps(packet))
             request(1, "tools/list"),
             request(2, "tools/call", name="spool_docs", arguments={"find": "queue", "page": "queue"}))
         self.assertTrue(refused["result"]["isError"])
-        self.assertIn("descriptions", refused["result"]["content"][0]["text"])
+        self.assertEqual(refused["result"]["content"][0]["text"],
+                         "Invalid arguments. No call started. Check schema descriptions.")
         [docs] = [t for t in listing["result"]["tools"] if t["name"] == "spool_docs"]
         self.assertIn("not both", docs["description"])
+        self.assertEqual(docs["inputSchema"].get("maxProperties"), 1)
         self.native.call.assert_not_called()
+
+    def test_tool_schemas_reject_blank_text_and_searches(self):
+        self.native.contribute = True
+        blank = " \t\r\n"
+        listing, *refused = self.exchange(
+            request(1, "tools/list"), call(2, "send", id="x", to="bob", text=blank),
+            call(3, "remember", id="n", text=blank),
+            request(4, "tools/call", name="spool_docs", arguments={"find": blank}))
+        self.assertTrue(all(p["result"]["isError"] for p in refused))
+        self.native.call.assert_not_called()
+        fields = {t["name"]: t["inputSchema"]["properties"] for t in listing["result"]["tools"]}
+        for name, key in (("spool_team_send", "text"), ("spool_team_remember", "text"), ("spool_docs", "find")):
+            pattern = fields[name][key]["pattern"]
+            for text in ("", blank, "\u2003"):
+                self.assertNotRegex(text, pattern)
+            self.assertRegex("  shared notes\n", pattern)
 
     def test_untrusted_tool_input_stays_outside_native_args(self):
         self.native.contribute = True
@@ -600,6 +826,16 @@ print(json.dumps(packet))
         allowed = self.exchange(call(3, "ack", id=relay),
                                 call(4, "send", id="answer", to="bob", reply_to=relay, text="hi"))
         self.assertEqual([p["result"]["isError"] for p in allowed], [False] * 2)
+
+    def test_saved_text_rejects_a_carriage_return_without_a_line_feed(self):
+        row = {"id": "one", "from": "bob", "to": "alice", "at": 1, "text": "a\rb"}
+        with self.assertRaises(ValueError):
+            m.message(row, "alice")
+        note = dict(id="n", author="bob", source="local", revision=1, updated_at=1, text="a\rb",
+                    sha256=hashlib.sha256("a\rb".encode()).hexdigest())
+        with self.assertRaises(ValueError):
+            m.note(note, 1)
+        self.assertTrue(m.plain("a\r\nb", False))
 
     def test_a_mark_for_the_direction_of_a_text_does_not_close_its_page(self):
         # Marks as Hebrew and Arabic text has them, and an override from before Spool refused those.
@@ -681,6 +917,16 @@ print(json.dumps(packet))
         self.assertFalse(brief["result"]["isError"])
         self.assertEqual(wrong["error"]["code"], -32602)
 
+    def test_falsy_non_null_params_and_arguments_are_rejected(self):
+        bad = []
+        for idx, value in enumerate(([], "", 0, False), start=1):
+            bad.append(dict(jsonrpc="2.0", id=idx * 3 - 2, method="ping", params=value))
+            bad.append(request(idx * 3 - 1, "tools/list", cursor=value))
+            bad.append(request(idx * 3, "tools/call", name="spool_team_brief", arguments=value))
+        replies = self.exchange(*bad)
+        self.assertEqual([r["error"]["code"] for r in replies], [-32602] * len(bad))
+        self.native.call.assert_not_called()
+
     def test_errors_do_not_echo_exceptions_or_input(self):
         self.native.call.side_effect = RuntimeError("PRIVATE_FAILURE")
         [failure] = self.exchange(call(1, "brief", query="PRIVATE"), structured=True)
@@ -702,9 +948,12 @@ print(json.dumps(packet))
             self.assertIn("Nothing read or changed", packet["result"]["content"][0]["text"])
             self.assertNotIn("unconfirmed", packet["result"]["content"][0]["text"])
         self.assertIn("without offset or revision", page["result"]["content"][0]["text"])
-        for packet in (send, submit):
-            self.assertTrue(packet["result"]["isError"])
-            self.assertIn("unconfirmed", packet["result"]["content"][0]["text"])
+        self.assertTrue(send["result"]["isError"])
+        self.assertEqual(send["result"]["content"][0]["text"],
+                         "Team operation unconfirmed. Repeat exactly the same call. "
+                         "If it fails, ask the operator.")
+        self.assertTrue(submit["result"]["isError"])
+        self.assertIn("unconfirmed", submit["result"]["content"][0]["text"])
 
     def test_handoff_can_finish_after_stdout_closes(self):
         self.native = m.Native(SimpleNamespace(actor="alice", expect_pool=SCOPE, contribute=True,
@@ -744,6 +993,23 @@ print(json.dumps(packet))
         self.assertEqual(read, "Nothing read or changed. Spool timed out. Try again.")
         self.assertIn("unconfirmed", write)
         self.assertNotIn("Try again", write)
+
+    def test_pick_looks_up_each_field_once(self):
+        reads = []
+
+        class Counted(dict):
+            def get(self, key, default=None):
+                reads.append(key)
+                return super().get(key, default)
+
+            def __getitem__(self, key):
+                reads.append(key)
+                return super().__getitem__(key)
+
+        row = Counted(id="alice", pending=0, reporting=None, private="PRIVATE")
+        keys = ("id", "pending", "reporting", "parent")
+        self.assertEqual(m.pick(row, keys), dict(id="alice", pending=0))
+        self.assertCountEqual(reads, keys)
 
     def test_bound_native_response_projection(self):
         envelope = dict(version=1, pool_sha256=SCOPE, revision=7, agent="alice", total=1, extra="PRIVATE")
@@ -794,6 +1060,24 @@ print(json.dumps(packet))
         self.assertTrue(m.plain("é" * 2048))
         self.assertFalse(m.plain("é" * 2049))
 
+    def test_ascii_request_ids_skip_encoding_for_the_byte_limit(self):
+        class Counted(str):
+            encodes = 0
+
+            def encode(self, *args, **kwargs):
+                self.encodes += 1
+                return super().encode(*args, **kwargs)
+
+        ids = [Counted(f"req-{i}") for i in range(16)]
+        for request_id in ids:
+            self.assertTrue(m.valid_id(request_id))
+        self.assertEqual(sum(request_id.encodes for request_id in ids), 0)
+        self.assertFalse(m.valid_id(""))
+        self.assertTrue(m.valid_id("x" * 256))
+        self.assertFalse(m.valid_id("x" * 257))
+        self.assertTrue(m.valid_id("é" * 128))
+        self.assertFalse(m.valid_id("é" * 129))
+
     def test_inbox_checks_for_blank_text_without_trimming_handoffs(self):
         copied = []
 
@@ -811,6 +1095,24 @@ print(json.dumps(packet))
         for blank in ("", " \t\r\n", "\u2003"):
             with self.assertRaises(ValueError):
                 m.message(dict(messages[0], text=blank), "alice")
+
+    def test_inbox_validation_does_not_reread_id_or_reply_to(self):
+        reads = []
+
+        class Counted(dict):
+            def get(self, key, default=None):
+                reads.append(key)
+                return super().get(key, default)
+
+            def __getitem__(self, key):
+                reads.append(key)
+                return super().__getitem__(key)
+
+        messages = [Counted({"id": f"h{i}", "from": "bob", "to": "alice", "at": 1,
+                             "text": "work", "reply_to": f"q{i}"}) for i in range(16)]
+        row = dict(version=1, pool_sha256=SCOPE, revision=1, agent="alice", total=16, messages=messages)
+        self.assertEqual(m.project(row, "inbox", "alice", SCOPE, 0)["messages"], messages)
+        self.assertEqual([reads.count(key) for key in ("id", "from", "reply_to")], [32, 32, 32])
 
     def test_inbox_projection_rejects_repeated_handoff_ids(self):
         handoff = {"id": "h", "from": "bob", "to": "alice", "at": 1, "text": "work"}
@@ -833,6 +1135,17 @@ print(json.dumps(packet))
         for bad in ([], None, "ok", 1):
             with self.assertRaises(ValueError):
                 m.project(bad, "inbox", "alice", SCOPE, 0)
+
+    def test_project_rejects_non_object_team_rows(self):
+        base = dict(version=1, pool_sha256=SCOPE, revision=1, agent="alice", total=1, next_offset=None)
+        agent = dict(id="alice", role="agent", channel="local", provider="custom")
+        for bad in ([], None, "ok", 1):
+            with self.assertRaises(ValueError):
+                m.project(dict(base, messages=[bad]), "inbox", "alice", SCOPE, 0)
+            with self.assertRaises(ValueError):
+                m.project(dict(base, total=0, agents=[bad], memories=[]), "brief", "alice", SCOPE, 0)
+            with self.assertRaises(ValueError):
+                m.project(dict(base, agents=[agent], memories=[bad]), "brief", "alice", SCOPE, 0)
 
     def test_note_projection_omits_null_expires_at_and_checks_values(self):
         text = "shared note"
@@ -901,6 +1214,15 @@ print(json.dumps(packet))
                 m.message(bad, "alice")
         self.assertEqual(m.message(dict(row, id="ordinary"), "alice"), dict(row, id="ordinary"))
         self.assertEqual(m.message(dict(row, id="ordinary", relay=None), "alice"), dict(row, id="ordinary"))
+
+    def test_ordinary_inbox_messages_skip_the_relay_id_pattern_check(self):
+        messages = [{"id": f"h{i}", "from": "bob", "to": "alice", "at": 1, "text": "work"} for i in range(16)]
+        row = dict(version=1, pool_sha256=SCOPE, revision=1, agent="alice", total=16, messages=messages)
+        with patch.object(m, "matches", wraps=m.matches) as check:
+            self.assertEqual(m.project(row, "inbox", "alice", SCOPE, 0)["messages"], messages)
+        self.assertEqual(sum(1 for c in check.call_args_list if c.args[1] == m.RELAY), 0)
+        with self.assertRaises(ValueError):
+            m.message(dict(messages[0], id="relay-" + "f" * 48), "alice")
 
     def test_cannot_bind_operator_or_relative_paths(self):
         fields = dict(contribute=False, expect_pool=SCOPE, pool=str(Path(__file__).resolve()),

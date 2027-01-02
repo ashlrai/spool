@@ -13,20 +13,136 @@ function story(canvas) {
   const root = one('.story'), steps = all('.step'), holes = all('.hole'), marks = all('[data-mark]')
   const still = matchMedia('(prefers-reduced-motion: reduce)'), dark = matchMedia('(prefers-color-scheme: dark)'), small = matchMedia('(max-width: 900px)')
   const portrait = matchMedia('(orientation:portrait)')
+  const header=one('.top'),track=one('.track'),stage=one('.stage')
   const POINTS = 24, CELL = 128, ROW = 8
   const sprite = new Image(), logo = new Image(), beads = document.createElement('canvas')
   let films = [], fresh = [], ctx = canvas.getContext('2d'), W, H, wide, whole, color, tools, groups, spots = [], hot = -1, asked = 0, seed
   let calm = still.matches, mapVisible = false, continuous = false
   const seen = new Set()
-  const caption = document.createElement('p'); caption.className='stage-caption'; caption.hidden=true; canvas.after(caption)
-  Object.assign(caption.style,{position:'absolute',top:'100%',width:'100%',padding:'8px',background:'var(--paper)',textAlign:'center'})
+  const caption=document.createElement('div'), title=document.createElement('h2'), copy=document.createElement('p')
+  caption.className='stage-caption'; caption.hidden=true; caption.append(title,copy); canvas.after(caption)
+  const scene=document.createElement('div');scene.className='stage-visual';scene.style.display='contents';canvas.before(scene);scene.append(canvas)
+  let fullStage=0,fullRail=0,fullScene=0,fullCard=0
+  Object.assign(caption.style,{padding:'0 20px 12px',background:'var(--paper)'})
+  Object.assign(title.style,{fontSize:'clamp(26px,7.1vw,36px)',lineHeight:'1.08',marginBottom:'8px'})
+  Object.assign(copy.style,{fontSize:'clamp(16px,4.25vw,19px)',lineHeight:'1.4'})
+  const wash=document.createElement('div'), leaving=document.createElement('div')
+  const oldTitle=title.cloneNode(false), oldCopy=copy.cloneNode(false)
+  wash.className='caption-wash';leaving.className='caption-flight';leaving.setAttribute('aria-hidden','true')
+  Object.assign(wash.style,{position:'absolute',inset:'0',borderRadius:'inherit',background:'var(--wash)',pointerEvents:'none'})
+  Object.assign(leaving.style,{position:'absolute',inset:'18px 14px',display:'none',alignContent:'center',pointerEvents:'none'})
+  for(const line of [title,copy])line.style.position='relative'
+  leaving.append(oldTitle,oldCopy);caption.prepend(wash);caption.append(leaving)
+  let flightKey='', incoming=[], outgoing=[]
+  const words=steps.map(step=>[one('h1,h2',step),one('p',step)])
+  const mapDetails=one('details',steps[1]), nightDetails=one('details',steps[2])
+  const evidence=[...all(':scope > p',steps[2]).slice(1),one('.key',steps[2])]
+  const detailsTitle=document.createElement('h3')
+  detailsTitle.textContent='Story details';detailsTitle.hidden=true
+  Object.assign(detailsTitle.style,{fontSize:'21px',margin:'0 0 8px'})
+  mapDetails.before(detailsTitle)
+  let compact=false, compactExtra=0
+  function compactChapters(active) {
+    if (compact===active) return
+    const before=root.getBoundingClientRect().height, focus=document.activeElement
+    // Keep the real, accessible narrative once in the DOM. Active mobile
+    // readers already saw its visual captions; the evidence remains at hand.
+    for (const row of words.slice(1)) for (const el of row)
+      Object.assign(el.style,{position:active?'absolute':'',width:active?'1px':'',height:active?'1px':'',overflow:active?'hidden':'',clipPath:active?'inset(50%)':'',whiteSpace:active?'nowrap':'',margin:active?'0':''})
+    detailsTitle.hidden=!active
+    for (const [i,step] of steps.slice(1).entries()) step.style.marginTop=active?`${[24,8,0][i]}px`:''
+    for (const details of [mapDetails,nightDetails]) {
+      const summary=one('summary',details)
+      Object.assign(summary.style,{margin:active?'0':'',padding:active?'12px 14px':'',border:active?'1px solid var(--line)':'',borderRadius:active?'12px':'',background:active?'var(--wash)':'',color:active?'var(--ink)':''})
+    }
+    const destination=active?one('.wide',nightDetails):nightDetails
+    destination.before(...evidence)
+    for (const el of evidence) el.style.margin=active?'12px 0':''
+    if (focus!==document.activeElement && evidence.some(el=>el.contains(focus))) focus.focus({preventScroll:true})
+    compact=active
+    compactExtra=active?before-root.getBoundingClientRect().height:0
+  }
+
+  function writeWords(line,original) {
+    line.replaceChildren()
+    for (const token of original.textContent.match(/\S+|\s+/g)??[]) {
+      if (/^\s+$/.test(token)) line.append(token)
+      else {
+        const word=document.createElement('span')
+        word.style.display='inline-block'
+        word.textContent=token
+        line.append(word)
+      }
+    }
+  }
+  function captionWords(heading,body) {
+    writeWords(title,heading);writeWords(copy,body)
+  }
+  function flightGeometry(lines) {
+    const card=caption.getBoundingClientRect()
+    return lines.flatMap((line,i)=>[...line.children].map((word,j,all)=>{
+      const r=word.getBoundingClientRect()
+      return {word,top:r.top-card.top,bottom:r.bottom-card.top,delay:(i ? .045 : 0)+.11*j/max(1,all.length-1)}
+    }))
+  }
+  function flyCaption(s) {
+    const whole=floor(s), fraction=s-whole, flying=whole<3&&fraction>.22&&fraction<.82
+    const chapter=flying?whole+1:Math.round(s), key=flying?`flight-${whole}`:`still-${chapter}`
+    if(flightKey!==key) {
+      captionWords(...words[chapter])
+      leaving.style.display=flying?'grid':'none'
+      if(flying) {
+        writeWords(oldTitle,words[whole][0]);writeWords(oldCopy,words[whole][1])
+        incoming=flightGeometry([title,copy]);outgoing=flightGeometry([oldTitle,oldCopy])
+      }
+      flightKey=key
+    }
+    if(!flying) {wash.style.opacity=1;return}
+    // Two visual-only layers, never a second spoken caption. The old words
+    // fly into the diagram, then new words rise into their place. The
+    // separation check dissolves a trailing word before it can lap a new one.
+    const p=clamp((fraction-.22)/.60), box=caption.getBoundingClientRect()
+    const stageBottom=stage.getBoundingClientRect().bottom, headerBottom=header.getBoundingClientRect().bottom
+    const rise=min(135,scene.clientHeight*.48)
+    wash.style.opacity=1-.85*sin(PI*p)
+    let first=Infinity
+    for(const item of incoming) {
+      const q=ease(clamp((p-.45-item.delay)/.395))
+      const down=min(40,max(0,stageBottom-box.top-item.bottom-4))*(1-q)
+      item.word.style.opacity=q
+      item.word.style.transform=`translateY(${down}px)`
+      if(q>.06)first=min(first,item.top+down)
+    }
+    for(const item of outgoing) {
+      const q=clamp((p-item.delay)/.68), lift=ease(q)
+      const up=min(rise,max(0,box.top+item.top-headerBottom-8))*lift
+      const fade=1-ease(clamp((q-.35)/.65)), apart=clamp((first-item.bottom+up-4)/12)
+      item.word.style.opacity=fade*apart
+      item.word.style.transform=`translateY(${-up}px)`
+    }
+  }
+
+  function closeTheLoop(s) {
+    // The graph needs its tall drawing, but the horizontal loop does not.
+    // Crop only its already-empty outer space once the winding has finished.
+    // Shrink rail and sticky stage together so the scrub travel stays constant
+    // and the evidence cards naturally enter while the final loop is visible.
+    const compact=ease(clamp((s-2.75)/.25))
+    const trim=compact*max(0,fullScene-min(fullScene,canvas.clientWidth*.66))
+    const slack=ease(clamp((s-2.6)/.4))*max(0,fullStage-fullScene-fullCard-24)
+    stage.style.height=`${fullStage-trim-slack}px`
+    track.style.height=`${fullRail-trim-slack}px`
+    scene.style.height=`${fullScene-trim}px`
+    canvas.style.top=`${-trim/2}px`
+  }
+
 
   const random = () => (seed = seed * 16807 % 2147483647) / 2147483647
   const thread = at => Float64Array.from({length: POINTS * 2}, (_, j) => at((j >> 1) / (POINTS - 1))[j & 1])
   const type = (size, weight = 500) => { ctx.font = `${weight} ${size}px system-ui, sans-serif` }
 
   /* Paint a few beads at a time. Keep the last picture on screen until all marks are ready. */
-  let round = 0, painted = 0
+  let round = 0, painted = 0, marksReady = false
   async function paint() {
     const style = getComputedStyle(document.documentElement), turn = ++round
     color = Object.fromEntries(['paper', 'ink', 'soft', 'line', 'dye', 'behind', 'bead'].map(n => [n, style.getPropertyValue('--' + n).trim()]))
@@ -64,6 +180,7 @@ function story(canvas) {
       await new Promise(requestAnimationFrame)
       if (turn !== round) return
     }
+    marksReady = loaded
     painted = turn
     measure()
   }
@@ -75,17 +192,51 @@ function story(canvas) {
     seed = 11
     continuous = !wide && portrait.matches && !still.matches
     root.classList.toggle('continuous', continuous)
-    caption.hidden=true
-    for (const hole of holes) hole.style.visibility=continuous?'hidden':''
-    for (const control of all('.story a,.story summary,.story button')) control.style.scrollMarginTop=continuous?'54svh':''
-    const track=one('.track'), stage=one('.stage')
-    Object.assign(track.style,{display:continuous?'block':'',top:continuous?`${holes[0].getBoundingClientRect().top-root.getBoundingClientRect().top}px`:'',zIndex:continuous?'2':'',pointerEvents:continuous?'none':''})
-    Object.assign(stage.style,{height:continuous?'54svh':'',background:continuous?'var(--paper)':'',overflow:continuous?'visible':''})
+    if (!continuous) compactChapters(false)
+    caption.hidden=!continuous
+    // The pinned visual gets its own scroll lane after the hero. The real
+    // chapter controls remain in normal document flow, below that lane.
+    Object.assign(header.style,{position:continuous?'fixed':'',background:continuous?'var(--paper)':'',paddingTop:continuous?'max(12px,env(safe-area-inset-top))':'',paddingBottom:continuous?'12px':''})
+    const top=header.getBoundingClientRect().height, view=CSS.supports('height','100dvh')?'100dvh':'100svh'
+    document.documentElement.style.scrollPaddingTop=continuous?`${top}px`:''
+    document.documentElement.style.overflowAnchor=continuous?'none':''
+    for (const [i,hole] of holes.entries()) hole.style.display=continuous&&i?'none':''
+    one('.pin').style.setProperty('--tail',continuous?'0px':'')
+    Object.assign(track.style,{display:continuous?'block':'',position:continuous?'relative':'',inset:continuous?'auto':'',height:continuous?'calc(246svh + 42px)':'',pointerEvents:continuous?'none':'',overflowAnchor:continuous?'none':''})
+    compactChapters(continuous)
+    if (continuous) track.style.height=`calc(246svh + ${42+compactExtra}px)`
+    Object.assign(stage.style,{top:continuous?`${top}px`:'',height:continuous?`calc(${view} - ${top}px)`:'',display:continuous?'flex':'',flexDirection:continuous?'column':'',justifyContent:continuous?'center':'',background:continuous?'var(--paper)':'',overflow:continuous?'visible':''})
+    Object.assign(scene.style,{display:continuous?'block':'contents',position:continuous?'relative':'',overflow:continuous?'hidden':'',width:continuous?'100%':'',height:'',zIndex:continuous?'1':''})
+    Object.assign(canvas.style,{position:continuous?'absolute':'',top:continuous?'0':'',height:continuous?`min(54svh,calc(${view} - ${top+150}px))`:'',flexShrink:continuous?'0':''})
+    Object.assign(caption.style,{textAlign:continuous?'center':'',position:continuous?'relative':'',zIndex:continuous?'0':'',background:continuous?'transparent':'var(--paper)',margin:continuous?'0 12px 8px':'',padding:continuous?'18px 14px':'0 20px 12px',borderRadius:continuous?'22px':'',minHeight:'',display:continuous?'grid':'',alignContent:continuous?'center':'',overflow:continuous?'visible':''})
+    flightKey='';leaving.style.display='none';wash.style.opacity=1
     if (continuous) {
+      // Reserve the tallest chapter once, so a text change cannot move the
+      // picture under the reader's eyes at the crossing.
+      let tallest=0
+      for (const [heading,body] of words) {
+        captionWords(heading,body)
+        tallest=max(tallest,Math.ceil(caption.getBoundingClientRect().height))
+      }
+      caption.style.minHeight=`${tallest}px`
+      const [heading,body]=words[Math.round(phoneWhere()??0)]
+      captionWords(heading,body)
+      canvas.style.height=`min(54svh,${max(1,stage.clientHeight-tallest-20)}px)`
+      fullStage=stage.clientHeight;fullRail=track.clientHeight;fullScene=canvas.clientHeight;fullCard=tallest
+      scene.style.height=`${fullScene}px`
       size(canvas)
       const box = {x:16,y:8,w:W-32,h:H-16}
       tell(box)
       films = [{el:canvas,W,H,tools,shapes:[tangle(box),map(box),night(box),loop(box)]}]
+      const phase=phoneWhere()??3
+      closeTheLoop(phase);flyCaption(phase)
+      if (marksReady) {
+        const hole=holes[0]
+        size(hole)
+        const box={x:16,y:8,w:W-32,h:H-16}
+        tell(box)
+        films.push({el:one('canvas',hole)??document.createElement('canvas'),hole,W,H,tools,shapes:[tangle(box),loop(box)]})
+      }
     } else if (wide) {
       size(canvas)
       const left = max(...steps.slice(1).map(s => s.getBoundingClientRect().left + 480)) + 46, box = {x: left, y: 96, w: W - left - 48, h: H - 140}
@@ -107,7 +258,7 @@ function story(canvas) {
 
   function placePictures() {
     for (const film of films) if (film.hole) {
-      if (film === films[1] && !calm) {
+      if (film.hole === holes[1] && !calm) {
         const step = steps[1], track = step.parentElement.getBoundingClientRect()
         film.top = track.top + scrollY - parseFloat(getComputedStyle(step).top)
         film.travel = track.height - step.getBoundingClientRect().height
@@ -115,7 +266,7 @@ function story(canvas) {
     }
   }
   const mapAt = film => film.travel > 0 ? clamp((scrollY - film.top) / film.travel) : 1
-  const progressAt = film => film === films[0] ? 1 : film === films[1] ? mapAt(film) :
+  const progressAt = film => film.hole === holes[0] ? 1 : film.hole === holes[1] ? mapAt(film) :
     clamp((scrollY + innerHeight - film.top) / (innerHeight * .75))
 
   function fit(film) {
@@ -363,10 +514,9 @@ function story(canvas) {
 
   function phoneWhere() {
     if (root.getBoundingClientRect().bottom <= 0) return null
-    const positions = holes.map(hole => hole.getBoundingClientRect().top + scrollY)
-    for (let i=1;i<positions.length;i++) if (scrollY < positions[i])
-      return i-1+clamp((scrollY-positions[i-1])/(positions[i]-positions[i-1]))
-    return 3
+    const {top,bottom,height}=track.getBoundingClientRect(), head=header.getBoundingClientRect().bottom
+    if (bottom<=head) return null
+    return 3*clamp((head-top)/max(1,fullRail-fullStage||height-stage.clientHeight))
   }
 
   function trace(line) {
@@ -404,15 +554,25 @@ function story(canvas) {
     if (painted !== round) return
     if (fresh.length) fit(fresh.shift()) // One for each frame, because a phone is slow.
     let alive = fresh.length > 0
+    const hero = continuous && films[1]
+    if (hero && !fresh.includes(hero) && seen.has(hero.el)) {
+      show(hero,1,now/1000,1)
+      alive=true
+    }
     if (wide || continuous) {
       const position = continuous ? phoneWhere() : where()
       if (position === null) return
       const s = calm ? max(1, Math.round(position)) : position
-      if (continuous) {
-        caption.hidden = !(s%1>.12 && s%1<.88)
-        if (!caption.hidden) caption.textContent=['Organize the tools','Turn work into proof','Carry proof into the next loop'][floor(s)]
+      if (continuous && films[0].at!==s) {
+        caption.hidden=false
+        closeTheLoop(s)
+        flyCaption(s)
       }
-      alive = show(films[0], s, calm ? 0 : now / 1000, clamp((s - 1.55) / .42)) && !calm && seen.has(canvas)
+      const film=films[0]
+      if (!continuous || film.at!==s || seen.has(canvas)) {
+        alive = show(film, s, calm ? 0 : now / 1000, clamp((s - 1.55) / .42)) && !calm && seen.has(canvas) || alive
+        film.at=s
+      }
       if (!root.classList.contains('ready')) root.classList.add('ready')
     } else if (!calm) {
       for (const film of films) {
@@ -434,7 +594,7 @@ function story(canvas) {
     const n = tools.length, k = min(film.shapes.length - 2, floor(s))
     let [a, b] = film.shapes.slice(k, k + 2), p = s - k - .2
     const apart = a.kind === 'loop', winding = apart || b.kind === 'loop'
-    p = clamp(p / (winding ? .7 : .6))
+    p = clamp(p / (winding ? continuous && film.el===canvas && b.kind==='loop' ? .55 : .7 : .6))
     if (apart) [a, b, p] = [b, a, 1 - p] // It unwinds as it was wound.
     ctx = film.el.getContext('2d')
     const {hub, time, ring} = {...a, ...b}, loose = a.kind === 'tangle'
@@ -657,6 +817,7 @@ function story(canvas) {
   // Whoever asked for less motion can still see it move.
   const play = document.createElement('button')
   play.className = 'button play'
+  Object.assign(play.style,{alignSelf:'start',border:'1.5px solid var(--line)',background:'var(--paper)',color:'var(--dye)'})
   play.textContent = 'Show it moving'
   play.onclick = () => {
     calm = false
@@ -720,8 +881,13 @@ function story(canvas) {
     await Promise.race([document.fonts.ready, new Promise(done => setTimeout(done, 1500))])
     if (calm) steps[0].append(play)
     paint()
-    const size = new ResizeObserver(measure)
+    let sizeFrame=0
+    const sizeAgain=()=>{sizeFrame ||= requestAnimationFrame(()=>{sizeFrame=0;measure()})}
+    const size = new ResizeObserver(sizeAgain)
     for (const el of [canvas, ...holes, ...all('.step > :not(details)')]) size.observe(el)
+    size.observe(header)
+    addEventListener('resize',sizeAgain,{passive:true})
+    window.visualViewport?.addEventListener('resize',sizeAgain,{passive:true})
     watch.observe(canvas)
     addEventListener('scroll', () => { wind(); ask() }, {passive: true})
     portrait.addEventListener('change', measure)
@@ -768,7 +934,7 @@ function revealSections() {
         { id: 'tool-in', duration: 360, delay: order++ % 4 * 40, easing, fill: 'backwards' })
     }
   })
-  for (const heading of all('main h2')) entering.observe(heading)
+  for (const heading of all('main h2')) if (!heading.closest('.stage-caption')) entering.observe(heading)
   entering.observe(tools)
   still.addEventListener('change', () => {
     entering.disconnect()

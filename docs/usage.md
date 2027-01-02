@@ -78,6 +78,43 @@ app, on a phone and in a chat. With `--json` its window has `"unbegun": true`, a
 one account belong in one group, on whatever computer they run. Otherwise the same plan
 counts twice. For the same reason, use only one folder with a pool for an account.
 
+### Check a second subscription
+
+If you have a genuinely separate provider account, follow
+[the second-account setup](providers.md#see-who-is-signed-in), including its own
+settings folder, worker, action, group, windows and collector. For example,
+give two independently billed Grok subscriptions the groups `grok` and
+`grok-team`, with distinct window names such as `grok-week` and
+`grok-team-week`. The group's `name` can be **Grok Personal** or
+**Grok Team** for the sidebar; the label does not establish its sign-in or plan.
+Do not put two workers that share one allowance in different account groups.
+
+From that pool, inspect the saved information without asking the providers:
+
+```sh
+spool access --json
+spool usage --json
+```
+
+- In the access report, look for the separate named worker's sign-in. A
+  `signed_in` result is the tool's answer, not proof of quota or a particular plan.
+- In the usage report, look at `accounts` and each account's `limits`. Both
+  account ids and their own window ids should appear independently. The
+  **Resource pool** names the configured accounts. **Resources → Usage** shows
+  their windows with account ownership when known.
+- If the second row is absent, check the selected pool, the separately named
+  group and its windows, and whether the row is hidden in the sidebar.
+  A sign-in in another desktop app alone does not add a pool account.
+- If its individual window is unread, old or has reset, check its own reading
+  source rather than using the other account's number. After checking the
+  configuration, you can ask for new sign-in or usage readings with
+  `spool access --refresh` or `spool usage --refresh`. Neither establishes
+  that a persistent agent uses that account.
+
+For Grok Build's usage source, see [Grok and Devin Max](#grok-and-devin-max);
+for the three supported separate settings folders, see
+[provider setup](providers.md#see-who-is-signed-in).
+
 ## What will be left
 
 What a plan still has when its week starts over is lost. So Spool keeps the readings, in
@@ -327,7 +364,7 @@ spool credit anthropic --left 180 --of 200 --ends 2030-01-20 --monthly \
 - `--monthly` says that a new one comes when this one ends, or with the next month if no end
   is known. `--next` is how much it is, if it differs. From that day on your
   [inbox](inbox.md) asks once a day whether it is there. **Yes** is the same as
-  `spool credit anthropic --came`: Spool counts on that amount for another 30 days. Enter
+  `spool credit anthropic --came`: Spool counts on that amount for another month. Enter
   what the page says if it is something else.
 - `--blocked-until` is for a page that says you reached a limit of the organization. Until
   then no call goes there, also if there is credit.
@@ -418,7 +455,8 @@ Never work the numbers out from a countdown. To take a reading back, write
 ## Your own source
 
 A program under `collectors` in `pool.json` can read any other account. It gets `PATH`, a
-temp folder and the variables in `env`, has 45 seconds and prints one object:
+temp folder, [the way to the internet](providers.md#behind-a-web-proxy) and the variables in
+`env`, has 45 seconds and prints one object:
 
 ```json
 {"version": 1, "observed_at": 1893456000, "windows": {"plan": {"remaining_bps": 6250, "reset_at": 1893474000}}}

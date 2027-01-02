@@ -360,6 +360,12 @@ fn the_leader_is_told_how_each_worker_is_paid_and_who_is_idle() {
     f.pool["groups"]["agent"] = json!({"slots":1,"billing":"subscription","limit":9});
     f.pool["groups"]["agent"]["name"] = json!("The dot of the team");
     f.pool["resources"]["primary"]["context_bytes"] = json!(65536);
+    // Its own settings decide, whether a person let it work or not.
+    for (id, billing) in [("theirs", "subscription"), ("unasked", "api")] {
+        f.pool["groups"][id] = json!({"slots":1,"billing":billing});
+        f.pool["resources"][id] = json!({"group":id,"units":1,"context_bytes":65536,
+            "command":["python3","-I","/s/worker.py","acp","--allow-remote","--project","/p","--",id]});
+    }
     for (id, model) in [
         ("local", "qwen3.8:35b"),
         ("remote", "/PRIVATE_PATH/qwen3.8"),
@@ -382,6 +388,11 @@ fn the_leader_is_told_how_each_worker_is_paid_and_who_is_idle() {
     assert!(says("primary").starts_with("a paid plan at a fixed price"));
     assert_eq!(of("api").0, "API key");
     assert_eq!(says("api"), "money for each call");
+    assert_eq!(of("theirs").0, "Subscription");
+    assert_eq!(of("unasked").0, "API key");
+    for worker in ["theirs", "unasked"] {
+        assert!(says(worker).starts_with("nobody here can see who pays"));
+    }
     let cost = of("api").1["cost"].as_str().unwrap();
     assert_eq!(cost, "What a job costs is not known yet.");
     assert_eq!(of("local").0, "Local model");
@@ -888,7 +899,7 @@ fn a_leader_offers_an_idea_only_to_a_loop_that_is_there() {
     assert!(!f.dir.path().join(".spool/improve/main/ideas").exists());
     assert!(!goal().contains("\n- idea"), "{}", goal());
     // It hears what fits instead, also for work that is too large for one job.
-    for way in ["spool queue add mission.json", "adapters/plan_graph.py"] {
+    for way in ["spool queue add mission.json", "spool queue add plan.json"] {
         assert!(goal().contains(way), "{}", goal());
     }
 
@@ -903,6 +914,32 @@ fn a_leader_offers_an_idea_only_to_a_loop_that_is_there() {
         "{}",
         goal()
     );
+}
+
+#[test]
+fn a_leader_hands_on_what_you_want_without_naming_an_area() {
+    let f = roomy();
+    let state = f.dir.path().join(".spool/improve/main");
+    fs::create_dir_all(&state).unwrap();
+    let progress = json!({"serial":0,"granted":0,"areas":{},"log":[]});
+    fs::write(state.join("progress.json"), progress.to_string()).unwrap();
+    let text = "Say amount in place of cents.";
+    let idea = json!([{"do":"idea","text":text,"why":"You asked for it."}]);
+    f.write("steps", &idea.to_string());
+    let result = f.cli(&acting("one"), TURN, 0);
+    let step = &result["steps"][0];
+    assert_eq!(
+        (&step["state"], &step["says"]),
+        (&json!("done"), &json!("Gave the loop an idea")),
+        "{result}"
+    );
+    let notes: Vec<_> = fs::read_dir(state.join("ideas"))
+        .unwrap()
+        .flatten()
+        .collect();
+    assert_eq!(notes.len(), 1);
+    let note: Value = serde_json::from_slice(&fs::read(notes[0].path()).unwrap()).unwrap();
+    assert_eq!(note, json!(["", text]));
 }
 
 /// The one step that everybody understands.

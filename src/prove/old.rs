@@ -36,6 +36,7 @@ fn settings(name: &str, was: &str, is: &str) -> bool {
         }
         "pyproject.toml" => {
             let part = |text: &str| {
+                let text = format!("\n{text}");
                 let own = text
                     .split("\n[")
                     .filter(|part| part.starts_with("tool.pytest"));
@@ -46,6 +47,11 @@ fn settings(name: &str, was: &str, is: &str) -> bool {
         ".coveragerc" | ".rspec" | "conftest.py" | "gnumakefile" | "justfile" | "makefile"
         | "nextest.toml" | "noxfile.py" | "phpunit.xml" | "phpunit.xml.dist" | "pytest.ini"
         | "rakefile" | "setup.cfg" | "tox.ini" => true,
+        // It is about the code too, and says how to test it below this word.
+        _ if begins(&["vite.config."]) => {
+            let [was, is] = [was, is].map(|text| text.split_once("test:").map(|(_, test)| test));
+            was != is
+        }
         _ => {
             begins(&[".mocharc.", "ava.config.", "jest.config.", "karma.conf."])
                 || begins(&["playwright.config.", "vitest.config.", "vitest.setup."])
@@ -310,6 +316,29 @@ mod tests {
         is.extend(quiet);
         assert_eq!(back(&was, &is, &named).len(), 2);
         assert!(back(&was, &was, &named).is_empty());
+        // The settings can also begin the file, or stand among those of a build.
+        for (name, before, after, tells) in [
+            (
+                "pyproject.toml",
+                "[tool.pytest.ini_options]\na = 1",
+                "[tool.pytest.ini_options]\na = 2",
+                true,
+            ),
+            (
+                "vite.config.ts",
+                "{ build: 1, test: { a: 1 } }",
+                "{ build: 1, test: { a: 2 } }",
+                true,
+            ),
+            (
+                "vite.config.ts",
+                "{ build: 1, test: { a: 1 } }",
+                "{ build: 2, test: { a: 1 } }",
+                false,
+            ),
+        ] {
+            assert_eq!(settings(name, before, after), tells, "{after}");
+        }
         // A test in a file of its own leaves the others as they were.
         is = was.clone();
         is.extend(texts(&[("tests/more.py", "new")]));

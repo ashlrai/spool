@@ -91,6 +91,16 @@ fn result(q: &Queue, e: Entry) -> Option<Entry> {
     }
 }
 
+/// The files that a job began with, if other jobs made some of them. The last piece of a job that
+/// was split has more, but what counts for it is the whole.
+pub(super) fn began(q: &Queue, e: &Entry, files: &Map<String>) -> Option<Map<String>> {
+    if e.identity.after.is_some() {
+        return Some(files.clone());
+    }
+    let whole = q.get(e.piece_of()?).ok()?;
+    q.stored_snapshot(&whole).ok()?.mission.began
+}
+
 /// The first of all tries of a job.
 fn first_try(q: &Queue, e: &Entry) -> String {
     replaced(q, e)
@@ -105,16 +115,30 @@ fn list(names: &[&str]) -> String {
     }
 }
 
+/// Whether the check of a job that waits can tell its change from those that it began with.
+pub(super) fn tells_apart(id: &str, snapshot: &Snapshot, pool: &Pool) -> Result<()> {
+    let verify = &snapshot.mission.verify;
+    let proves = crate::upkeep::ours(&verify[0]) && verify.get(1).is_some_and(|w| w == "prove");
+    ensure!(
+        !proves || pool.check_inside.is_none(),
+        "in a sandbox `spool prove` cannot tell the change of {id} from the ones it waits for. \
+         Write a check that fails until {id} is done, or use a pool without `check_inside`"
+    );
+    Ok(())
+}
+
 /// Lets a new job wait for these.
 pub(super) fn wait_for(
     q: &Queue,
     id: &str,
     named: &[String],
     snapshot: &mut Snapshot,
+    pool: &Pool,
 ) -> Result<()> {
     if named.is_empty() {
         return Ok(());
     }
+    tells_apart(id, snapshot, pool)?;
     ensure!(
         named.len() <= MOST,
         "a job can wait for up to {MOST} others"
@@ -128,14 +152,7 @@ pub(super) fn wait_for(
         if let Some(whole) = split::whole_of(q, &job) {
             bail!("{name} is one piece of {whole}. Wait for {whole}");
         }
-        let [there, here] = [folder(q, name)?, snapshot.root.clone()];
-        ensure!(
-            there.starts_with(&here) || here.starts_with(&there),
-            "{name} works on the files in {}, and {id} on those in {}, so it cannot start from \
-             that change",
-            there.display(),
-            here.display()
-        );
+        meets(q, name, id, &snapshot.root)?;
         jobs.push(job);
     }
     let ahead = line(q, named)?;
@@ -170,9 +187,22 @@ pub(super) fn wait_for(
 }
 
 /// The folder that the files of a job came from, also if that is not on this computer.
-fn folder(q: &Queue, id: &str) -> Result<PathBuf> {
+pub(super) fn folder(q: &Queue, id: &str) -> Result<PathBuf> {
     let root = read(&q.path(id).join("root.json"));
     root.with_context(|| format!("nobody knows which folder the files of {id} came from"))
+}
+
+/// Whether the files of a job can be among those in the folder of another one.
+fn meets(q: &Queue, name: &str, id: &str, here: &Path) -> Result<()> {
+    let there = folder(q, name)?;
+    ensure!(
+        there.starts_with(here) || here.starts_with(&there),
+        "{name} works on the files in {}, and {id} on those in {}, so it cannot start from that \
+         change",
+        there.display(),
+        here.display()
+    );
+    Ok(())
 }
 
 /// These jobs with all that they began after themselves, each after those.
@@ -226,6 +256,15 @@ pub(super) fn landing(q: &Queue, job: Entry) -> Result<Vec<Entry>> {
     jobs.retain(|e| e.status == Status::Verified && e.id != job.id);
     jobs.push(job);
     Ok(jobs)
+}
+
+/// The jobs whose changes this one began with, as far as they count now, and those of them that
+/// are gone.
+pub(super) fn needs(q: &Queue, job: &Entry) -> Vec<String> {
+    let all = landing(q, job.clone()).unwrap_or_default().into_iter();
+    let all = all.map(|e| e.id).filter(|id| *id != job.id);
+    let gone = job.ahead().iter().filter(|id| q.get(id).is_err());
+    all.chain(gone.cloned()).collect()
 }
 
 /// All open jobs that wait for others.
@@ -384,10 +423,14 @@ impl Look {
     /// waits this reads nothing.
     pub(super) fn go_on(&mut self, q: &Queue, pool: &Pool, open: &[Entry]) -> Result<bool> {
         let ready = self.ready(q, open);
-        for id in &ready {
-            step(q, pool, id)?;
+        if ready.is_empty() {
+            return Ok(false);
         }
-        Ok(!ready.is_empty())
+        let all = q.entries()?.0;
+        for id in &ready {
+            step(q, pool, id, &all)?;
+        }
+        Ok(true)
     }
 
     fn ready(&mut self, q: &Queue, open: &[Entry]) -> Vec<String> {
@@ -434,7 +477,7 @@ fn waits(e: &Entry) -> bool {
 
 /// Gives a job the files that it works on, if all that it waits for has passed. No other shift
 /// does this at the same time.
-fn step(q: &Queue, pool: &Pool, id: &str) -> Result<()> {
+fn step(q: &Queue, pool: &Pool, id: &str, all: &[Entry]) -> Result<()> {
     let Some(e) = q.get(id).ok().filter(waits) else {
         return Ok(());
     };
@@ -442,53 +485,98 @@ fn step(q: &Queue, pool: &Pool, id: &str) -> Result<()> {
     for id in e.ahead() {
         match q.get(id).ok().and_then(|job| result(q, job)) {
             Some(job) => jobs.push(job.id),
-            None => return look_for_another(q, &e),
+            None => return look_for_another(q, &e, all),
         }
     }
     let (given, verifier) = match q.with_verifier(&e) {
         Ok(given) => given,
         Err(error) => return work::not_as_added(q, &e, &error).map(drop),
     };
-    let made = line(q, &jobs)
-        .and_then(|jobs| changed(q, &given, &last_tries(q, jobs.clone(), &jobs)))
-        .and_then(|files| start(q, pool, &e, jobs, (&given.mission, &files, &verifier)));
-    if let Err(error) = made {
+    let made = || {
+        let line = last_tries(q, line(q, &jobs)?, all);
+        if let Some(made) = open_try(q, &line, all) {
+            return wait_too(q, &e, made);
+        }
+        let files = changed(q, (&e, &given), &line)?;
+        start(q, pool, &e, jobs, (&given.mission, &files, &verifier))
+    };
+    if let Err(error) = made() {
         let why = improve::line(&format!("{error:#}"), 600);
         q.defer(&e, Status::Blocked, CLASH, Some(why))?;
     }
     Ok(())
 }
 
+/// Another try of one of these jobs that has not ended yet.
+fn open_try<'a>(q: &Queue, line: &[Entry], all: &'a [Entry]) -> Option<&'a Entry> {
+    let first = |job: &Entry| (first_try(q, job), job.submitted_ns);
+    let line: Vec<_> = line.iter().map(first).collect();
+    let mut open = all
+        .iter()
+        .filter(|e| e.identity.revises.is_some() && e.open());
+    open.find(|made| {
+        let (this, at) = first(made);
+        line.iter().any(|(job, then)| *job == this && at > *then)
+    })
+}
+
+/// A person sent back what this job waits for only through others. Those are done with the first
+/// version, and this one would be too, though it could not land with that.
+fn wait_too(q: &Queue, e: &Entry, made: &Entry) -> Result<()> {
+    let _edit = q.edit()?;
+    let old = q.get(&e.id)?;
+    let mut new = old.clone();
+    if old.identity == e.identity
+        && let Some(after) = &mut new.identity.after
+    {
+        after.jobs.push(made.id.clone());
+        q.save_receipt(&old, &new)?;
+    }
+    Ok(())
+}
+
 /// Whoever sent a job back can have been cut off before it took the place of the first one, or
 /// had an older Spool.
-fn look_for_another(q: &Queue, e: &Entry) -> Result<()> {
+fn look_for_another(q: &Queue, e: &Entry, all: &[Entry]) -> Result<()> {
     let ahead = e.ahead().iter().filter_map(|id| q.get(id).ok());
     let first: BTreeSet<_> = ahead.map(|job| first_try(q, &job)).collect();
-    for made in q.entries()?.0 {
-        if made.identity.revises.is_some() && first.contains(&first_try(q, &made)) {
+    for made in all {
+        if made.identity.revises.is_some() && first.contains(&first_try(q, made)) {
             let _edit = q.edit()?;
-            instead(q, &made)?;
+            instead(q, made)?;
         }
     }
     Ok(())
 }
 
 /// The files that a job came with, and in them the changes of these jobs, one after the other.
-fn changed(q: &Queue, given: &Snapshot, line: &[Entry]) -> Result<Map<String>> {
+fn changed(q: &Queue, (e, given): (&Entry, &Snapshot), line: &[Entry]) -> Result<Map<String>> {
+    // Where it was when they came. It can be gone by now, and a standby never had it.
+    let here = folder(q, &e.id)?;
+    for id in e.ahead() {
+        meets(q, id, &e.id, &here)?;
+    }
     let mut files = given.files.clone();
     let mut by = Map::<&str>::new();
     for job in line.iter().filter(|job| job.status == Status::Verified) {
         let of = || format!("the change of {} cannot be read", job.id);
         let (before, after, _) = q.verified(job).with_context(of)?;
         let there = folder(q, &job.id)?;
-        for (name, text) in after.iter().filter(|(name, text)| before[*name] != **text) {
+        for (name, text) in &edits_between(&before, &after) {
             // The folder of one job can be inside of that of the other.
             let path = there.join(name);
-            let Some(own) = path.strip_prefix(&given.root).ok().and_then(slashed) else {
+            let Some(own) = path.strip_prefix(&here).ok().and_then(slashed) else {
                 continue;
             };
             let Some(now) = files.get_mut(&own) else {
                 continue;
+            };
+            let Some(text) = text else {
+                bail!(
+                    "{} deleted {own}, and this job works on it. Cancel this job and add it again \
+                     without that file, under a new ID",
+                    job.id
+                );
             };
             if *now == before[name] {
                 now.clone_from(text);

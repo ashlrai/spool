@@ -76,10 +76,20 @@ impl QueueMeters {
             .into_iter()
             .filter(|(name, _)| !known(name))
             .collect::<Vec<_>>();
+        // With more accounts than readers, the last ones of the pool must not wait for good. First
+        // those whose limit has started over, and then whoever was read longest ago or never.
+        let mut others = others;
+        others.sort_by_key(|(name, c)| {
+            let read = |id: &String| ledger.usage.read_since_reset(pool, id, at);
+            (c.windows.iter().all(read), self.polled.get(*name).copied())
+        });
         let free = READERS.saturating_sub(readers.len());
         for (name, c) in others.into_iter().chain(resting).take(free) {
             self.begin(name, c);
-            readers.push((name, scope.spawn(move || poll(pool, state, name, c, false))));
+            readers.push((
+                name,
+                crate::transport::beside(scope, move || poll(pool, state, name, c, false)),
+            ));
         }
         self.read(pool, state, ledger, missing, Map::new())
     }
@@ -267,6 +277,70 @@ mod tests {
         ledger.usage.observe(&pool, "week", 9000, later, at, at)?;
         assert!(ledger.usage.doubted("week"));
         assert!(!read(&ledger, Some(50)) && read(&ledger, Some(70)));
+        Ok(())
+    }
+
+    #[test]
+    fn oldest_usage_readings_get_free_background_readers() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let state = dir.path();
+        let names = ["a", "b", "c", "d", "e", "f"];
+        let each = |row: &dyn Fn(&str) -> Value| -> Value {
+            names
+                .map(|name| (name.to_owned(), row(name)))
+                .into_iter()
+                .collect()
+        };
+        let pool: Pool = serde_json::from_value(json!({
+            "version": 1, "default": "run",
+            "windows": each(&|_| json!({
+                "kind": "observed", "limit": 100, "max_age_seconds": 900, "estimate": true,
+            })),
+            "groups": each(&|name| json!({
+                "slots": 1, "billing": "subscription", "windows": [name],
+            })),
+            "resources": each(&|name| json!({
+                "group": name, "units": 1, "command": ["work"], "context_bytes": 1,
+            })),
+            // None of them starts, because only who is asked matters here.
+            "collectors": each(&|name| json!({"command": ["no-such-reader"], "windows": [name]})),
+            "actions": {"run": {"writer": "a"}},
+        }))?;
+        pool.validate()?;
+        let keys: BTreeSet<_> = pool.resources.keys().collect();
+        // How many seconds ago each was asked, and whose limit has started over since.
+        let asked = |ago: [Option<u64>; 6], over: Option<&str>| -> Result<Vec<String>> {
+            let mut meters = QueueMeters::default();
+            let (at, mut ledger) = (now(), Ledger::default());
+            for (name, ago) in names.iter().zip(ago) {
+                let end = match over == Some(*name) {
+                    true => at - 5,
+                    false => at + 86_400,
+                };
+                let then = at - 60;
+                ledger.usage.observe(&pool, name, 9000, end, then, then)?;
+                let ago = ago.and_then(|ago| Instant::now().checked_sub(Duration::from_secs(ago)));
+                meters.polled.extend(ago.map(|ago| ((*name).into(), ago)));
+            }
+            thread::scope(|scope| {
+                let (mut readers, place) = (vec![], (&pool, state));
+                meters.refresh_beside(scope, &mut readers, place, &mut ledger, &keys)?;
+                let asked = readers.iter().map(|(name, _)| (*name).clone()).collect();
+                for (_, reader) in readers {
+                    let _ = join(reader)?;
+                }
+                Ok(asked)
+            })
+        };
+        let (short, long) = (Some(70), Some(200));
+        let first = asked([short, short, short, short, long, long], None)?;
+        assert_eq!(first, ["e", "f", "a", "b"]);
+        // One that nobody has read yet goes before all that were.
+        let first = asked([long, short, short, short, None, long], None)?;
+        assert_eq!(first, ["e", "a", "f", "b"]);
+        // The limit of this one has started over, although it was asked last.
+        let first = asked([long, long, long, long, long, Some(70)], Some("f"))?;
+        assert_eq!(first, ["f", "a", "b", "c"]);
         Ok(())
     }
 

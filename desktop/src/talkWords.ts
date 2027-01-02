@@ -22,3 +22,17 @@ export function stays(before:TalkLine[],after:TalkLine[],text:string){
   const own=(l:TalkLine)=>l.by==='you'&&!l.note&&l.text===text.trim(),last=after.filter(own).at(-1)
   return !last||last.sent===false||before.some(l=>own(l)&&l.at===last.at&&l.sent===last.sent)
 }
+
+/** Local talk receipts, not a provider presence or delivery check. A sent line never
+ * turns into work or an answer; invalid/future times establish neither. */
+export function pendingReply(lines:TalkLine[],name:string,now:number){
+  let sent=0,reply=0
+  for(const l of lines){
+    if(l.note||!Number.isSafeInteger(l.at)||l.at<=0||l.at>now)continue
+    if(l.by==='you'||l.by==='spool'){
+      if(l.sent===true)sent=Math.max(sent,l.at)
+    }else if(l.by===name)reply=Math.max(reply,l.at)
+  }
+  // An equal timestamp cannot establish that the send followed the answer.
+  return sent>reply?{sent,reply:reply||null}:undefined
+}

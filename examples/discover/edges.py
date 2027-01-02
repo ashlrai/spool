@@ -115,7 +115,7 @@ def mine(sources):
         isinstance(n.op, ast.Sub) and ast.unparse(n.right) == "Fraction(used) * 100"))
     credit = find(board, "grants", ast.BinOp, lambda n: (
         isinstance(n.op, ast.FloorDiv) and ast.unparse(n.right) == "total"))
-    if (not isinstance(fraction.body.op, ast.Mult) or ast.unparse(fraction.body.left) != "exact"
+    if (not isinstance(fraction.body.op, ast.Mult) or ast.unparse(fraction.body.left) != "value"
             or not isinstance(credit.left, ast.BinOp) or not isinstance(credit.left.op, ast.Mult)
             or ast.unparse(credit.left.left) != "left"
             or any(number(n) != 10000 for n in (fraction.body.right, used.left, credit.left.right))):

@@ -165,6 +165,15 @@ pub(crate) fn day(date: &str) -> Option<u64> {
     let &[y @ 1970..=9999, m @ 1..=12, d @ 1..=31] = &parts[..] else {
         return None;
     };
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let last = match m {
+        2 => 28 + u64::from(leap),
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if d > last {
+        return None;
+    }
     // Years begin in March here, so that a leap day is the last of its year.
     let (y, m) = if m > 2 { (y, m - 3) } else { (y - 1, m + 9) };
     Some(y * 365 + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + d - 719_469)
@@ -319,6 +328,15 @@ mod tests {
         ] {
             assert_eq!(day(date), Some(n), "{date}");
         }
+        for date in [
+            "2027-02-29",
+            "2027-02-31",
+            "2100-02-29",
+            "2027-04-31",
+            "2027-01-32",
+        ] {
+            assert_eq!(day(date), None, "{date}");
+        }
         // Before the day it came out nobody knows what it would have cost.
         let used = json!({"model":"gemini-4-argon","input":1_000_000});
         assert_eq!(dollars(used.clone(), TODAY), 4.0);
@@ -362,7 +380,8 @@ mod tests {
             // Tests make names up.
             let made_up =
                 file.starts_with("test_") || file.contains(".test.") || file == "tests.rs";
-            if made_up || file == "prices.json" {
+            // What other agents said of themselves is kept in `adapters/agents`.
+            if made_up || file == "prices.json" || path.ends_with("adapters/agents") {
                 return;
             }
             if path.is_dir() {
@@ -390,11 +409,16 @@ mod tests {
             }
         }
         let mut found = Vec::new();
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        for part in ["src", "adapters"] {
+        // The copy that a check builds in has only some adapters. They all are where it runs.
+        let here = std::env::var_os("CARGO_MANIFEST_DIR").unwrap();
+        for (root, part) in [
+            (Path::new(env!("CARGO_MANIFEST_DIR")), "src"),
+            (Path::new(&here), "adapters"),
+        ] {
+            let before = found.len();
             names(&root.join(part), &mut found);
+            assert!(found.len() > before, "{part} names no model");
         }
-        assert!(!found.is_empty());
         let listed = "gpt-6.3-astra gpt-6.2-sol gpt-6.1-terra gpt-6-luna claude-fable-5-2 \
             claude-opus-5-6 claude-sonnet-5-6 claude-haiku-5-5 gemini-4-carbon gemini-4-neon \
             gemini-helium grok-4.7 grok-4.6 grok-4.5 grok-4.3 grok-4.20-multi-agent-0309 \

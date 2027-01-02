@@ -252,7 +252,7 @@ impl Queue<'_> {
         // keeping one byte past its file limit so it can refuse an oversized file.
         let mut raw = Vec::new();
         file.take((4 << 20) + 1).read_to_end(&mut raw)?;
-        let tmp = tempfile::tempdir()?;
+        let tmp = crate::storage::Folder::new()?;
         let dir = tmp.path();
         fs::write(dir.join("check-hints.json"), &raw)?;
         let head = &pull["head"];
@@ -331,7 +331,7 @@ impl Queue<'_> {
         let mission = self.path(job).join("mission.json");
         let (before, after) = patch::verified(self.state, &mission, &entry.run)?;
         let diff = patch::diff(&before, &after)?;
-        let tmp = tempfile::tempdir()?;
+        let tmp = crate::storage::Folder::new()?;
         let [change, lines] = ["change.diff", "notes.json"].map(|name| tmp.path().join(name));
         // The ID of the job already says which change the notes are for.
         let sha256 = digest(&diff);
@@ -432,6 +432,8 @@ impl Queue<'_> {
             ..snapshot.identity
         };
         snapshot.mission.revision = Some(revision);
+        // Others compare it with their own, also while it is not on this computer.
+        snapshot.root = after::folder(self, job).unwrap_or(snapshot.root);
         let made = self.publish(id.clone(), entry.priority, snapshot)?;
         advance::inbox::instead(self, &self.get(&id)?)?;
         Ok(made)

@@ -82,7 +82,8 @@ struct Sent {
     head: String,
     /// When this began: the commit came, a person was asked, or it landed.
     at: u64,
-    /// `waits` for its checks or for readers, `asks` a person, `lands`, `landed` or `closed`.
+    /// `waits` for its checks or for readers, `asks` a person, `lands`, `landed`, `closed`,
+    /// or `astray` if it landed in another branch than the one it was read for.
     stage: String,
     why: Vec<String>,
     /// Who said what: a maker, and a sentence.
@@ -349,7 +350,7 @@ impl<'a> Desk<'a> {
         let gone = |(key, sent): &(&String, &Sent)| {
             key.starts_with(&mine)
                 && !open.contains(*key)
-                && !matches!(&*sent.stage, "landed" | "closed")
+                && !matches!(&*sent.stage, "landed" | "closed" | "astray")
         };
         for key in book
             .iter()
@@ -643,6 +644,10 @@ impl<'a> Desk<'a> {
             "Its checks passed, and agents of two makers say that it belongs in the project."
                 .into(),
         ];
+        // If GitHub does not answer now, the next round asks.
+        if let Ok(Some(branch)) = self.landed_in(&number) {
+            self.astray(sent, &branch);
+        }
         Ok(())
     }
 
@@ -1036,6 +1041,8 @@ impl<'a> Desk<'a> {
             writable: &[VERDICT.into()],
             briefs: &[],
             feedback: "",
+            attempts: &[],
+            unfinished: None,
             timeout_ms: super::CALL_MS,
         })?;
         let ledger = Ledger::load(self.state)?;
@@ -1066,7 +1073,7 @@ impl<'a> Desk<'a> {
             self.keep(book, sent)?;
             let reply = ask(self.pool, self.state, id, u64::MAX, &request)?;
             let said = reply.and_then(|reply| {
-                improve::verdict(reply.edits.get(VERDICT)?.as_bytes(), &sent.diff)
+                improve::verdict(reply.edits.get(VERDICT)?.as_ref()?.as_bytes(), &sent.diff)
             });
             match said {
                 Some(said) if said.verdict == "land" => {
@@ -1110,20 +1117,51 @@ impl<'a> Desk<'a> {
         Ok(true)
     }
 
-    /// It is no longer open.
-    fn over(&self, sent: &mut Sent, book: &Book) -> Result<()> {
-        let number = sent.number.to_string();
+    /// The branch that it landed in, if it did.
+    fn landed_in(&self, number: &str) -> Result<Option<String>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Said {
+            state: String,
+            base_ref_name: String,
+        }
+        let fields = "state,baseRefName";
         let args = [
             "pr",
             "view",
-            &number,
+            number,
             "--repo",
             self.gh.repo,
             "--json",
-            "state",
+            fields,
         ];
-        let there: Value = self.gh.json(&args, "GitHub did not answer")?;
-        let landed = there["state"] == "MERGED";
+        let said: Said = self.gh.json(&args, "GitHub did not answer")?;
+        Ok((said.state == "MERGED").then_some(said.base_ref_name))
+    }
+
+    /// At a merge GitHub keeps to the commit that it is given, and it knows no word for the
+    /// branch. So one that Spool let in can land where nobody read it for. Then a person
+    /// hears of it, and the next one of its author waits for a person too.
+    fn astray(&self, sent: &mut Sent, branch: &str) -> bool {
+        let astray = branch != self.main;
+        if astray {
+            (sent.stage, sent.at, sent.refused) = ("astray".into(), now(), true);
+            sent.why = vec![format!(
+                "It landed in {} and not in {}, because somebody changed its branch while it was merged. The button Revert on its page takes it back.",
+                code(branch),
+                code(&self.main)
+            )];
+        }
+        astray
+    }
+
+    /// It is no longer open.
+    fn over(&self, sent: &mut Sent, book: &Book) -> Result<()> {
+        let branch = self.landed_in(&sent.number.to_string())?;
+        if sent.given && self.astray(sent, branch.as_deref().unwrap_or(&self.main)) {
+            return Ok(());
+        }
+        let landed = branch.is_some();
         let first = !book
             .values()
             .any(|b| b.repo == sent.repo && b.by == sent.by && b.stage == "landed");
@@ -1234,7 +1272,7 @@ fn row(sent: &Sent) -> Value {
 pub(crate) fn asking(state: &Path) -> Vec<Value> {
     let book = load(state).unwrap_or_default();
     book.values()
-        .filter(|sent| sent.stage == "asks")
+        .filter(|sent| matches!(&*sent.stage, "asks" | "astray"))
         .map(row)
         .collect()
 }

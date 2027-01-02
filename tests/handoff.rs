@@ -15,7 +15,8 @@ data = json.load(sys.stdin)
 with (root/'calls').open('a') as out:
     out.write(key + '\n')
 with (root/'requests').open('a') as out:
-    print(json.dumps(dict(worker=key, feedback=data["feedback"])), file=out)
+    print(json.dumps(dict(worker=key, feedback=data["feedback"],
+                          unfinished=data.get("unfinished"), attempts=data.get("attempts"))), file=out)
 if key in ('review', 'long') and not (root/key).exists():
     brief = "PRIVATE_REVIEW" if key == 'review' else 'PRIVATE_LONG' + '"☃' * 300
     if (root/'fresh').exists() and json.loads(data["feedback"])["stage"] == "retry":
@@ -115,7 +116,7 @@ review = "PRIVATE_RETRY_REVIEW" if (root/'fresh').exists() and feedback["stage"]
 assert data["briefs"] == ([] if mode == 'solo' else [review])
 assert feedback["hints"] == ["PRIVATE_HINT"]
 if feedback["stage"] == "retry":
-    assert feedback["previous_edits"]["code"] == "wrong"
+    assert (data.get("attempts") or [feedback["previous_edits"]])[-1]["code"] == "wrong"
     content = "fixed"
 else:
     content = 'fixed' if mode == 'solo' else mode
@@ -1433,6 +1434,29 @@ fn a_job_whose_only_agent_broke_off_goes_on_when_asked_and_after_a_while() {
     assert!(trace.contains("retry"), "{trace}");
 }
 
+/// The clock was a month ahead when the call broke off. Nobody waits for that day.
+#[test]
+fn a_job_that_was_held_by_another_clock_goes_on_with_the_next_shift() {
+    let mut f = Fixture::repeated_solo();
+    f.mission["allow_resources"] = json!(["primary"]);
+    f.mission["attempts"] = json!(1);
+    f.mission["budget"] = json!(8);
+    let agent = f.dir.path().join("primary");
+    fs::write(&agent, STOPPED).unwrap();
+    f.cli(&["queue", "add", "mission.json", "--id", "one"], 0);
+    f.cli(&["queue", "work", "--all-in"], 0);
+    assert_eq!(f.cli(&["queue", "status", "one"], 0)["status"], "held");
+    let path = f.dir.path().join(".spool/runs/q-one/record.json");
+    let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for event in record["events"].as_array_mut().unwrap() {
+        event["at"] = json!(event["at"].as_u64().unwrap() + 30 * 86_400);
+    }
+    fs::write(path, record.to_string()).unwrap();
+    fs::write(&agent, "solo").unwrap();
+    f.cli(&["queue", "work", "--all-in"], 0);
+    assert_eq!(f.cli(&["queue", "status", "one"], 0)["status"], "verified");
+}
+
 /// Ends the wait of a job after its calls broke off, as if an hour had gone by.
 fn an_hour_later(f: &Fixture, run: &str) {
     let path = f.dir.path().join(format!(".spool/runs/{run}/record.json"));
@@ -1607,6 +1631,127 @@ fn the_last_call_a_job_can_pay_for_is_not_for_an_agent_that_broke_off_twice() {
     ledger(&f, json!({"cooldowns":{}}));
     assert_eq!(f.resume(0)["writer"], "backup");
     assert_eq!(f.calls(), "primary\nprimary\nbackup\n");
+}
+
+/// Lets these workers look like Spool's own, which work in a copy of the project.
+fn in_a_copy(f: &mut Fixture, workers: &[&str]) {
+    for worker in workers {
+        let command = f.pool["resources"][worker]["command"].as_array_mut();
+        command.unwrap().extend([json!("--project"), json!(".")]);
+    }
+}
+
+/// What each writer was told of the work that others did not finish.
+fn told_of_unfinished(f: &Fixture) -> Vec<(String, Value)> {
+    let requests = fs::read_to_string(f.dir.path().join("requests")).unwrap();
+    let all = requests
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap());
+    let of = |told: Value| {
+        (
+            told["worker"].as_str().unwrap().to_owned(),
+            told["unfinished"].clone(),
+        )
+    };
+    all.map(of).filter(|(who, _)| who != "review").collect()
+}
+
+#[test]
+fn what_a_writer_had_done_when_its_plan_or_time_ran_out_goes_to_the_next_one() {
+    let half = json!({"code":"PRIVATE_HALF"});
+    for (code, status) in [(75, "quota_paused"), (68, "worker_stopped")] {
+        for own in [true, false] {
+            let mut f = Fixture::new();
+            f.mission["allow_resources"] = json!(["review", "primary", "backup"]);
+            in_a_copy(
+                &mut f,
+                if own {
+                    &["primary", "backup"]
+                } else {
+                    &["primary"]
+                },
+            );
+            let receipt = json!({"version":1,"status":status,"unfinished":half});
+            fs::write(
+                f.dir.path().join("primary"),
+                format!("receipt:{code}:{receipt}"),
+            )
+            .unwrap();
+            fs::write(f.dir.path().join("backup"), "wrong").unwrap();
+            assert_eq!(f.run(0)["status"], "verified");
+            // Its account rests only when the plan ran out.
+            let again = code == 68;
+            let second = if again { "review\nprimary\n" } else { "" };
+            assert_eq!(
+                f.calls(),
+                format!("review\nprimary\nbackup\n{second}backup\n")
+            );
+            // No check ran on it. Once somebody finished the work, it is of no use any more.
+            let told = |who: &str, what: Value| (who.to_owned(), what);
+            let of = |work: Value| if own { work } else { Value::Null };
+            let mut all = vec![
+                told("primary", json!([])),
+                told("backup", of(json!([half]))),
+            ];
+            if again {
+                all.push(told("primary", json!([])));
+            }
+            let left = if again { json!([half]) } else { json!([]) };
+            all.push(told("backup", of(left)));
+            assert_eq!(told_of_unfinished(&f), all);
+        }
+    }
+}
+
+#[test]
+fn unfinished_work_waits_with_its_job_and_what_is_wrong_with_it_only_loses_it() {
+    let large = "x".repeat(3 << 19);
+    let cases = [
+        (json!({"code":"half"}), json!([{"code":"half"}])),
+        (json!({"code":null}), json!([{"code":null}])),
+        (json!({"code":"half","other":"x"}), json!([])),
+        (json!({"spare":large}), json!([])),
+        (json!({}), json!([])),
+    ];
+    let waits = |(left, next): (Value, Value)| {
+        let mut f = Fixture::new();
+        in_a_copy(&mut f, &["primary"]);
+        f.pool["actions"] = json!({"team":{"writer":"primary"}});
+        f.mission["files"] = json!(["code", "spare", "large"]);
+        f.mission["writable"] = json!(["code", "spare"]);
+        fs::write(f.dir.path().join("spare"), "").unwrap();
+        fs::write(f.dir.path().join("large"), "x".repeat(1 << 20)).unwrap();
+        let soon = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 2;
+        let receipt =
+            json!({"version":1,"status":"quota_paused","resets_at":soon,"unfinished":left});
+        fs::write(
+            f.dir.path().join("primary"),
+            format!("each receipt:75:{receipt} solo"),
+        )
+        .unwrap();
+        assert_eq!(f.run(1)["status"], "paused");
+        while SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            <= soon
+        {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(f.resume(0)["status"], "verified");
+        let told = told_of_unfinished(&f);
+        assert_eq!(told.len(), 2);
+        assert_eq!(told[1].1, next);
+    };
+    std::thread::scope(|scope| {
+        for case in cases {
+            scope.spawn(|| waits(case));
+        }
+    });
 }
 
 #[test]

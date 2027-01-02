@@ -127,6 +127,42 @@ fn autonomous_follow_compounds_repairs_and_rechecks_before_export() {
 }
 
 #[test]
+fn a_step_can_take_a_file_away_from_those_after_it() {
+    let d = Example::new();
+    fs::write(d.root().join("old.txt"), "old\n").unwrap();
+    for name in ["boundary.json", "balance.json", "shape.json"] {
+        let mut mission = d.get(name);
+        mission["files"] = json!(["solution.py", "old.txt"]);
+        mission["writable"] = mission["files"].clone();
+        d.set(name, mission);
+    }
+    // The same worker, which also takes that file away.
+    let worker = d.root().join("taking.py");
+    let text = "import json, subprocess, sys\nfrom pathlib import Path\n\
+                text = sys.stdin.read()\nown = Path(__file__).with_name('worker.py')\n\
+                out = subprocess.run([sys.executable, '-I', '-S', own, *sys.argv[1:]],\n    \
+                input=text, capture_output=True, text=True, check=True).stdout\n\
+                said = json.loads(out)\n\
+                if '--probe' not in sys.argv and 'old.txt' in json.loads(text)['files']:\n    \
+                said['edits']['old.txt'] = None\nprint(json.dumps(said))\n";
+    fs::write(&worker, text).unwrap();
+    let mut pool = d.get("pool.json");
+    pool["resources"]["quick"]["command"][3] = json!(worker);
+    d.set("pool.json", pool);
+    for _ in 0..2 {
+        d.advance();
+        d.drain();
+    }
+    let result = d.advance();
+    assert_eq!(result["status"], "verified", "{result}");
+    let second = d.get(".spool/queue/jobs/seq-fix-2/mission.json");
+    assert_eq!(second["files"], json!(["solution.py"]));
+    let patch = d.patch();
+    assert!(patch.contains("deleted file mode 100644"), "{patch}");
+    assert!(patch.contains("+    return max(0, limit - used)"));
+}
+
+#[test]
 fn no_spend_on_passing_input_or_beyond_the_shared_budget() {
     let d = Example::new();
     let file = d.root().join("solution.py");

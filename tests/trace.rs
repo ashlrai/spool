@@ -934,7 +934,7 @@ fn a_worker_on_another_computer_tells_its_steps_too() {
     fs::write(
         &ssh,
         "#!/bin/sh\ncase \" $* \" in *\" -oSendEnv=LC_SPOOL_TRACE \"*) ;; *) unset LC_SPOOL_TRACE ;; esac\n\
-         while [ \"$1\" != -- ]; do shift; done\nshift 2\nexec \"$@\"\n",
+         while [ \"$1\" != -- ]; do shift; done\nshift 2\nexec /bin/sh -c \"$*\"\n",
     )
     .unwrap();
     fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();

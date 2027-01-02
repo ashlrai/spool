@@ -19,7 +19,7 @@ use std::{
     fs::{self, File},
     path::{Path, PathBuf},
     process::Command,
-    thread::{self, JoinHandle},
+    thread::JoinHandle,
     time::UNIX_EPOCH,
 };
 
@@ -550,7 +550,8 @@ pub(super) fn step(p: &Round, watch: &mut Watch) -> Result<()> {
     let every = if stuck { SOON } else { every };
     // On Windows no shift makes a pause.
     let off = cfg!(windows) || upkeep::off();
-    if watch.0.is_some() || !(open || stuck) || off || record.looked + every > now() {
+    if watch.0.is_some() || !(open || stuck) || off || !store::went_by(record.looked, every, now())
+    {
         return Ok(());
     }
     // The shift still ends its calls in the version that Spool went back from. It goes back
@@ -603,7 +604,7 @@ pub(super) fn step(p: &Round, watch: &mut Watch) -> Result<()> {
         (record.looked, record.trouble) = (looked, found.as_ref().err().map(why));
     })?;
     if let Some((commit, work)) = found? {
-        watch.0 = Some((commit, thread::spawn(move || work.run())));
+        watch.0 = Some((commit, crate::transport::apart(move || work.run())));
     }
     Ok(())
 }

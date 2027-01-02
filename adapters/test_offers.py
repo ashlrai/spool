@@ -101,6 +101,27 @@ class OfferReaderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             D["parse"](panel, START)
 
+    def test_repeated_parses_match_an_offer_date_once(self):
+        calls = 0
+        label = "Dec 25, 3:00 AM EST"
+        re_module = D["parse"].__globals__["re"]
+        original = re_module.fullmatch
+
+        def counted(pattern, text, *args, **kwargs):
+            nonlocal calls
+            if text == label:
+                calls += 1
+            return original(pattern, text, *args, **kwargs)
+
+        re_module.fullmatch = counted
+        self.addCleanup(re_module.__setattr__, "fullmatch", original)
+        panel = dict(labels(), weekly_reset=label, boost_until="", claim_by="")
+        for step in range(20):
+            self.assertEqual(D["parse"](panel, START + step * 60)["weekly_expires_at"], 1798185600)
+        self.assertEqual(calls, 1)
+        with self.assertRaisesRegex(ValueError, "date not within 100 days"):
+            D["parse"](panel, 1798185600)
+
     def test_repeated_parses_reuse_resolved_offer_deadlines(self):
         zone_calls = ts_calls = 0
         orig_zones, orig_ts = D["METER"]["zone_names"], D["METER"]["timestamp"]
@@ -128,6 +149,57 @@ class OfferReaderTests(unittest.TestCase):
         self.assertEqual(zone_calls, 1)
         self.assertEqual(ts_calls, 3)
 
+    def test_repeated_parses_resolve_each_offer_deadline_once(self):
+        calls = 0
+        parse_globals = D["parse"].__globals__
+        original = parse_globals["datetime"]
+
+        class CountedDatetime(original):
+            @classmethod
+            def fromtimestamp(cls, timestamp, tz=None):
+                nonlocal calls
+                calls += 1
+                return original.fromtimestamp(timestamp, tz)
+
+        parse_globals["datetime"] = CountedDatetime
+        self.addCleanup(parse_globals.__setitem__, "datetime", original)
+        end_times = parse_globals.get("_END_TIMES")
+        if end_times is not None:
+            end_times.clear()
+        panel = dict(labels(), weekly_reset="Dec 28, 2:59 AM EST",
+                     claim_by="Dec 28, 2:59 AM EST", boost_until="Jan 6, 4 PM PT")
+        first = D["parse"](panel, START)
+        for step in range(1, 20):
+            result = D["parse"](panel, START + step * 60)
+            self.assertEqual(result["weekly_expires_at"],
+                             first["weekly_expires_at"])
+            self.assertEqual(result["boost_until"], first["boost_until"])
+        self.assertEqual(calls, 2)
+
+    def test_repeated_parses_check_each_row_cell_length_once(self):
+        calls = 0
+        parse_globals = D["parse"].__globals__
+        original = len
+        panel = labels()
+        cells = {v for row in panel["rows"] for v in row}
+
+        def counted(obj):
+            nonlocal calls
+            if type(obj) is str and obj in cells:
+                calls += 1
+            return original(obj)
+
+        parse_globals["len"] = counted
+        self.addCleanup(parse_globals.pop, "len", None)
+        row_cells = parse_globals.get("_row_cells")
+        if row_cells is not None:
+            row_cells.cache_clear()
+        first = D["parse"](panel, START)
+        for step in range(1, 20):
+            self.assertEqual(D["parse"](panel, START + step * 60)["remaining_bps"],
+                             first["remaining_bps"])
+        self.assertEqual(calls, 9)
+
     def test_repeated_parses_reuse_parsed_claude_meter(self):
         calls = 0
         original = D["METER"]["claude_meter"]
@@ -147,6 +219,30 @@ class OfferReaderTests(unittest.TestCase):
                              first["remaining_bps"])
         self.assertEqual(calls, 1)
 
+    def test_repeated_parses_normalize_each_row_once(self):
+        calls = 0
+        parse_globals = D["parse"].__globals__
+        original = parse_globals["plain_spaces"]
+        panel = labels()
+        cells = {v for row in panel["rows"] for v in row}
+
+        def counted(text):
+            nonlocal calls
+            if text in cells:
+                calls += 1
+            return original(text)
+
+        parse_globals["plain_spaces"] = counted
+        self.addCleanup(parse_globals.__setitem__, "plain_spaces", original)
+        row_cells = parse_globals.get("_row_cells")
+        if row_cells is not None:
+            row_cells.cache_clear()
+        first = D["parse"](panel, START)
+        for step in range(1, 20):
+            self.assertEqual(D["parse"](panel, START + step * 60)["remaining_bps"],
+                             first["remaining_bps"])
+        self.assertEqual(calls, 9)
+
     def test_repeated_parses_reuse_normalized_spaces(self):
         calls = 0
         re_module = D["parse"].__globals__["re"]
@@ -160,12 +256,34 @@ class OfferReaderTests(unittest.TestCase):
 
         re_module.sub = counted
         self.addCleanup(re_module.__setattr__, "sub", original)
+        D["plain_spaces"].cache_clear()
         panel = labels()
         first = D["parse"](panel, START)
+        self.assertEqual(calls, 0)
+        panel["weekly_reset"] = panel["weekly_reset"].replace(" ", "\u202f")
         for step in range(1, 20):
             self.assertEqual(D["parse"](panel, START + step * 60)["weekly_expires_at"],
                              first["weekly_expires_at"])
-        self.assertLessEqual(calls, 11)
+        self.assertEqual(calls, 1)
+
+    def test_repeated_parses_check_each_time_zone_part_once(self):
+        calls = {"America": 0, "New_York": 0}
+        re_module = D["parse"].__globals__["re"]
+        original = re_module.fullmatch
+
+        def counted(pattern, text, *args, **kwargs):
+            if text in calls:
+                calls[text] += 1
+            return original(pattern, text, *args, **kwargs)
+
+        re_module.fullmatch = counted
+        self.addCleanup(re_module.__setattr__, "fullmatch", original)
+        D["_zone"].cache_clear()
+        panel = dict(labels(), rows=[["This week", "0% used", ""]], boost_until="", claim_by="")
+        for step in range(20):
+            now = START + step * 60
+            self.assertEqual(D["parse"](panel, now)["reset_at"], now + 900)
+        self.assertEqual(calls, {"America": 1, "New_York": 1})
 
     def test_repeated_parses_reuse_time_zones(self):
         calls = 0
@@ -232,6 +350,26 @@ class OfferReaderTests(unittest.TestCase):
                         self.assertEqual(result["remaining_bps"], 3000)
                         self.assertEqual(result["weekly_expires_at"], 1798185540)
                         self.assertEqual(result["duet"], {})
+
+    def test_partial_duet_day_does_not_hide_the_weekly_meter(self):
+        panel = labels()
+        panel["rows"][2] = ["24-hour limit", "$3.21 /", ""]
+        weekly = dict(panel, rows=panel["rows"][:1])
+        self.assertEqual(D["parse"](panel, START), D["parse"](weekly, START))
+
+    def test_repeated_parses_check_a_partial_amount_once(self):
+        panel = labels()
+        panel["rows"][2] = ["24-hour limit", "% used", ""]
+        D["_claude_meter"].cache_clear()
+        for step in range(20):
+            result = D["parse"](panel, START + step * 60)
+            self.assertEqual(result["remaining_bps"], 3000)
+            self.assertEqual(result["duet"], {})
+        # The same partial amount must still fail on the weekly row.
+        panel["rows"][0][1] = "% used"
+        with self.assertRaises(ValueError):
+            D["parse"](panel, START)
+        self.assertEqual(D["_claude_meter"].cache_info().misses, 2)
 
     def test_an_unused_day_of_duet_does_not_hide_its_weekly_credit(self):
         week = D["parse"](labels(), START)["duet"]["duet-week"]
@@ -367,6 +505,30 @@ class OfferReaderTests(unittest.TestCase):
             self.assertEqual(bad.stdout, b"")
             self.assertNotIn(b"PRIVATE", bad.stderr)
 
+    def test_missing_dashboard_says_to_restore_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            copy = Path(folder, "offers.py")
+            copy.write_bytes(SCRIPT.read_bytes())
+            bad = subprocess.run([sys.executable, "-I", "-S", "-O", copy],
+                                 input=b"", capture_output=True, timeout=10)
+        self.assertEqual(bad.returncode, 1)
+        self.assertEqual(bad.stdout, b"")
+        self.assertIn(b"dashboard.py is missing", bad.stderr)
+        self.assertNotIn(b"Traceback", bad.stderr)
+
+    def test_incomplete_dashboard_says_to_restore_it(self):
+        for damaged in (b"", b"x = 1\n", b"def require(condition):\n    if not condition:\n"):
+            with self.subTest(dashboard=damaged), tempfile.TemporaryDirectory() as folder:
+                copy = Path(folder, "offers.py")
+                copy.write_bytes(SCRIPT.read_bytes())
+                Path(folder, "dashboard.py").write_bytes(damaged)
+                bad = subprocess.run([sys.executable, "-I", "-S", "-O", copy],
+                                     input=b"", capture_output=True, timeout=10)
+                self.assertEqual(bad.returncode, 1)
+                self.assertEqual(bad.stdout, b"")
+                self.assertIn(b"dashboard.py is incomplete", bad.stderr)
+                self.assertNotIn(b"Traceback", bad.stderr)
+
     def test_oversized_input_says_to_send_only_usage_dialog_labels(self):
         payload = json.dumps(dict(labels(), padding="x" * 8192)).encode()
         bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT],
@@ -402,6 +564,32 @@ class OfferReaderTests(unittest.TestCase):
         self.assertNotIn(b"Could not confirm", bad.stderr)
         self.assertNotIn(b"OSError", bad.stderr)
 
+    def test_closed_output_says_the_output_could_not_be_written(self):
+        for setup in ("sys.stdout = None", "sys.stdout.close()"):
+            with self.subTest(stdout=setup):
+                closed = [sys.executable, "-I", "-S", "-c",
+                          f"import runpy, sys; {setup}; runpy.run_path(sys.argv.pop(), run_name='__main__')",
+                          str(SCRIPT)]
+                bad = subprocess.run(closed, input=json.dumps(current()).encode(), capture_output=True, timeout=10)
+                self.assertEqual(bad.returncode, 1)
+                self.assertIn(b"output could not be written", bad.stderr)
+                self.assertNotIn(b"Could not confirm", bad.stderr)
+
+    def test_unwritable_output_without_fileno_says_output_could_not_be_written(self):
+        setup = (
+            "import io, runpy, sys\n"
+            "class BadOut(io.StringIO):\n"
+            "    def write(self, text):\n"
+            "        raise OSError('disk full')\n"
+            "sys.stdout = BadOut()\n"
+            "runpy.run_path(sys.argv.pop(), run_name='__main__')\n"
+        )
+        bad = subprocess.run([sys.executable, "-I", "-S", "-c", setup, str(SCRIPT)],
+                             input=json.dumps(current()).encode(), capture_output=True, timeout=10)
+        self.assertEqual(bad.returncode, 1)
+        self.assertIn(b"output could not be written", bad.stderr)
+        self.assertNotIn(b"Could not confirm", bad.stderr)
+
     def test_time_zone_cannot_open_a_drive_path(self):
         parse_globals = D["parse"].__globals__
         original = parse_globals["ZoneInfo"]
@@ -411,7 +599,9 @@ class OfferReaderTests(unittest.TestCase):
 
         parse_globals["ZoneInfo"] = opened
         self.addCleanup(parse_globals.__setitem__, "ZoneInfo", original)
-        for alias in ("C:/Outside", "C:Outside"):
+        for alias in ("C:/Outside", "C:Outside", "NUL", "America/cOn", "AUX/Outside", "PRN",
+                      "CLOCK$", "CONIN$", "CONOUT$", "America/CoM1", "Etc/LPT\u00b2", "COM0",
+                      "America/LpT10", "Etc/COM\u2070"): 
             with self.subTest(timezone=alias), self.assertRaises(ValueError):
                 D["parse"](dict(labels(), timezone=alias), START)
 
@@ -425,6 +615,13 @@ class OfferReaderTests(unittest.TestCase):
                 ">6l lbb 4s", 0, 0, 0, 0, 1, 4, -5 * 3600, 0, 0, b"EST"))
             self.addCleanup(zoneinfo.reset_tzpath)
             zoneinfo.reset_tzpath(to=[str(inside), *zoneinfo.TZPATH])
+            try:
+                (inside / "Linked").symlink_to(outside / "Outside")
+            except (OSError, NotImplementedError):
+                pass
+            else:
+                with self.assertRaises(ValueError):
+                    D["parse"](dict(labels(), timezone="Linked"), START)
             with self.assertRaises(ValueError):
                 D["parse"](dict(labels(), timezone="../_/Outside"), START)
 
@@ -441,7 +638,8 @@ class OfferReaderTests(unittest.TestCase):
 
         parse_globals["ZoneInfo"] = opened
         self.addCleanup(parse_globals.__setitem__, "ZoneInfo", original)
-        for alias in ("/America/New_York", "America/New_York/"):
+        for alias in ("/America/New_York", "America/New_York/",
+                      "America /New_York", "America/New_York "):
             with self.subTest(timezone=alias), self.assertRaises(ValueError):
                 D["parse"](dict(labels(), timezone=alias), START)
 
@@ -484,9 +682,16 @@ class OfferReaderTests(unittest.TestCase):
             (whole[:whole.index(b"This week") + 4], b"empty or cut short"),
             (whole[:whole.index(b",") + 1], b"empty or cut short"),
             (b'{"timezone": "\\u00', b"empty or cut short"),
+            (b'{"timezone": "\\u0041', b"empty or cut short"),
+            (b'{"timezone": tru', b"empty or cut short"),
+            (b'{"timezone": fals', b"empty or cut short"),
+            (b'{"timezone": nul', b"empty or cut short"),
+            (whole.replace(b"New_York", b"New_York\xff"), b"not valid UTF-8"),
             (b"PRIVATE", b"not valid JSON"),
+            (b'{"timezone": "\\u00"}', b"not valid JSON"),
+            (b'{"timezone": tru}', b"not valid JSON"),
+            (whole + b"\n" + whole, b"extra data. Pipe one Usage dialog object per run."),
             (whole[:-1] + b",}", b"not valid JSON"),
-            (whole + b"\n" + whole, b"not valid JSON"),
             (whole, b"Could not confirm"),
         ):
             with self.subTest(payload=payload):
@@ -496,6 +701,16 @@ class OfferReaderTests(unittest.TestCase):
                 self.assertEqual(bad.stdout, b"")
                 self.assertIn(message, bad.stderr)
                 self.assertNotIn(b"PRIVATE", bad.stderr)
+
+    def test_utf16_and_utf32_input_say_to_use_utf8(self):
+        for encoding in ("utf-16", "utf-16-le", "utf-32"):
+            payload = json.dumps(current()).encode(encoding)
+            bad = subprocess.run([sys.executable, "-I", "-S", "-O", SCRIPT],
+                                 input=payload, capture_output=True, timeout=10)
+            self.assertEqual(bad.returncode, 1)
+            self.assertEqual(bad.stdout, b"")
+            self.assertIn(b"not valid UTF-8", bad.stderr)
+            self.assertNotIn(b"Could not confirm", bad.stderr)
 
     def test_unconfirmed_labels_say_what_to_do_next(self):
         payload = json.dumps(dict(labels(), extra="PRIVATE")).encode()
@@ -573,6 +788,75 @@ class OfferReaderTests(unittest.TestCase):
         self.assertIn(b"takes no arguments", bad.stderr)
         self.assertNotIn(b"PRIVATE", bad.stderr)
 
+    def test_interactive_stdin_says_to_pipe_json_to_stdin(self):
+        setup = (
+            "import io, runpy, sys\n"
+            "class Stdin:\n"
+            "    buffer = io.BytesIO()\n"
+            "    def isatty(self):\n"
+            "        return True\n"
+            "sys.stdin = Stdin()\n"
+            "runpy.run_path(sys.argv.pop(), run_name='__main__')\n"
+        )
+        bad = subprocess.run([sys.executable, "-I", "-S", "-c", setup, str(SCRIPT)],
+                             capture_output=True, timeout=10)
+        self.assertEqual(bad.returncode, 1)
+        self.assertEqual(bad.stdout, b"")
+        self.assertIn(b"standard input", bad.stderr)
+        self.assertIn(b"Pipe the Usage dialog labels to stdin", bad.stderr)
+
+    def test_repeated_runs_compile_the_dashboard_once(self):
+        program = (
+            "import runpy, sys\n"
+            "sys.pycache_prefix, script = sys.argv[1:]\n"
+            "del sys.argv[1:]\n"
+            "sys.addaudithook(lambda event, args: event == 'compile' and "
+            "str(args[1]).endswith('dashboard.py') and sys.stderr.write('compiled\\n'))\n"
+            "runpy.run_path(script, run_name='__main__')\n")
+        compiles = 0
+        with tempfile.TemporaryDirectory() as cache:
+            for _ in range(10):
+                run = subprocess.run([sys.executable, "-I", "-S", "-c", program, cache, str(SCRIPT)],
+                                     input=json.dumps(current()).encode(), capture_output=True, timeout=60)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertEqual(json.loads(run.stdout)["remaining_bps"], 3000)
+                compiles += run.stderr.count(b"compiled")
+        self.assertEqual(compiles, 1)
+
+    def test_unreadable_input_says_standard_input_could_not_be_read(self):
+        plain = [sys.executable, "-I", "-S", "-O", SCRIPT]
+        closed = [sys.executable, "-I", "-S", "-c",
+                  "import runpy, sys; sys.stdin = None; runpy.run_path(sys.argv.pop(), run_name='__main__')",
+                  str(SCRIPT)]
+        closed_stream = [sys.executable, "-I", "-S", "-c",
+                         "import runpy, sys; sys.stdin.close(); "
+                         "runpy.run_path(sys.argv.pop(), run_name='__main__')",
+                         str(SCRIPT)]
+        write_only = os.open(os.devnull, os.O_WRONLY)
+        read_fd, write_fd = os.pipe()
+        try:
+            cases = [("write only", plain, write_only), ("closed", closed, subprocess.DEVNULL),
+                     ("closed stream", closed_stream, subprocess.DEVNULL)]
+            if hasattr(os, "set_blocking"):
+                os.set_blocking(read_fd, False)  # Nothing has arrived and the writer is still open.
+                cases.append(("non-blocking", plain, read_fd))
+                pending, writer = os.pipe()
+                self.addCleanup(os.close, pending)
+                self.addCleanup(os.close, writer)
+                os.set_blocking(pending, False)
+                os.write(writer, json.dumps(current()).encode())  # More bytes may follow.
+                cases.append(("non-blocking after one object", plain, pending))
+            for name, command, stdin in cases:
+                with self.subTest(stdin=name):
+                    bad = subprocess.run(command, stdin=stdin, capture_output=True, timeout=10)
+                    self.assertEqual(bad.returncode, 1)
+                    self.assertEqual(bad.stdout, b"")
+                    self.assertIn(b"could not be read from standard input", bad.stderr)
+                    self.assertNotIn(b"Could not confirm", bad.stderr)
+        finally:
+            for fd in (write_only, read_fd, write_fd):
+                os.close(fd)
+
     def test_duplicate_json_keys_are_rejected(self):
         body = json.dumps(current())
         payload = ('{"timezone":"PRIVATE",' + body[1:]).encode()
@@ -582,6 +866,81 @@ class OfferReaderTests(unittest.TestCase):
         self.assertEqual(bad.stdout, b"")
         self.assertIn(b"Could not confirm Claude offer labels.", bad.stderr)
         self.assertNotIn(b"PRIVATE", bad.stderr)
+
+    def test_repeated_parses_reuse_resolved_weekly_meter_resets(self):
+        calls = 0
+        original = D["METER"]["next_reset"]
+
+        def counted(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return original(*args, **kwargs)
+
+        D["METER"]["next_reset"] = counted
+        self.addCleanup(D["METER"].__setitem__, "next_reset", original)
+        reset_times = D.get("_NEXT_RESETS")
+        if reset_times is not None:
+            reset_times.clear()
+        panel = labels()
+        first = D["parse"](panel, START)
+        for step in range(1, 20):
+            self.assertEqual(D["parse"](panel, START + step * 60)["reset_at"],
+                             first["reset_at"])
+        self.assertEqual(calls, 1)
+
+    def test_clock_moving_backward_recomputes_cached_deadlines_and_resets(self):
+        calls = {"end": 0, "reset": 0}
+        parse_globals = D["parse"].__globals__
+        original_end = parse_globals["_end_time"]
+        original_reset = D["METER"]["next_reset"]
+
+        def counted_end(*args, **kwargs):
+            calls["end"] += 1
+            return original_end(*args, **kwargs)
+
+        def counted_reset(*args, **kwargs):
+            calls["reset"] += 1
+            return original_reset(*args, **kwargs)
+
+        parse_globals["_end_time"] = counted_end
+        D["METER"]["next_reset"] = counted_reset
+        self.addCleanup(parse_globals.__setitem__, "_end_time", original_end)
+        self.addCleanup(D["METER"].__setitem__, "next_reset", original_reset)
+        parse_globals["_END_TIMES"].clear()
+        parse_globals["_NEXT_RESETS"].clear()
+        zone = ZoneInfo("America/New_York")
+        label = "Dec 25, 2:59 AM EST"
+        end = D["end_time"](label, zone, START)
+        panel = dict(labels(), weekly_reset="", boost_until="", claim_by="")
+        first = D["parse"](panel, START)["reset_at"]
+        self.assertEqual(D["end_time"](label, zone, START + 60), end)
+        self.assertEqual(D["parse"](panel, START + 60)["reset_at"], first)
+        self.assertEqual(D["end_time"](label, zone, START + 30), end)
+        self.assertEqual(D["parse"](panel, START + 30)["reset_at"], first)
+        self.assertEqual(calls, {"end": 2, "reset": 2})
+
+    def test_repeated_parses_reuse_normalized_duet_windows(self):
+        calls = 0
+        original = D["METER"]["normalize"]
+
+        def counted(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return original(*args, **kwargs)
+
+        D["METER"]["normalize"] = counted
+        self.addCleanup(D["METER"].__setitem__, "normalize", original)
+        duet_windows = D.get("_DUET_WINDOWS")
+        if duet_windows is not None:
+            duet_windows.clear()
+        panel = labels()
+        first = D["parse"](panel, START)
+        for step in range(1, 20):
+            self.assertEqual(D["parse"](panel, START + step * 60)["duet"],
+                             first["duet"])
+        self.assertEqual(calls, 1)
+        self.assertEqual(D["parse"](panel, START + 60)["duet"], first["duet"])
+        self.assertEqual(calls, 2)
 
 
 if __name__ == "__main__":
