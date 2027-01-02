@@ -2111,6 +2111,26 @@ def looks_like_json(line):
     return line.removeprefix(b"\xef\xbb\xbf").lstrip().startswith(b"{")
 
 
+def one_object(output, steps):
+    """The last words and the tokens of an agent that prints one object about its whole run, as
+    OpenClaw does. None when it is something else."""
+    value = None
+    with suppress(ValueError):
+        value = json.loads(output.read())
+    output.seek(0)
+    if not isinstance(value, dict) or type(value.get("ok")) is not bool or not isinstance(value.get("final"), str):
+        return None
+    if not value["ok"]:
+        error = value.get("error")
+        acp_refuses(None, error.get("message") if isinstance(error, dict) else None)
+    now, model = value.get("usage"), value.get("model")
+    now = now if isinstance(now, dict) else {}
+    steps.tell(model=model)
+    steps.record("end", counts(dict(input_tokens=now.get("input"), cache_read_input_tokens=now.get("cacheRead"),
+                                    cache_creation_input_tokens=now.get("cacheWrite"), output_tokens=now.get("output")), model=model))
+    return value["final"], total(steps.used())
+
+
 def speaks_in_events(output):
     """Whether a tool printed events. One plain line before them does not make an answer in
     words, and one event that such an answer shows does not make a stream."""
@@ -2939,7 +2959,7 @@ def run_any(args, task, room, env, tmp):
                     pass
                 output.seek(0)
                 code = agent.wait()
-                text, tokens = stream_reply(args.provider, output, code=code) or (None, None)
+                text, tokens = one_object(output, args.steps) or stream_reply(args.provider, output, code=code) or (None, None)
                 if text is None:  # Not events but text. Its answer comes last.
                     require(code == 0, "the agent failed")
                     output.seek(max(0, output.seek(0, os.SEEK_END) - 3000))
@@ -3016,22 +3036,29 @@ def acp_allows(call, *folders):
     return all({*folders} & {path, *path.parents} for path in paths) and (paths or call.get("kind", "other") != "other")
 
 
-# What an agent of the protocol says in an error of its own, and the status that this stands for:
-# Crush, which names the status of its provider in words, Gemini CLI, and Copilot CLI, which ends
-# the turn as if all was well and says it in place of an answer.
+# What an agent says in an error of its own, and the status that this stands for: Crush, which
+# names the status of its provider in words, Gemini CLI, Kimi Code, OpenClaw, and Copilot CLI,
+# which ends the turn as if all was well and says it in place of an answer.
 ACP_SAID = (
-    (401, r"Unauthorized: |API key not valid\b|Error: You are not licensed\b"),
+    (401, r"Unauthorized: |API key not valid\b|Error: You are not licensed\b|The model provider rejected your API key\b"),
     (429, r"Payment Required: |Too Many Requests: |Error: (?:Copilot received too many requests\b"
-          r"|You['\u2019]ve (?:hit|reached|run out of) (?:the|your)\b.*\b(?:limit|credits)\b)"),
-    (404, r"Not Found: |models/\S+ is not found\b"),
+          r"|You['\u2019]ve (?:hit|reached|run out of) (?:the|your)\b.*\b(?:limit|credits)\b)"
+          r"|(?:Authentication required: )?You(?:['\u2019]ve| have) reached (?:your|the|Kimi)\b.*\busage limit\b"
+          r"|You exceeded your current quota\b|\S+ .* (?:returned a billing error|reported a billing problem|is rate-limited)\b"),
+    (404, r"Not Found: |models/\S+ is not found\b|This model was not found\b"),
 )
 # Qwen Code, Copilot CLI and Mistral Vibe pass a status on in their words.
 ACP_STATUS = re.compile(r"(?:Error: )?(\d{3}) |Error: .*\(HTTP (\d{3})\)|Client error '(\d{3}) ")
+# Kimi Code says this among the words of its model, but without the number of a message.
+AGAIN = re.compile(r"\s*Model request failed; retrying \(attempt \d+\) \u00b7 (?:immediately|in (\d+)s) \u00b7 [^\u00b7]*(?:\u00b7 (\d{3}) )?")
+
+
+PATIENCE = 120  # Seconds that an agent may wait for its provider before others get its job.
 
 
 def acp_refuses(code, *said):
-    """Raise for an error of an agent of the protocol: that nobody is signed in, that its plan is
-    used up, that it gets no such model, or that something broke."""
+    """Raise for an error that an agent tells in words of its own: that nobody is signed in, that
+    its plan is used up, that it gets no such model, or that something broke."""
     said = [text for text in said if isinstance(text, str)]
     # Gemini CLI gives the status of its provider, and Mistral Vibe has a number for a limit.
     status = {-32000: 401, -31001: 429}.get(code, code)
@@ -3042,7 +3069,8 @@ def acp_refuses(code, *said):
     if status == 401:
         raise SignedOut("the agent is not signed in")
     if status in (402, 429):
-        raise QuotaPaused(None, any("limit for this model" in text for text in said))
+        waits = re.search(r"\bRetry-After: (\d+) seconds$", said[-1]) if said else None
+        raise QuotaPaused(int(time.time()) + int(waits[1]) if waits else None, any("limit for this model" in text for text in said))
     if status == 404:
         raise NoModel("the provider does not offer this model to this account")
     raise Refusal("the agent reported an error")
@@ -3068,6 +3096,10 @@ def acp_reply(stdin, lines, task, room, scratch, *, steps=None):
         if kind == "agent_message_chunk":
             text = (change.get("content") or {}).get("text") or ""
             if re.match(r"Info: .*\bRetrying\.\.\.$", text):  # Copilot CLI, about a try of its own.
+                return
+            if "messageId" not in change and (again := AGAIN.match(text)):
+                if again[2] in ("402", "429") and int(again[1] or 0) > PATIENCE:
+                    raise QuotaPaused(int(time.time()) + int(again[1]))
                 return
             # It says so in one piece. What a model says comes in many.
             broke = text if re.match(r"Error: \S", text) else None
@@ -3103,7 +3135,7 @@ def acp_reply(stdin, lines, task, room, scratch, *, steps=None):
             elif method == "qwen/notify/session/retry-status":
                 # Qwen Code waits as long as its provider says, and that can be hours.
                 told = message["params"]
-                if told.get("active") and told.get("statusCode") in (402, 429) and told.get("delayMs", 0) > 120_000:
+                if told.get("active") and told.get("statusCode") in (402, 429) and told.get("delayMs", 0) > PATIENCE * 1000:
                     raise QuotaPaused(int(told["retryAt"] / 1000))
             elif method == "session/request_permission":
                 send(id=message["id"], result={"outcome": permit(message["params"])})
