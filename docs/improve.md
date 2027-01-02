@@ -127,7 +127,7 @@ spool improve run improve.json --for-seconds 21600
 Both end after six hours. Spool can also [keep them running](queue.md#keep-it-running).
 What you commit meanwhile to the branch that was checked out when the loop began, it takes
 in by itself. If such a commit fails the project's own checks, the loop says so and goes on
-without it until the next one. With [`ship`](#give-it-full-authority), all that comes from GitHub instead.
+without it until the next one, also when it starts again. With [`ship`](#give-it-full-authority), all that comes from GitHub instead.
 
 `budget` counts units, one for each call unless the pool says more. A change sets
 aside one for each of its `attempts`, usually two, and a call that judges sets aside

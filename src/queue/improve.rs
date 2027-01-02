@@ -3988,7 +3988,9 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
     };
     let remote = program.ship.as_ref().map(|ship| &*ship.remote);
     ship::goes_to(&tree.dir, remote.unwrap_or("origin"))?;
-    tree.follow(&repo)?;
+    let before = tree.head()?;
+    let taken = tree.follow(&repo);
+    let taken = if follow.is_some() { taken } else { Ok(taken?) };
     look::missing(&tree, &mut progress.log, program.ship.is_none())?;
     let listed = program.areas.clone();
     if !opts.plan {
@@ -4056,7 +4058,17 @@ pub fn run(pool: &Pool, state: &Path, action: Action) -> Result<Value> {
         }
         return Ok(json!({"version":1,"status":"plan","branch":p.program.branch,"next":next}));
     }
-    p.sound()?;
+    let own = follow.is_some() && (taken.is_err() || p.tree.head()? != before);
+    if let Err(error) = taken.and_then(|_| p.sound()) {
+        // As while it runs, its branch may pass without the last commit of the project.
+        if own {
+            p.tree.text(&["reset", "--hard", &before])?;
+        }
+        if !own || p.sound().is_err() {
+            return Err(error);
+        }
+        eprintln!("{}: {error:#}", follow::WITHOUT);
+    }
     let mut watch = ship::Watch::default();
     let mut build = newest::Watch::default();
     let mut requests = None;

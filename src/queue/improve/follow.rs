@@ -2,6 +2,8 @@
 //! takes it from the branch that was checked out when it began.
 use super::*;
 
+pub(super) const WITHOUT: &str = "the loop goes on without the last commit of the project";
+
 pub(super) struct Follow {
     branch: String,
     /// The last commit there that the loop looked at.
@@ -48,7 +50,7 @@ impl Follow {
         if let Err(error) = taken {
             // Said last, so that it is true for whoever reads it.
             p.tree.text(&["reset", "--hard", &head])?;
-            eprintln!("the loop goes on without the last commit of the project: {error:#}");
+            eprintln!("{WITHOUT}: {error:#}");
             return Ok(false);
         }
         Ok(true)
