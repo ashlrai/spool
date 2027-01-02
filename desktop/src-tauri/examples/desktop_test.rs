@@ -1,6 +1,10 @@
 //! Playwright runs this process in its own temporary directory. Every
 //! operation goes through the same typed bridge as the packaged application.
 //! This example is never linked into a shipped binary.
+// Each test has a folder of its own.
+#[allow(dead_code)]
+#[path = "../src/alone.rs"]
+mod alone;
 #[path = "../src/bridge.rs"]
 mod bridge;
 #[path = "../src/dialog.rs"]
