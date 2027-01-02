@@ -681,11 +681,11 @@ fn validate_id(id: &str) -> Result<()> {
 
 /// What the tests of a change have to show.
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Shows {
+pub(crate) enum Shows<'a> {
     /// A new one fails without it.
     New,
-    /// They failed before already.
-    Failing,
+    /// They failed before already. They passed last on this commit, if that is known.
+    Failing(Option<&'a str>),
     /// They are the first ones, and find faults that are put into the code.
     Faults,
 }
@@ -1499,7 +1499,7 @@ impl Queue<'_> {
         id: &str,
         pool: &Pool,
         mission: &Path,
-        (tests, shows): (&[String], Shows),
+        (tests, shows): (&[String], Shows<'_>),
         note: &str,
         project: Option<([&Path; 3], Option<improve::Lot>, Option<u64>)>,
     ) -> Result<Value> {
@@ -1547,7 +1547,11 @@ impl Queue<'_> {
         }
         match shows {
             Shows::New => {}
-            Shows::Failing => verify.push("--failing".into()),
+            Shows::Failing(passed) => {
+                verify.push("--failing".into());
+                let passed = passed.into_iter();
+                verify.extend(passed.flat_map(|at| ["--passed".into(), at.into()]));
+            }
             Shows::Faults => verify.push("--planted".into()),
         }
         verify.push("--".into());
@@ -1568,7 +1572,7 @@ impl Queue<'_> {
         // On the original files, prove always returns this hint before the first call.
         let hint = match (tests.is_empty(), shows) {
             (true, _) => "not-shorter",
-            (_, Shows::Failing) => "tests-fail",
+            (_, Shows::Failing(_)) => "tests-fail",
             _ => "no-new-test",
         };
         let history = (project.is_some() && !note.is_empty()).then_some((note, hint));

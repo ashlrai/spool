@@ -1341,6 +1341,126 @@ fn what_broke_the_tests_of_a_part_becomes_its_next_job() {
     assert_eq!(done["areas"][0].get("failing"), None, "{done}");
 }
 
+/// The project's own checks run the test of its only part too.
+fn checked_by_its_test() -> Factory {
+    let f = Factory::new();
+    fs::write(f.root().join("app/whole.py"), "import check\n").unwrap();
+    f.commit("Check all of it");
+    f
+}
+
+/// What the inbox says about checks that no change is to blame for.
+fn checks_to_repair(f: &Factory) -> usize {
+    let inbox = f.json(&["inbox"]);
+    let entries = inbox["entries"].as_array().unwrap().iter();
+    let ask = "Repair the checks of your project.";
+    entries.filter(|entry| entry["ask"] == ask).count()
+}
+
+#[test]
+fn what_broke_is_repaired_also_where_the_checks_of_the_project_run_that_test() {
+    for branch_has in ["nothing", "a file", "the same line"] {
+        let f = checked_by_its_test();
+        match branch_has {
+            "the same line" => assert_eq!(f.round()["landed"], 1),
+            _ => {
+                f.fails("Nothing here helps.");
+                f.turns(1);
+            }
+        }
+        if branch_has == "a file" {
+            f.lands("later.py");
+        }
+        let was = f.asked(false).len();
+        f.breaks();
+        f.mends();
+        let done = f.round();
+        assert_eq!(done["recent"][0]["state"], "landed", "{branch_has}: {done}");
+        assert_eq!(f.asked(false).len(), was + 1, "{branch_has}");
+        assert_eq!(done["trouble"], json!(null), "{branch_has}: {done}");
+        assert_eq!(checks_to_repair(&f), 0, "{branch_has}");
+        let code = f.git(&["show", "spool/improve:code_.py"]);
+        assert_eq!(code, CODE.trim(), "{branch_has}");
+        if branch_has == "a file" {
+            f.git(&["cat-file", "-e", "spool/improve:later.py"]);
+        }
+    }
+}
+
+#[test]
+fn two_parts_that_broke_together_are_repaired_together() {
+    let f = four_parts("import check_a, check_c");
+    let change = fs::read(f.root().join("change")).unwrap();
+    f.fails("Nothing here helps.");
+    f.turns(1);
+    for name in ["a", "b", "c"] {
+        let text = match name {
+            // Somebody was there, and nothing broke.
+            "b" => "def value():\n    return 0 # Zero.\n",
+            _ => "def value():\n    return 2\n",
+        };
+        fs::write(f.root().join("app").join(format!("{name}.py")), text).unwrap();
+    }
+    f.commit("Return two");
+    fs::write(f.root().join("change"), change).unwrap();
+    f.turns(4);
+    let done = f.pass();
+    assert_eq!(done["landed"], 2, "{done}");
+    assert_eq!(done["trouble"], json!(null), "{done}");
+    let landed = done["landings"].as_array().unwrap().iter();
+    let areas: Vec<_> = landed
+        .map(|change| change["area"].as_str().unwrap())
+        .collect();
+    assert_eq!(areas, ["a", "c"]);
+}
+
+#[test]
+fn a_break_that_no_agent_repairs_is_in_the_inbox_and_costs_nothing_more() {
+    let f = checked_by_its_test();
+    f.fails("Nothing here helps.");
+    f.turns(1);
+    let broken = f.breaks();
+    f.miscounts(&broken);
+    f.turns(1);
+    let asked = f.asked(false).len();
+    for _ in 0..3 {
+        let out = f.run(&["improve", "run", "improve.json"]);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && said.contains("fails its own checks"),
+            "{said}"
+        );
+        assert_eq!(checks_to_repair(&f), 1);
+        f.json(&["queue", "work", "--live"]);
+    }
+    assert_eq!(f.asked(false).len(), asked);
+
+    fs::write(f.root().join("app/code_.py"), CODE).unwrap();
+    f.commit("Count the rows as before");
+    assert_eq!(f.pass()["open"][0]["area"], "mean");
+    assert_eq!(checks_to_repair(&f), 0);
+}
+
+#[test]
+fn checks_that_nobody_can_repair_here_are_in_the_inbox_and_the_branch_stays() {
+    for branch_has in [&[][..], &["later.py"]] {
+        let f = Factory::new();
+        f.fails("Nothing here helps.");
+        f.turns(1);
+        branch_has.iter().for_each(|name| f.lands(name));
+        fs::write(f.root().join("app/whole.py"), "raise SystemExit(1)\n").unwrap();
+        f.commit("Break what no part has");
+        let out = f.run(&["improve", "run", "improve.json"]);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && said.contains("fail"), "{said}");
+        assert_eq!(checks_to_repair(&f), 1, "{branch_has:?}");
+        if !branch_has.is_empty() {
+            let has = f.git(&["show", "spool/improve:whole.py"]);
+            assert_eq!(has, "import code_");
+        }
+    }
+}
+
 #[test]
 fn a_repair_that_no_agent_answered_is_no_try() {
     let f = Factory::new();
@@ -1479,12 +1599,19 @@ fn a_running_loop_sees_what_is_committed_meanwhile() {
     let said = || fs::read_to_string(&log).unwrap();
     soon(&|| said().contains("goes on without the last commit"));
     assert!(!has("main"));
+    let asks = || {
+        let inbox = f.json(&["inbox"])["entries"].to_string();
+        inbox.contains("Repair the last commit of your project.")
+            && inbox.contains("It fails whole.")
+    };
+    soon(&asks);
     sleep(Duration::from_secs(3));
     assert_eq!(said().matches("goes on without the last commit").count(), 1);
 
     fs::write(app.join("whole.py"), whole).unwrap();
     breaks("b");
     soon(&|| open().as_array().unwrap().len() == 2);
+    soon(&|| !asks());
     running.kill().unwrap();
     running.wait().unwrap();
     let parts = open()
@@ -1706,6 +1833,72 @@ fn a_weaker_test_repairs_nothing() {
     assert_eq!(done["recent"][0]["state"], "nothing", "{done}");
     let why = done["recent"][0]["why"].as_str().unwrap();
     assert!(why.contains("there is nothing to prove"), "{why}");
+}
+
+#[test]
+fn a_test_that_somebody_broke_is_put_back_and_read_before_it_goes_out() {
+    for code_too in [false, true] {
+        let f = Factory::new();
+        f.lands_first();
+        // The test that has to come back is one of the loop itself, which did not look at it since.
+        f.turns(1);
+        assert_eq!(f.pass()["landed"], 1);
+        f.git(&["merge", "-q", "--ff-only", "spool/improve"]);
+        let check = f.root().join("app/check.py");
+        let good = fs::read_to_string(&check).unwrap();
+        fs::write(&check, good.replace("== 2", "== 22")).unwrap();
+        f.commit("Write the test in a simpler way");
+        f.take_back();
+        let code = if code_too {
+            format!("# Exact.\n{FIXED}")
+        } else {
+            FIXED.into()
+        };
+        let test = good.strip_prefix(TEST).unwrap();
+        f.changes(
+            &code,
+            test,
+            "Expect two again. The test was changed by mistake.",
+        );
+        let done = f.round();
+        let last = &done["recent"][0];
+        assert_eq!(last["state"], "landed", "{done}");
+        assert_eq!(last["read_first"], true, "{last}");
+        assert_eq!(f.git(&["show", "spool/improve:check.py"]), good.trim());
+        let goal = f.asked(false).last().unwrap()["goal"].clone();
+        let goal = goal.as_str().unwrap();
+        assert!(goal.contains("put it back exactly as it was"), "{goal}");
+    }
+}
+
+#[test]
+fn a_part_that_no_agent_could_repair_is_in_the_inbox_until_it_passes() {
+    let f = Factory::new();
+    f.fails("Nothing here helps.");
+    f.turns(1);
+    let asks = || {
+        let inbox = f.json(&["inbox"]);
+        let entries = inbox["entries"].as_array().unwrap().iter();
+        let ask = "Repair the tests of mean.";
+        entries.filter(|entry| entry["ask"] == ask).count()
+    };
+    // Its code changed on purpose, and nobody thought of the test.
+    let whole = CODE.replace("sum(rows) / len(rows)", "sum(rows) // len(rows) + 1");
+    fs::write(f.root().join("app/code_.py"), &whole).unwrap();
+    f.commit("Round up");
+    let edits = json!({"code_.py": whole, "check.py": TEST.replace("== 2", "== 3")});
+    let answer = json!({"brief": "Expect what it gives now.", "edits": edits});
+    fs::write(f.root().join("change"), answer.to_string()).unwrap();
+    f.pass();
+    assert_eq!(asks(), 0, "an agent is at it");
+    f.json(&["queue", "work", "--live"]);
+    let asked = f.asked(false).len();
+    f.turns(3);
+    assert_eq!((asks(), f.asked(false).len()), (1, asked));
+    fs::write(f.root().join("app/check.py"), TEST.replace("== 2", "== 3")).unwrap();
+    f.commit("Expect what it gives now");
+    f.pass();
+    assert_eq!(asks(), 0);
 }
 
 #[test]
