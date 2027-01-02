@@ -185,13 +185,29 @@ regression tests and run your project’s checks.
 
 ## Read the Spool graph
 
-From 7 PM on December 22 to 7 AM on December 23, 2026 (EST), **1,423 checked non-merge commits** reached main through **300 distinct checked pull requests**. The chart separates those measures by landing hour; it does not count calls or outcomes.
+Between 7 PM on December 22 and 7 AM on December 23, 2026 (EST), **1,423 distinct checked non-merge commits** reached main. GitHub's separate merge timestamps count **300 checked pull requests** in that window.
+
+<p align="center">
+<a href="https://spoolsf.com/#story">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/images/land-dark.svg">
+  <img src="site/images/land.svg" width="860" alt="Spool graph for December 22–23, 2026. Threads connect each group’s earliest recorded Git author timestamp to its verified landing, across nine attribution lanes. 1,423 distinct checked commits and 300 checked pull requests.">
+</picture>
+</a>
+</p>
+
+Threads show recorded commit time to verified landing, not measured agent run times or handoffs. [Explore the interactive graph](https://spoolsf.com/#story) · [Read the evidence and method](docs/overnight.md#commit-time).
+
+<details>
+<summary>See the hourly counts</summary>
 
 <p align="center">
 <a href="https://spoolsf.com/#change"><img src="docs/images/overnight-throughput.svg" width="560" alt="Verified commits and checked pull requests by hour, 7 PM to 7 AM EST. Dots count commits and green bars count pull requests."></a>
 </p>
 
 *White dots carry Spool’s job marker. [Hourly counts](https://github.com/ashlrai/spool/blob/8a207767daf3aef9b9e6c990b1b7d9fe543beb8f/numbers.json#L353-L430) and [300 checked pull requests](https://github.com/ashlrai/spool/blob/8a207767daf3aef9b9e6c990b1b7d9fe543beb8f/verified.tsv?plain=1#L49-L348).*
+
+</details>
 
 <details>
 <summary>See a detailed writer-and-reviewer trace from an earlier night</summary>

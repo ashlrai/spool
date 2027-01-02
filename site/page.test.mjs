@@ -1415,21 +1415,29 @@ describe('site pages', { concurrency: 6 }, () => {
     }
   }))
 
-  test('Local model examples name their serving runtime and retain their attributed marks', () => withPage({ viewport: { width: 320, height: 844 }, colorScheme: 'dark' }, async page => {
+  test('Local model examples name their serving runtime and retain honest marks', () => withPage({ viewport: { width: 320, height: 844 }, colorScheme: 'dark' }, async page => {
     const models = page.locator('.works section').filter({ has: page.getByRole('heading', { name: 'Models', exact: true }) })
-    await expect(models.locator('p')).toContainText('DeepSeek, Qwen, Mistral, Gemma and NVIDIA Nemotron are examples of models served by local Ollama, not separately tested in Spool.')
+    await expect(models.locator('p')).toHaveText('Model services, gateways, and local models through Ollama. Check interfaces and limits.')
+    await expect(models.getByRole('link', {name:'Check interfaces and limits',exact:true})).toHaveAttribute('href','/docs/providers')
     const plain = readFileSync(join(out, 'llms.txt'), 'utf8')
-    for (const [name, mark, model] of [['DeepSeek','deepseek','deepseek-r1'], ['Qwen','qwen','qwen4'], ['Mistral','mistral','mistral-small3.2'], ['Gemma','gemma','gemma3'], ['Nemotron','ollama','nemotron-3.5-lightning']]) {
+    for (const [name, mark, model] of [['DeepSeek','deepseek','deepseek-r1'], ['Qwen','qwen','qwen4'], ['Mistral','mistral','mistral-small3.2'], ['Gemma','gemma','gemma3'], ['Nemotron',null,'nemotron-3.5-lightning']]) {
       const row = models.getByRole('link', { name: new RegExp('^' + name) })
       await expect(row).toHaveCount(1)
       await expect(row).toHaveAttribute('href', '/docs/providers#local-models')
-      const image = row.locator('img')
-      await expect(image).toHaveAttribute('src', '/marks/' + mark + '.svg')
       await row.scrollIntoViewIfNeeded()
-      await expect.poll(() => image.evaluate(img => img.naturalWidth)).toBeGreaterThan(0)
-      assert.ok(await row.evaluate(el => el.scrollWidth <= el.clientWidth), name + ' cannot fit at phone width')
-      assert.deepEqual(readFileSync(join(out, 'marks', mark + '.svg')), readFileSync(at('../desktop/public/brands/' + mark + '.svg')))
-      assert.ok(plain.includes('- ' + name + ': ') && plain.includes('`' + model + '`. Not separately tested in Spool.'))
+      const image = row.locator('img')
+      if(mark){
+        await expect(image).toHaveAttribute('src', '/marks/' + mark + '.svg')
+        await expect.poll(() => image.evaluate(img => img.naturalWidth)).toBeGreaterThan(0)
+        assert.deepEqual(readFileSync(join(out, 'marks', mark + '.svg')), readFileSync(at('../desktop/public/brands/' + mark + '.svg')))
+      }else{
+        await expect(image).toHaveCount(0)
+        await expect(row.locator('i')).toHaveAttribute('aria-hidden','true')
+        await expect(row.locator('i')).toHaveText('NV')
+      }
+      assert.ok(await row.evaluate(el => {const r=el.getBoundingClientRect();return el.scrollWidth<=el.clientWidth&&r.left>=0&&r.right<=innerWidth+1}),name+' cannot fit at phone width')
+      const evidence=plain.split('\n').find(line=>line.startsWith('- '+name+': '))
+      assert.ok(evidence?.includes('Ollama: `'+model+'`. Not separately tested in Spool.'),name+' preserves local runtime and test evidence')
     }
   }))
 
@@ -2440,6 +2448,53 @@ describe('site pages', { concurrency: 6 }, () => {
     await expect(page.getByText('Spool does not manage their sessions', { exact: false })).toBeVisible()
   }))
 
+  for (const [width,colorScheme] of [[320,'light'],[390,'dark'],[1440,'light']]) test(`Unlisted agents have a readable independent gallery at ${width}px`,()=>withPage({viewport:{width,height:844},colorScheme,reducedMotion:'reduce',javaScriptEnabled:false},async page=>{
+    const group=page.getByRole('list',{name:'Bring your own agents'}), links=group.getByRole('link')
+    const names=['Ante','Autohand Code','Codebuff','Command Code','DeepSeek Harness','Freebuff','MiMo Code','MiniMax Code','oh-my-pi','OpenClaude','Prime Agent','Reasonix','Rovo Dev','TRAE CN','ZCode']
+    await expect(links).toHaveCount(names.length)
+    for(const name of names){
+      const link=group.getByRole('link',{name,exact:true})
+      await expect(link).toHaveAttribute('href','/docs/providers#tools-outside-the-catalog')
+      await expect(link.locator('i')).toHaveAttribute('aria-hidden','true')
+      const box=await link.boundingBox()
+      assert.ok(box.height>=44&&box.width>=44&&box.x>=0&&box.x+box.width<=width+1,name)
+      assert.ok(await link.evaluate(a=>a.scrollWidth<=a.clientWidth+1),name)
+    }
+    assert.equal(await links.evaluateAll(rows=>new Set(rows.map(a=>Math.round(a.getBoundingClientRect().left))).size),width<500?2:4)
+    await links.first().focus()
+    await page.keyboard.press(browser.browserType().name()==='webkit'?'Alt+Tab':'Tab')
+    await expect(links.nth(1)).toBeFocused()
+    await links.last().click()
+    await expect(page).toHaveURL(/\/docs\/providers#tools-outside-the-catalog$/)
+    await page.waitForLoadState('load')
+    await expect(page.getByRole('heading',{name:'Tools outside the catalog'})).toBeInViewport()
+  }))
+  test('Unlisted guide navigation reaches its heading with default motion',()=>withPage({viewport:{width:390,height:844},javaScriptEnabled:false,reducedMotion:'no-preference'},async page=>{
+    assert.equal(await page.evaluate(()=>getComputedStyle(document.documentElement).scrollBehavior),'smooth')
+    await page.getByRole('list',{name:'Bring your own agents'}).getByRole('link',{name:'ZCode',exact:true}).click()
+    await expect(page).toHaveURL(/\/docs\/providers#tools-outside-the-catalog$/)
+    await page.waitForLoadState('load')
+    assert.equal(await page.evaluate(()=>getComputedStyle(document.documentElement).scrollBehavior),'auto')
+    await expect.poll(()=>page.evaluate(()=>{
+      const target=document.getElementById('tools-outside-the-catalog'),r=target?.getBoundingClientRect()
+      return !!r&&r.top>=0&&r.bottom<=innerHeight
+    })).toBe(true)
+  }))
+  for (const reducedMotion of ['no-preference','reduce']) test(`Unlisted badges enter once with ${reducedMotion} motion`,()=>withPage({viewport:{width:390,height:844},reducedMotion},async page=>{
+    const badges=page.locator('.extra li i'),first=badges.first()
+    const show=()=>first.evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}))
+    await show();await expect(first).toBeInViewport()
+    const count=await badges.count(), starts=()=>page.evaluate(()=>window.badgeStarts)
+    await badges.last().evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}))
+    if(reducedMotion==='reduce')assert.equal(await starts(),0)
+    else await expect.poll(starts).toBe(count)
+    await page.evaluate(()=>scrollTo({top:0,behavior:'instant'}));await show();await page.waitForTimeout(800)
+    assert.equal(await starts(),reducedMotion==='reduce'?0:count)
+    await expect(first).toHaveCSS('opacity','1')
+    await page.emulateMedia({reducedMotion:'reduce'})
+    await expect.poll(()=>badges.evaluateAll(rows=>rows.every(el=>!el.getAnimations().length))).toBe(true)
+  },`window.badgeStarts=0;const animate=Element.prototype.animate;Element.prototype.animate=function(...args){const motion=animate.apply(this,args);if(this.matches('.extra li i')&&motion.id==='tool-in')window.badgeStarts++;return motion}`))
+
   for (const reducedMotion of ['no-preference', 'reduce']) test(`Logo grids enter once with ${reducedMotion} motion`, () => withPage({
     viewport: { width: 390, height: 844 }, reducedMotion,
   }, async page => {
@@ -2481,39 +2536,46 @@ describe('site pages', { concurrency: 6 }, () => {
     const model = await group('Models').locator('img').first().boundingBox()
     await expect(places.getByRole('link', { name: /^Claude Cloud/ })).toHaveCount(1)
     await expect(chat.locator('p')).toContainText('You choose whether it can start jobs or ask the leader.')
-    await expect(places.locator('p').first()).toHaveText('Spool Cloud is a paid private beta. Public signup is closed. Sign in with GitHub if invited.')
+    await expect(places.locator('p').first()).toHaveText('Paid private beta. Request access. Pricing. Sign in if invited.')
     await expect(places.getByRole('link', { name: 'Sign in', exact: true })).toHaveAttribute('href', '/account')
-    await expect(places.locator('.hosts a')).toHaveCount(17)
+    await expect(places.getByRole('link', { name: 'Request access', exact: true })).toHaveAttribute('href', '/contact?topic=spool-cloud')
+    await expect(places.getByRole('link', { name: 'Pricing', exact: true })).toHaveAttribute('href', '/pricing')
+    await expect(places.locator('.hosts a')).toHaveCount(14)
     await expect(places.locator('.guides')).toHaveCount(0)
     await expect(places.locator('.hosts')).toContainText('Colab GPUs')
-    await expect(places.locator('.hosts')).toContainText('Session reports')
+    for (const name of ['Plan usage','Session reports','Compute pool']) await expect(places.getByRole('link',{name,exact:true})).toHaveCount(0)
+    await expect(group('Models').locator('p')).toHaveText('Model services, gateways, and local models through Ollama. Check interfaces and limits.')
+    await expect(group('Models').getByRole('link',{name:'Check interfaces and limits',exact:true})).toHaveAttribute('href','/docs/providers')
+    await expect(group('Models').getByRole('link',{name:/^Gemini/})).toHaveCount(1)
+    await expect(group('Models').getByRole('link',{name:/^Gemini/})).toHaveAttribute('href','/docs/providers#antigravity')
     const plain = readFileSync(join(out, 'llms.txt'), 'utf8').replaceAll('`', '')
     for (const [section, columns] of [[chat, chatColumns], [places, placeColumns]]) {
       const links = section.getByRole('list').getByRole('link')
       const cards = await links.evaluateAll(rows => rows.map(a => {
         const tip = a.getAttribute('aria-description'), box = a.getBoundingClientRect()
-        const mark = a.querySelector('img'), icon = mark.getBoundingClientRect(), label = document.createRange()
+        const mark = a.querySelector('img,i'), icon = mark.getBoundingClientRect(), label = document.createRange()
         label.selectNodeContents([...a.childNodes].find(n => n.nodeType === Node.TEXT_NODE))
         return {
           name: label.toString(), left: icon.left, lines: label.getClientRects().length,
-          tip, mark: mark.getAttribute('src'), target: a.getAttribute('href'),
+          tip, mark: mark.getAttribute('src'), badge: mark.tagName==='I'&&mark.getAttribute('aria-hidden')==='true', target: a.getAttribute('href'),
           fits: a.scrollWidth <= a.clientWidth + 1 && box.height >= 44 && box.left >= 0 && box.right <= innerWidth + 1
             && box.width >= 44 && !!tip && !a.querySelector('.work-tip'),
         }
       }))
       assert.equal(cards[0].left, model.x, 'Marks line up with the model providers')
       assert.equal(new Set(cards.map(card => card.left)).size, columns)
-      for (const { name, tip, mark, target, fits, lines } of cards) {
+      for (const { name, tip, mark, badge, target, fits, lines } of cards) {
         assert.equal(lines, 1, name)
         assert.ok(fits, name + ' must fit a tap target without a visible caption')
         await expect(section.getByRole('link', { name, exact: true })).toHaveAccessibleDescription(tip)
         assert.ok(plain.includes('- ' + name + ': ' + tip), name)
-        assert.deepEqual(readFileSync(join(out, mark)), readFileSync(at('../desktop/public/brands/' + mark.split('/').pop())))
+        if (mark) assert.deepEqual(readFileSync(join(out, mark)), readFileSync(at('../desktop/public/brands/' + mark.split('/').pop())))
+        else assert.ok(badge,name)
         const [file, id] = target.split('#')
         assert.ok(file.startsWith('/docs/'))
         if (id) assert.ok(readFileSync(join(out, file + '.html'), 'utf8').includes('id="' + id + '"'), target)
       }
-      await expect.poll(() => links.evaluateAll(rows => rows.every(a => a.querySelector('img').naturalWidth > 0))).toBe(true)
+      await expect.poll(() => links.evaluateAll(rows => rows.every(a => !a.querySelector('img') || a.querySelector('img').naturalWidth > 0))).toBe(true)
       await links.first().focus()
       await page.keyboard.press(browser.browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab')
       await expect(links.nth(1)).toBeFocused()
@@ -2526,21 +2588,19 @@ describe('site pages', { concurrency: 6 }, () => {
         ['iMessage', 'apple', '/docs/bus#send-through-imessage', /Mac shortcut.*reviewed.*one way/],
       ] : [
         ['Spool Cloud', 'spool', '/docs/hosted#spool-cloud', /^Sign in with GitHub if invited\.$/],
-        ['NVIDIA GPUs', 'ollama', '/docs/providers#local-models', /Ollama.*compatible.*untested/],
-        ['Compute pool', 'spool', '/docs/three-macs#see-how-busy-each-one-is', /CPU, memory and disk.*approved SSH peers/],
-        ['Hosted agents', 'github', '/docs/hosted#sessions-in-the-cloud', /Authorize.*improvement loop/],
+        ['NVIDIA GPUs', null, '/docs/providers#local-models', /Ollama.*compatible.*untested/],
+        ['Hosted agents', null, '/docs/hosted#sessions-in-the-cloud', /Authorize.*improvement loop/],
         ['Claude Cloud', 'claude-code', '/docs/hosted#claude', /Claude Code.*subscription/],
         ['Codex Cloud', 'codex', '/docs/hosted#codex', /published environment.*[Cc]redits/],
         ['Grok Cloud', 'grok', '/docs/hosted#grok', /Grok Build API.*[Cc]redits/],
         ['Devin Cloud', 'devin', '/docs/hosted#devin', /ACU limit.*API session.*[Cc]redits/],
-        ['Plan usage', 'spool', '/docs/usage#what-will-be-left', /unused.*resets/],
-        ['Session reports', 'spool', '/docs/outside#cloud-activity-observed-by-you', /Codex.*Devin.*two minutes.*No controls/],
         ['Devin GPUs', 'devin', '/docs/hosted#devin-gpus', /16 GB NVIDIA T4.*in Devin.*eligible paid plans/],
-        ['Colab GPUs', 'google-services', '/docs/integrations#inspect-saved-google-colab-metadata', /Google AI Ultra.*saved specs only/],
+        ['Colab GPUs', null, '/docs/integrations#inspect-saved-google-colab-metadata', /Google AI Ultra.*saved specs only/],
       ]) {
         const found = cards.filter(card => card.name === name)
         assert.equal(found.length, 1, name)
-        assert.equal(found[0].mark, '/marks/' + mark + '.svg')
+        assert.equal(found[0].mark, mark ? '/marks/' + mark + '.svg' : null)
+        if (!mark) assert.ok(found[0].badge,name)
         assert.equal(found[0].target, target)
         assert.match(found[0].tip, how)
       }

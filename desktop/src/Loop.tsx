@@ -98,7 +98,8 @@ function useUpdatingRings(app:App,shown:Set<Account>){
   useLayoutEffect(()=>{previous.current={session:app.session,samples}})
   if(app.readError||!app.session?.access.trusted||!s.pool_sha256)return updating
   const pending=app.refreshing&&s.live===false&&previous.current?.session===app.session
-  for(const a of shown){
+  // A job can take a ring off screen mid-refresh. Still check its sample while it is away.
+  for(const a of pending?s.accounts??[]:shown){
     if(!a.id||!['ready','old','used_up'].includes(a.state))continue
     for(const l of drawn(a)){
       const end=l.resets_at??l.ends_at,read=l.read_at,w=s.windows[l.id]
@@ -106,10 +107,12 @@ function useUpdatingRings(app:App,shown:Set<Account>){
         !end||!Number.isSafeInteger(end)||end<=app.now||w?.expired||w?.doubt||l.tried_at!=null&&l.tried_at>=read)continue
       const key=JSON.stringify([s.pool_sha256,s.all_in,a.id,a.name,a.kind,a.mark,a.workers,a.groups,
         l.id,l.only_for,w?.grant_check?.binding_sha256,read,l.resets_at,l.ends_at,l.percent_left])
+      const held=pending&&previous.current?.samples.has(key)
+      if(!shown.has(a)&&!held)continue
       if(ringPercent(l,app.now)!=null)samples.add(key)
-      else if(pending&&l.state==='old'&&!l.note&&previous.current?.samples.has(key)){
+      else if(held&&l.state==='old'&&!l.note){
         samples.add(key)
-        updating.add(l)
+        if(shown.has(a))updating.add(l)
       }
     }
   }

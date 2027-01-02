@@ -302,6 +302,52 @@ fn wait(
     }
 }
 
+/// How much memory a program may take that is broken on purpose, and so can take all there is.
+pub(crate) fn share() -> u64 {
+    const MOST: u64 = 4 << 30;
+    total().map_or(MOST, |all| (all / 4).min(MOST))
+}
+
+/// How much memory this computer has.
+#[cfg(target_os = "macos")]
+fn total() -> Option<u64> {
+    let (mut all, mut size) = (0u64, size_of::<u64>());
+    let (name, to) = (c"hw.memsize".as_ptr(), (&raw mut all).cast());
+    // SAFETY: the name ends with a zero, and there is room for `size` bytes.
+    let told = unsafe { libc::sysctlbyname(name, to, &mut size, std::ptr::null_mut(), 0) };
+    (told == 0).then_some(all)
+}
+
+#[cfg(target_os = "linux")]
+fn total() -> Option<u64> {
+    let text = fs::read_to_string("/proc/meminfo").ok()?;
+    Some(told(&text, "MemTotal:")? * 1024)
+}
+
+#[cfg(windows)]
+fn total() -> Option<u64> {
+    now().map(|now| now.ullTotalPhys)
+}
+
+/// What Linux says of this kind of memory, in kilobytes.
+#[cfg(target_os = "linux")]
+fn told(text: &str, name: &str) -> Option<u64> {
+    let line = text.lines().find_map(|line| line.strip_prefix(name))?;
+    line.split_whitespace().next()?.parse().ok()
+}
+
+#[cfg(windows)]
+fn now() -> Option<windows_sys::Win32::System::SystemInformation::MEMORYSTATUSEX> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut now = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the struct lives here and says how large it is.
+    let told = unsafe { GlobalMemoryStatusEx(&mut now) };
+    (told != 0).then_some(now)
+}
+
 /// Whether memory is so short that more work would only slow all of it down.
 fn short() -> bool {
     memory().unwrap_or(false)
@@ -321,23 +367,12 @@ fn memory() -> Option<bool> {
 #[cfg(target_os = "linux")]
 fn memory() -> Option<bool> {
     let text = fs::read_to_string("/proc/meminfo").ok()?;
-    let of = |name| {
-        let line = text.lines().find_map(|line| line.strip_prefix(name))?;
-        line.split_whitespace().next()?.parse::<u64>().ok()
-    };
-    Some(of("MemAvailable:")? < of("MemTotal:")? / 10)
+    Some(told(&text, "MemAvailable:")? < told(&text, "MemTotal:")? / 10)
 }
 
 #[cfg(windows)]
 fn memory() -> Option<bool> {
-    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-    let mut now = MEMORYSTATUSEX {
-        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: the struct lives here and says how large it is.
-    let told = unsafe { GlobalMemoryStatusEx(&mut now) };
-    (told != 0).then_some(now.dwMemoryLoad > 90)
+    now().map(|now| now.dwMemoryLoad > 90)
 }
 
 fn taken(name: &str) -> bool {

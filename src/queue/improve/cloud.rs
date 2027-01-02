@@ -11,6 +11,7 @@ use crate::{
     engine::billing,
     health, hosted, meter,
     quota::Debit,
+    sign_ins,
     spec::{Map, Pool, is_false, unlimited},
     store::{Ledger, change, now, went_by},
     transport,
@@ -19,10 +20,11 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BinaryHeap},
+    collections::{BTreeMap, BTreeSet, BinaryHeap},
     fs,
     iter::once,
     path::Path,
+    slice::from_ref,
     thread::{JoinHandle, spawn},
 };
 
@@ -126,6 +128,7 @@ impl Start {
 #[derive(Default)]
 pub struct Errands {
     readiness: Map<health::Observation>,
+    meters: meter::QueueMeters,
     /// One start or stop for each worker, so that a slow one keeps no other waiting.
     control: BTreeMap<String, Errand>,
     looks: BTreeMap<u64, Errand>,
@@ -419,50 +422,65 @@ fn prefer_included(pool: &Pool, ids: &mut [impl AsRef<str>]) {
     });
 }
 
-/// Read the plans that cloud sessions draw on. A shift is not always there to do it.
-fn readings(p: &Round) {
-    if !p.pool.collectors.is_empty() {
-        let _ = meter::refresh(p.pool, p.q.state);
-    }
-}
-
-/// A stale or missing reading is why nothing starts. A full place is not.
+/// Whether nobody knows what is left. A full place or a plan that is used up says something else.
 fn unread(error: &anyhow::Error) -> bool {
     let said = error.to_string();
-    said.contains("stale observation") || said.contains("missing observation")
+    [
+        "stale observation",
+        "missing observation",
+        "collector unavailable",
+    ]
+    .iter()
+    .any(|why| said.starts_with(why))
+}
+
+/// Whether this worker could begin one more session now. A shift is not always there to read its
+/// plan, so that is done here, but only when the last reading says nothing any more. Why not is
+/// kept for a person, unless its places are taken, as they mostly are.
+fn has_room(
+    p: &mut Round,
+    meters: &mut meter::QueueMeters,
+    ledger: &mut Ledger,
+    id: &String,
+) -> bool {
+    let (pool, state) = (p.pool, p.q.state);
+    let stage = |ledger: &Ledger| ledger.clone().stage_at(pool, from_ref(id), now());
+    let mut said = stage(ledger);
+    if said.as_ref().is_err_and(unread) {
+        _ = meters.refresh(pool, state, ledger, &BTreeSet::from([id]));
+        said = stage(ledger);
+    }
+    let Err(error) = said else { return true };
+    let why = error.to_string();
+    if !why.starts_with("no free slots in ") {
+        let why = sign_ins::held_back(pool, ledger, now(), id).unwrap_or(why);
+        let why = line(&why, 300);
+        let resting = &mut p.progress.tracker.offers.resting;
+        resting.insert(id.clone(), (now() + LOOK, why));
+    }
+    false
 }
 
 /// Whether one more offer has a place on a verified hosted worker.
 pub fn has_place(p: &mut Round, errands: &mut Errands) -> Result<bool> {
-    readings(p);
     let at = now();
-    let ledger = Ledger::load(p.q.state)?;
-    let mut ids: Vec<_> = p.program.cloud.iter().collect();
+    let mut ledger = Ledger::load(p.q.state)?;
+    let mut ids = p.program.cloud.clone();
     prefer_included(p.pool, &mut ids);
     for id in ids {
         let resting = &p.progress.tracker.offers.resting;
-        if resting.get(id).is_some_and(|(until, _)| at < *until) || !capped(p.pool, id) {
+        if resting.get(&id).is_some_and(|(until, _)| at < *until) || !capped(p.pool, &id) {
             continue;
         }
-        let units = u64::from(p.pool.resources[id].units);
-        if !p.affords(units) {
+        let units = u64::from(p.pool.resources[&id].units);
+        if !p.affords(units) || !has_room(p, &mut errands.meters, &mut ledger, &id) {
             continue;
         }
-        if let Err(error) = ledger
-            .clone()
-            .stage_at(p.pool, std::slice::from_ref(id), at)
-        {
-            if unread(&error) {
-                let why = (now() + LOOK, line(&error.to_string(), 300));
-                p.progress.tracker.offers.resting.insert(id.clone(), why);
-            }
-            continue;
-        }
-        match ready(p.pool, p.q.state, id, &mut errands.readiness) {
+        match ready(p.pool, p.q.state, &id, &mut errands.readiness) {
             Ok(()) => return Ok(true),
             Err(error) => {
                 let why = (now() + REST, line(&error.to_string(), 300));
-                p.progress.tracker.offers.resting.insert(id.clone(), why);
+                p.progress.tracker.offers.resting.insert(id, why);
             }
         }
     }
@@ -474,7 +492,6 @@ fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<bool> {
     if p.program.cloud.is_empty() {
         return Ok(false);
     }
-    readings(p);
     let (pool, state) = (p.pool, p.q.state);
     let offers = &p.progress.tracker.offers;
     let free = |number: u64, offer: &Offer| {
@@ -494,7 +511,7 @@ fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<bool> {
     if waiting.peek().is_none() {
         return Ok(false);
     }
-    let ledger = Ledger::load(state)?;
+    let mut ledger = Ledger::load(state)?;
     let Some((&number, offer)) =
         waiting.find(|(_, offer)| !ledger.sessions.contains_key(&offer.job))
     else {
@@ -517,18 +534,7 @@ fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<bool> {
             continue;
         }
         let units = u64::from(pool.resources[&id].units);
-        let stage = |ledger: &mut Ledger, at| {
-            let mut groups = ledger.stage_at(pool, std::slice::from_ref(&id), at)?;
-            groups.pop().context("missing group")
-        };
-        if !p.affords(units) {
-            continue;
-        }
-        if let Err(error) = stage(&mut ledger.clone(), now()) {
-            if unread(&error) {
-                let why = (now() + LOOK, line(&error.to_string(), 300));
-                p.progress.tracker.offers.resting.insert(id.clone(), why);
-            }
+        if !p.affords(units) || !has_room(p, &mut watch.offers.errands.meters, &mut ledger, &id) {
             continue;
         }
         // Somebody can have taken it since the issues were last read.
@@ -554,7 +560,8 @@ fn start(p: &mut Round, watch: &mut issues::Watch, hub: &Hub) -> Result<bool> {
         let place = change(state, |ledger| {
             ensure!(!ledger.sessions.contains_key(&job), "job already reserved");
             let at = now();
-            let place = (stage(ledger, at)?, now() + SHIFT);
+            let group = ledger.stage_at(pool, from_ref(&id), at)?.pop();
+            let place = (group.context("missing group")?, now() + SHIFT);
             ledger.sessions.insert(job.clone(), place.clone());
             start = Some(Start {
                 job: job.clone(),
