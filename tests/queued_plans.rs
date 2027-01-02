@@ -478,6 +478,175 @@ fn a_plan_waits_until_a_file_is_as_it_was_and_goes_on() {
     assert_eq!(d.inbox().len(), 0);
 }
 
+/// A plan stays with the pool that it was given, and here somebody gives an account more.
+#[test]
+fn a_plan_says_that_the_pool_changed_and_goes_on_once_that_is_back() {
+    // Seen before a step begins, and while its last check runs.
+    for late in [false, true] {
+        let d = Shift::new(&["fix"]);
+        if late {
+            d.gate();
+        }
+        d.enqueue("fix", false);
+        let pool = fs::read(d.root().join("pool.json")).unwrap();
+        let more = || {
+            d.edit("pool.json", |p| {
+                let groups = p["groups"].as_object_mut().unwrap();
+                let group = groups.values_mut().next().unwrap();
+                group["limit"] = json!(group["limit"].as_u64().unwrap() + 1);
+            });
+        };
+        let report = thread::scope(|scope| {
+            if !late {
+                more();
+                return d.run(&["work"]);
+            }
+            let worker = scope.spawn(|| d.run(&["work"]));
+            wait_until(|| d.root().join("checking").exists());
+            more();
+            fs::write(d.root().join("release"), "").unwrap();
+            worker.join().unwrap()
+        });
+        let status = d.run(&["status"]);
+        for report in [&report, &status] {
+            let plan = &report["plans"]["fix"];
+            assert_eq!(plan["changed"], json!(["the pool"]), "{late} {report}");
+            let why = plan["why"].as_str().unwrap();
+            assert!(
+                why.starts_with("The pool changed since the plan began."),
+                "{why}"
+            );
+        }
+        let step = ["advance", "fix/plan.json", "--id", "fix", "--patch"];
+        let refused = d.refused(&step);
+        assert!(refused.contains("fix waits. The pool changed"), "{refused}");
+        let waits = d.inbox();
+        assert_eq!(waits.len(), 1, "{waits:?}");
+        let ask = "Put the pool back as it was for the plan fix.";
+        assert_eq!(waits[0]["ask"], ask);
+        assert_eq!(d.calls(), 0);
+
+        fs::write(d.root().join("pool.json"), &pool).unwrap();
+        assert_eq!(
+            d.inbox().iter().filter(|e| e["ask"] == ask).count(),
+            usize::from(late)
+        );
+        verified(&d.run(&["work"]), "fix");
+        assert_eq!(d.calls(), 2);
+        assert_eq!(d.inbox().len(), 0);
+        // What is over needs no pool.
+        more();
+        assert_eq!(d.inbox().len(), 0);
+        assert!(d.run(&["status"])["plans"]["fix"]["why"].is_null());
+    }
+    // A step that is in line already would only be in the way of a second question.
+    let d = Shift::blocked();
+    d.edit("pool.json", |p| p["groups"]["locked"]["limit"] = json!(4));
+    let waits = d.inbox();
+    let asks: Vec<_> = waits.iter().map(|entry| &entry["ask"]).collect();
+    assert_eq!(asks, ["Put the pool back as it was for the plan fix."]);
+}
+
+/// Such a repair is a job of its own, and that one outlives an edit of the pool.
+#[test]
+fn a_step_that_was_repaired_under_another_pool_still_counts_once_the_first_one_is_back() {
+    let d = Shift::failing();
+    d.enqueue("fix", false);
+    let work = ["work", "--all-in", "--live"];
+    assert_eq!(d.run(&work)["plans"]["fix"]["status"], "stopped");
+    let pool = fs::read(d.root().join("pool.json")).unwrap();
+    d.edit("pool.json", |p| {
+        let mut groups = p["groups"].as_object_mut().unwrap().values_mut();
+        groups.next().unwrap()["limit"] = json!(99);
+    });
+    d.run(&[
+        "revise",
+        "seq-fix-2",
+        "--id",
+        "again",
+        "Subtract what is used.",
+    ]);
+    let plan = d.run(&work)["plans"]["fix"].take();
+    assert_eq!(d.run(&["status", "again"])["status"], "verified");
+    assert_eq!(plan["changed"], json!(["the pool"]), "{plan}");
+    fs::write(d.root().join("pool.json"), pool).unwrap();
+    let plan = d.run(&work)["plans"]["fix"].take();
+    assert_eq!(plan["status"], "verified", "{plan}");
+    assert_eq!(plan["promotions"], json!(["seq-fix-1", "again"]));
+}
+
+#[test]
+fn a_dropped_plan_takes_back_what_was_to_repair_its_failed_step() {
+    let d = Shift::failing();
+    d.enqueue("fix", false);
+    let work = ["work", "--all-in", "--live"];
+    assert_eq!(d.run(&work)["plans"]["fix"]["status"], "stopped");
+    let before = d.calls();
+    // Somebody can say it twice, and only the last one counts for the plan.
+    for id in ["fix-again", "fix-more"] {
+        d.run(&["revise", "seq-fix-2", "--id", id, "Subtract what is used."]);
+    }
+    // This one is about what passed, and that can still land.
+    d.run(&["revise", "seq-fix-1", "--id", "better", "Say it shorter."]);
+    assert_eq!(d.run(&["cancel-plan", "fix"])["status"], "cancelled");
+    for id in ["fix-again", "fix-more"] {
+        assert_eq!(d.run(&["status", id])["status"], "cancelled", "{id}");
+    }
+    assert_eq!(d.run(&["status", "better"])["status"], "queued");
+    d.run(&["cancel", "better"]);
+    d.run(&work);
+    assert_eq!(d.calls(), before, "nobody works for a plan that is gone");
+}
+
+/// Its agent may still work when the plan is dropped, so it cannot be cancelled at once.
+#[test]
+fn nobody_goes_on_with_a_repair_whose_call_broke_off_before_its_plan_was_dropped() {
+    let d = Shift::failing();
+    let worker = d.root().join("fix/worker.py");
+    let source = fs::read_to_string(&worker).unwrap();
+    let read = "req = json.load(sys.stdin)";
+    let lost = format!(
+        "{read}\n    if 'Subtract' in req['goal'] and not \
+         (Path(__file__).parent / 'found').exists():\n        \
+         print('{{\"version\":1,\"status\":\"uncertain\",\"stage\":\"transport\"}}')\n        \
+         sys.exit(70)"
+    );
+    fs::write(worker, source.replacen(read, &lost, 1)).unwrap();
+    d.enqueue("fix", false);
+    let work = ["work", "--all-in", "--live"];
+    d.run(&work);
+    d.run(&[
+        "revise",
+        "seq-fix-2",
+        "--id",
+        "again",
+        "Subtract what is used.",
+    ]);
+    d.run(&work);
+    assert_eq!(d.run(&["status", "again"])["status"], "uncertain");
+    let calls = d.calls();
+    d.run(&["cancel-plan", "fix"]);
+    fs::write(d.root().join("fix/found"), "").unwrap();
+    let over = |l: &mut Value| l["pending"]["q-again"]["until"] = json!(1);
+    d.edit(".spool/capacity.json", over);
+    d.run(&work);
+    let job = d.run(&["status", "again"]);
+    let ended = (&job["status"], &job["reason"]);
+    assert_eq!(ended, (&json!("cancelled"), &json!("plan_closed")));
+    assert_eq!(d.calls(), calls);
+
+    // What somebody asks for after that is no work for the plan.
+    d.run(&[
+        "revise",
+        "seq-fix-2",
+        "--id",
+        "mine",
+        "Subtract it in any case.",
+    ]);
+    d.run(&work);
+    assert_eq!(d.run(&["status", "mine"])["status"], "verified");
+}
+
 #[test]
 fn a_long_shift_goes_on_with_a_plan_whose_file_is_back() {
     let d = Shift::new(&["fix"]);
