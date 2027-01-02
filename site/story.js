@@ -36,6 +36,7 @@ function story(canvas) {
   let flightKey='', incoming=[], outgoing=[]
   const words=steps.map(step=>[one('h1,h2',step),one('p',step)])
   const mapDetails=one('details',steps[1]), nightDetails=one('details',steps[2])
+  const evidence=[...all(':scope > p',steps[2]).slice(1),one('.key',steps[2])]
   const detailsTitle=document.createElement('h3')
   detailsTitle.textContent='Story details';detailsTitle.hidden=true
   Object.assign(detailsTitle.style,{fontSize:'21px',margin:'0 0 8px'})
@@ -43,7 +44,7 @@ function story(canvas) {
   let compact=false, compactExtra=0
   function compactChapters(active) {
     if (compact===active) return
-    const before=root.getBoundingClientRect().height
+    const before=root.getBoundingClientRect().height, focus=document.activeElement
     // Keep the real, accessible narrative once in the DOM. Active mobile
     // readers already saw its visual captions; the evidence remains at hand.
     for (const row of words.slice(1)) for (const el of row)
@@ -54,6 +55,10 @@ function story(canvas) {
       const summary=one('summary',details)
       Object.assign(summary.style,{margin:active?'0':'',padding:active?'12px 14px':'',border:active?'1px solid var(--line)':'',borderRadius:active?'12px':'',background:active?'var(--wash)':'',color:active?'var(--ink)':''})
     }
+    const destination=active?one('.wide',nightDetails):nightDetails
+    destination.before(...evidence)
+    for (const el of evidence) el.style.margin=active?'12px 0':''
+    if (focus!==document.activeElement && evidence.some(el=>el.contains(focus))) focus.focus({preventScroll:true})
     compact=active
     compactExtra=active?before-root.getBoundingClientRect().height:0
   }
@@ -363,17 +368,102 @@ function story(canvas) {
     return {kind: 'map', hub, at, line, width: 2, alpha: .8, own: 1}
   }
 
-  /* The 12 hours are a counted public receipt, not a reconstructed agent trace.
-     Beads and threads fade into the clock; the settled graph names only counts. */
+  /* Every bar is a run from the table on the page. */
   function night(box) {
-    // This fixed receipt is also in overnight.mjs; the browser test compares both.
-    const commits=[118,122,47,106,73,94,282,103,50,95,283,50], prs=[6,9,9,13,30,36,46,35,34,30,30,22]
-    const down = box.w < 360 || !wide && (continuous || box.h > box.w)
-    const rail = t => down ? [box.x + 30, box.y + 42 + t * (box.h - 50)] :
-      [box.x + t * box.w, box.y + box.h / 2]
-    return {kind:'night', time:{box,down,commits,prs},
-      at:tools.map((_,i)=>[...rail((i+.5)/tools.length),6,0,0]),
-      line:tools.map(()=>thread(rail)),width:1,alpha:0,own:0}
+    const lanes = [], runs = [], kept = [], when = el => Date.parse(el.dateTime.slice(0, 19) + 'Z') // As the clock there said it.
+    for (const tr of all('#night tbody tr')) {
+      const landed = tr.dataset.state === 'landed'
+      const mine = all('[data-lane]', tr).map(el => {
+        const [from, to] = all('time', el).map(when), id = el.dataset.lane
+        let lane = lanes.find(l => l.id === id)
+        if (!lane) lanes.push(lane = {id, name: el.firstChild.textContent.trim(), rows: [], tool: tools.findIndex(t => t.mark === el.dataset.tool)})
+        return {from, to, lane, landed, froze: el.dataset.end === 'stopped', judged: el.parentElement.cellIndex === 2}
+      })
+      runs.push(...mine)
+      if (landed) kept.push({at: when(one('td:last-child time', tr)), runs: mine.filter(r => !r.froze)})
+    }
+    lanes.sort((a, b) => a.name.localeCompare(b.name))
+    runs.sort((a, b) => a.from - b.from)
+    for (const r of runs) { // Runs at the same time take a line each.
+      r.row = r.lane.rows.findIndex(end => end < r.from)
+      if (r.row < 0) r.row = r.lane.rows.length
+      r.lane.rows[r.row] = r.to
+    }
+    if (!wide && (continuous || box.h > box.w)) return nightDown(box, lanes, runs, kept)
+    // On a phone in landscape everything is closer together.
+    const top = box.y, room = box.h, foot = wide ? 40 : 26
+    const start = min(...runs.map(r => r.from)) - 3e5, stop = max(...runs.map(r => r.to)) + 1e5
+    const count = lanes.reduce((n, l) => n + l.rows.length, 0), x0 = box.x + (wide ? 58 : 40), x1 = box.x + box.w
+    const steps = head => min(27, (room - 30 - foot - lanes.length * (head + 4)) / (count + 1.5)), head = wide ? 22 : steps(16) > 9 ? 16 : 3, step = steps(head)
+    let y = top + (room - count * step - lanes.length * (head + 4) - step * 1.5 - 30) / 2
+    for (const l of lanes) {
+      l.y = y + head
+      l.middle = l.y + l.rows.length * step / 2
+      y = l.y + l.rows.length * step + 4
+    }
+    const x = t => mix(x0, x1, (t - start) / (stop - start)), hours = [], every = wide ? 18e5 : 36e5
+    for (let h = Math.ceil(start / every) * every; h < stop; h += every) {
+      hours.push([`${floor(h / 36e5) % 12 || 12}:${h % 36e5 ? 30 : '00'} ${h / 36e5 % 24 < 12 ? 'AM' : 'PM'}`, x(h)])
+    }
+    const base = y + step * 1.1, rails = [...lanes.flatMap(l => l.rows.map((_, r) => l.y + (r + .5) * step)), base]
+    const time = {named: head > 9, lanes, runs, kept, hours, step, x0, base, start, stop, x, y: r => r.lane.y + (r.row + .5) * step}
+    return {
+      kind: 'night', time,
+      at: tools.map((_, i) => {
+        const lane = lanes.find(l => l.tool === i)
+        return lane ? [box.x + 20, lane.middle, wide ? 40 : 30, 0, 1] : [mix(x0, x1, (i + .5) / tools.length), rails[i % rails.length], 6, 0, 0]
+      }),
+      line: tools.map((_, i) => thread(t => [mix(x0, x1, t), rails[i % rails.length]])),
+      width: 1, alpha: .09, own: 0,
+    }
+  }
+
+  // In portrait, time runs down the screen. The same recorded runs and landings
+  // become a vertical thread with a rail for each agent and the project itself.
+  function nightDown(box, lanes, runs, kept) {
+    const top = box.y + 82, bottom = box.y + box.h - 8, left = box.x + 38, merge = box.x + box.w - 17
+    const start = min(...runs.map(r => r.from)) - 3e5
+    const stop = max(...runs.map(r => r.to), ...kept.map(c => c.at)) + 1e5
+    const y = t => mix(top, bottom, (t - start) / (stop - start)), stride = (merge - left - 18) / lanes.length
+    for (const [i, l] of lanes.entries()) {
+      l.left = left + i * stride
+      l.middle = l.left + stride / 2
+      l.step = stride / (l.rows.length + 1)
+    }
+    // A phone turned sideways can leave less room than in portrait. Keep
+    // names under their badges, using the space over the clock when needed.
+    const labelSize = min(13, max(11, floor(stride / 4)))
+    type(labelSize, 600)
+    let edge = merge - 14
+    for (let i = lanes.length - 1; i >= 0; i--) {
+      const lane = lanes[i], [main, other] = lane.name.split(' on ')
+      const half = ctx.measureText(main).width / 2
+      lane.label = {main, other: other?.replace('another ', 'other '), x: min(lane.middle, edge - half)}
+      edge = lane.label.x - half - 6
+    }
+    const x = r => r.lane.left + (r.row + 1) * r.lane.step
+    // Where several actual landings are close in time, move their dots sideways,
+    // never down the clock. Each landing still has its own exact vertical time.
+    const columns = Array(5).fill(-Infinity), offsets = [0, -6, 6, -12, 12]
+    for (const c of [...kept].sort((a, b) => a.at - b.at)) {
+      const at = y(c.at), free = columns.findIndex(last => at - last >= 6)
+      const i = free < 0 ? columns.indexOf(min(...columns)) : free
+      columns[i] = at
+      c.x = merge + offsets[i]
+    }
+    const hours = []
+    for (let h = Math.ceil(start / 18e5) * 18e5; h < stop; h += 18e5) {
+      hours.push([h, y(h)])
+    }
+    const rails = [...lanes.flatMap(l => l.rows.map((_, row) => l.left + (row + 1) * l.step)), merge]
+    return {kind: 'night', time: {down: true, box, lanes, labelSize, runs, kept, top, bottom, merge, start, stop, hours, x, y},
+      at: tools.map((_, i) => {
+        const lane = lanes.find(l => l.tool === i)
+        return lane ? [lane.middle, box.y + 32, 30, 0, 1] : [rails[i % rails.length], top, 6, 0, 0]
+      }),
+      line: tools.map((_, i) => thread(t => [rails[i % rails.length], mix(top, bottom, t)])),
+      width: 1, alpha: .09, own: 0,
+    }
   }
 
   /* The thread round two reels, as in the name, starting with the part behind. */
@@ -584,55 +674,114 @@ function story(canvas) {
     }
   }
 
-  // Reveal whole observed hour buckets, not invented times within an hour.
-  function hours({box,down,commits,prs}, alpha, play) {
-    const labels = ['7 PM','8 PM','9 PM','10 PM','11 PM','12 AM','1 AM','2 AM','3 AM','4 AM','5 AM','6 AM']
-    const series = [commits,prs], inks = [color.dye,dark.matches?'#7be2cc':'#167765']
-    const peaks = series.map(values=>max(1,...values)), x=box.x,y=box.y,w=box.w,h=box.h
-    const revealed = i => clamp(play*12-i)
-    const text = (word,x,y,size=11,align='left',ink=color.ink) => {
-      ctx.textAlign=align;ctx.fillStyle=ink;type(size,600);labelText(String(word),x,y)
-    }
-    const bar = (x,y,w,h,ink) => {
-      ctx.beginPath();ctx.roundRect(x,y,max(1,w),max(1,h),2);ctx.fillStyle=ink;ctx.fill()
-    }
-    ctx.globalAlpha=alpha
-    text('Spool graph',x,y+12,14)
-    text('EST',x+w-31,y+12,10,'right',color.soft)
-    if(logo.naturalWidth)ctx.drawImage(logo,x+w-23,y,23,23)
-    if(down){
-      const left=x+36, col=(w-36)/2, top=y+42, step=(h-50)/12, font=min(12,max(9,step*.72))
-      text('Commits',left+col/2,y+30,11,'center',inks[0])
-      text('Checked PRs',left+col*1.5,y+30,11,'center',inks[1])
-      labels.forEach((label,i)=>{
-        const mid=top+(i+.5)*step
-        text(label,x,mid+font*.35,font,'left',color.soft)
-        if(revealed(i)<=0)return
-        ctx.globalAlpha=alpha*revealed(i)
-        series.forEach((values,j)=>{
-          const u=left+j*col+4, thick=min(8,max(3,step*.40))
-          bar(u,mid-thick/2,max(2,col-31)*values[i]/peaks[j],thick,inks[j])
-          text(values[i],left+(j+1)*col-2,mid+font*.35,font,'right',inks[j])
-        })
-        ctx.globalAlpha=alpha
+  function hours({hours: clock, ...time}, alpha, play) {
+    if (time.down) return hoursDown(clock, time, alpha, play)
+    const {named, lanes, runs, kept, step, x0, base, start, stop, x, y} = time
+    const until = mix(start, stop, play), thick = min(13, step * .56), done = kept.filter(c => c.at < until)
+    for (const l of lanes) if (spots[l.tool].tool && lanes.find(o => o.tool === l.tool) !== l) bead(tools[l.tool].cell, x0 - (wide ? 38 : 20), l.middle, wide ? 40 : 30, 0, alpha)
+    ctx.globalAlpha = alpha
+    // From whoever wrote it, to whoever judged it, to the project.
+    for (const c of kept) {
+      c.runs.forEach((r, i) => {
+        const to = c.runs[i + 1], at = to ? to.from : c.at
+        if (at > until) return
+        const u = x(r.to), v = y(r), w = x(at), z = to ? y(to) : base, m = max(12, (w - u) / 2)
+        ctx.beginPath()
+        ctx.moveTo(u, v)
+        ctx.bezierCurveTo(u + m, v, w - m, z, w, z)
+        ctx.lineWidth = 1.5
+        ctx.strokeStyle = color.behind
+        ctx.stroke()
       })
-    }else{
-      const col=w/12, top=y+37, band=(h-56)/2, font=min(13,max(9,col*.24))
-      series.forEach((values,j)=>{
-        const base=top+(j+1)*band-12, tall=max(4,band-29)
-        text(j?'Checked PRs':'Verified commits',x,top+j*band,12,'left',inks[j])
-        values.forEach((count,i)=>{
-          if(revealed(i)<=0)return
-          const mid=x+(i+.5)*col,height=max(2,tall*count/peaks[j])
-          ctx.globalAlpha=alpha*revealed(i)
-          bar(mid-col*.25,base-height,col*.5,height,inks[j])
-          text(count,mid,base-height-4,font,'center',inks[j])
-          ctx.globalAlpha=alpha
-        })
-      })
-      labels.forEach((label,i)=>{if(col>=49||i%2===0)text(label,x+(i+.5)*col,y+h-2,font,'center',color.soft)})
     }
-    ctx.textAlign='left';ctx.globalAlpha=1
+    for (const r of runs) {
+      if (r.from > until) continue
+      const u = x(r.from), whole = r.landed && !r.froze, fill = r.judged ? color.behind : color.dye
+      ctx.beginPath()
+      ctx.roundRect(u, y(r) - thick / 2, max(thick, x(min(r.to, until)) - u), thick, thick / 2)
+      ctx.fillStyle = whole ? fill : color.paper
+      ctx.fill()
+      ctx.strokeStyle = whole ? fill : r.froze ? color.ink : color.behind
+      ctx.stroke()
+    }
+    for (const c of done) dot(x(c.at), base, thick * .55, color.ink)
+    type(wide ? 14 : 11)
+    ctx.fillStyle = color.soft
+    ctx.strokeStyle = color.paper
+    ctx.lineWidth = 5
+    for (const [text, v] of [...named ? lanes.map(l => [l.name, l.y - 5]) : [], [done.length ? `${done.length} merged` : 'Merged', base - 12]]) {
+      ctx.strokeText(text, x0, v)
+      ctx.fillText(text, x0, v)
+    }
+    ctx.textAlign = 'center'
+    for (const [words, at] of clock) ctx.fillText(words, at, base + 30)
+    ctx.textAlign = 'left'
+    ctx.globalAlpha = 1
+  }
+
+  function hoursDown(clock, {box, lanes, labelSize, runs, kept, top, bottom, merge, start, stop, x, y}, alpha, play) {
+    const until = mix(start, stop, play), done = kept.filter(c => c.at < until)
+    ctx.globalAlpha = alpha
+    const line = (a, b, c, d, color, width = 1) => {
+      ctx.beginPath()
+      ctx.moveTo(a, b)
+      ctx.lineTo(c, d)
+      ctx.strokeStyle = color
+      ctx.lineWidth = width
+      ctx.stroke()
+    }
+    // The clock and vertical rails are independent of animation.
+    ctx.fillStyle = color.soft
+    type(11)
+    for (const [h, at] of clock) {
+      line(box.x + 34, at, merge + 13, at, color.line)
+      labelText(`${floor(h / 36e5) % 12 || 12}:${h % 36e5 ? '30' : '00'}`, box.x, at - 2)
+      labelText(h / 36e5 % 24 < 12 ? 'AM' : 'PM', box.x, at + 10)
+    }
+    for (const l of lanes) for (let row = 0; row < l.rows.length; row++) {
+      const u = l.left + (row + 1) * l.step
+      line(u, top, u, bottom, color.line)
+    }
+    line(merge, top, merge, bottom, color.behind, 1.5)
+    for (const c of kept) c.runs.forEach((r, i) => {
+      const to = c.runs[i + 1], at = to ? to.from : c.at
+      if (at > until) return
+      const u = x(r), v = y(r.to), w = to ? x(to) : c.x, z = y(at), m = max(8, (z - v) / 2)
+      ctx.beginPath()
+      ctx.moveTo(u, v)
+      ctx.bezierCurveTo(u, v + m, w, z - m, w, z)
+      ctx.lineWidth = 1.2
+      ctx.strokeStyle = color.behind
+      ctx.stroke()
+    })
+    for (const r of runs) {
+      if (r.from > until) continue
+      const thick = min(9, r.lane.step * .58), u = x(r), v = y(r.from)
+      const whole = r.landed && !r.froze, fill = r.judged ? color.behind : color.dye
+      ctx.beginPath()
+      ctx.roundRect(u - thick / 2, v, thick, max(thick, y(min(r.to, until)) - v), thick / 2)
+      ctx.fillStyle = whole ? fill : color.paper
+      ctx.fill()
+      ctx.strokeStyle = whole ? fill : r.froze ? color.ink : color.behind
+      ctx.stroke()
+    }
+    for (const c of done) dot(c.x, y(c.at), 2.6, color.ink)
+    // The duplicate Devin lane keeps its own badge and name, just as on desktop.
+    for (const l of lanes) if (tools[l.tool] && lanes.find(o => o.tool === l.tool) !== l) bead(tools[l.tool].cell, l.middle, box.y + 32, 30, 0, alpha)
+    ctx.fillStyle = color.ink
+    type(14, 600)
+    labelText('Spool graph', box.x, box.y + 12)
+    if (logo.naturalWidth) ctx.drawImage(logo, merge - 14, box.y + 18, 28, 28)
+    ctx.textAlign = 'center'
+    type(labelSize, 600)
+    for (const {label} of lanes) {
+      labelText(label.main, label.x, box.y + 60)
+      if (label.other) labelText(label.other, label.x, box.y + 75)
+    }
+    labelText(String(done.length), merge, box.y + 60)
+    labelText('merged', merge, box.y + 75)
+    ctx.textAlign = 'left'
+    ctx.globalAlpha = 1
   }
 
   function name(o) {

@@ -153,18 +153,18 @@
 
       <div class="words">
       <section class="step">
-        <div class="hole night" aria-hidden="true"><picture><img src="/docs/images/overnight-throughput.svg" alt="" loading="lazy"></picture></div>
+        <div class="hole night" aria-hidden="true"><picture><source srcset="/images/night-dark.webp" media="(prefers-color-scheme: dark)"><img src="/images/night.webp" alt="" loading="lazy"></picture></div>
         <h2>A good night’s work</h2>
-        <p>{{night verified}} verified commits, {{night prs}} checked PRs in 12 hours, Dec 22 to 23, 2026.</p>
-        <details aria-label="Spool graph">
-          <summary>Earlier trace</summary>
-        <p>Dec 22 trace: 35 outcomes, 19 landed. Antigravity <a href="https://github.com/ashlrai/spool/commit/5644ec0b5c0289833fb3ae308290e4a3799ce9c9">fixed pairing</a>; Spool moved the review.</p>
+        <p>December 22, 2026: 35 outcomes in just over two hours. 19 landed.</p>
+        <p>Antigravity <a href="https://github.com/ashlrai/spool/commit/5644ec0b5c0289833fb3ae308290e4a3799ce9c9">fixed a pairing-state bug</a>; Spool moved the stalled review to another Mac.</p>
         <ul class="key">
           <li><i class="wrote"></i>Wrote a change</li>
           <li><i class="judged"></i>Judged it</li>
           <li><i class="none"></i>Not kept</li>
           <li><i class="froze"></i>Stopped answering</li>
         </ul>
+        <details aria-label="Spool graph">
+          <summary>The night as a table</summary>
           <div class="wide"><table id="night">
             <thead><tr><th scope="col">Change</th><th scope="col">Written by</th><th scope="col">Judged by</th><th scope="col">In the end</th></tr></thead>
             <tbody>
@@ -206,7 +206,7 @@
             <tr data-state="broke"><td>Keep observed readings valid when max_age_seconds changes</td><td><span data-lane="agy" data-tool="antigravity">Antigravity <time datetime="2026-12-22T02:37:41-05:00">2:37</time> to <time datetime="2026-12-22T02:38:37-05:00">2:38</time></span></td><td><span data-lane="grok" data-tool="grok">Grok <time datetime="2026-12-22T02:39:01-05:00">2:39</time> to <time datetime="2026-12-22T02:40:12-05:00">2:40</time></span></td><td>Broke a check</td></tr>
             <!-- /night -->
             </tbody>
-          </table></div><a href="/images/night.webp">Diagram</a>
+          </table></div><a href="#change">Later: {{night verified}} checked commits.</a>
         </details>
       </section>
 
