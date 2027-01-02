@@ -321,8 +321,8 @@ some at the same place. If they do not go together, no agent is asked, and `spoo
 old` names the two. Send one of them back.
 
 If a job fails, those behind it wait. Once [another try](#send-a-patch-back) of it has passed, they
-start from that, without a word from you. One that was cancelled goes on after
-`spool queue retry`. [Your inbox](inbox.md) says how many wait behind a job that failed.
+start from that, without a word from you. If you send back one that passed, all that have not begun
+wait for the new one too. One that was cancelled goes on after `spool queue retry`. [Your inbox](inbox.md) says how many wait behind a job that failed.
 `spool queue cancel` names those that still wait for the job, as `behind`, and leaves them in the
 queue. `spool queue first old` brings all that it waits for along.
 

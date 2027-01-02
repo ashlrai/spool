@@ -417,10 +417,14 @@ impl Look {
     /// waits this reads nothing.
     pub(super) fn go_on(&mut self, q: &Queue, pool: &Pool, open: &[Entry]) -> Result<bool> {
         let ready = self.ready(q, open);
-        for id in &ready {
-            step(q, pool, id)?;
+        if ready.is_empty() {
+            return Ok(false);
         }
-        Ok(!ready.is_empty())
+        let all = q.entries()?.0;
+        for id in &ready {
+            step(q, pool, id, &all)?;
+        }
+        Ok(true)
     }
 
     fn ready(&mut self, q: &Queue, open: &[Entry]) -> Vec<String> {
@@ -467,7 +471,7 @@ fn waits(e: &Entry) -> bool {
 
 /// Gives a job the files that it works on, if all that it waits for has passed. No other shift
 /// does this at the same time.
-fn step(q: &Queue, pool: &Pool, id: &str) -> Result<()> {
+fn step(q: &Queue, pool: &Pool, id: &str, all: &[Entry]) -> Result<()> {
     let Some(e) = q.get(id).ok().filter(waits) else {
         return Ok(());
     };
@@ -475,32 +479,65 @@ fn step(q: &Queue, pool: &Pool, id: &str) -> Result<()> {
     for id in e.ahead() {
         match q.get(id).ok().and_then(|job| result(q, job)) {
             Some(job) => jobs.push(job.id),
-            None => return look_for_another(q, &e),
+            None => return look_for_another(q, &e, all),
         }
     }
     let (given, verifier) = match q.with_verifier(&e) {
         Ok(given) => given,
         Err(error) => return work::not_as_added(q, &e, &error).map(drop),
     };
-    let made = line(q, &jobs)
-        .and_then(|jobs| changed(q, (&e, &given), &last_tries(q, jobs.clone(), &jobs)))
-        .and_then(|files| start(q, pool, &e, jobs, (&given.mission, &files, &verifier)));
-    if let Err(error) = made {
+    let made = || {
+        let line = last_tries(q, line(q, &jobs)?, all);
+        if let Some(made) = open_try(q, &line, all) {
+            return wait_too(q, &e, made);
+        }
+        let files = changed(q, (&e, &given), &line)?;
+        start(q, pool, &e, jobs, (&given.mission, &files, &verifier))
+    };
+    if let Err(error) = made() {
         let why = improve::line(&format!("{error:#}"), 600);
         q.defer(&e, Status::Blocked, CLASH, Some(why))?;
     }
     Ok(())
 }
 
+/// Another try of one of these jobs that has not ended yet.
+fn open_try<'a>(q: &Queue, line: &[Entry], all: &'a [Entry]) -> Option<&'a Entry> {
+    let first = |job: &Entry| (first_try(q, job), job.submitted_ns);
+    let line: Vec<_> = line.iter().map(first).collect();
+    let mut open = all
+        .iter()
+        .filter(|e| e.identity.revises.is_some() && e.open());
+    open.find(|made| {
+        let (this, at) = first(made);
+        line.iter().any(|(job, then)| *job == this && at > *then)
+    })
+}
+
+/// A person sent back what this job waits for only through others. Those are done with the first
+/// version, and this one would be too, though it could not land with that.
+fn wait_too(q: &Queue, e: &Entry, made: &Entry) -> Result<()> {
+    let _edit = q.edit()?;
+    let old = q.get(&e.id)?;
+    let mut new = old.clone();
+    if old.identity == e.identity
+        && let Some(after) = &mut new.identity.after
+    {
+        after.jobs.push(made.id.clone());
+        q.save_receipt(&old, &new)?;
+    }
+    Ok(())
+}
+
 /// Whoever sent a job back can have been cut off before it took the place of the first one, or
 /// had an older Spool.
-fn look_for_another(q: &Queue, e: &Entry) -> Result<()> {
+fn look_for_another(q: &Queue, e: &Entry, all: &[Entry]) -> Result<()> {
     let ahead = e.ahead().iter().filter_map(|id| q.get(id).ok());
     let first: BTreeSet<_> = ahead.map(|job| first_try(q, &job)).collect();
-    for made in q.entries()?.0 {
-        if made.identity.revises.is_some() && first.contains(&first_try(q, &made)) {
+    for made in all {
+        if made.identity.revises.is_some() && first.contains(&first_try(q, made)) {
             let _edit = q.edit()?;
-            instead(q, &made)?;
+            instead(q, made)?;
         }
     }
     Ok(())

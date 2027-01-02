@@ -787,3 +787,49 @@ fn a_job_does_not_land_without_what_it_needs_of_one_that_was_left_out() {
     assert_eq!(landed, json!(["stock", "last", "orders"]));
     assert_eq!(out, json!([]));
 }
+
+/// One that waits for it only through others, which are done by then, takes the new version too.
+#[test]
+fn a_job_that_is_sent_back_counts_for_all_that_have_not_begun() {
+    // The second try is done before the last one that is waited for, or after it, or it fails.
+    for at in 0..3 {
+        let shop = Shop::new();
+        shop.mission("new", &["money.txt"], ["cents", "minor"], &[]);
+        shop.add("new", "");
+        for name in ["stock", "orders"] {
+            let own = format!("{name}.txt");
+            shop.mission(name, &[&own], ["cents", "units"], &[]);
+            shop.add(name, "new");
+        }
+        shop.mission("old", &["bills.txt", "money.txt"], ["cents", "units"], &[]);
+        shop.add("old", "stock,orders");
+        shop.mark("bad-orders", "");
+        let counts = shop.work()["counts"].take();
+        assert_eq!(counts, json!({"blocked":1,"failed":1,"verified":2}));
+        fs::remove_file(shop.root().join("bad-orders")).unwrap();
+
+        // Its check still looks for the word of the first try.
+        let other = json!({"file":"money.txt","from":"cents","to":"minor coins"});
+        shop.mark("other-new", &other.to_string());
+        let mut jobs = ["orders", "new"];
+        if at == 0 {
+            jobs.reverse();
+        }
+        if at == 2 {
+            shop.mark("bad-new", "");
+        }
+        for job in jobs {
+            let id = format!("{job}-2");
+            shop.run(&["queue", "revise", job, "--id", &id, "Another way."]);
+        }
+        let work = shop.run(&["queue", "work", "--jobs", "1"]);
+        let calls = fs::read_to_string(shop.root().join("calls")).unwrap();
+        assert!(calls.ends_with(&(jobs.join("\n") + "\nold\n")), "{calls}");
+        let failed = if at == 2 { 2 } else { 1 };
+        let counts = json!({"failed":failed,"verified":6 - failed});
+        assert_eq!(work["counts"], counts, "{at}: {work}");
+        let to = if at == 2 { "minor" } else { "minor coins" };
+        let money = START.replace("cents", to);
+        assert_eq!(shop.saw("old")["money.txt"], money, "{at}");
+    }
+}
