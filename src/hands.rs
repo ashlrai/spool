@@ -877,6 +877,7 @@ impl Hands {
         if let Some((app, chat)) = &self.chat {
             let open = view.windows() == 0 || view.in_chat(chat, app_name(app));
             ensure!(open, "Open the chat {chat} in {app}.");
+            view.chat = true;
         }
         Ok(view)
     }

@@ -201,8 +201,9 @@ fn field(view: &View, on: bool) -> Result<&Line> {
     let (only, named) = (called(&|name| WRITES.contains(&name)), called(&writes));
     match (&fields[..], &only[..], &named[..]) {
         (_, [one], _) | (_, _, [one]) => Ok(*one),
-        ([one], ..) if on || !send_buttons(view).is_empty() => Ok(*one),
-        // It can be the one for a mail address.
+        // Where the chat of the pool is open, somebody is signed in.
+        ([one], ..) if on || view.chat || !send_buttons(view).is_empty() => Ok(*one),
+        ([one], ..) if !signs_in(view, one) => Ok(*one),
         ([one], ..) => bail!(
             "This app shows no field for a message, only {}. Nobody seems to be signed in there.",
             one.part.label(80)
@@ -210,6 +211,22 @@ fn field(view: &View, on: bool) -> Result<&Line> {
         ([], ..) => bail!("This app has no field to write in."),
         _ => bail!("This app has more than one field to write in. The talk stopped."),
     }
+}
+
+/// Whether the only field of a window looks like one where somebody signs in.
+fn signs_in(view: &View, field: &Line) -> bool {
+    const WHO: [&str; 6] = ["mail", "user", "phone", "telefon", "passw", "login"];
+    const GO_ON: [&str; 5] = ["continue", "log in", "login", "sign in", "sign up"];
+    let name = field.part.name.to_lowercase();
+    let code = || {
+        name.split(|c: char| !c.is_alphanumeric())
+            .any(|w| w == "code")
+    };
+    let goes_on = |l: &Line| {
+        let name = l.part.name.to_lowercase();
+        l.part.role == "Button" && GO_ON.iter().any(|go| name.starts_with(go))
+    };
+    WHO.iter().any(|who| name.contains(who)) || code() || view.lines.iter().any(goes_on)
 }
 
 fn target(line: &Line) -> String {
@@ -1083,6 +1100,44 @@ mod tests {
             );
             assert_eq!(super::field(&view, false).unwrap().part.name, name);
         }
+    }
+
+    /// An app speaks any language, and some fields have no name.
+    #[test]
+    fn the_only_field_is_one_of_a_sign_in_only_if_it_looks_like_that() {
+        let page = |name: &str, button: &str| {
+            let mut page = Room::chat();
+            page[0].kids = vec![field(name, "")];
+            if !button.is_empty() {
+                page[0].kids.push(part("Button", button, &["Press"]));
+            }
+            page
+        };
+        for (name, button, takes) in [
+            ("Nachricht", "", true),
+            ("iMessage", "Senden", true),
+            ("", "", true),
+            ("", "Sign in", false),
+            ("", "Continue with Google", false),
+            ("E-mail address", "", false),
+            ("Phone number", "", false),
+            ("Telefonnummer", "", false),
+            ("Username", "", false),
+            ("Code", "", false),
+            ("Codex", "", true),
+        ] {
+            let mut room = Room::new(page(name, button));
+            let view = room.hands.look(Read::Full, 200).unwrap();
+            let found = super::field(&view, false);
+            assert_eq!(found.is_ok(), takes, "{name:?} beside {button:?}");
+        }
+        // In the chat that the pool names, somebody is signed in.
+        let mut room = Room::new(page("Code", "Continue"));
+        room.hands.chat = Some(("Chat".into(), "Agent".into()));
+        let heading = part("Heading", "Agent", &[]);
+        room.change(|app| app.windows[0].kids.push(heading));
+        let view = room.hands.look(Read::Full, 200).unwrap();
+        assert!(super::field(&view, false).is_ok());
     }
 
     #[test]

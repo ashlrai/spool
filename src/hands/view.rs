@@ -442,6 +442,8 @@ pub struct View {
     pub open: Vec<usize>,
     /// How to look again, to compare the same lists.
     pub again: Read,
+    /// Whether it shows the chat that the pool names.
+    pub chat: bool,
     pub front: bool,
     pub hidden: bool,
     pub quit: bool,
@@ -467,6 +469,7 @@ impl View {
             chosen: vec![],
             open: look.open().iter().map(|m| m.key).collect(),
             again: Read::Short,
+            chat: false,
             front: look.front,
             hidden: look.hidden,
             quit: look.quit,
