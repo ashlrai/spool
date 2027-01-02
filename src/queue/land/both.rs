@@ -26,13 +26,10 @@ pub(in crate::queue) fn both_fit(base: &str, one: &str, two: &str) -> Result<Opt
     Ok(together(base, one, two, fit)?.map(|(all, _)| all))
 }
 
-/// `one` once what led from `two` to `base` is taken back. What others did there stays, and so
-/// does what nobody can tell apart from that.
+/// `one` once what led from `two` to `base` is taken back. What others did there stays. None
+/// where nobody can tell the two apart.
 pub(in crate::queue) fn back(base: &str, one: &str, two: &str) -> Result<Option<String>> {
-    let fit = |was: &str, first: &str, second: &str| {
-        Some(less(was, first, second).unwrap_or_else(|| first.into()))
-    };
-    Ok(together(base, one, two, fit)?.map(|(all, _)| all))
+    Ok(together(base, one, two, less)?.map(|(all, _)| all))
 }
 
 /// Both changes of one text. Where they clash, `settle` says what stands there, from what was
@@ -122,10 +119,15 @@ fn less(was: &str, one: &str, old: &str) -> Option<String> {
             Some((w, o))
         });
         let (w, o) = next.unwrap_or((was.len(), old.len()));
-        let (gone, mut came) = (&was[at..w], old[from..o].concat());
-        if gone.is_empty() && !came.trim().is_empty() {
+        let (gone, came) = (&was[at..w], &old[from..o]);
+        if gone.is_empty() && came.iter().any(|part| !part.trim().is_empty()) {
             return None;
         }
+        // Where the change was left out, what was there before it is there again.
+        let came = came.iter().copied();
+        let mut came: String = came
+            .filter(|part| !one.iter().any(|there| same(there, part)))
+            .collect();
         for part in gone.iter().filter(|part| !part.trim().is_empty()) {
             let mut found = (0..one.len()).filter(|n| same(&one[*n], part));
             let Some(n) = found.next() else {
