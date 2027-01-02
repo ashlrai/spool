@@ -327,6 +327,9 @@ fn what_is_about_to_go_on_as_another_version_is_not_taken_for_one_that_fell() {
             false => said(&["improve", "status"])["running"] == true,
         };
         f.until("began", || f.file(note)["back"] == 0 && works());
+        // The loop looks for a newer commit first, and writes down that there is none. In the
+        // middle of that it would wait for the list below and never let go.
+        f.until("looked", || shift || f.record()["trouble"].is_string());
         // Another version is ready. Somebody else has the list of them for a while, so this one
         // has let go of its place and cannot change yet.
         let folder = f.root().join(".spool/newest");
