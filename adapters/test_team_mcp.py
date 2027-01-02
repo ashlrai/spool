@@ -434,7 +434,7 @@ print(json.dumps(packet))
         # With its quotes. Windows takes 32,767 letters, so this leaves 3,000 for the paths
         # of Python, Spool and the pool, and for the options.
         lines = Path(m.__file__).read_text(encoding="utf-8").splitlines()
-        # As src/mcp.rs passes it on.
+        # src/mcp.rs leaves the comments out too, and most of the space in front of a line.
         script = "\n".join(line for line in lines if not line.lstrip().startswith("#"))
         self.assertLess(len(subprocess.list2cmdline([script]).encode("utf-16-le")) // 2, 29500)
         argv = ["python.exe", "-B", "-I", "-S", "-c", script, "--spool", "spool.exe", "--pool", "pool.json",
