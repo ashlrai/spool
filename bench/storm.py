@@ -157,6 +157,7 @@ class Storm:
         self.here = seed % 2 == 0
         # How `main` takes requests: as they are, only with its newest commit, or one after the other.
         self.way = self.luck.choice(("plain", "strict", "queue"))
+        self.squash = self.luck.random() < .4
         self.project()
         self.github()
         self.factory()
@@ -200,6 +201,8 @@ class Storm:
         (self.box / "rough").touch()
         if self.way != "plain":
             (self.box / self.way).write_text("The head branch is not up to date with the base branch.")
+        if self.squash:
+            (self.box / "squash").write_text("GraphQL: Merge commits are not allowed on this repository. (mergePullRequest)")
 
     def factory(self):
         (self.home / "worker.py").write_text(WORKER)
@@ -383,7 +386,7 @@ class Storm:
         still = {issue["number"] for issue in json.loads((self.box / "issues").read_text())}
         closed = {did["number"] for did in people} - still - {did["number"] for did in people if did["what"] == "close"}
         state = Counter(change["state"] for change in log)
-        return {"way": self.way, "seconds": self.seconds, "landed": state["landed"], "in_main": len(main), "blamed": state["broke"],
+        return {"way": self.way, "squash": self.squash, "seconds": self.seconds, "landed": state["landed"], "in_main": len(main), "blamed": state["broke"],
                 "overtaken": state["overtaken"], "issues_closed": len(closed), **self.count, "faults": faults(wrote, log, main, people, still, rest)}
 
 

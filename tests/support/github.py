@@ -109,7 +109,7 @@ elif verb == "merge" and (root / "queue").exists() and "--from-queue" not in arg
     now.update(queued=argv[argv.index("--match-head-commit") + 1])
 elif verb == "merge" and behind():
     sys.exit((root / "strict").read_text())
-elif verb == "merge" and (root / "squash").exists() and "--squash" not in argv:
+elif verb == "merge" and (root / "squash").exists() and not {"--squash", "--from-queue"} & set(argv):
     sys.exit((root / "squash").read_text())
 elif verb == "merge":
     head = argv[argv.index("--match-head-commit") + 1]
