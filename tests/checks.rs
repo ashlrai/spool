@@ -3764,6 +3764,40 @@ fn a_first_plan_has_one_row_for_many_packages_that_are_alike() {
     assert!(said.contains("so it needs `each`"), "{said}");
 }
 
+/// Each has its tests beside its code, and only from there they find it.
+#[test]
+fn a_first_plan_runs_the_tests_of_python_of_many_packages_each_in_its_own_folder() {
+    let mut files = vec![];
+    for n in 10..22 {
+        let at = format!("libs/p{n}");
+        files.push((format!("{at}/pyproject.toml"), "[project]\nname = 'p'\n"));
+        files.push((format!("{at}/rows.py"), "def two(): return 2\n"));
+        files.push((
+            format!("{at}/tests/test_rows.py"),
+            "import unittest, rows\nclass T(unittest.TestCase):\n    \
+             def test_a(self): self.assertEqual(rows.two(), 2)\n",
+        ));
+    }
+    let files: Vec<_> = files.iter().map(|(name, text)| (&**name, *text)).collect();
+    let repo = Repo::plain(&files);
+    let Some(said) = drafted(&repo) else { return };
+    assert_eq!(ids(&said), ["unittest-libs"], "{said}");
+    assert_eq!(said["left_out"], json!([]));
+    assert_eq!(said["checks"][0]["packages"], 12);
+    assert_eq!(
+        said["checks"][0]["runs"],
+        "sh -c cd libs/{name} && python3 -m unittest discover -s tests"
+    );
+    assert_eq!(
+        repo.after("libs/p11/rows.py", "def two(): return 1 + 1\n"),
+        ["unittest-libs/p11"]
+    );
+    repo.write("libs/p12/rows.py", "def two(): return 3\n");
+    let (ok, said) = repo.check(&[]);
+    assert!(!ok, "{said}");
+    assert_eq!(said["failed"][0]["id"], "unittest-libs/p12");
+}
+
 /// Here too are stand-ins for the tools. Cargo stops at the first program with a test that fails,
 /// and pytest at a file that it cannot load.
 #[test]

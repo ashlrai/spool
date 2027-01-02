@@ -24,7 +24,8 @@ script `test` of Composer, RSpec, Rake, Deno, Dart, Flutter and the tests of Per
 file that begins such a project lies at the top. A rule of a `Makefile` that only builds a test is
 no check, and the target that runs it is one. In Python and Node that command is there before the
 first test, and passes until you have one. Where nothing there runs the tests of a language, it
-looks in the folders below, such as `backend` and `frontend`. Then it tries each one:
+looks in the folders below, such as `backend` and `frontend`. Python's own tests run in the folder
+of their project there, so that they find its code. Then it tries each one:
 
 1. It runs with every file, in a folder of its own. The disk notes which files it
    reads and which folders it lists.

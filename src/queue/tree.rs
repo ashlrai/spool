@@ -26,6 +26,46 @@ pub(super) struct Tree {
     pub(super) hosts: Vec<String>,
 }
 
+/// Settles each file that clashes in this index where both sides only add lines at one place of
+/// it and both belong there. False if one of them does more, or if none clashes.
+fn keep_both(dir: &Path, index: &Path) -> Result<bool> {
+    let said = |args: &[&str], input: &[u8]| {
+        let out = transport::project_git(dir, args, input, Some(index))?;
+        ensure!(out.success, "cannot read both sides of a conflict");
+        Ok(out.stdout)
+    };
+    let Ok(listed) = String::from_utf8(said(&["ls-files", "--unmerged", "-z"], &[])?) else {
+        return Ok(false);
+    };
+    let mut clash: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
+    for row in listed.split_terminator('\0') {
+        let (what, name) = row.split_once('\t').context("a file that clashes")?;
+        let mut what = what.split(' ');
+        let side = what.next().zip(what.next()).context("its content")?;
+        clash.entry(name).or_default().push(side);
+    }
+    for (name, sides) in &clash {
+        // Where one side made it or took it away, there are only two. A link or another
+        // repository has no lines.
+        let file = sides.iter().all(|(mode, _)| mode.starts_with("100"));
+        let ([(_, base), (mode, one), (_, two)], true) = (&sides[..], file) else {
+            return Ok(false);
+        };
+        let text = |blob| said(&["cat-file", "blob", blob], &[]).map(String::from_utf8);
+        let (Ok(base), Ok(one), Ok(two)) = (text(base)?, text(one)?, text(two)?) else {
+            return Ok(false);
+        };
+        let Some((both, _)) = land::both_add(&base, &one, &two)? else {
+            return Ok(false);
+        };
+        let blob = said(&["hash-object", "-w", "--stdin"], both.as_bytes())?;
+        let blob = String::from_utf8(blob)?;
+        let entry = format!("{mode},{},{name}", blob.trim());
+        said(&["update-index", "--cacheinfo", &entry], &[])?;
+    }
+    Ok(!clash.is_empty())
+}
+
 /// The checks that the project's latest commits fail by themselves, and how that is said.
 #[derive(Debug)]
 pub(super) struct Unsound(pub(super) String, pub(super) String);
@@ -925,7 +965,10 @@ impl Tree {
         )?;
         let git =
             |args: &[&str], input| transport::project_git(&self.dir, args, input, Some(&copy));
-        if git(&index("--cached"), patch)?.success {
+        let fits = git(&index("--cached"), patch)?.success;
+        // `spool queue land` keeps both itself, because it first asks the job's own check whether
+        // another one has done the same in other words.
+        if fits || self.strict && keep_both(&self.dir, &copy)? {
             let files = git(&["write-tree"], &[])?;
             if files.success {
                 let files = String::from_utf8(files.stdout)?;
