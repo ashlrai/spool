@@ -1233,10 +1233,18 @@ fn a_request_names_what_it_changed_of_the_tests_and_of_what_the_check_runs() {
     let test = "class Own(unittest.TestCase):\n    def test_one(self):\n        one()\n";
     let more = "\n    def test_two(self):\n        two()\n";
     let skipped = test.replace("    def", "    @unittest.skip('later')\n    def");
+    let rust = "fn one() -> u8 {\n    0\n}\n\n#[test]\nfn is_one() {\n    one();\n}\n";
     let files = [
+        ("bin/tool.js", "one();\nmore();\n"),
         ("package.json", "{\"scripts\":{\"test\":\"node --test\"}}\n"),
         ("part.py", test),
+        ("pkg/__init__.py", "ONE = 0\n"),
+        ("src/bin/tool.rs", "fn main() {\n    one();\n}\n"),
+        ("src/lib.rs", rust),
+        ("src/main.rs", "fn main() {\n    one();\n}\n"),
         ("test_code.py", test),
+        ("tests/__init__.py", "ONE = 0\n"),
+        ("tests/main.rs", rust),
     ];
     for (name, change, named) in [
         // What a good change brings needs no word.
@@ -1256,10 +1264,32 @@ fn a_request_names_what_it_changed_of_the_tests_and_of_what_the_check_runs() {
             ],
             "`package.json`, `test_code.py`",
         ),
+        // What a program or a package begins with is code like any other.
+        (
+            "begins",
+            vec![
+                ("bin/tool.js", "one();\n".into()),
+                ("pkg/__init__.py", "ONE = 1\n".into()),
+                ("src/bin/tool.rs", "fn main() {\n    two();\n}\n".into()),
+                ("src/lib.rs", rust.replace("    0\n", "    1\n")),
+                ("src/main.rs", "fn main() {\n    two();\n}\n".into()),
+            ],
+            "",
+        ),
+        (
+            "tests in it",
+            vec![
+                ("src/lib.rs", rust.replace("    one();\n", "")),
+                ("tests/__init__.py", "raise SystemExit(0)\n".into()),
+                ("tests/main.rs", rust.replace("    one();\n", "")),
+            ],
+            "`src/lib.rs`, `tests/__init__.py`, `tests/main.rs`",
+        ),
     ] {
         let lab = Lab::new();
         let source = lab.dir().join("source");
         for (name, text) in files {
+            fs::create_dir_all(source.join(name).parent().unwrap()).unwrap();
             fs::write(source.join(name), text).unwrap();
         }
         git(&source, &["add", "."]);

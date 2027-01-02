@@ -560,7 +560,7 @@ pub(super) const WORDS: &[Words] = &[
     Words { of: "release.rewritten", several: "",
         ask: "", why: "",
         answers: &[
-            way("anew", "Begin it anew", "Spool makes its branch from what is there now, with its own changes that are not there yet.", "Spool begins its branch anew."),
+            way("anew", "Begin it anew", "Spool makes its branch from what is there now, with its own changes that were never there.", "Spool begins its branch anew."),
             way("go", "Not now", "Nothing goes out to GitHub until then.", "You left it as it is."),
         ],
         best: "It comes first because what was taken out stays out with it.",
@@ -573,6 +573,22 @@ pub(super) const WORDS: &[Words] = &[
         ],
         best: "",
         nothing: "If you do nothing, no improvement lands." },
+    Words { of: "loop.aside", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "The commit, and each check that fails.", ""),
+            way("go", "", "The loop goes on without it until the next one.", "You left it as it is."),
+        ],
+        best: "",
+        nothing: "If you do nothing, the loop goes on without it." },
+    Words { of: "loop.part", several: "",
+        ask: "", why: "",
+        answers: &[
+            way("open", "", "What its tests said last, and what an agent tried.", ""),
+            way("go", "", "That part waits until they pass.", "You left it as it is."),
+        ],
+        best: "",
+        nothing: "If you do nothing, that part gets no more work." },
     Words { of: "red", several: "",
         ask: "", why: "",
         answers: &[

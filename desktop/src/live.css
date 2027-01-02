@@ -37,6 +37,8 @@
 .lanePlot{position:relative;border-left:1px solid var(--rule)}
 .lanePlot svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 .lanePlot path{fill:none;stroke:var(--faint);stroke-width:1.5px}
+.lanePanel .handoff{fill:none;stroke:var(--callwork);stroke-width:2px;stroke-linecap:round}
+.lanePlot .handoff.pointed,.lanePlot:focus-within .handoff.selected{stroke-width:var(--thread-width)}
 .lanePlot .tick{position:absolute;top:0;bottom:0;width:1px;background:var(--rule)}
 .laneBody .rule{position:absolute;left:0;right:0;height:1px;margin-top:-1px;background:var(--rule)}
 .call{border-radius:4px;background:var(--callfill);min-width:0}

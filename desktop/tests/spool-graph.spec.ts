@@ -81,3 +81,52 @@ test('A shorter or incomplete reading does not imply earlier zero checks',async(
   await expect(graph).toContainText('Only the most recent runs are shown')
   await expect(graph).toContainText('1 run could not be read')
 })
+
+for(const width of [320,585,1200])test(`Live threads only recorded writer handoffs at ${width}px`,async({page})=>{
+  await page.setViewportSize({width,height:820})
+  const job=run('repair-table',{...call('agy',at-3300,at-3000),uses:'Gemini 4 Neon low',outcome:'quota'},[
+    {kind:'handoff',step:1,at:at-2430,from:'agy',worker:'grok'},
+    {kind:'failed',step:1,at:at-1800},{kind:'passed',step:2,at:at-840},
+  ],'verified')
+  // Going back to the original writer does not produce a transfer.
+  job.calls.push({...call('grok',at-2400,at-2100),uses:'Grok 4.7 high'},
+    {...call('agy',at-1200,at-900),step:2,uses:'Gemini 4 Neon high'})
+  await demo(page,{snapshot:calm.snapshot,activity:{...fixture,runs:[job]}},at)
+  await visit(page,'Live')
+  const graph=page.getByRole('region',{name:'Calls'}),plot=graph.locator('.lanePlot'),thread=graph.locator('.lanePlot > svg > path')
+  await expect(plot.locator('.call')).toHaveCount(3)
+  await expect(thread).toHaveCount(1)
+  await expect(graph.getByText('Writer handoff')).toBeVisible()
+  await expect(graph.getByRole('region',{name:'Recorded check results'})).toContainText('1 pass, 1 failure')
+  const source=plot.locator('.stopped'),target=plot.locator('.failed')
+  await source.focus()
+  await page.keyboard.press('ArrowDown')
+  await expect(target).toBeFocused()
+  await expect(page.getByRole('tooltip')).toContainText('Took over from Gemini 4 Neon low')
+  await expect(plot.locator('[tabindex="0"]')).toHaveCount(1)
+  await page.keyboard.press('ArrowUp')
+  await expect(source).toBeFocused()
+  await expect(page.getByRole('tooltip')).toContainText('Handed to Grok 4.7 high')
+  await page.keyboard.press('Escape')
+  expect(await thread.evaluate(p=>{
+    const r=p.getBoundingClientRect(),box=p.closest('.lanePlot')!.getBoundingClientRect()
+    return r.width>0&&r.height>0&&r.left>=box.left&&r.right<=box.right&&box.right<=innerWidth+1
+  })).toBe(true)
+  await graph.getByRole('button',{name:'15 min'}).click()
+  await expect(thread).toHaveCount(0)
+  await expect(graph.getByText('Writer handoff')).toHaveCount(0)
+})
+
+test('a handoff needs both writers from its own run and the matching attempt and time',async({page})=>{
+  const a=call('agy',at-900,at-700),b=call('grok',at-600,at-300)
+  const mark={kind:'handoff' as const,from:a.worker,worker:b.worker,step:1,at:at-650}
+  const job=run('partial',a,[mark],'running')
+  const runs=[job,{...job,run:'q-other',calls:[b]},
+    ...[{...mark,step:2},{...mark,from:'other'},{...mark,at:b.start+1}].map((m,i)=>({
+      ...job,run:'q-mismatch-'+i,calls:[a,b],marks:[m]}))]
+  await demo(page,{snapshot:calm.snapshot,activity:{...fixture,runs}},at)
+  await visit(page,'Live')
+  await expect(page.locator('.lanePlot .call')).toHaveCount(8)
+  await expect(page.locator('.lanePlot > svg > path')).toHaveCount(0)
+  await expect(page.getByText('Writer handoff')).toHaveCount(0)
+})

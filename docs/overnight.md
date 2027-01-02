@@ -61,3 +61,34 @@ The first line keeps the workers running, also after a crash or a restart, until
 one. To let them look for work themselves, add a [project that improves itself](improve.md)
 or [checks that fail](discovery.md#many-checks-again-and-again). You can watch and stop all of
 it [from your phone](phone.md).
+
+
+## Commit time
+
+The homepage's larger threaded graph covers 7 PM EST December 22 through
+7 AM EST December 23, 2026. Its source is the immutable public
+[numbers receipt](https://github.com/ashlrai/spool/blob/8a207767daf3aef9b9e6c990b1b7d9fe543beb8f/numbers.json)
+and [checked-step receipt](https://github.com/ashlrai/spool/blob/8a207767daf3aef9b9e6c990b1b7d9fe543beb8f/verified.tsv),
+bound to source [e87ed621](https://github.com/ashlrai/spool/commit/e87ed621e24a2e2729f0724cb1bc44bebac14bd2).
+There are 1,423 distinct verified non-merge commits in 301 checked first-parent
+landing steps. GitHub's separate PR merge timestamp puts 300 checked PRs in
+the window: PR #462's Git landing was 11:58:29 UTC, its GitHub merge 12:02:06 UTC.
+
+A thread groups commits from the same checked step, named attribution lane,
+and before/in-window class. Its first point is that group's earliest
+recorded Git author timestamp; its last is the actual Git landing time.
+These are not agent start/end times, run durations, or handoffs. Thicker
+threads represent more named commit participation. Outlined markers mean
+no recognized named agent (71 commits), and a double ring marks multi-named
+commits (two distinct commits, counted once in the total). Dashed paths
+entering from before the window represent 114 commits whose recorded Git
+author times precede 7 PM. Their times are not moved or treated as known
+session starts. The distinct total is not the sum of overlapping names.
+Lane labels: CC is Claude Code, AG Antigravity, DV Devin, GB Grok Build,
+CU Cursor, IN Instinct, AN Anthropic, GLM is Z.ai, and ? is unnamed.
+
+There are 332 such groups, covering 1,425 named/unnamed participations
+from 1,423 distinct commits. The separate earlier 35-outcome trace on the
+homepage records actual roles and observed times in a different two-hour
+window; its 19 landings are not another count of this graph's commits.
+See [public numbers](numbers.md) for the checked-commit and attribution rules.
