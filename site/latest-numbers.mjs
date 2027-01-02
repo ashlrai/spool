@@ -225,7 +225,7 @@ export function controller({doc,location,fetcher,clock=Date.now,paint=paintHome,
   const report=message=>{
     if(!numbers||doc.visibilityState!=='visible')return
     const status=doc.querySelector('[data-latest-status]')
-    if(status)status.textContent=message
+    if(status)status.textContent=message+(clock()-date(floor?.read_at)>=45*60000?' The latest accepted landing count is at least 45 minutes old.':'')
   }
   const unchanged=()=>report('No newer valid count was accepted. The receipt above is still shown; the dated build snapshot and proof are unchanged.')
   const eligible=()=>Boolean(floor&&(home||numbers))
