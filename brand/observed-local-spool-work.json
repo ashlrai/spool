@@ -1,0 +1,5286 @@
+{
+  "counts": {
+    "by_family": {
+      "Antigravity": 151,
+      "Codex": 143,
+      "Devin": 68,
+      "GLM": 10,
+      "Unidentified": 13
+    },
+    "by_outcome": {
+      "rejected": 2,
+      "replied": 378,
+      "stopped": 5
+    },
+    "by_role": {
+      "writer": 385
+    },
+    "calls": 385,
+    "jobs": 362
+  },
+  "coverage": {
+    "ambiguous_activity_rows": 0,
+    "calls_on_matched_locally_verified_jobs": 385,
+    "duplicate_local_job_rows": 0,
+    "eligible_unique_local_landing_jobs": 362,
+    "feed_truncated": true,
+    "feed_unreadable": 1,
+    "jobs_with_qualified_spans": 362,
+    "matched_exact_job_and_run": 362,
+    "missing_exact_activity": 0,
+    "omitted_calls": 0,
+    "qualified_calls": 385,
+    "rows_not_locally_verified": 0,
+    "rows_without_local_passed_mark": 0,
+    "wrong_run_rows": 0
+  },
+  "jobs": [
+    {
+      "calls": [
+        {
+          "end_s": 109,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 0
+        }
+      ],
+      "local_landed_s": 1417,
+      "local_passed_s": 115,
+      "seq": 1
+    },
+    {
+      "calls": [
+        {
+          "end_s": 807,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 754
+        }
+      ],
+      "local_landed_s": 2193,
+      "local_passed_s": 807,
+      "seq": 2
+    },
+    {
+      "calls": [
+        {
+          "end_s": 816,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 759
+        }
+      ],
+      "local_landed_s": 2193,
+      "local_passed_s": 820,
+      "seq": 3
+    },
+    {
+      "calls": [
+        {
+          "end_s": 858,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 750
+        }
+      ],
+      "local_landed_s": 2193,
+      "local_passed_s": 860,
+      "seq": 4
+    },
+    {
+      "calls": [
+        {
+          "end_s": 896,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 781
+        }
+      ],
+      "local_landed_s": 2193,
+      "local_passed_s": 898,
+      "seq": 5
+    },
+    {
+      "calls": [
+        {
+          "end_s": 902,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 800
+        }
+      ],
+      "local_landed_s": 2193,
+      "local_passed_s": 908,
+      "seq": 6
+    },
+    {
+      "calls": [
+        {
+          "end_s": 886,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 846
+        }
+      ],
+      "local_landed_s": 2193,
+      "local_passed_s": 927,
+      "seq": 7
+    },
+    {
+      "calls": [
+        {
+          "end_s": 861,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 795
+        },
+        {
+          "end_s": 948,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 886
+        }
+      ],
+      "local_landed_s": 2193,
+      "local_passed_s": 981,
+      "seq": 8
+    },
+    {
+      "calls": [
+        {
+          "end_s": 980,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 806
+        }
+      ],
+      "local_landed_s": 2193,
+      "local_passed_s": 990,
+      "seq": 9
+    },
+    {
+      "calls": [
+        {
+          "end_s": 889,
+          "family": "Codex",
+          "outcome": "rejected",
+          "role": "writer",
+          "start_s": 818
+        },
+        {
+          "end_s": 971,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 890
+        }
+      ],
+      "local_landed_s": 2193,
+      "local_passed_s": 1007,
+      "seq": 10
+    },
+    {
+      "calls": [
+        {
+          "end_s": 1007,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 867
+        }
+      ],
+      "local_landed_s": 2193,
+      "local_passed_s": 1019,
+      "seq": 11
+    },
+    {
+      "calls": [
+        {
+          "end_s": 1004,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 862
+        }
+      ],
+      "local_landed_s": 2193,
+      "local_passed_s": 1027,
+      "seq": 12
+    },
+    {
+      "calls": [
+        {
+          "end_s": 1010,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 853
+        }
+      ],
+      "local_landed_s": 2193,
+      "local_passed_s": 1032,
+      "seq": 13
+    },
+    {
+      "calls": [
+        {
+          "end_s": 1017,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 896
+        }
+      ],
+      "local_landed_s": 2193,
+      "local_passed_s": 1083,
+      "seq": 14
+    },
+    {
+      "calls": [
+        {
+          "end_s": 1063,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 900
+        }
+      ],
+      "local_landed_s": 2193,
+      "local_passed_s": 1099,
+      "seq": 15
+    },
+    {
+      "calls": [
+        {
+          "end_s": 1124,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 892
+        }
+      ],
+      "local_landed_s": 2193,
+      "local_passed_s": 1129,
+      "seq": 16
+    },
+    {
+      "calls": [
+        {
+          "end_s": 1121,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 874
+        }
+      ],
+      "local_landed_s": 2193,
+      "local_passed_s": 1134,
+      "seq": 17
+    },
+    {
+      "calls": [
+        {
+          "end_s": 2049,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 1971
+        }
+      ],
+      "local_landed_s": 3369,
+      "local_passed_s": 2075,
+      "seq": 18
+    },
+    {
+      "calls": [
+        {
+          "end_s": 2125,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 1981
+        }
+      ],
+      "local_landed_s": 3369,
+      "local_passed_s": 2126,
+      "seq": 19
+    },
+    {
+      "calls": [
+        {
+          "end_s": 2146,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 1923
+        }
+      ],
+      "local_landed_s": 3369,
+      "local_passed_s": 2199,
+      "seq": 20
+    },
+    {
+      "calls": [
+        {
+          "end_s": 2453,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 2005
+        }
+      ],
+      "local_landed_s": 3369,
+      "local_passed_s": 2459,
+      "seq": 21
+    },
+    {
+      "calls": [
+        {
+          "end_s": 2520,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 1905
+        }
+      ],
+      "local_landed_s": 3369,
+      "local_passed_s": 2521,
+      "seq": 22
+    },
+    {
+      "calls": [
+        {
+          "end_s": 2752,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 2696
+        }
+      ],
+      "local_landed_s": 4506,
+      "local_passed_s": 2757,
+      "seq": 23
+    },
+    {
+      "calls": [
+        {
+          "end_s": 2829,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 2793
+        }
+      ],
+      "local_landed_s": 4506,
+      "local_passed_s": 2838,
+      "seq": 24
+    },
+    {
+      "calls": [
+        {
+          "end_s": 2863,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 2804
+        }
+      ],
+      "local_landed_s": 4506,
+      "local_passed_s": 2872,
+      "seq": 25
+    },
+    {
+      "calls": [
+        {
+          "end_s": 2907,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 2846
+        }
+      ],
+      "local_landed_s": 4506,
+      "local_passed_s": 2922,
+      "seq": 26
+    },
+    {
+      "calls": [
+        {
+          "end_s": 2993,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 2833
+        }
+      ],
+      "local_landed_s": 4506,
+      "local_passed_s": 3015,
+      "seq": 27
+    },
+    {
+      "calls": [
+        {
+          "end_s": 3002,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 2872
+        }
+      ],
+      "local_landed_s": 4506,
+      "local_passed_s": 3031,
+      "seq": 28
+    },
+    {
+      "calls": [
+        {
+          "end_s": 3062,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 2865
+        }
+      ],
+      "local_landed_s": 4506,
+      "local_passed_s": 3068,
+      "seq": 29
+    },
+    {
+      "calls": [
+        {
+          "end_s": 3087,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 2838
+        }
+      ],
+      "local_landed_s": 4506,
+      "local_passed_s": 3098,
+      "seq": 30
+    },
+    {
+      "calls": [
+        {
+          "end_s": 3358,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 2700
+        }
+      ],
+      "local_landed_s": 4506,
+      "local_passed_s": 3365,
+      "seq": 31
+    },
+    {
+      "calls": [
+        {
+          "end_s": 3395,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 2743
+        }
+      ],
+      "local_landed_s": 4506,
+      "local_passed_s": 3397,
+      "seq": 32
+    },
+    {
+      "calls": [
+        {
+          "end_s": 3755,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 2752
+        }
+      ],
+      "local_landed_s": 4506,
+      "local_passed_s": 3759,
+      "seq": 33
+    },
+    {
+      "calls": [
+        {
+          "end_s": 3776,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 2755
+        }
+      ],
+      "local_landed_s": 4506,
+      "local_passed_s": 3778,
+      "seq": 34
+    },
+    {
+      "calls": [
+        {
+          "end_s": 3836,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 2767
+        }
+      ],
+      "local_landed_s": 4506,
+      "local_passed_s": 3867,
+      "seq": 35
+    },
+    {
+      "calls": [
+        {
+          "end_s": 3916,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 2771
+        }
+      ],
+      "local_landed_s": 5745,
+      "local_passed_s": 3923,
+      "seq": 36
+    },
+    {
+      "calls": [
+        {
+          "end_s": 4054,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 3963
+        }
+      ],
+      "local_landed_s": 5745,
+      "local_passed_s": 4061,
+      "seq": 37
+    },
+    {
+      "calls": [
+        {
+          "end_s": 4114,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 3932
+        }
+      ],
+      "local_landed_s": 5745,
+      "local_passed_s": 4170,
+      "seq": 38
+    },
+    {
+      "calls": [
+        {
+          "end_s": 4160,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 3971
+        }
+      ],
+      "local_landed_s": 5745,
+      "local_passed_s": 4171,
+      "seq": 39
+    },
+    {
+      "calls": [
+        {
+          "end_s": 2469,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 1959
+        },
+        {
+          "end_s": 4191,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 2494
+        }
+      ],
+      "local_landed_s": 5745,
+      "local_passed_s": 4240,
+      "seq": 40
+    },
+    {
+      "calls": [
+        {
+          "end_s": 2934,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 1977
+        },
+        {
+          "end_s": 4548,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 2937
+        }
+      ],
+      "local_landed_s": 5745,
+      "local_passed_s": 4553,
+      "seq": 41
+    },
+    {
+      "calls": [
+        {
+          "end_s": 4563,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 2817
+        }
+      ],
+      "local_landed_s": 5745,
+      "local_passed_s": 4574,
+      "seq": 42
+    },
+    {
+      "calls": [
+        {
+          "end_s": 4587,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 3915
+        }
+      ],
+      "local_landed_s": 5745,
+      "local_passed_s": 4595,
+      "seq": 43
+    },
+    {
+      "calls": [
+        {
+          "end_s": 4762,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 3977
+        }
+      ],
+      "local_landed_s": 5745,
+      "local_passed_s": 4768,
+      "seq": 44
+    },
+    {
+      "calls": [
+        {
+          "end_s": 5286,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 5165
+        }
+      ],
+      "local_landed_s": 6879,
+      "local_passed_s": 5300,
+      "seq": 45
+    },
+    {
+      "calls": [
+        {
+          "end_s": 5289,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 5150
+        }
+      ],
+      "local_landed_s": 6879,
+      "local_passed_s": 5327,
+      "seq": 46
+    },
+    {
+      "calls": [
+        {
+          "end_s": 5367,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 5173
+        }
+      ],
+      "local_landed_s": 6879,
+      "local_passed_s": 5380,
+      "seq": 47
+    },
+    {
+      "calls": [
+        {
+          "end_s": 5401,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 5107
+        }
+      ],
+      "local_landed_s": 6879,
+      "local_passed_s": 5403,
+      "seq": 48
+    },
+    {
+      "calls": [
+        {
+          "end_s": 5445,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 5051
+        }
+      ],
+      "local_landed_s": 6879,
+      "local_passed_s": 5447,
+      "seq": 49
+    },
+    {
+      "calls": [
+        {
+          "end_s": 5432,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 5218
+        }
+      ],
+      "local_landed_s": 6879,
+      "local_passed_s": 5451,
+      "seq": 50
+    },
+    {
+      "calls": [
+        {
+          "end_s": 5488,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 5103
+        }
+      ],
+      "local_landed_s": 6879,
+      "local_passed_s": 5493,
+      "seq": 51
+    },
+    {
+      "calls": [
+        {
+          "end_s": 5634,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 5160
+        }
+      ],
+      "local_landed_s": 6879,
+      "local_passed_s": 5657,
+      "seq": 52
+    },
+    {
+      "calls": [
+        {
+          "end_s": 5796,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 5201
+        }
+      ],
+      "local_landed_s": 6879,
+      "local_passed_s": 5868,
+      "seq": 53
+    },
+    {
+      "calls": [
+        {
+          "end_s": 5928,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 5206
+        }
+      ],
+      "local_landed_s": 6879,
+      "local_passed_s": 5935,
+      "seq": 54
+    },
+    {
+      "calls": [
+        {
+          "end_s": 6611,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 6359
+        }
+      ],
+      "local_landed_s": 7996,
+      "local_passed_s": 6612,
+      "seq": 55
+    },
+    {
+      "calls": [
+        {
+          "end_s": 6647,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 5112
+        }
+      ],
+      "local_landed_s": 7996,
+      "local_passed_s": 6649,
+      "seq": 56
+    },
+    {
+      "calls": [
+        {
+          "end_s": 6661,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 5211
+        }
+      ],
+      "local_landed_s": 7996,
+      "local_passed_s": 6667,
+      "seq": 57
+    },
+    {
+      "calls": [
+        {
+          "end_s": 6728,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 6340
+        }
+      ],
+      "local_landed_s": 7996,
+      "local_passed_s": 6754,
+      "seq": 58
+    },
+    {
+      "calls": [
+        {
+          "end_s": 6790,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 6365
+        }
+      ],
+      "local_landed_s": 7996,
+      "local_passed_s": 6797,
+      "seq": 59
+    },
+    {
+      "calls": [
+        {
+          "end_s": 5698,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 5058
+        },
+        {
+          "end_s": 6999,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 5699
+        }
+      ],
+      "local_landed_s": 7996,
+      "local_passed_s": 7008,
+      "seq": 60
+    },
+    {
+      "calls": [
+        {
+          "end_s": 7267,
+          "family": "GLM",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 6269
+        }
+      ],
+      "local_landed_s": 7996,
+      "local_passed_s": 7273,
+      "seq": 61
+    },
+    {
+      "calls": [
+        {
+          "end_s": 7305,
+          "family": "GLM",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 6263
+        }
+      ],
+      "local_landed_s": 7996,
+      "local_passed_s": 7356,
+      "seq": 62
+    },
+    {
+      "calls": [
+        {
+          "end_s": 7507,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 7423
+        }
+      ],
+      "local_landed_s": 9112,
+      "local_passed_s": 7545,
+      "seq": 63
+    },
+    {
+      "calls": [
+        {
+          "end_s": 7543,
+          "family": "GLM",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 6295
+        }
+      ],
+      "local_landed_s": 9112,
+      "local_passed_s": 7550,
+      "seq": 64
+    },
+    {
+      "calls": [
+        {
+          "end_s": 7557,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 6311
+        }
+      ],
+      "local_landed_s": 9112,
+      "local_passed_s": 7594,
+      "seq": 65
+    },
+    {
+      "calls": [
+        {
+          "end_s": 7612,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 7447
+        }
+      ],
+      "local_landed_s": 9112,
+      "local_passed_s": 7625,
+      "seq": 66
+    },
+    {
+      "calls": [
+        {
+          "end_s": 7633,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 7440
+        }
+      ],
+      "local_landed_s": 9112,
+      "local_passed_s": 7645,
+      "seq": 67
+    },
+    {
+      "calls": [
+        {
+          "end_s": 7645,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 7478
+        }
+      ],
+      "local_landed_s": 9112,
+      "local_passed_s": 7693,
+      "seq": 68
+    },
+    {
+      "calls": [
+        {
+          "end_s": 7554,
+          "family": "Devin",
+          "outcome": "stopped",
+          "role": "writer",
+          "start_s": 6367
+        },
+        {
+          "end_s": 7731,
+          "family": "GLM",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 7554
+        }
+      ],
+      "local_landed_s": 9112,
+      "local_passed_s": 7763,
+      "seq": 69
+    },
+    {
+      "calls": [
+        {
+          "end_s": 7738,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 7373
+        },
+        {
+          "end_s": 7786,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 7741
+        }
+      ],
+      "local_landed_s": 9112,
+      "local_passed_s": 7791,
+      "seq": 70
+    },
+    {
+      "calls": [
+        {
+          "end_s": 7804,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 7485
+        }
+      ],
+      "local_landed_s": 9112,
+      "local_passed_s": 7822,
+      "seq": 71
+    },
+    {
+      "calls": [
+        {
+          "end_s": 7833,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 7381
+        }
+      ],
+      "local_landed_s": 9112,
+      "local_passed_s": 7836,
+      "seq": 72
+    },
+    {
+      "calls": [
+        {
+          "end_s": 7875,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 7408
+        }
+      ],
+      "local_landed_s": 9112,
+      "local_passed_s": 7879,
+      "seq": 73
+    },
+    {
+      "calls": [
+        {
+          "end_s": 7598,
+          "family": "Devin",
+          "outcome": "stopped",
+          "role": "writer",
+          "start_s": 6878
+        },
+        {
+          "end_s": 7922,
+          "family": "GLM",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 7598
+        }
+      ],
+      "local_landed_s": 9112,
+      "local_passed_s": 7941,
+      "seq": 74
+    },
+    {
+      "calls": [
+        {
+          "end_s": 8132,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 7995
+        }
+      ],
+      "local_landed_s": 9112,
+      "local_passed_s": 8133,
+      "seq": 75
+    },
+    {
+      "calls": [
+        {
+          "end_s": 8175,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 7377
+        }
+      ],
+      "local_landed_s": 9112,
+      "local_passed_s": 8177,
+      "seq": 76
+    },
+    {
+      "calls": [
+        {
+          "end_s": 8171,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 7433
+        }
+      ],
+      "local_landed_s": 9112,
+      "local_passed_s": 8194,
+      "seq": 77
+    },
+    {
+      "calls": [
+        {
+          "end_s": 8326,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 6315
+        }
+      ],
+      "local_landed_s": 9112,
+      "local_passed_s": 8330,
+      "seq": 78
+    },
+    {
+      "calls": [
+        {
+          "end_s": 8539,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 8518
+        }
+      ],
+      "local_landed_s": 10402,
+      "local_passed_s": 8541,
+      "seq": 79
+    },
+    {
+      "calls": [
+        {
+          "end_s": 8584,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 8496
+        }
+      ],
+      "local_landed_s": 10402,
+      "local_passed_s": 8587,
+      "seq": 80
+    },
+    {
+      "calls": [
+        {
+          "end_s": 8576,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 8537
+        }
+      ],
+      "local_landed_s": 10402,
+      "local_passed_s": 8590,
+      "seq": 81
+    },
+    {
+      "calls": [
+        {
+          "end_s": 8583,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 8492
+        }
+      ],
+      "local_landed_s": 10402,
+      "local_passed_s": 8593,
+      "seq": 82
+    },
+    {
+      "calls": [
+        {
+          "end_s": 8592,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 8542
+        }
+      ],
+      "local_landed_s": 10402,
+      "local_passed_s": 8597,
+      "seq": 83
+    },
+    {
+      "calls": [
+        {
+          "end_s": 8611,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 8578
+        }
+      ],
+      "local_landed_s": 10402,
+      "local_passed_s": 8653,
+      "seq": 84
+    },
+    {
+      "calls": [
+        {
+          "end_s": 8596,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 6332
+        }
+      ],
+      "local_landed_s": 10402,
+      "local_passed_s": 8661,
+      "seq": 85
+    },
+    {
+      "calls": [
+        {
+          "end_s": 8662,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 8556
+        }
+      ],
+      "local_landed_s": 10402,
+      "local_passed_s": 8664,
+      "seq": 86
+    },
+    {
+      "calls": [
+        {
+          "end_s": 8643,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 8552
+        }
+      ],
+      "local_landed_s": 10402,
+      "local_passed_s": 8689,
+      "seq": 87
+    },
+    {
+      "calls": [
+        {
+          "end_s": 9310,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 8583
+        }
+      ],
+      "local_landed_s": 10402,
+      "local_passed_s": 9317,
+      "seq": 88
+    },
+    {
+      "calls": [
+        {
+          "end_s": 9668,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 9647
+        }
+      ],
+      "local_landed_s": 11067,
+      "local_passed_s": 9671,
+      "seq": 89
+    },
+    {
+      "calls": [
+        {
+          "end_s": 9697,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 9650
+        }
+      ],
+      "local_landed_s": 11067,
+      "local_passed_s": 9701,
+      "seq": 90
+    },
+    {
+      "calls": [
+        {
+          "end_s": 9694,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 9655
+        }
+      ],
+      "local_landed_s": 11067,
+      "local_passed_s": 9701,
+      "seq": 91
+    },
+    {
+      "calls": [
+        {
+          "end_s": 9740,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 9703
+        }
+      ],
+      "local_landed_s": 11067,
+      "local_passed_s": 9744,
+      "seq": 92
+    },
+    {
+      "calls": [
+        {
+          "end_s": 9759,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 9731
+        }
+      ],
+      "local_landed_s": 11067,
+      "local_passed_s": 9760,
+      "seq": 93
+    },
+    {
+      "calls": [
+        {
+          "end_s": 9769,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 9717
+        }
+      ],
+      "local_landed_s": 11067,
+      "local_passed_s": 9800,
+      "seq": 94
+    },
+    {
+      "calls": [
+        {
+          "end_s": 9828,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 9768
+        }
+      ],
+      "local_landed_s": 11067,
+      "local_passed_s": 9834,
+      "seq": 95
+    },
+    {
+      "calls": [
+        {
+          "end_s": 9877,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 9784
+        }
+      ],
+      "local_landed_s": 11067,
+      "local_passed_s": 9880,
+      "seq": 96
+    },
+    {
+      "calls": [
+        {
+          "end_s": 9843,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 9743
+        }
+      ],
+      "local_landed_s": 11067,
+      "local_passed_s": 9890,
+      "seq": 97
+    },
+    {
+      "calls": [
+        {
+          "end_s": 9878,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 9781
+        }
+      ],
+      "local_landed_s": 11067,
+      "local_passed_s": 9893,
+      "seq": 98
+    },
+    {
+      "calls": [
+        {
+          "end_s": 9843,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 9800
+        }
+      ],
+      "local_landed_s": 11067,
+      "local_passed_s": 9909,
+      "seq": 99
+    },
+    {
+      "calls": [
+        {
+          "end_s": 9896,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 9773
+        }
+      ],
+      "local_landed_s": 11067,
+      "local_passed_s": 9910,
+      "seq": 100
+    },
+    {
+      "calls": [
+        {
+          "end_s": 9901,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 9726
+        }
+      ],
+      "local_landed_s": 11067,
+      "local_passed_s": 9922,
+      "seq": 101
+    },
+    {
+      "calls": [
+        {
+          "end_s": 9950,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 9812
+        }
+      ],
+      "local_landed_s": 11067,
+      "local_passed_s": 9967,
+      "seq": 102
+    },
+    {
+      "calls": [
+        {
+          "end_s": 10478,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 9805
+        }
+      ],
+      "local_landed_s": 11067,
+      "local_passed_s": 10483,
+      "seq": 103
+    },
+    {
+      "calls": [
+        {
+          "end_s": 11498,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 11472
+        }
+      ],
+      "local_landed_s": 12206,
+      "local_passed_s": 11500,
+      "seq": 104
+    },
+    {
+      "calls": [
+        {
+          "end_s": 11519,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 11472
+        }
+      ],
+      "local_landed_s": 12934,
+      "local_passed_s": 11534,
+      "seq": 105
+    },
+    {
+      "calls": [
+        {
+          "end_s": 11533,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 11472
+        }
+      ],
+      "local_landed_s": 12934,
+      "local_passed_s": 11536,
+      "seq": 106
+    },
+    {
+      "calls": [
+        {
+          "end_s": 11551,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 11472
+        }
+      ],
+      "local_landed_s": 12934,
+      "local_passed_s": 11577,
+      "seq": 107
+    },
+    {
+      "calls": [
+        {
+          "end_s": 11516,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 11472
+        },
+        {
+          "end_s": 11578,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 11521
+        }
+      ],
+      "local_landed_s": 12934,
+      "local_passed_s": 11582,
+      "seq": 108
+    },
+    {
+      "calls": [
+        {
+          "end_s": 11581,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 11472
+        }
+      ],
+      "local_landed_s": 12934,
+      "local_passed_s": 11582,
+      "seq": 109
+    },
+    {
+      "calls": [
+        {
+          "end_s": 11596,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 11472
+        }
+      ],
+      "local_landed_s": 12934,
+      "local_passed_s": 11602,
+      "seq": 110
+    },
+    {
+      "calls": [
+        {
+          "end_s": 11568,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 11472
+        }
+      ],
+      "local_landed_s": 12934,
+      "local_passed_s": 11622,
+      "seq": 111
+    },
+    {
+      "calls": [
+        {
+          "end_s": 11619,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 11538
+        }
+      ],
+      "local_landed_s": 12934,
+      "local_passed_s": 11623,
+      "seq": 112
+    },
+    {
+      "calls": [
+        {
+          "end_s": 11625,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 11589
+        }
+      ],
+      "local_landed_s": 12934,
+      "local_passed_s": 11632,
+      "seq": 113
+    },
+    {
+      "calls": [
+        {
+          "end_s": 11660,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 11568
+        }
+      ],
+      "local_landed_s": 12934,
+      "local_passed_s": 11669,
+      "seq": 114
+    },
+    {
+      "calls": [
+        {
+          "end_s": 11664,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 11577
+        }
+      ],
+      "local_landed_s": 12934,
+      "local_passed_s": 11669,
+      "seq": 115
+    },
+    {
+      "calls": [
+        {
+          "end_s": 11656,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 11598
+        }
+      ],
+      "local_landed_s": 12934,
+      "local_passed_s": 11676,
+      "seq": 116
+    },
+    {
+      "calls": [
+        {
+          "end_s": 11674,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 11603
+        }
+      ],
+      "local_landed_s": 12934,
+      "local_passed_s": 11676,
+      "seq": 117
+    },
+    {
+      "calls": [
+        {
+          "end_s": 11678,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 11640
+        }
+      ],
+      "local_landed_s": 12934,
+      "local_passed_s": 11702,
+      "seq": 118
+    },
+    {
+      "calls": [
+        {
+          "end_s": 11725,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 11543
+        }
+      ],
+      "local_landed_s": 12934,
+      "local_passed_s": 11730,
+      "seq": 119
+    },
+    {
+      "calls": [
+        {
+          "end_s": 11740,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 11653
+        }
+      ],
+      "local_landed_s": 12934,
+      "local_passed_s": 11754,
+      "seq": 120
+    },
+    {
+      "calls": [
+        {
+          "end_s": 11743,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 11684
+        }
+      ],
+      "local_landed_s": 12934,
+      "local_passed_s": 11759,
+      "seq": 121
+    },
+    {
+      "calls": [
+        {
+          "end_s": 11762,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 11472
+        }
+      ],
+      "local_landed_s": 12934,
+      "local_passed_s": 11772,
+      "seq": 122
+    },
+    {
+      "calls": [
+        {
+          "end_s": 11786,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 11646
+        }
+      ],
+      "local_landed_s": 12934,
+      "local_passed_s": 11789,
+      "seq": 123
+    },
+    {
+      "calls": [
+        {
+          "end_s": 11776,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 11630
+        }
+      ],
+      "local_landed_s": 12934,
+      "local_passed_s": 11812,
+      "seq": 124
+    },
+    {
+      "calls": [
+        {
+          "end_s": 11823,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 11672
+        }
+      ],
+      "local_landed_s": 12934,
+      "local_passed_s": 11888,
+      "seq": 125
+    },
+    {
+      "calls": [
+        {
+          "end_s": 11909,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 11677
+        }
+      ],
+      "local_landed_s": 12934,
+      "local_passed_s": 11915,
+      "seq": 126
+    },
+    {
+      "calls": [
+        {
+          "end_s": 12327,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 11472
+        }
+      ],
+      "local_landed_s": 12934,
+      "local_passed_s": 12364,
+      "seq": 127
+    },
+    {
+      "calls": [
+        {
+          "end_s": 12734,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 12704
+        }
+      ],
+      "local_landed_s": 13915,
+      "local_passed_s": 12735,
+      "seq": 128
+    },
+    {
+      "calls": [
+        {
+          "end_s": 13537,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 13509
+        }
+      ],
+      "local_landed_s": 15003,
+      "local_passed_s": 13588,
+      "seq": 129
+    },
+    {
+      "calls": [
+        {
+          "end_s": 13625,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 13516
+        }
+      ],
+      "local_landed_s": 15003,
+      "local_passed_s": 13633,
+      "seq": 130
+    },
+    {
+      "calls": [
+        {
+          "end_s": 13672,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 13639
+        }
+      ],
+      "local_landed_s": 15003,
+      "local_passed_s": 13692,
+      "seq": 131
+    },
+    {
+      "calls": [
+        {
+          "end_s": 13682,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 13576
+        }
+      ],
+      "local_landed_s": 15003,
+      "local_passed_s": 13694,
+      "seq": 132
+    },
+    {
+      "calls": [
+        {
+          "end_s": 13679,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 13570
+        }
+      ],
+      "local_landed_s": 15003,
+      "local_passed_s": 13706,
+      "seq": 133
+    },
+    {
+      "calls": [
+        {
+          "end_s": 13697,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 13664
+        }
+      ],
+      "local_landed_s": 15003,
+      "local_passed_s": 13720,
+      "seq": 134
+    },
+    {
+      "calls": [
+        {
+          "end_s": 13724,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 13680
+        }
+      ],
+      "local_landed_s": 15003,
+      "local_passed_s": 13726,
+      "seq": 135
+    },
+    {
+      "calls": [
+        {
+          "end_s": 13679,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 13553
+        }
+      ],
+      "local_landed_s": 15003,
+      "local_passed_s": 13733,
+      "seq": 136
+    },
+    {
+      "calls": [
+        {
+          "end_s": 13702,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 13631
+        }
+      ],
+      "local_landed_s": 15003,
+      "local_passed_s": 13739,
+      "seq": 137
+    },
+    {
+      "calls": [
+        {
+          "end_s": 13738,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 13494
+        }
+      ],
+      "local_landed_s": 15003,
+      "local_passed_s": 13745,
+      "seq": 138
+    },
+    {
+      "calls": [
+        {
+          "end_s": 13742,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 13643
+        }
+      ],
+      "local_landed_s": 15003,
+      "local_passed_s": 13747,
+      "seq": 139
+    },
+    {
+      "calls": [
+        {
+          "end_s": 13766,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 13655
+        }
+      ],
+      "local_landed_s": 15003,
+      "local_passed_s": 13803,
+      "seq": 140
+    },
+    {
+      "calls": [
+        {
+          "end_s": 13816,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 13697
+        }
+      ],
+      "local_landed_s": 15003,
+      "local_passed_s": 13829,
+      "seq": 141
+    },
+    {
+      "calls": [
+        {
+          "end_s": 13845,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 13489
+        }
+      ],
+      "local_landed_s": 15003,
+      "local_passed_s": 13849,
+      "seq": 142
+    },
+    {
+      "calls": [
+        {
+          "end_s": 13848,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 13704
+        }
+      ],
+      "local_landed_s": 15003,
+      "local_passed_s": 13865,
+      "seq": 143
+    },
+    {
+      "calls": [
+        {
+          "end_s": 13891,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 13669
+        }
+      ],
+      "local_landed_s": 15003,
+      "local_passed_s": 13903,
+      "seq": 144
+    },
+    {
+      "calls": [
+        {
+          "end_s": 13905,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 13677
+        }
+      ],
+      "local_landed_s": 15003,
+      "local_passed_s": 13908,
+      "seq": 145
+    },
+    {
+      "calls": [
+        {
+          "end_s": 13936,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 13614
+        }
+      ],
+      "local_landed_s": 15003,
+      "local_passed_s": 13938,
+      "seq": 146
+    },
+    {
+      "calls": [
+        {
+          "end_s": 13981,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 13582
+        }
+      ],
+      "local_landed_s": 15003,
+      "local_passed_s": 13983,
+      "seq": 147
+    },
+    {
+      "calls": [
+        {
+          "end_s": 14011,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 13618
+        }
+      ],
+      "local_landed_s": 15003,
+      "local_passed_s": 14018,
+      "seq": 148
+    },
+    {
+      "calls": [
+        {
+          "end_s": 14094,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 13622
+        }
+      ],
+      "local_landed_s": 15003,
+      "local_passed_s": 14100,
+      "seq": 149
+    },
+    {
+      "calls": [
+        {
+          "end_s": 14410,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 13610
+        }
+      ],
+      "local_landed_s": 16322,
+      "local_passed_s": 14469,
+      "seq": 150
+    },
+    {
+      "calls": [
+        {
+          "end_s": 14475,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 14444
+        },
+        {
+          "end_s": 14905,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 14478
+        }
+      ],
+      "local_landed_s": 16322,
+      "local_passed_s": 14908,
+      "seq": 151
+    },
+    {
+      "calls": [
+        {
+          "end_s": 14936,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 13562
+        }
+      ],
+      "local_landed_s": 16322,
+      "local_passed_s": 14941,
+      "seq": 152
+    },
+    {
+      "calls": [
+        {
+          "end_s": 14286,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 13485
+        },
+        {
+          "end_s": 15238,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 14289
+        }
+      ],
+      "local_landed_s": 16322,
+      "local_passed_s": 15240,
+      "seq": 153
+    },
+    {
+      "calls": [
+        {
+          "end_s": 15579,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 15505
+        }
+      ],
+      "local_landed_s": 20287,
+      "local_passed_s": 15583,
+      "seq": 154
+    },
+    {
+      "calls": [
+        {
+          "end_s": 15598,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 15526
+        }
+      ],
+      "local_landed_s": 20287,
+      "local_passed_s": 15619,
+      "seq": 155
+    },
+    {
+      "calls": [
+        {
+          "end_s": 15693,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 15551
+        }
+      ],
+      "local_landed_s": 20287,
+      "local_passed_s": 15702,
+      "seq": 156
+    },
+    {
+      "calls": [
+        {
+          "end_s": 15719,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 15609
+        }
+      ],
+      "local_landed_s": 20287,
+      "local_passed_s": 15721,
+      "seq": 157
+    },
+    {
+      "calls": [
+        {
+          "end_s": 15728,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 15605
+        }
+      ],
+      "local_landed_s": 20287,
+      "local_passed_s": 15754,
+      "seq": 158
+    },
+    {
+      "calls": [
+        {
+          "end_s": 15746,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 15707
+        }
+      ],
+      "local_landed_s": 20287,
+      "local_passed_s": 15786,
+      "seq": 159
+    },
+    {
+      "calls": [
+        {
+          "end_s": 15803,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 15661
+        }
+      ],
+      "local_landed_s": 20287,
+      "local_passed_s": 15825,
+      "seq": 160
+    },
+    {
+      "calls": [
+        {
+          "end_s": 15862,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 15718
+        }
+      ],
+      "local_landed_s": 20287,
+      "local_passed_s": 15866,
+      "seq": 161
+    },
+    {
+      "calls": [
+        {
+          "end_s": 15698,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 15509
+        },
+        {
+          "end_s": 15911,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 15698
+        }
+      ],
+      "local_landed_s": 20287,
+      "local_passed_s": 15917,
+      "seq": 162
+    },
+    {
+      "calls": [
+        {
+          "end_s": 15939,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 15674
+        }
+      ],
+      "local_landed_s": 20287,
+      "local_passed_s": 15954,
+      "seq": 163
+    },
+    {
+      "calls": [
+        {
+          "end_s": 15930,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 15695
+        }
+      ],
+      "local_landed_s": 20287,
+      "local_passed_s": 16015,
+      "seq": 164
+    },
+    {
+      "calls": [
+        {
+          "end_s": 16011,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 15667
+        }
+      ],
+      "local_landed_s": 20287,
+      "local_passed_s": 16032,
+      "seq": 165
+    },
+    {
+      "calls": [
+        {
+          "end_s": 15923,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 15592
+        },
+        {
+          "end_s": 15969,
+          "family": "Unidentified",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 15951
+        }
+      ],
+      "local_landed_s": 20287,
+      "local_passed_s": 16065,
+      "seq": 166
+    },
+    {
+      "calls": [
+        {
+          "end_s": 16285,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 15652
+        }
+      ],
+      "local_landed_s": 20287,
+      "local_passed_s": 16287,
+      "seq": 167
+    },
+    {
+      "calls": [
+        {
+          "end_s": 16383,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 15513
+        }
+      ],
+      "local_landed_s": 20287,
+      "local_passed_s": 16388,
+      "seq": 168
+    },
+    {
+      "calls": [
+        {
+          "end_s": 16418,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 15518
+        }
+      ],
+      "local_landed_s": 20287,
+      "local_passed_s": 16426,
+      "seq": 169
+    },
+    {
+      "calls": [
+        {
+          "end_s": 16432,
+          "family": "Devin",
+          "outcome": "rejected",
+          "role": "writer",
+          "start_s": 15621
+        },
+        {
+          "end_s": 16460,
+          "family": "Unidentified",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 16432
+        }
+      ],
+      "local_landed_s": 20287,
+      "local_passed_s": 16464,
+      "seq": 170
+    },
+    {
+      "calls": [
+        {
+          "end_s": 17094,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 15711
+        }
+      ],
+      "local_landed_s": 20287,
+      "local_passed_s": 17096,
+      "seq": 171
+    },
+    {
+      "calls": [
+        {
+          "end_s": 17160,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 15544
+        }
+      ],
+      "local_landed_s": 20287,
+      "local_passed_s": 17214,
+      "seq": 172
+    },
+    {
+      "calls": [
+        {
+          "end_s": 17315,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 15648
+        }
+      ],
+      "local_landed_s": 20287,
+      "local_passed_s": 17351,
+      "seq": 173
+    },
+    {
+      "calls": [
+        {
+          "end_s": 17337,
+          "family": "Devin",
+          "outcome": "stopped",
+          "role": "writer",
+          "start_s": 15617
+        },
+        {
+          "end_s": 17414,
+          "family": "Unidentified",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 17338
+        }
+      ],
+      "local_landed_s": 20287,
+      "local_passed_s": 17421,
+      "seq": 174
+    },
+    {
+      "calls": [
+        {
+          "end_s": 19690,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 19663
+        }
+      ],
+      "local_landed_s": 21570,
+      "local_passed_s": 19739,
+      "seq": 175
+    },
+    {
+      "calls": [
+        {
+          "end_s": 19778,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 19672
+        }
+      ],
+      "local_landed_s": 21570,
+      "local_passed_s": 19788,
+      "seq": 176
+    },
+    {
+      "calls": [
+        {
+          "end_s": 20879,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 20839
+        }
+      ],
+      "local_landed_s": 22715,
+      "local_passed_s": 20883,
+      "seq": 177
+    },
+    {
+      "calls": [
+        {
+          "end_s": 20924,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 20858
+        }
+      ],
+      "local_landed_s": 22715,
+      "local_passed_s": 20927,
+      "seq": 178
+    },
+    {
+      "calls": [
+        {
+          "end_s": 20939,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 20898
+        }
+      ],
+      "local_landed_s": 22715,
+      "local_passed_s": 20960,
+      "seq": 179
+    },
+    {
+      "calls": [
+        {
+          "end_s": 20956,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 20885
+        }
+      ],
+      "local_landed_s": 22715,
+      "local_passed_s": 20962,
+      "seq": 180
+    },
+    {
+      "calls": [
+        {
+          "end_s": 21000,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 20921
+        }
+      ],
+      "local_landed_s": 22715,
+      "local_passed_s": 21009,
+      "seq": 181
+    },
+    {
+      "calls": [
+        {
+          "end_s": 20965,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 20914
+        }
+      ],
+      "local_landed_s": 22715,
+      "local_passed_s": 21018,
+      "seq": 182
+    },
+    {
+      "calls": [
+        {
+          "end_s": 21046,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 21026
+        }
+      ],
+      "local_landed_s": 22715,
+      "local_passed_s": 21047,
+      "seq": 183
+    },
+    {
+      "calls": [
+        {
+          "end_s": 21003,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 20937
+        }
+      ],
+      "local_landed_s": 22715,
+      "local_passed_s": 21058,
+      "seq": 184
+    },
+    {
+      "calls": [
+        {
+          "end_s": 21060,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 20995
+        }
+      ],
+      "local_landed_s": 22715,
+      "local_passed_s": 21083,
+      "seq": 185
+    },
+    {
+      "calls": [
+        {
+          "end_s": 21067,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 20981
+        }
+      ],
+      "local_landed_s": 22715,
+      "local_passed_s": 21093,
+      "seq": 186
+    },
+    {
+      "calls": [
+        {
+          "end_s": 21097,
+          "family": "Unidentified",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 20985
+        }
+      ],
+      "local_landed_s": 22715,
+      "local_passed_s": 21099,
+      "seq": 187
+    },
+    {
+      "calls": [
+        {
+          "end_s": 21090,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 20961
+        }
+      ],
+      "local_landed_s": 22715,
+      "local_passed_s": 21123,
+      "seq": 188
+    },
+    {
+      "calls": [
+        {
+          "end_s": 21126,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 20970
+        }
+      ],
+      "local_landed_s": 22715,
+      "local_passed_s": 21133,
+      "seq": 189
+    },
+    {
+      "calls": [
+        {
+          "end_s": 21151,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 20965
+        }
+      ],
+      "local_landed_s": 22715,
+      "local_passed_s": 21153,
+      "seq": 190
+    },
+    {
+      "calls": [
+        {
+          "end_s": 21193,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 21008
+        }
+      ],
+      "local_landed_s": 22715,
+      "local_passed_s": 21206,
+      "seq": 191
+    },
+    {
+      "calls": [
+        {
+          "end_s": 21234,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 21000
+        }
+      ],
+      "local_landed_s": 22715,
+      "local_passed_s": 21252,
+      "seq": 192
+    },
+    {
+      "calls": [
+        {
+          "end_s": 21220,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 21023
+        }
+      ],
+      "local_landed_s": 22715,
+      "local_passed_s": 21258,
+      "seq": 193
+    },
+    {
+      "calls": [
+        {
+          "end_s": 21324,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 21034
+        }
+      ],
+      "local_landed_s": 22715,
+      "local_passed_s": 21338,
+      "seq": 194
+    },
+    {
+      "calls": [
+        {
+          "end_s": 22147,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 22103
+        }
+      ],
+      "local_landed_s": 23975,
+      "local_passed_s": 22152,
+      "seq": 195
+    },
+    {
+      "calls": [
+        {
+          "end_s": 22181,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 22138
+        }
+      ],
+      "local_landed_s": 23975,
+      "local_passed_s": 22218,
+      "seq": 196
+    },
+    {
+      "calls": [
+        {
+          "end_s": 22260,
+          "family": "Unidentified",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 22147
+        }
+      ],
+      "local_landed_s": 23975,
+      "local_passed_s": 22262,
+      "seq": 197
+    },
+    {
+      "calls": [
+        {
+          "end_s": 23247,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 23232
+        }
+      ],
+      "local_landed_s": 25062,
+      "local_passed_s": 23254,
+      "seq": 198
+    },
+    {
+      "calls": [
+        {
+          "end_s": 23269,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 23246
+        }
+      ],
+      "local_landed_s": 25062,
+      "local_passed_s": 23275,
+      "seq": 199
+    },
+    {
+      "calls": [
+        {
+          "end_s": 23313,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 23240
+        }
+      ],
+      "local_landed_s": 25062,
+      "local_passed_s": 23316,
+      "seq": 200
+    },
+    {
+      "calls": [
+        {
+          "end_s": 23327,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 23294
+        }
+      ],
+      "local_landed_s": 25062,
+      "local_passed_s": 23332,
+      "seq": 201
+    },
+    {
+      "calls": [
+        {
+          "end_s": 23365,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 23281
+        }
+      ],
+      "local_landed_s": 25062,
+      "local_passed_s": 23369,
+      "seq": 202
+    },
+    {
+      "calls": [
+        {
+          "end_s": 23398,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 23361
+        }
+      ],
+      "local_landed_s": 25062,
+      "local_passed_s": 23402,
+      "seq": 203
+    },
+    {
+      "calls": [
+        {
+          "end_s": 23405,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 23384
+        }
+      ],
+      "local_landed_s": 25062,
+      "local_passed_s": 23406,
+      "seq": 204
+    },
+    {
+      "calls": [
+        {
+          "end_s": 23425,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 23317
+        }
+      ],
+      "local_landed_s": 25062,
+      "local_passed_s": 23427,
+      "seq": 205
+    },
+    {
+      "calls": [
+        {
+          "end_s": 23385,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 23332
+        }
+      ],
+      "local_landed_s": 25062,
+      "local_passed_s": 23434,
+      "seq": 206
+    },
+    {
+      "calls": [
+        {
+          "end_s": 23434,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 23393
+        }
+      ],
+      "local_landed_s": 25062,
+      "local_passed_s": 23456,
+      "seq": 207
+    },
+    {
+      "calls": [
+        {
+          "end_s": 23448,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 23356
+        }
+      ],
+      "local_landed_s": 25062,
+      "local_passed_s": 23471,
+      "seq": 208
+    },
+    {
+      "calls": [
+        {
+          "end_s": 23430,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 23310
+        }
+      ],
+      "local_landed_s": 25062,
+      "local_passed_s": 23483,
+      "seq": 209
+    },
+    {
+      "calls": [
+        {
+          "end_s": 23497,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 23370
+        }
+      ],
+      "local_landed_s": 25062,
+      "local_passed_s": 23503,
+      "seq": 210
+    },
+    {
+      "calls": [
+        {
+          "end_s": 23509,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 23364
+        }
+      ],
+      "local_landed_s": 25062,
+      "local_passed_s": 23510,
+      "seq": 211
+    },
+    {
+      "calls": [
+        {
+          "end_s": 23512,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 23421
+        }
+      ],
+      "local_landed_s": 25062,
+      "local_passed_s": 23522,
+      "seq": 212
+    },
+    {
+      "calls": [
+        {
+          "end_s": 23531,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 23406
+        }
+      ],
+      "local_landed_s": 25062,
+      "local_passed_s": 23544,
+      "seq": 213
+    },
+    {
+      "calls": [
+        {
+          "end_s": 23623,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 23429
+        }
+      ],
+      "local_landed_s": 25062,
+      "local_passed_s": 23639,
+      "seq": 214
+    },
+    {
+      "calls": [
+        {
+          "end_s": 23715,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 23398
+        }
+      ],
+      "local_landed_s": 25062,
+      "local_passed_s": 23734,
+      "seq": 215
+    },
+    {
+      "calls": [
+        {
+          "end_s": 23712,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 23380
+        }
+      ],
+      "local_landed_s": 25062,
+      "local_passed_s": 23745,
+      "seq": 216
+    },
+    {
+      "calls": [
+        {
+          "end_s": 24535,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 24516
+        }
+      ],
+      "local_landed_s": 26332,
+      "local_passed_s": 24544,
+      "seq": 217
+    },
+    {
+      "calls": [
+        {
+          "end_s": 24567,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 24523
+        }
+      ],
+      "local_landed_s": 26332,
+      "local_passed_s": 24570,
+      "seq": 218
+    },
+    {
+      "calls": [
+        {
+          "end_s": 25657,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 25613
+        }
+      ],
+      "local_landed_s": 27362,
+      "local_passed_s": 25658,
+      "seq": 219
+    },
+    {
+      "calls": [
+        {
+          "end_s": 25626,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 25604
+        }
+      ],
+      "local_landed_s": 27362,
+      "local_passed_s": 25684,
+      "seq": 220
+    },
+    {
+      "calls": [
+        {
+          "end_s": 25686,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 25659
+        }
+      ],
+      "local_landed_s": 27362,
+      "local_passed_s": 25692,
+      "seq": 221
+    },
+    {
+      "calls": [
+        {
+          "end_s": 25698,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 25609
+        }
+      ],
+      "local_landed_s": 27362,
+      "local_passed_s": 25705,
+      "seq": 222
+    },
+    {
+      "calls": [
+        {
+          "end_s": 25711,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 25649
+        }
+      ],
+      "local_landed_s": 27362,
+      "local_passed_s": 25716,
+      "seq": 223
+    },
+    {
+      "calls": [
+        {
+          "end_s": 25743,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 25664
+        }
+      ],
+      "local_landed_s": 27362,
+      "local_passed_s": 25746,
+      "seq": 224
+    },
+    {
+      "calls": [
+        {
+          "end_s": 25731,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 25674
+        }
+      ],
+      "local_landed_s": 27362,
+      "local_passed_s": 25751,
+      "seq": 225
+    },
+    {
+      "calls": [
+        {
+          "end_s": 25760,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 25724
+        }
+      ],
+      "local_landed_s": 27362,
+      "local_passed_s": 25764,
+      "seq": 226
+    },
+    {
+      "calls": [
+        {
+          "end_s": 25778,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 25711
+        }
+      ],
+      "local_landed_s": 27362,
+      "local_passed_s": 25829,
+      "seq": 227
+    },
+    {
+      "calls": [
+        {
+          "end_s": 25810,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 25744
+        }
+      ],
+      "local_landed_s": 27362,
+      "local_passed_s": 25841,
+      "seq": 228
+    },
+    {
+      "calls": [
+        {
+          "end_s": 25854,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 25727
+        }
+      ],
+      "local_landed_s": 27362,
+      "local_passed_s": 25856,
+      "seq": 229
+    },
+    {
+      "calls": [
+        {
+          "end_s": 25866,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 25720
+        }
+      ],
+      "local_landed_s": 27362,
+      "local_passed_s": 25876,
+      "seq": 230
+    },
+    {
+      "calls": [
+        {
+          "end_s": 25874,
+          "family": "Unidentified",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 25757
+        }
+      ],
+      "local_landed_s": 27362,
+      "local_passed_s": 25900,
+      "seq": 231
+    },
+    {
+      "calls": [
+        {
+          "end_s": 25167,
+          "family": "Codex",
+          "outcome": "stopped",
+          "role": "writer",
+          "start_s": 24539
+        },
+        {
+          "end_s": 25830,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 25626
+        }
+      ],
+      "local_landed_s": 27362,
+      "local_passed_s": 25931,
+      "seq": 232
+    },
+    {
+      "calls": [
+        {
+          "end_s": 25926,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 25733
+        }
+      ],
+      "local_landed_s": 27362,
+      "local_passed_s": 25933,
+      "seq": 233
+    },
+    {
+      "calls": [
+        {
+          "end_s": 25952,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 25795
+        }
+      ],
+      "local_landed_s": 27362,
+      "local_passed_s": 25968,
+      "seq": 234
+    },
+    {
+      "calls": [
+        {
+          "end_s": 25960,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 25679
+        }
+      ],
+      "local_landed_s": 27362,
+      "local_passed_s": 25977,
+      "seq": 235
+    },
+    {
+      "calls": [
+        {
+          "end_s": 26018,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 25771
+        }
+      ],
+      "local_landed_s": 27362,
+      "local_passed_s": 26031,
+      "seq": 236
+    },
+    {
+      "calls": [
+        {
+          "end_s": 26071,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 25787
+        }
+      ],
+      "local_landed_s": 27362,
+      "local_passed_s": 26108,
+      "seq": 237
+    },
+    {
+      "calls": [
+        {
+          "end_s": 26190,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 25763
+        }
+      ],
+      "local_landed_s": 27362,
+      "local_passed_s": 26202,
+      "seq": 238
+    },
+    {
+      "calls": [
+        {
+          "end_s": 26891,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 26851
+        }
+      ],
+      "local_landed_s": 28625,
+      "local_passed_s": 26932,
+      "seq": 239
+    },
+    {
+      "calls": [
+        {
+          "end_s": 26938,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 26877
+        },
+        {
+          "end_s": 27003,
+          "family": "Unidentified",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 26943
+        }
+      ],
+      "local_landed_s": 28625,
+      "local_passed_s": 27006,
+      "seq": 240
+    },
+    {
+      "calls": [
+        {
+          "end_s": 27921,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 27892
+        }
+      ],
+      "local_landed_s": 29711,
+      "local_passed_s": 27927,
+      "seq": 241
+    },
+    {
+      "calls": [
+        {
+          "end_s": 27982,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 27935
+        }
+      ],
+      "local_landed_s": 29711,
+      "local_passed_s": 27983,
+      "seq": 242
+    },
+    {
+      "calls": [
+        {
+          "end_s": 28031,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 28002
+        }
+      ],
+      "local_landed_s": 29711,
+      "local_passed_s": 28033,
+      "seq": 243
+    },
+    {
+      "calls": [
+        {
+          "end_s": 27992,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 27917
+        }
+      ],
+      "local_landed_s": 29711,
+      "local_passed_s": 28042,
+      "seq": 244
+    },
+    {
+      "calls": [
+        {
+          "end_s": 28048,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 28007
+        }
+      ],
+      "local_landed_s": 29711,
+      "local_passed_s": 28051,
+      "seq": 245
+    },
+    {
+      "calls": [
+        {
+          "end_s": 28063,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 28015
+        }
+      ],
+      "local_landed_s": 29711,
+      "local_passed_s": 28084,
+      "seq": 246
+    },
+    {
+      "calls": [
+        {
+          "end_s": 28081,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 27996
+        }
+      ],
+      "local_landed_s": 29711,
+      "local_passed_s": 28085,
+      "seq": 247
+    },
+    {
+      "calls": [
+        {
+          "end_s": 28110,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 28080
+        }
+      ],
+      "local_landed_s": 29711,
+      "local_passed_s": 28142,
+      "seq": 248
+    },
+    {
+      "calls": [
+        {
+          "end_s": 28176,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 28089
+        }
+      ],
+      "local_landed_s": 29711,
+      "local_passed_s": 28199,
+      "seq": 249
+    },
+    {
+      "calls": [
+        {
+          "end_s": 28182,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 28037
+        }
+      ],
+      "local_landed_s": 29711,
+      "local_passed_s": 28208,
+      "seq": 250
+    },
+    {
+      "calls": [
+        {
+          "end_s": 28201,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 28069
+        }
+      ],
+      "local_landed_s": 29711,
+      "local_passed_s": 28215,
+      "seq": 251
+    },
+    {
+      "calls": [
+        {
+          "end_s": 28202,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 28102
+        }
+      ],
+      "local_landed_s": 29711,
+      "local_passed_s": 28218,
+      "seq": 252
+    },
+    {
+      "calls": [
+        {
+          "end_s": 28133,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 27986
+        },
+        {
+          "end_s": 28225,
+          "family": "Unidentified",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 28137
+        }
+      ],
+      "local_landed_s": 29711,
+      "local_passed_s": 28226,
+      "seq": 253
+    },
+    {
+      "calls": [
+        {
+          "end_s": 28174,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 28052
+        }
+      ],
+      "local_landed_s": 29711,
+      "local_passed_s": 28229,
+      "seq": 254
+    },
+    {
+      "calls": [
+        {
+          "end_s": 28231,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 28107
+        }
+      ],
+      "local_landed_s": 29711,
+      "local_passed_s": 28268,
+      "seq": 255
+    },
+    {
+      "calls": [
+        {
+          "end_s": 28249,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 28116
+        }
+      ],
+      "local_landed_s": 29711,
+      "local_passed_s": 28338,
+      "seq": 256
+    },
+    {
+      "calls": [
+        {
+          "end_s": 28349,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 28094
+        }
+      ],
+      "local_landed_s": 29711,
+      "local_passed_s": 28362,
+      "seq": 257
+    },
+    {
+      "calls": [
+        {
+          "end_s": 28349,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 28060
+        }
+      ],
+      "local_landed_s": 29711,
+      "local_passed_s": 28378,
+      "seq": 258
+    },
+    {
+      "calls": [
+        {
+          "end_s": 28384,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 28105
+        }
+      ],
+      "local_landed_s": 29711,
+      "local_passed_s": 28390,
+      "seq": 259
+    },
+    {
+      "calls": [
+        {
+          "end_s": 28381,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 28111
+        }
+      ],
+      "local_landed_s": 29711,
+      "local_passed_s": 28397,
+      "seq": 260
+    },
+    {
+      "calls": [
+        {
+          "end_s": 28416,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 28064
+        }
+      ],
+      "local_landed_s": 29711,
+      "local_passed_s": 28417,
+      "seq": 261
+    },
+    {
+      "calls": [
+        {
+          "end_s": 29141,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 29112
+        }
+      ],
+      "local_landed_s": 30995,
+      "local_passed_s": 29143,
+      "seq": 262
+    },
+    {
+      "calls": [
+        {
+          "end_s": 29169,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 29117
+        }
+      ],
+      "local_landed_s": 30995,
+      "local_passed_s": 29175,
+      "seq": 263
+    },
+    {
+      "calls": [
+        {
+          "end_s": 29181,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 29159
+        }
+      ],
+      "local_landed_s": 30995,
+      "local_passed_s": 29184,
+      "seq": 264
+    },
+    {
+      "calls": [
+        {
+          "end_s": 29244,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 29163
+        }
+      ],
+      "local_landed_s": 30995,
+      "local_passed_s": 29247,
+      "seq": 265
+    },
+    {
+      "calls": [
+        {
+          "end_s": 29287,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 29151
+        }
+      ],
+      "local_landed_s": 30995,
+      "local_passed_s": 29323,
+      "seq": 266
+    },
+    {
+      "calls": [
+        {
+          "end_s": 30277,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 30252
+        }
+      ],
+      "local_landed_s": 32109,
+      "local_passed_s": 30300,
+      "seq": 267
+    },
+    {
+      "calls": [
+        {
+          "end_s": 30302,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 30277
+        }
+      ],
+      "local_landed_s": 32109,
+      "local_passed_s": 30325,
+      "seq": 268
+    },
+    {
+      "calls": [
+        {
+          "end_s": 30331,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 30285
+        }
+      ],
+      "local_landed_s": 32109,
+      "local_passed_s": 30336,
+      "seq": 269
+    },
+    {
+      "calls": [
+        {
+          "end_s": 30308,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 30267
+        }
+      ],
+      "local_landed_s": 32109,
+      "local_passed_s": 30361,
+      "seq": 270
+    },
+    {
+      "calls": [
+        {
+          "end_s": 30370,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 30332
+        }
+      ],
+      "local_landed_s": 32109,
+      "local_passed_s": 30376,
+      "seq": 271
+    },
+    {
+      "calls": [
+        {
+          "end_s": 30382,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 30356
+        }
+      ],
+      "local_landed_s": 32109,
+      "local_passed_s": 30386,
+      "seq": 272
+    },
+    {
+      "calls": [
+        {
+          "end_s": 30344,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 30304
+        }
+      ],
+      "local_landed_s": 32109,
+      "local_passed_s": 30397,
+      "seq": 273
+    },
+    {
+      "calls": [
+        {
+          "end_s": 30406,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 30352
+        }
+      ],
+      "local_landed_s": 32109,
+      "local_passed_s": 30412,
+      "seq": 274
+    },
+    {
+      "calls": [
+        {
+          "end_s": 30454,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 30345
+        },
+        {
+          "end_s": 30473,
+          "family": "Unidentified",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 30457
+        }
+      ],
+      "local_landed_s": 32109,
+      "local_passed_s": 30474,
+      "seq": 275
+    },
+    {
+      "calls": [
+        {
+          "end_s": 30450,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 30408
+        }
+      ],
+      "local_landed_s": 32109,
+      "local_passed_s": 30485,
+      "seq": 276
+    },
+    {
+      "calls": [
+        {
+          "end_s": 30475,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 30397
+        }
+      ],
+      "local_landed_s": 32109,
+      "local_passed_s": 30493,
+      "seq": 277
+    },
+    {
+      "calls": [
+        {
+          "end_s": 30517,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 30379
+        }
+      ],
+      "local_landed_s": 32109,
+      "local_passed_s": 30526,
+      "seq": 278
+    },
+    {
+      "calls": [
+        {
+          "end_s": 30526,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 30340
+        }
+      ],
+      "local_landed_s": 32109,
+      "local_passed_s": 30528,
+      "seq": 279
+    },
+    {
+      "calls": [
+        {
+          "end_s": 30499,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 30388
+        }
+      ],
+      "local_landed_s": 32109,
+      "local_passed_s": 30532,
+      "seq": 280
+    },
+    {
+      "calls": [
+        {
+          "end_s": 30537,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 30414
+        }
+      ],
+      "local_landed_s": 32109,
+      "local_passed_s": 30552,
+      "seq": 281
+    },
+    {
+      "calls": [
+        {
+          "end_s": 30546,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 30422
+        }
+      ],
+      "local_landed_s": 32109,
+      "local_passed_s": 30566,
+      "seq": 282
+    },
+    {
+      "calls": [
+        {
+          "end_s": 30528,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 30438
+        }
+      ],
+      "local_landed_s": 32109,
+      "local_passed_s": 30568,
+      "seq": 283
+    },
+    {
+      "calls": [
+        {
+          "end_s": 30582,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 30392
+        }
+      ],
+      "local_landed_s": 32109,
+      "local_passed_s": 30583,
+      "seq": 284
+    },
+    {
+      "calls": [
+        {
+          "end_s": 30715,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 30446
+        }
+      ],
+      "local_landed_s": 32109,
+      "local_passed_s": 30731,
+      "seq": 285
+    },
+    {
+      "calls": [
+        {
+          "end_s": 30852,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 30426
+        }
+      ],
+      "local_landed_s": 32109,
+      "local_passed_s": 30859,
+      "seq": 286
+    },
+    {
+      "calls": [
+        {
+          "end_s": 31143,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 30994
+        }
+      ],
+      "local_landed_s": 32109,
+      "local_passed_s": 31203,
+      "seq": 287
+    },
+    {
+      "calls": [
+        {
+          "end_s": 31540,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 31495
+        }
+      ],
+      "local_landed_s": 33433,
+      "local_passed_s": 31544,
+      "seq": 288
+    },
+    {
+      "calls": [
+        {
+          "end_s": 31546,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 31490
+        }
+      ],
+      "local_landed_s": 33433,
+      "local_passed_s": 31548,
+      "seq": 289
+    },
+    {
+      "calls": [
+        {
+          "end_s": 31621,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 31549
+        }
+      ],
+      "local_landed_s": 33433,
+      "local_passed_s": 31624,
+      "seq": 290
+    },
+    {
+      "calls": [
+        {
+          "end_s": 31639,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 31541
+        }
+      ],
+      "local_landed_s": 33433,
+      "local_passed_s": 31707,
+      "seq": 291
+    },
+    {
+      "calls": [
+        {
+          "end_s": 32685,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 32661
+        }
+      ],
+      "local_landed_s": 34679,
+      "local_passed_s": 32698,
+      "seq": 292
+    },
+    {
+      "calls": [
+        {
+          "end_s": 32703,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 32645
+        }
+      ],
+      "local_landed_s": 34679,
+      "local_passed_s": 32725,
+      "seq": 293
+    },
+    {
+      "calls": [
+        {
+          "end_s": 32722,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 32692
+        }
+      ],
+      "local_landed_s": 34679,
+      "local_passed_s": 32727,
+      "seq": 294
+    },
+    {
+      "calls": [
+        {
+          "end_s": 32766,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 32729
+        }
+      ],
+      "local_landed_s": 34679,
+      "local_passed_s": 32773,
+      "seq": 295
+    },
+    {
+      "calls": [
+        {
+          "end_s": 32776,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 32758
+        }
+      ],
+      "local_landed_s": 34679,
+      "local_passed_s": 32780,
+      "seq": 296
+    },
+    {
+      "calls": [
+        {
+          "end_s": 32781,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 32754
+        }
+      ],
+      "local_landed_s": 34679,
+      "local_passed_s": 32787,
+      "seq": 297
+    },
+    {
+      "calls": [
+        {
+          "end_s": 32780,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 32724
+        }
+      ],
+      "local_landed_s": 34679,
+      "local_passed_s": 32839,
+      "seq": 298
+    },
+    {
+      "calls": [
+        {
+          "end_s": 32831,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 32796
+        }
+      ],
+      "local_landed_s": 34679,
+      "local_passed_s": 32839,
+      "seq": 299
+    },
+    {
+      "calls": [
+        {
+          "end_s": 32847,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 32773
+        }
+      ],
+      "local_landed_s": 34679,
+      "local_passed_s": 32878,
+      "seq": 300
+    },
+    {
+      "calls": [
+        {
+          "end_s": 32889,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 32777
+        }
+      ],
+      "local_landed_s": 34679,
+      "local_passed_s": 32893,
+      "seq": 301
+    },
+    {
+      "calls": [
+        {
+          "end_s": 32922,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 32784
+        }
+      ],
+      "local_landed_s": 34679,
+      "local_passed_s": 32936,
+      "seq": 302
+    },
+    {
+      "calls": [
+        {
+          "end_s": 32922,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 32810
+        }
+      ],
+      "local_landed_s": 34679,
+      "local_passed_s": 32937,
+      "seq": 303
+    },
+    {
+      "calls": [
+        {
+          "end_s": 32950,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 32764
+        }
+      ],
+      "local_landed_s": 34679,
+      "local_passed_s": 32961,
+      "seq": 304
+    },
+    {
+      "calls": [
+        {
+          "end_s": 32951,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 32837
+        }
+      ],
+      "local_landed_s": 34679,
+      "local_passed_s": 32970,
+      "seq": 305
+    },
+    {
+      "calls": [
+        {
+          "end_s": 32994,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 32802
+        }
+      ],
+      "local_landed_s": 34679,
+      "local_passed_s": 32998,
+      "seq": 306
+    },
+    {
+      "calls": [
+        {
+          "end_s": 33190,
+          "family": "GLM",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 32635
+        }
+      ],
+      "local_landed_s": 34679,
+      "local_passed_s": 33196,
+      "seq": 307
+    },
+    {
+      "calls": [
+        {
+          "end_s": 33388,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 32828
+        }
+      ],
+      "local_landed_s": 34679,
+      "local_passed_s": 33427,
+      "seq": 308
+    },
+    {
+      "calls": [
+        {
+          "end_s": 34031,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 33957
+        }
+      ],
+      "local_landed_s": 36023,
+      "local_passed_s": 34034,
+      "seq": 309
+    },
+    {
+      "calls": [
+        {
+          "end_s": 33998,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 33965
+        },
+        {
+          "end_s": 34028,
+          "family": "Unidentified",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 34004
+        }
+      ],
+      "local_landed_s": 36023,
+      "local_passed_s": 34034,
+      "seq": 310
+    },
+    {
+      "calls": [
+        {
+          "end_s": 34041,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 34010
+        }
+      ],
+      "local_landed_s": 36023,
+      "local_passed_s": 34043,
+      "seq": 311
+    },
+    {
+      "calls": [
+        {
+          "end_s": 34111,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 34002
+        }
+      ],
+      "local_landed_s": 36023,
+      "local_passed_s": 34170,
+      "seq": 312
+    },
+    {
+      "calls": [
+        {
+          "end_s": 35305,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 35280
+        }
+      ],
+      "local_landed_s": 37811,
+      "local_passed_s": 35312,
+      "seq": 313
+    },
+    {
+      "calls": [
+        {
+          "end_s": 35337,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 35290
+        }
+      ],
+      "local_landed_s": 37811,
+      "local_passed_s": 35360,
+      "seq": 314
+    },
+    {
+      "calls": [
+        {
+          "end_s": 35385,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 35360
+        }
+      ],
+      "local_landed_s": 37811,
+      "local_passed_s": 35387,
+      "seq": 315
+    },
+    {
+      "calls": [
+        {
+          "end_s": 35400,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 35378
+        }
+      ],
+      "local_landed_s": 37811,
+      "local_passed_s": 35414,
+      "seq": 316
+    },
+    {
+      "calls": [
+        {
+          "end_s": 35421,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 35382
+        }
+      ],
+      "local_landed_s": 37811,
+      "local_passed_s": 35428,
+      "seq": 317
+    },
+    {
+      "calls": [
+        {
+          "end_s": 35389,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 35340
+        }
+      ],
+      "local_landed_s": 37811,
+      "local_passed_s": 35439,
+      "seq": 318
+    },
+    {
+      "calls": [
+        {
+          "end_s": 35464,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 35408
+        }
+      ],
+      "local_landed_s": 37811,
+      "local_passed_s": 35467,
+      "seq": 319
+    },
+    {
+      "calls": [
+        {
+          "end_s": 35450,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 35355
+        }
+      ],
+      "local_landed_s": 37811,
+      "local_passed_s": 35473,
+      "seq": 320
+    },
+    {
+      "calls": [
+        {
+          "end_s": 35569,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 35403
+        }
+      ],
+      "local_landed_s": 37811,
+      "local_passed_s": 35577,
+      "seq": 321
+    },
+    {
+      "calls": [
+        {
+          "end_s": 35533,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 35444
+        }
+      ],
+      "local_landed_s": 37811,
+      "local_passed_s": 35585,
+      "seq": 322
+    },
+    {
+      "calls": [
+        {
+          "end_s": 35568,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 35484
+        }
+      ],
+      "local_landed_s": 37811,
+      "local_passed_s": 35593,
+      "seq": 323
+    },
+    {
+      "calls": [
+        {
+          "end_s": 35589,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 35458
+        }
+      ],
+      "local_landed_s": 37811,
+      "local_passed_s": 35594,
+      "seq": 324
+    },
+    {
+      "calls": [
+        {
+          "end_s": 35639,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 35424
+        }
+      ],
+      "local_landed_s": 37811,
+      "local_passed_s": 35671,
+      "seq": 325
+    },
+    {
+      "calls": [
+        {
+          "end_s": 35641,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 35476
+        }
+      ],
+      "local_landed_s": 37811,
+      "local_passed_s": 35711,
+      "seq": 326
+    },
+    {
+      "calls": [
+        {
+          "end_s": 35659,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 35428
+        }
+      ],
+      "local_landed_s": 37811,
+      "local_passed_s": 35712,
+      "seq": 327
+    },
+    {
+      "calls": [
+        {
+          "end_s": 35673,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 35433
+        }
+      ],
+      "local_landed_s": 37811,
+      "local_passed_s": 35712,
+      "seq": 328
+    },
+    {
+      "calls": [
+        {
+          "end_s": 35769,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 35450
+        }
+      ],
+      "local_landed_s": 37811,
+      "local_passed_s": 35786,
+      "seq": 329
+    },
+    {
+      "calls": [
+        {
+          "end_s": 35861,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 35415
+        }
+      ],
+      "local_landed_s": 37811,
+      "local_passed_s": 35870,
+      "seq": 330
+    },
+    {
+      "calls": [
+        {
+          "end_s": 36582,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 35463
+        }
+      ],
+      "local_landed_s": 37811,
+      "local_passed_s": 36588,
+      "seq": 331
+    },
+    {
+      "calls": [
+        {
+          "end_s": 37278,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 37211
+        }
+      ],
+      "local_landed_s": 39408,
+      "local_passed_s": 37280,
+      "seq": 332
+    },
+    {
+      "calls": [
+        {
+          "end_s": 37229,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 37205
+        },
+        {
+          "end_s": 37292,
+          "family": "Unidentified",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 37233
+        }
+      ],
+      "local_landed_s": 39408,
+      "local_passed_s": 37303,
+      "seq": 333
+    },
+    {
+      "calls": [
+        {
+          "end_s": 37302,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 37259
+        }
+      ],
+      "local_landed_s": 39408,
+      "local_passed_s": 37307,
+      "seq": 334
+    },
+    {
+      "calls": [
+        {
+          "end_s": 37287,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 37256
+        }
+      ],
+      "local_landed_s": 39408,
+      "local_passed_s": 37336,
+      "seq": 335
+    },
+    {
+      "calls": [
+        {
+          "end_s": 37395,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 37238
+        },
+        {
+          "end_s": 37520,
+          "family": "Unidentified",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 37399
+        }
+      ],
+      "local_landed_s": 39408,
+      "local_passed_s": 37525,
+      "seq": 336
+    },
+    {
+      "calls": [
+        {
+          "end_s": 38438,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 38399
+        }
+      ],
+      "local_landed_s": 40819,
+      "local_passed_s": 38449,
+      "seq": 337
+    },
+    {
+      "calls": [
+        {
+          "end_s": 38451,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 38409
+        }
+      ],
+      "local_landed_s": 40819,
+      "local_passed_s": 38478,
+      "seq": 338
+    },
+    {
+      "calls": [
+        {
+          "end_s": 38573,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 38542
+        }
+      ],
+      "local_landed_s": 40819,
+      "local_passed_s": 38574,
+      "seq": 339
+    },
+    {
+      "calls": [
+        {
+          "end_s": 38614,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 38517
+        }
+      ],
+      "local_landed_s": 40819,
+      "local_passed_s": 38623,
+      "seq": 340
+    },
+    {
+      "calls": [
+        {
+          "end_s": 38572,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 38468
+        }
+      ],
+      "local_landed_s": 40819,
+      "local_passed_s": 38625,
+      "seq": 341
+    },
+    {
+      "calls": [
+        {
+          "end_s": 38607,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 38488
+        }
+      ],
+      "local_landed_s": 40819,
+      "local_passed_s": 38630,
+      "seq": 342
+    },
+    {
+      "calls": [
+        {
+          "end_s": 38625,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 38537
+        }
+      ],
+      "local_landed_s": 40819,
+      "local_passed_s": 38630,
+      "seq": 343
+    },
+    {
+      "calls": [
+        {
+          "end_s": 38614,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 38513
+        }
+      ],
+      "local_landed_s": 40819,
+      "local_passed_s": 38679,
+      "seq": 344
+    },
+    {
+      "calls": [
+        {
+          "end_s": 38689,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 38582
+        }
+      ],
+      "local_landed_s": 40819,
+      "local_passed_s": 38702,
+      "seq": 345
+    },
+    {
+      "calls": [
+        {
+          "end_s": 38677,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 38576
+        }
+      ],
+      "local_landed_s": 40819,
+      "local_passed_s": 38708,
+      "seq": 346
+    },
+    {
+      "calls": [
+        {
+          "end_s": 38717,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 38614
+        }
+      ],
+      "local_landed_s": 40819,
+      "local_passed_s": 38721,
+      "seq": 347
+    },
+    {
+      "calls": [
+        {
+          "end_s": 38725,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 38548
+        }
+      ],
+      "local_landed_s": 40819,
+      "local_passed_s": 38733,
+      "seq": 348
+    },
+    {
+      "calls": [
+        {
+          "end_s": 38734,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 38560
+        }
+      ],
+      "local_landed_s": 40819,
+      "local_passed_s": 38736,
+      "seq": 349
+    },
+    {
+      "calls": [
+        {
+          "end_s": 38735,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 38606
+        }
+      ],
+      "local_landed_s": 40819,
+      "local_passed_s": 38774,
+      "seq": 350
+    },
+    {
+      "calls": [
+        {
+          "end_s": 38829,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 38595
+        }
+      ],
+      "local_landed_s": 40819,
+      "local_passed_s": 38836,
+      "seq": 351
+    },
+    {
+      "calls": [
+        {
+          "end_s": 38858,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 38557
+        }
+      ],
+      "local_landed_s": 40819,
+      "local_passed_s": 38896,
+      "seq": 352
+    },
+    {
+      "calls": [
+        {
+          "end_s": 38898,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 38565
+        }
+      ],
+      "local_landed_s": 40819,
+      "local_passed_s": 38907,
+      "seq": 353
+    },
+    {
+      "calls": [
+        {
+          "end_s": 38980,
+          "family": "Codex",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 38590
+        }
+      ],
+      "local_landed_s": 40819,
+      "local_passed_s": 38993,
+      "seq": 354
+    },
+    {
+      "calls": [
+        {
+          "end_s": 39329,
+          "family": "Antigravity",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 39296
+        }
+      ],
+      "local_landed_s": 40819,
+      "local_passed_s": 39340,
+      "seq": 355
+    },
+    {
+      "calls": [
+        {
+          "end_s": 39640,
+          "family": "GLM",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 39266
+        }
+      ],
+      "local_landed_s": 40819,
+      "local_passed_s": 39659,
+      "seq": 356
+    },
+    {
+      "calls": [
+        {
+          "end_s": 40238,
+          "family": "GLM",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 40001
+        }
+      ],
+      "local_landed_s": 41577,
+      "local_passed_s": 40239,
+      "seq": 357
+    },
+    {
+      "calls": [
+        {
+          "end_s": 40296,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 40120
+        }
+      ],
+      "local_landed_s": 41577,
+      "local_passed_s": 40353,
+      "seq": 358
+    },
+    {
+      "calls": [
+        {
+          "end_s": 40433,
+          "family": "GLM",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 40006
+        }
+      ],
+      "local_landed_s": 41577,
+      "local_passed_s": 40439,
+      "seq": 359
+    },
+    {
+      "calls": [
+        {
+          "end_s": 40557,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 40106
+        }
+      ],
+      "local_landed_s": 41577,
+      "local_passed_s": 40559,
+      "seq": 360
+    },
+    {
+      "calls": [
+        {
+          "end_s": 40601,
+          "family": "Devin",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 40021
+        }
+      ],
+      "local_landed_s": 41577,
+      "local_passed_s": 40603,
+      "seq": 361
+    },
+    {
+      "calls": [
+        {
+          "end_s": 40802,
+          "family": "GLM",
+          "outcome": "stopped",
+          "role": "writer",
+          "start_s": 39302
+        },
+        {
+          "end_s": 41083,
+          "family": "Unidentified",
+          "outcome": "replied",
+          "role": "writer",
+          "start_s": 40802
+        }
+      ],
+      "local_landed_s": 41577,
+      "local_passed_s": 41088,
+      "seq": 362
+    }
+  ],
+  "kind": "observed_local_spool_improvement_calls",
+  "project": "ashlrai/spool",
+  "provenance": {
+    "join": "Exact local improvement landing job identity equals activity job identity and queue run identity; duplicate or missing records excluded. Every selected job has local verified status and a recorded passed mark at or after its last selected call and at or before local landing. Each call has observed finite start/end; only coarse provider family, role and terminal outcome retained.",
+    "limits": "The activity feed is bounded, flagged truncated, and may omit unreadable records. Selected local landings matched; this is not complete activity, all attempts, or public checked-commit coverage. Rejected/stopped calls are not independently verified outcomes. Local passed and landing times are job-level marks, not merge events.",
+    "scope": "Selected locally landed improvement jobs only. Exact local receipt join, not public GitHub ancestry or remote merge. No measured reader/judge intervals for this selected set.",
+    "source": "Spool local user-facing improvement status and activity metadata, owner-controlled dedicated canonical Spool Git project"
+  },
+  "selection": {
+    "eligible_local_landing_from_utc": "2027-01-01T00:00:00Z",
+    "frozen_as_of_utc": "2027-01-02T06:26:45Z",
+    "local_landing_cutoff_utc": "2027-01-02T06:25:46Z",
+    "local_landing_first_utc": "2027-01-01T19:16:26Z",
+    "local_landing_last_utc": "2027-01-02T06:25:46Z",
+    "observed_call_end_utc": "2027-01-02T06:17:32Z",
+    "relative_time_origin_utc": "2027-01-01T18:52:49Z"
+  },
+  "version": 1
+}
